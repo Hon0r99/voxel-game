@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glam::{IVec3, UVec3};
 
 use super::{
-    World,
+    MIN_CHUNK_Y, World,
     block::{BlockId, BlockShape, Face, RenderLayer, TextureId},
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
@@ -127,6 +127,52 @@ pub const DECOR_RADIUS: i32 = 4;
 pub const DECOR_DISTANCE: f32 = (DECOR_RADIUS * CHUNK_SIZE as i32) as f32;
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
+
+/// У чанка заведомо нет граней: он весь из воздуха или из непрозрачных блоков, закрытых
+/// со всех шести сторон непрозрачными слоями соседей (толща камня). Такие чанки не
+/// отправляются в мешинг — под землёй их большинство.
+pub fn has_no_faces(world: &World, pos: ChunkPos) -> bool {
+    let Some(chunk) = world.chunk(pos) else {
+        return true;
+    };
+    if chunk.is_empty() {
+        return true;
+    }
+    chunk.all(BlockId::is_opaque)
+        && Face::ALL.into_iter().all(|face| {
+            let neighbor = pos.offset(IVec3::from(face.normal()));
+            side_is_opaque(world, neighbor, face.opposite())
+        })
+}
+
+/// Закрыт ли чанк `pos` со стороны `face` непрозрачными блоками целиком.
+/// Ниже мира — закрыт (нижние грани бедрока никто не увидит), незагруженный чанк — воздух.
+fn side_is_opaque(world: &World, pos: ChunkPos, face: Face) -> bool {
+    if pos.0.y < MIN_CHUNK_Y {
+        return true;
+    }
+    let Some(chunk) = world.chunk(pos) else {
+        return false;
+    };
+    if chunk.palette().iter().all(|block| block.is_opaque()) {
+        return true;
+    }
+    let last = CHUNK_SIZE - 1;
+    let layer = match face {
+        Face::PosX | Face::PosY | Face::PosZ => last,
+        Face::NegX | Face::NegY | Face::NegZ => 0,
+    };
+    (0..CHUNK_SIZE).all(|a| {
+        (0..CHUNK_SIZE).all(|b| {
+            let (x, y, z) = match face.axis() {
+                0 => (layer, a, b),
+                1 => (a, layer, b),
+                _ => (a, b, layer),
+            };
+            chunk.get(x, y, z).is_opaque()
+        })
+    })
+}
 
 /// Смещение соседа с индексом `(z + 1) * 9 + (y + 1) * 3 + (x + 1)`, координаты -1..=1.
 fn neighbor_offset(index: usize) -> IVec3 {
@@ -941,6 +987,90 @@ mod tests {
             .chunks(4)
             .filter(|quad| quad[0].face() == face.index())
             .collect()
+    }
+
+    /// Замер мешинга на настоящем рельефе: `cargo test --release bench_meshing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_meshing() {
+        use crate::world::generation::TerrainGenerator;
+        use std::time::{Duration, Instant};
+
+        let generator = TerrainGenerator::new(42);
+        let mut world = World::default();
+        for cz in -2..=2 {
+            for cx in -2..=2 {
+                for (pos, chunk) in generator.generate_column(cx, cz) {
+                    world.insert_chunk(pos, chunk);
+                }
+            }
+        }
+        let (mut copy, mut build, mut decor) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let (mut meshed, mut skipped, mut quads_total) = (0, 0, 0);
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = Arc::new(compute_column_light(&LightRegion::gather(&world, column)));
+                for cy in MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y {
+                    let pos = ChunkPos(IVec3::new(cx, cy, cz));
+                    if has_no_faces(&world, pos) {
+                        skipped += 1;
+                        continue;
+                    }
+                    let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                    let started = Instant::now();
+                    let neighborhood = snapshot.build();
+                    copy += started.elapsed();
+                    let started = Instant::now();
+                    let mesh = build_chunk_mesh(&neighborhood);
+                    build += started.elapsed();
+                    let started = Instant::now();
+                    std::hint::black_box(build_decor(&neighborhood, pos.origin()));
+                    decor += started.elapsed();
+                    meshed += 1;
+                    quads_total += (mesh.opaque.indices.len() + mesh.translucent.indices.len()) / 6;
+                }
+            }
+        }
+        let n = meshed as u32;
+        println!(
+            "чанков {meshed} (пропущено {skipped}), квадов в среднем {}: копия {:?}, меш {:?}, декор {:?} на чанк",
+            quads_total / meshed,
+            copy / n,
+            build / n,
+            decor / n
+        );
+    }
+
+    /// Чанк камня в толще камня мешить не нужно; стоит открыть одного соседа
+    /// или вырезать полость — нужно, и меш тогда действительно не пуст.
+    #[test]
+    fn enclosed_and_empty_chunks_are_skipped() {
+        let mut world = World::default();
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = ChunkPos(IVec3::new(dx, dy, dz));
+                    world.insert_chunk(pos, Chunk::uniform(BlockId::STONE));
+                }
+            }
+        }
+        let center = ChunkPos(IVec3::ZERO);
+        assert!(has_no_faces(&world, center));
+        assert!(has_no_faces(&world, ChunkPos(IVec3::new(5, 0, 0))));
+
+        // Руда в камне ничего не меняет, воздух на краю соседа — открывает чанк.
+        world.set_block(IVec3::new(4, 4, 4), BlockId::COAL_ORE);
+        assert!(has_no_faces(&world, center));
+        world.set_block(IVec3::new(4, 16, 4), BlockId::AIR);
+        assert!(!has_no_faces(&world, center));
+        assert!(quad_count(&world, IVec3::ZERO) > 0);
+        world.set_block(IVec3::new(4, 16, 4), BlockId::STONE);
+        assert!(has_no_faces(&world, center));
+
+        world.set_block(IVec3::new(8, 8, 8), BlockId::AIR);
+        assert!(!has_no_faces(&world, center));
+        assert!(quad_count(&world, IVec3::ZERO) > 0);
     }
 
     #[test]

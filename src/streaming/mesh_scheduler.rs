@@ -12,7 +12,7 @@ use super::{
 use crate::world::{
     World,
     chunk::ChunkPos,
-    meshing::{DECOR_RADIUS, NeighborhoodSnapshot},
+    meshing::{self, DECOR_RADIUS, NeighborhoodSnapshot},
 };
 
 /// Отправляет изменённые чанки на мешинг в рабочие потоки и отбрасывает устаревшие результаты.
@@ -49,7 +49,9 @@ impl MeshScheduler {
             }
             world.mark_clean(pos);
 
-            if world.chunk(pos).is_none() || !streamer.is_renderable(column_of(pos)) {
+            // Выгруженный чанк, чанк без загруженных соседей и чанк, у которого заведомо
+            // нет граней (воздух, толща камня), — без меша.
+            if !streamer.is_renderable(column_of(pos)) || meshing::has_no_faces(world, pos) {
                 self.in_flight.remove(&pos);
                 removed.push(pos);
                 continue;
