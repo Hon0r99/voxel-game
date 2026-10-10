@@ -15,10 +15,11 @@ use winit::{
 use crate::{
     fly_camera::FlyCamera,
     renderer::{Camera, RenderStats, Renderer},
+    streaming::{ChunkStreamer, column_of},
     world::{
         World,
         block::BlockId,
-        chunk::ChunkPos,
+        chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
         meshing::{self, ChunkNeighborhood},
         raycast::raycast,
@@ -35,11 +36,14 @@ const MAX_FRAME_DT: f32 = 0.1;
 /// поэтому массовые изменения не вызывают фриз.
 const REMESH_BUDGET: Duration = Duration::from_millis(4);
 
+/// Время кадра на генерацию новых столбцов чанков.
+const GENERATION_BUDGET: Duration = Duration::from_millis(3);
+
+/// Радиус загрузки мира в столбцах чанков.
+const VIEW_DISTANCE_CHUNKS: i32 = 12;
+
 /// Дальность, на которой можно ломать и ставить блоки.
 const REACH: f32 = 8.0;
-
-/// Радиус мира в чанках. Пока мир фиксированного размера; заменится streaming на этапе 5.
-const WORLD_RADIUS_CHUNKS: i32 = 10;
 
 /// Блоки, выбираемые клавишами 1–9.
 const PLACEABLE_BLOCKS: [BlockId; 9] = [
@@ -69,6 +73,7 @@ struct State {
     window: Arc<Window>,
     renderer: Renderer,
     world: World,
+    streamer: ChunkStreamer,
     camera: Camera,
     fly_camera: FlyCamera,
     cursor_grabbed: bool,
@@ -78,8 +83,8 @@ struct State {
     frame_stats: FrameStats,
     frame_summary: Option<FrameSummary>,
     render_stats: RenderStats,
-    /// Момент запуска, пока не построены меши всех чанков начального мира.
-    initial_meshing: Option<Instant>,
+    /// Момент запуска, пока не загружена и не отрисована начальная область.
+    initial_loading: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,22 +105,20 @@ impl State {
                 .expect("Не удалось создать окно"),
         );
 
-        let renderer = pollster::block_on(Renderer::new(
+        let mut renderer = pollster::block_on(Renderer::new(
             event_loop.owned_display_handle(),
             window.clone(),
         ));
 
-        let started = Instant::now();
-        let generator = TerrainGenerator::new(seed);
-        let world = generation::generate_world(&generator, WORLD_RADIUS_CHUNKS);
-        tracing::info!(
-            seed,
-            chunks = world.chunk_count(),
-            elapsed = ?started.elapsed(),
-            "Мир сгенерирован"
-        );
+        // Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
+        // пока не загружены его соседи.
+        let fog_end = ((VIEW_DISTANCE_CHUNKS - 1) * CHUNK_SIZE as i32) as f32;
+        renderer.set_fog_range(fog_end * 0.65, fog_end);
 
-        // Старт над центром мира, взгляд по диагонали вниз.
+        let generator = TerrainGenerator::new(seed);
+        tracing::info!(seed, view_distance = VIEW_DISTANCE_CHUNKS, "Мир создан");
+
+        // Старт над началом координат, взгляд по диагонали вниз.
         let spawn = Vec3::new(
             0.5,
             generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 24.0,
@@ -126,7 +129,8 @@ impl State {
         Self {
             window,
             renderer,
-            world,
+            world: World::default(),
+            streamer: ChunkStreamer::new(generator, VIEW_DISTANCE_CHUNKS),
             camera,
             fly_camera: FlyCamera::default(),
             cursor_grabbed: false,
@@ -135,7 +139,7 @@ impl State {
             frame_stats: FrameStats::new(),
             frame_summary: None,
             render_stats: RenderStats::default(),
-            initial_meshing: Some(started),
+            initial_loading: Some(Instant::now()),
         }
     }
 
@@ -178,7 +182,10 @@ impl State {
                 // Нулевая нормаль — камера внутри блока; ставить некуда.
                 let target = hit.block + hit.normal;
                 let camera_cell = self.camera.position.floor().as_ivec3();
-                if hit.normal != IVec3::ZERO && target != camera_cell {
+                let target_loaded = self
+                    .streamer
+                    .is_loaded(column_of(ChunkPos::split(target).0));
+                if hit.normal != IVec3::ZERO && target != camera_cell && target_loaded {
                     self.world.set_block(target, self.selected_block);
                 }
             }
@@ -210,8 +217,15 @@ impl State {
         let dirty = self.world.dirty_chunks_by_distance(camera_chunk);
 
         if dirty.is_empty() {
-            if let Some(start) = self.initial_meshing.take() {
-                tracing::info!(elapsed = ?start.elapsed(), "Меши начального мира построены");
+            if self.streamer.pending_columns() == 0
+                && let Some(start) = self.initial_loading.take()
+            {
+                tracing::info!(
+                    elapsed = ?start.elapsed(),
+                    columns = self.streamer.loaded_columns(),
+                    chunks = self.world.chunk_count(),
+                    "Начальная область загружена"
+                );
             }
             return;
         }
@@ -221,7 +235,8 @@ impl State {
                 break;
             }
 
-            let mesh = if self.world.chunk(pos).is_some() {
+            let renderable = self.streamer.is_renderable(column_of(pos));
+            let mesh = if renderable && self.world.chunk(pos).is_some() {
                 meshing::build_chunk_mesh(&ChunkNeighborhood::gather(&self.world, pos))
             } else {
                 meshing::ChunkMesh::default()
@@ -238,6 +253,8 @@ impl State {
 
         self.fly_camera
             .update(&mut self.camera, frame_time.as_secs_f32().min(MAX_FRAME_DT));
+        self.streamer
+            .update(&mut self.world, self.camera.position, GENERATION_BUDGET);
         self.remesh_dirty_chunks();
         self.render_stats = self.renderer.render(&self.camera);
 
@@ -258,9 +275,16 @@ impl State {
             title += &format!(" | {fps:.0} FPS | кадр {average_ms:.2} мс, макс. {worst_ms:.2} мс");
         }
         let RenderStats { chunks, triangles } = self.render_stats;
+        let pending = self.streamer.pending_columns();
+        let loading = if pending > 0 {
+            format!(", в очереди {pending}")
+        } else {
+            String::new()
+        };
         title += &format!(
-            " | чанков {chunks}, треуг. {:.1}k | блок: {}",
+            " | чанков {chunks}, треуг. {:.1}k | столбцов {}{loading} | блок: {}",
             triangles as f32 / 1000.0,
+            self.streamer.loaded_columns(),
             self.selected_block.def().name
         );
         self.window.set_title(&title);

@@ -251,9 +251,9 @@ mod tests {
     #[test]
     fn neighborhood_reads_negative_neighbor() {
         let mut world = World::default();
-        world.set_block(IVec3::new(0, 0, 0), BlockId::STONE);
-        world.set_block(IVec3::new(-1, -1, -1), BlockId::DIRT);
-        let neighborhood = ChunkNeighborhood::gather(&world, ChunkPos(IVec3::ZERO));
+        world.set_block(IVec3::new(0, 16, 0), BlockId::STONE);
+        world.set_block(IVec3::new(-1, 15, -1), BlockId::DIRT);
+        let neighborhood = ChunkNeighborhood::gather(&world, ChunkPos(IVec3::Y));
         assert_eq!(neighborhood.get(0, 0, 0), BlockId::STONE);
         assert_eq!(neighborhood.get(-1, -1, -1), BlockId::DIRT);
     }

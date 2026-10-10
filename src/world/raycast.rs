@@ -70,10 +70,10 @@ mod tests {
     #[test]
     fn hits_block_in_negative_coordinates_from_above() {
         let mut world = World::default();
-        world.set_block(IVec3::new(-3, -2, -7), BlockId::DIRT);
+        world.set_block(IVec3::new(-3, 2, -7), BlockId::DIRT);
 
-        let hit = raycast(&world, Vec3::new(-2.5, 3.0, -6.5), Vec3::NEG_Y, 10.0).unwrap();
-        assert_eq!(hit.block, IVec3::new(-3, -2, -7));
+        let hit = raycast(&world, Vec3::new(-2.5, 7.0, -6.5), Vec3::NEG_Y, 10.0).unwrap();
+        assert_eq!(hit.block, IVec3::new(-3, 2, -7));
         assert_eq!(hit.normal, IVec3::Y);
     }
 

@@ -23,9 +23,8 @@ const SHADER: &str = include_str!("../../shaders/block.wgsl");
 /// Цвет неба; им же окрашивается туман, чтобы дальние блоки растворялись в небе.
 const SKY_COLOR: [f32; 3] = [0.35, 0.65, 0.90];
 
-/// Горизонтальное расстояние от камеры, на котором начинается и полностью сгущается туман.
-const FOG_START: f32 = 110.0;
-const FOG_END: f32 = 170.0;
+/// Туман по умолчанию, пока приложение не задало дальность обзора.
+const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
 
 const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32];
@@ -136,6 +135,8 @@ pub struct Renderer {
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
+    /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
+    fog_range: (f32, f32),
 
     chunk_meshes: HashMap<ChunkPos, GpuChunkMesh>,
 }
@@ -250,6 +251,7 @@ impl Renderer {
             block_textures,
             depth,
             crosshair,
+            fog_range: DEFAULT_FOG_RANGE,
             chunk_meshes: HashMap::new(),
         }
     }
@@ -265,6 +267,10 @@ impl Renderer {
         self.depth = DepthTexture::new(&self.device, width, height);
         self.crosshair
             .resize(&self.queue, width, height, self.window.scale_factor());
+    }
+
+    pub fn set_fog_range(&mut self, start: f32, end: f32) {
+        self.fog_range = (start, end);
     }
 
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
@@ -324,8 +330,8 @@ impl Renderer {
             view_proj: camera.view_projection(aspect).to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
             fog_color: [r, g, b, 1.0],
-            fog_start: FOG_START,
-            fog_end: FOG_END,
+            fog_start: self.fog_range.0,
+            fog_end: self.fog_range.1,
             _padding: [0.0; 2],
         };
         self.queue

@@ -25,14 +25,15 @@
 
 ## Текущее состояние
 
-Этапы 2–4 завершены. Ключевые точки:
+Этапы 2–5 завершены. Ключевые точки:
 
 - `world/mod.rs` — `World` (чанки + множество dirty). Блоки меняются только через `World::set_block` / `insert_chunk`, они сами помечают нужные чанки, включая соседей на границе.
 - `world/generation.rs` — `TerrainGenerator::generate_column`: чистая функция от seed и координат столбца. Не вводить зависимость от порядка генерации или от уже загруженных чанков — на этом держится streaming.
 - `world/meshing.rs` — мешинг по `ChunkNeighborhood` (копия 18³), без доступа к `World`; `ChunkMesh` делится на opaque и translucent.
+- `streaming/mod.rs` — `ChunkStreamer`: загрузка/выгрузка столбцов вокруг камеры; `is_renderable` — меш только при загруженных 8 соседях.
 - `app.rs` — `remesh_dirty_chunks`: единственное место перестройки мешей, бюджет по времени на кадр, ближние чанки первыми.
 - `renderer/mod.rs` — меш на чанк, смещение чанка через instance-буфер (location 4); два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
 
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).
 
-Следующий этап — streaming чанков вокруг камеры (этап 5).
+Следующий этап — генерация и мешинг в рабочих потоках (этап 6).

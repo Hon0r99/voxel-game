@@ -6,15 +6,11 @@
 use glam::IVec3;
 
 use super::{
-    World,
+    WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS,
     block::BlockId,
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     noise::{Perlin, derive_seed, hash2},
 };
-
-/// Высота мира в чанках.
-pub const WORLD_HEIGHT_CHUNKS: i32 = 8;
-const WORLD_HEIGHT: i32 = WORLD_HEIGHT_CHUNKS * CHUNK_SIZE as i32;
 
 pub const SEA_LEVEL: i32 = 48;
 /// Выше этого уровня поверхность — камень, ещё выше — снег (с небольшим разбросом).
@@ -290,19 +286,6 @@ impl ColumnBuilder {
             })
             .collect()
     }
-}
-
-/// Мир фиксированного размера вокруг начала координат. Заменится streaming на этапе 5.
-pub fn generate_world(generator: &TerrainGenerator, radius_chunks: i32) -> World {
-    let mut world = World::default();
-    for cz in -radius_chunks..radius_chunks {
-        for cx in -radius_chunks..radius_chunks {
-            for (pos, chunk) in generator.generate_column(cx, cz) {
-                world.insert_chunk(pos, chunk);
-            }
-        }
-    }
-    world
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
