@@ -94,11 +94,11 @@ const MAX_CLOUD_RADIUS: f32 = 512.0;
 /// Туман по умолчанию, пока приложение не задало дальность обзора.
 const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
 
-const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Uint32, 1 => Uint32];
+const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Uint32, 1 => Uint32, 2 => Uint32];
 
 const CHUNK_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
-    wgpu::vertex_attr_array![2 => Float32x3];
+    wgpu::vertex_attr_array![3 => Float32x3];
 
 fn block_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
@@ -991,11 +991,13 @@ mod tests {
             }],
         });
 
-        let mut pool = ChunkPool::with_capacity(&device, 8, false, [8, 12, 1]);
+        let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
+        let mut pool = ChunkPool::with_capacity(&device, vertex_size, false, [8, 12, 1]);
         let quad = MeshData {
             vertices: vec![
                 BlockVertex {
-                    packed: 0,
+                    position: 0,
+                    uv: 0,
                     lighting: 0
                 };
                 4

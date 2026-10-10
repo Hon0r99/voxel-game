@@ -8,7 +8,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-use super::{BlockVertex, chunk_instance_layout};
+use super::{block_vertex_layout, chunk_instance_layout};
 
 /// Сторона карты теней в текселях.
 pub const SHADOW_MAP_SIZE: u32 = 4096;
@@ -100,14 +100,7 @@ impl ShadowMap {
                 module: shader,
                 entry_point: Some("vs_shadow"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<BlockVertex>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Uint32, 1 => Uint32],
-                    }),
-                    Some(chunk_instance_layout()),
-                ],
+                buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,

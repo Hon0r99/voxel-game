@@ -50,16 +50,20 @@ fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
     return textureSampleGrad(block_textures, block_sampler, crisp, layer, dpdx(uv), dpdy(uv));
 }
 
-// Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs):
-// `packed`: биты 0–14 — x, y, z; 15–24 — u, v; 25–27 — сторона.
+// Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs), координаты в 1/16 блока:
+// `position`: биты 0–26 — x, y, z (по 9 бит); 27–29 — сторона. `uv`: по 10 бит u и v.
 // `lighting`: биты 0–7 — слой текстуры; 8–11 — небесный свет; 12–15 — свет от блоков;
 // 16–17 — затенение AO; 18 — качается на ветру.
 struct VertexInput {
-    @location(0) packed: u32,
-    @location(1) lighting: u32,
+    @location(0) position: u32,
+    @location(1) uv: u32,
+    @location(2) lighting: u32,
     // Мировые координаты блока (0, 0, 0) чанка — per-instance атрибут.
-    @location(2) chunk_origin: vec3<f32>,
+    @location(3) chunk_origin: vec3<f32>,
 };
+
+// Доли блока в координатах вершин (`SUB` в meshing.rs).
+const SUB: f32 = 16.0;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -121,11 +125,11 @@ struct Decoded {
 
 // Позиция (с качанием), UV, сторона и слой — общее для основного прохода и теней.
 fn decode(input: VertexInput) -> Decoded {
-    let p = input.packed;
-    let local = vec3<f32>(f32(p & 31u), f32((p >> 5u) & 31u), f32((p >> 10u) & 31u));
+    let p = input.position;
+    let local = vec3<f32>(f32(p & 511u), f32((p >> 9u) & 511u), f32((p >> 18u) & 511u)) / SUB;
     var out: Decoded;
-    out.uv = vec2<f32>(f32((p >> 15u) & 31u), f32((p >> 20u) & 31u));
-    out.face = (p >> 25u) & 7u;
+    out.uv = vec2<f32>(f32(input.uv & 1023u), f32((input.uv >> 10u) & 1023u)) / SUB;
+    out.face = (p >> 27u) & 7u;
     out.layer = input.lighting & 0xffu;
     out.world_position = input.chunk_origin + local;
     if ((input.lighting >> 18u) & 1u) == 1u {

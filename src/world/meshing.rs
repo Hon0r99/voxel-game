@@ -9,11 +9,15 @@ use super::{
     lighting::{self, ColumnLight},
 };
 
-/// Упакованная вершина меша блоков, 8 байт.
+/// Доли блока в координатах вершин: формы блоков (полублоки, тонкие стволы) задаются
+/// с точностью 1/16.
+pub const SUB: u32 = 16;
+
+/// Упакованная вершина меша блоков, 12 байт. Координаты и UV — в 1/16 блока (`SUB`).
 ///
-/// `packed`: биты 0–14 — позиция x, y, z внутри чанка (по 5 бит, 0..=16),
-/// 15–24 — UV u, v в размерах блока (по 5 бит, 0..=16), 25–27 — сторона (`Face::index`,
-/// или `CROSS_FACE` для растений-«крестиков»).
+/// `position`: биты 0–26 — x, y, z внутри чанка (по 9 бит, 0..=256), 27–29 — сторона
+/// (`Face::index`, или `CROSS_FACE` для растений-«крестиков»).
+/// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам).
 /// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (0–15),
 /// 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
 /// 18 — вершина качается на ветру.
@@ -21,11 +25,13 @@ use super::{
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BlockVertex {
-    pub packed: u32,
+    pub position: u32,
+    pub uv: u32,
     pub lighting: u32,
 }
 
 impl BlockVertex {
+    /// `position` и `uv` — в 1/16 блока.
     fn new(
         position: UVec3,
         uv: [u32; 2],
@@ -34,16 +40,12 @@ impl BlockVertex {
         corner: CornerLight,
         sway: bool,
     ) -> Self {
-        debug_assert!(position.max_element() <= CHUNK_SIZE as u32);
-        debug_assert!(uv[0] <= CHUNK_SIZE as u32 && uv[1] <= CHUNK_SIZE as u32);
+        debug_assert!(position.max_element() <= CHUNK_SIZE as u32 * SUB);
+        debug_assert!(uv[0] < 1024 && uv[1] < 1024);
         debug_assert!(layer <= 0xff);
         Self {
-            packed: position.x
-                | position.y << 5
-                | position.z << 10
-                | uv[0] << 15
-                | uv[1] << 20
-                | face << 25,
+            position: position.x | position.y << 9 | position.z << 18 | face << 27,
+            uv: uv[0] | uv[1] << 10,
             lighting: layer
                 | (corner.sky as u32) << 8
                 | (corner.block as u32) << 12
@@ -52,23 +54,31 @@ impl BlockVertex {
         }
     }
 
+    /// Позиция в 1/16 блока.
     #[cfg(test)]
-    fn position(self) -> UVec3 {
+    fn position_sub(self) -> UVec3 {
         UVec3::new(
-            self.packed & 31,
-            (self.packed >> 5) & 31,
-            (self.packed >> 10) & 31,
+            self.position & 511,
+            (self.position >> 9) & 511,
+            (self.position >> 18) & 511,
         )
     }
 
+    /// Позиция в целых блоках (для вершин на границах блоков).
+    #[cfg(test)]
+    fn position(self) -> UVec3 {
+        self.position_sub() / SUB
+    }
+
+    /// UV в целых блоках.
     #[cfg(test)]
     fn uv(self) -> [u32; 2] {
-        [(self.packed >> 15) & 31, (self.packed >> 20) & 31]
+        [(self.uv & 1023) / SUB, ((self.uv >> 10) & 1023) / SUB]
     }
 
     #[cfg(test)]
     fn face(self) -> usize {
-        ((self.packed >> 25) & 7) as usize
+        ((self.position >> 27) & 7) as usize
     }
 
     #[cfg(test)]
@@ -430,11 +440,16 @@ impl MeshData {
         for quad in CROSS_QUADS {
             let base = self.vertices.len() as u16;
             for (corner, uv) in quad.iter().zip(CORNER_UVS) {
-                let position = cell + UVec3::from(*corner);
+                let position = (cell + UVec3::from(*corner)) * SUB;
                 // Стебель стоит в земле: качается только верх.
                 let sway = waves && corner[1] == 1;
                 self.vertices.push(BlockVertex::new(
-                    position, uv, CROSS_FACE, layer, light, sway,
+                    position,
+                    uv.map(|c| c * SUB),
+                    CROSS_FACE,
+                    layer,
+                    light,
+                    sway,
                 ));
             }
             // Обе стороны: лицевая и обратная (back-face culling включён).
@@ -456,8 +471,8 @@ impl MeshData {
             .iter()
             .zip(CORNER_UVS.into_iter().zip(key.corners))
         {
-            let position = origin + UVec3::from(*corner) * extent;
-            let uv = [cu * extent[u_axis], cv * extent[v_axis]];
+            let position = (origin + UVec3::from(*corner) * extent) * SUB;
+            let uv = [cu * extent[u_axis] * SUB, cv * extent[v_axis] * SUB];
             self.vertices.push(BlockVertex::new(
                 position,
                 uv,
@@ -729,8 +744,8 @@ mod tests {
             occlusion: 2,
         };
         let vertex = BlockVertex::new(
-            UVec3::new(16, 0, 9),
-            [16, 3],
+            UVec3::new(256, 0, 9 * SUB),
+            [256, 3 * SUB],
             Face::NegZ.index() as u32,
             7,
             corner,
