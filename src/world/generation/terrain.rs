@@ -73,8 +73,85 @@ struct Lake {
     level: i32,
 }
 
+/// Шаг решётки климата в блоках: между узлами — билинейная интерполяция. Все шумы
+/// климата плавные (масштабы 350–1600 блоков), а считать их в каждой точке было
+/// главной ценой рельефа.
+const CLIMATE_STEP: i32 = 4;
+/// Узлов в кэше потока (прямое отображение по младшим битам координат узла).
+const CLIMATE_CACHE: usize = 64 * 64;
+
+/// Узел кэша климата: seed, координаты узла и климат в нём.
+type CachedNode = Option<(u64, i32, i32, Climate)>;
+
+thread_local! {
+    /// Посчитанные узлы климата. Только ускоряет — результат функции от кэша не зависит.
+    static CLIMATE_NODES: std::cell::RefCell<Vec<CachedNode>> =
+        std::cell::RefCell::new(vec![None; CLIMATE_CACHE]);
+}
+
+impl Climate {
+    fn lerp(a: &Climate, b: &Climate, t: f32) -> Climate {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Climate {
+            continentalness: mix(a.continentalness, b.continentalness),
+            erosion: mix(a.erosion, b.erosion),
+            ridges: mix(a.ridges, b.ridges),
+            river: mix(a.river, b.river),
+            temperature: mix(a.temperature, b.temperature),
+            humidity: mix(a.humidity, b.humidity),
+            warped: (mix(a.warped.0, b.warped.0), mix(a.warped.1, b.warped.1)),
+        }
+    }
+}
+
 impl TerrainGenerator {
+    /// Климат в точке: билинейно между узлами решётки `CLIMATE_STEP`.
     pub fn climate(&self, x: i32, z: i32) -> Climate {
+        let (nx, nz) = (x.div_euclid(CLIMATE_STEP), z.div_euclid(CLIMATE_STEP));
+        let step = CLIMATE_STEP as f32;
+        let (tx, tz) = (
+            x.rem_euclid(CLIMATE_STEP) as f32 / step,
+            z.rem_euclid(CLIMATE_STEP) as f32 / step,
+        );
+        // Точки в узлах и на линиях решётки (карта, дальний рельеф) — без лишних узлов.
+        if tz == 0.0 {
+            let node = self.climate_node(nx, nz);
+            return if tx == 0.0 {
+                node
+            } else {
+                Climate::lerp(&node, &self.climate_node(nx + 1, nz), tx)
+            };
+        }
+        let near = Climate::lerp(
+            &self.climate_node(nx, nz),
+            &self.climate_node(nx + 1, nz),
+            tx,
+        );
+        let far = Climate::lerp(
+            &self.climate_node(nx, nz + 1),
+            &self.climate_node(nx + 1, nz + 1),
+            tx,
+        );
+        Climate::lerp(&near, &far, tz)
+    }
+
+    /// Климат в узле решётки — через кэш потока.
+    fn climate_node(&self, nx: i32, nz: i32) -> Climate {
+        let slot = (nx & 63) as usize | ((nz & 63) as usize) << 6;
+        CLIMATE_NODES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some((seed, cx, cz, climate)) = cache[slot]
+                && (seed, cx, cz) == (self.seed, nx, nz)
+            {
+                return climate;
+            }
+            let climate = self.exact_climate(nx * CLIMATE_STEP, nz * CLIMATE_STEP);
+            cache[slot] = Some((self.seed, nx, nz, climate));
+            climate
+        })
+    }
+
+    fn exact_climate(&self, x: i32, z: i32) -> Climate {
         let (wx, wz) = self.warped(x, z);
         let continentalness = self.continents.fbm2(wx / 1600.0, wz / 1600.0, 5) * 1.7 + 0.1;
         let erosion = self.erosion.fbm2(wx / 800.0, wz / 800.0, 4) * 1.7;
@@ -637,6 +714,21 @@ mod zones {
             share(arid),
             share(mesa),
             share(overhang)
+        );
+        println!(
+            "ближайшее ущелье {:?}",
+            nearest(&|x, z| generator
+                .ravine(x, z, generator.column_info(x, z))
+                .is_some())
+        );
+        let lake = (0..12)
+            .flat_map(|ring: i32| {
+                (-ring..=ring).flat_map(move |i| [(i, -ring), (i, ring), (-ring, i), (ring, i)])
+            })
+            .find_map(|(x, z)| generator.cave_lake_in_cell(x, z));
+        println!(
+            "ближайшее подземное озеро {:?}",
+            lake.map(|lake| lake.center)
         );
         println!(
             "ближайшая меса {:?}",

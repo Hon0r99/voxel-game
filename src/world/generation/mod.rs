@@ -56,6 +56,7 @@ pub struct TerrainGenerator {
     spires: Perlin,
     canyons: Perlin,
     drama: Perlin,
+    ravines: Perlin,
     overhangs: Perlin,
     details: Perlin,
     forests: Perlin,
@@ -114,6 +115,7 @@ impl TerrainGenerator {
             spires: layer(20),
             canyons: layer(21),
             drama: layer(22),
+            ravines: layer(24),
             overhangs: layer(23),
             details: layer(5),
             erosion: layer(12),
@@ -346,23 +348,22 @@ impl TerrainGenerator {
             .max()
             .unwrap_or(WORLD_MIN_Y);
         let overhangs = infos.iter().any(|info| info.overhang > 0.0);
-        let field = features::CaveField::new(
-            self,
-            origin,
-            IVec3::new(origin.x + 15, top, origin.z + 15),
-            overhangs,
-        );
+        let max = IVec3::new(origin.x + 15, top, origin.z + 15);
+        let field = features::CaveField::new(self, origin, max, overhangs);
+        let lakes = self.cave_lakes_near(origin, max);
 
         for (i, &info) in infos.iter().enumerate() {
-            let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
-            let noise = field.column(x, z);
+            let (lx, lz) = (i as i32 % 16, i as i32 / 16);
+            let (x, z) = (origin.x + lx, origin.z + lz);
+            let site = self.cave_site(&field, x, z, info, &lakes);
+            let noise = &site.noise;
             let band = band(&info);
             // Сколько твёрдых блоков подряд над текущим (−1 — над ним воздух или вода).
             let mut depth = -1;
             for y in (WORLD_MIN_Y..=(info.height + band).max(info.water)).rev() {
                 let pos = IVec3::new(x, y, z);
                 if y <= self.bedrock_top(x, z, y) {
-                    column.set(pos, BlockId::BEDROCK);
+                    column.set_local(lx, y, lz, BlockId::BEDROCK);
                     continue;
                 }
                 let solid = if band > 0 && (y - info.height).abs() <= band {
@@ -374,23 +375,17 @@ impl TerrainGenerator {
                 if !solid {
                     depth = -1;
                     if y == info.water && info.frozen {
-                        column.set(pos, BlockId::ICE);
+                        column.set_local(lx, y, lz, BlockId::ICE);
                     } else if y <= info.water {
-                        column.set(pos, BlockId::WATER);
+                        column.set_local(lx, y, lz, BlockId::WATER);
                     }
                     continue;
                 }
                 depth += 1;
-                let block = if self.is_cave_in(&noise, y, info) {
-                    if y <= features::LAVA_LEVEL {
-                        BlockId::LAVA
-                    } else {
-                        BlockId::AIR
-                    }
-                } else {
-                    self.ground_block(pos, depth, info.surface)
-                };
-                column.set(pos, block);
+                let block = self
+                    .carve(&site, y, info)
+                    .unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
+                column.set_local(lx, y, lz, block);
             }
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
@@ -439,9 +434,22 @@ impl ColumnBuilder {
     }
 
     fn set(&mut self, pos: IVec3, block: BlockId) {
-        let Some((section, index)) = self.locate(pos) else {
-            return;
-        };
+        if let Some((section, index)) = self.locate(pos) {
+            self.put(section, index, block);
+        }
+    }
+
+    /// Запись по локальным координатам столбца без проверок границ — для заполнения
+    /// вертикалей рельефа, где их знают заранее (`lx`, `lz` — 0..16, `y` — в мире).
+    #[inline]
+    fn set_local(&mut self, lx: i32, y: i32, lz: i32, block: BlockId) {
+        let level = (y - WORLD_MIN_Y) as usize;
+        let index = ((level % CHUNK_SIZE) * CHUNK_SIZE + lz as usize) * CHUNK_SIZE + lx as usize;
+        self.put(level / CHUNK_SIZE, index, block);
+    }
+
+    #[inline]
+    fn put(&mut self, section: usize, index: usize, block: BlockId) {
         match &mut self.sections[section] {
             Some(blocks) => blocks[index] = block,
             None if block == BlockId::AIR => {}
@@ -633,7 +641,8 @@ mod bench {
         crate::bench::report_time(
             "генерация столбца",
             started.elapsed() / n,
-            Duration::from_micros(600),
+            // Фаза B ставила 0.6 мс для мира без биомов, декора и подземных озёр.
+            Duration::from_micros(700),
         );
         for (name, phase) in [
             "рельеф и биомы",

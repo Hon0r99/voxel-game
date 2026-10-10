@@ -218,6 +218,39 @@ impl CaveField {
     }
 }
 
+/// Подземное озеро: эллипсоидный зал (центр, радиусы) и уровень воды в нём.
+pub(super) struct CaveLake {
+    pub center: (f32, f32, f32),
+    rx: f32,
+    ry: f32,
+    level: i32,
+}
+
+/// Во столько раз шире зала оболочка, где ниже уровня воды другие пещеры не режутся.
+const LAKE_SHELL: f32 = 1.7;
+/// Подземные озёра — не чаще одного на клетку `CAVE_LAKE_CELL × CAVE_LAKE_CELL`.
+const CAVE_LAKE_CELL: i32 = 112;
+
+/// Ущелье в одной вертикали: от `bottom` до `top`, расстояние до оси и полуширина
+/// (в единицах шума).
+#[derive(Clone, Copy)]
+pub(super) struct Ravine {
+    bottom: i32,
+    top: i32,
+    distance: f32,
+    width: f32,
+}
+
+/// Всё про пещеры одной вертикали (см. `TerrainGenerator::carve`).
+pub(super) struct CaveSite<'a> {
+    pub noise: CaveColumn,
+    x: i32,
+    z: i32,
+    ravine: Option<Ravine>,
+    /// Озёра, чьи залы с оболочкой задевают эту вертикаль (обычно ни одного).
+    lakes: Vec<&'a CaveLake>,
+}
+
 /// Шумы пещер на одной вертикали по уровням решётки.
 pub(super) struct CaveColumn {
     first_level: i32,
@@ -255,37 +288,175 @@ impl TerrainGenerator {
         [cheese, a, b, shape]
     }
 
-    /// Вырезана ли в этой клетке пещера. Чистая функция координат: деревья соседних столбцов
-    /// по ней проверяют, есть ли под ними земля. Генерация столбца считает то же самое
-    /// по общей решётке (`is_cave_in`) — с теми же операциями, поэтому результат совпадает.
+    /// Вырезана ли в этой клетке пещера (воздух, вода подземного озера, лава). Чистая
+    /// функция координат: деревья соседних столбцов по ней проверяют, есть ли под ними
+    /// земля. Генерация столбца считает то же самое по общей решётке (`carve`) — с теми же
+    /// операциями, поэтому результат совпадает.
     pub(super) fn is_cave(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> bool {
         let pos = IVec3::new(x, y, z);
-        let column = CaveField::new(self, pos, pos, false).column(x, z);
-        self.is_cave_in(&column, y, info)
+        let field = CaveField::new(self, pos, pos, false);
+        let lakes = self.cave_lakes_near(pos, pos);
+        let site = self.cave_site(&field, x, z, info, &lakes);
+        self.carve(&site, y, info).is_some()
     }
 
-    /// `is_cave` по готовой вертикали шумов.
-    pub(super) fn is_cave_in(&self, column: &CaveColumn, y: i32, info: ColumnInfo) -> bool {
-        if y <= WORLD_MIN_Y + 4 {
-            return false;
+    /// Пещеры вертикали `(x, z)`: шумы решётки, ущелье и подземные озёра из `lakes`,
+    /// которые её задевают.
+    pub(super) fn cave_site<'a>(
+        &self,
+        field: &CaveField,
+        x: i32,
+        z: i32,
+        info: ColumnInfo,
+        lakes: &'a [CaveLake],
+    ) -> CaveSite<'a> {
+        CaveSite {
+            noise: field.column(x, z),
+            x,
+            z,
+            ravine: self.ravine(x, z, info),
+            lakes: lakes
+                .iter()
+                .filter(|lake| {
+                    let (dx, dz) = (x as f32 - lake.center.0, z as f32 - lake.center.2);
+                    dx * dx + dz * dz < (lake.rx * LAKE_SHELL).powi(2)
+                })
+                .collect(),
         }
+    }
+
+    /// Что вырезано в клетке на высоте `y`: воздух, вода или лава; `None` — порода.
+    pub(super) fn carve(&self, site: &CaveSite, y: i32, info: ColumnInfo) -> Option<BlockId> {
+        if y <= WORLD_MIN_Y + 4 {
+            return None;
+        }
+        let [cheese, a, b, _] = site.noise.sample(y);
+        let open = || {
+            Some(if y <= LAVA_LEVEL {
+                BlockId::LAVA
+            } else {
+                BlockId::AIR
+            })
+        };
+
+        // Подземные озёра: зал, ниже уровня — вода; вокруг воды другие пещеры не режутся,
+        // чтобы вода не повисла стеной.
+        for lake in &site.lakes {
+            let (dx, dz) = (site.x as f32 - lake.center.0, site.z as f32 - lake.center.2);
+            let dy = y as f32 - lake.center.1;
+            let distance =
+                (dx * dx + dz * dz) / (lake.rx * lake.rx) + dy * dy / (lake.ry * lake.ry);
+            if distance < 1.0 - 0.12 * cheese {
+                return Some(if y <= lake.level {
+                    BlockId::WATER
+                } else {
+                    BlockId::AIR
+                });
+            }
+            if distance < LAKE_SHELL * LAKE_SHELL && y <= lake.level + 1 {
+                return None;
+            }
+        }
+
+        // Ущелье: узкая трещина от поверхности, книзу уже.
+        if let Some(ravine) = site.ravine
+            && (ravine.bottom..=ravine.top).contains(&y)
+        {
+            let t = (y - ravine.bottom) as f32 / (ravine.top - ravine.bottom) as f32;
+            if ravine.distance < ravine.width * (0.25 + 0.75 * t.powf(0.7)) {
+                return open();
+            }
+        }
+
         // Не вскрывать дно океанов и пляжи: вода не течёт и повисла бы стеной.
         if info.height <= info.water + 2 && y > info.height - 6 {
-            return false;
+            return None;
         }
-        let [cheese, a, b, _] = column.sample(y);
 
         // Полости: крупный 3D-шум, к глубине чаще; у поверхности их нет.
         let depth = info.height - y;
         if depth > 6 {
             let deep = smoothstep(6.0, 40.0, depth as f32);
             if cheese > 0.62 - 0.14 * deep {
-                return true;
+                return open();
             }
         }
 
         // Туннели — пересечение двух нулевых поверхностей шума; могут выходить на поверхность.
-        a.abs() < 0.035 && b.abs() < 0.035
+        if a.abs() < 0.035 && b.abs() < 0.035 {
+            return open();
+        }
+        None
+    }
+
+    /// Ущелье в вертикали `(x, z)`, если оно здесь проходит: по нулевой линии своего шума
+    /// в районах, где ущелья есть; не у воды.
+    pub(super) fn ravine(&self, x: i32, z: i32, info: ColumnInfo) -> Option<Ravine> {
+        if info.height <= info.water + 8 {
+            return None;
+        }
+        let (fx, fz) = (x as f32, z as f32);
+        let region = self.ravines.fbm2(fx / 700.0 + 50.0, fz / 700.0, 2);
+        if region < 0.2 {
+            return None;
+        }
+        let width = 0.0095 * smoothstep(0.2, 0.35, region);
+        let distance = self.ravines.fbm2(fx / 260.0, fz / 260.0, 3).abs();
+        if distance >= width {
+            return None;
+        }
+        let depth = 38.0 + 22.0 * self.details.noise2(fx / 90.0, fz / 90.0);
+        Some(Ravine {
+            bottom: info.height - depth as i32,
+            top: info.height + 1,
+            distance,
+            width,
+        })
+    }
+
+    /// Подземное озеро клетки своей сетки: зал под землёй с водой до середины.
+    pub(super) fn cave_lake_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<CaveLake> {
+        let mut rng = SplitMix64(hash2(derive_seed(self.seed, 505), cell_x, cell_z));
+        if rng.next() % 100 >= 35 {
+            return None;
+        }
+        let unit = |rng: &mut SplitMix64| (rng.next() % 10_000) as f32 / 10_000.0;
+        let rx = 9.0 + 7.0 * unit(&mut rng);
+        let ry = 5.0 + 3.0 * unit(&mut rng);
+        let margin = rx * LAKE_SHELL + 2.0;
+        let span = CAVE_LAKE_CELL as f32 - 2.0 * margin;
+        let x = (cell_x * CAVE_LAKE_CELL) as f32 + margin + span * unit(&mut rng);
+        let z = (cell_z * CAVE_LAKE_CELL) as f32 + margin + span * unit(&mut rng);
+        let y = -44.0 + 60.0 * unit(&mut rng);
+        // Вместе с оболочкой — под поверхностью и над лавой.
+        let surface = self.terrain(x as i32, z as i32).0;
+        if (y + ry * LAKE_SHELL) as i32 + 8 > surface
+            || (y - ry * LAKE_SHELL) as i32 <= LAVA_LEVEL + 2
+        {
+            return None;
+        }
+        Some(CaveLake {
+            center: (x, y, z),
+            rx,
+            ry,
+            level: y.floor() as i32,
+        })
+    }
+
+    /// Подземные озёра, чьи залы с оболочкой могут задеть блоки от `min` до `max`.
+    pub(super) fn cave_lakes_near(&self, min: IVec3, max: IVec3) -> Vec<CaveLake> {
+        let reach = (16.0 * LAKE_SHELL) as i32 + 2;
+        let mut lakes = Vec::new();
+        for cell_z in
+            (min.z - reach).div_euclid(CAVE_LAKE_CELL)..=(max.z + reach).div_euclid(CAVE_LAKE_CELL)
+        {
+            for cell_x in (min.x - reach).div_euclid(CAVE_LAKE_CELL)
+                ..=(max.x + reach).div_euclid(CAVE_LAKE_CELL)
+            {
+                lakes.extend(self.cave_lake_in_cell(cell_x, cell_z));
+            }
+        }
+        lakes
     }
 
     /// Жилы закладываются в столбце и восьми соседях — жила соседа может зайти в этот столбец.
@@ -663,18 +834,58 @@ mod tests {
     fn point_cave_query_matches_column_field() {
         let generator = TerrainGenerator::new(9);
         let origin = IVec3::new(-48, WORLD_MIN_Y, 32);
-        let field = CaveField::new(&generator, origin, origin + IVec3::new(15, 200, 15), false);
+        let max = origin + IVec3::new(15, 200, 15);
+        let field = CaveField::new(&generator, origin, max, false);
+        let lakes = generator.cave_lakes_near(origin, max);
         let mut caves = 0;
         for (x, z) in [(-48, 32), (-41, 39), (-33, 47), (-40, 33)] {
             let info = generator.column_info(x, z);
-            let column = field.column(x, z);
+            let site = generator.cave_site(&field, x, z, info, &lakes);
             for y in WORLD_MIN_Y..=info.height {
-                let cave = generator.is_cave_in(&column, y, info);
+                let cave = generator.carve(&site, y, info).is_some();
                 assert_eq!(cave, generator.is_cave(x, y, z, info), "{x} {y} {z}");
                 caves += cave as u32;
             }
         }
         assert!(caves > 0);
+    }
+
+    /// Вода подземных озёр окружена породой или водой — кроме поверхности сверху.
+    #[test]
+    fn cave_lake_water_is_enclosed() {
+        let generator = TerrainGenerator::new(42);
+        let lake = (-8..8)
+            .flat_map(|z| (-8..8).map(move |x| (x, z)))
+            .find_map(|(x, z)| generator.cave_lake_in_cell(x, z))
+            .expect("подземное озеро около начала мира");
+        let (cx, cz) = (lake.center.0 as i32 >> 4, lake.center.2 as i32 >> 4);
+        let chunks: std::collections::HashMap<ChunkPos, crate::world::chunk::Chunk> = (-2..=2)
+            .flat_map(|dz| (-2..=2).map(move |dx| (cx + dx, cz + dz)))
+            .flat_map(|(x, z)| generator.generate_column(x, z))
+            .collect();
+        let block = |pos: IVec3| {
+            let (chunk, local) = ChunkPos::split(pos);
+            chunks
+                .get(&chunk)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        let mut water = 0;
+        let radius = lake.rx as i32 + 2;
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                for y in lake.level - lake.ry as i32 - 2..=lake.level {
+                    let pos = IVec3::new(lake.center.0 as i32 + x, y, lake.center.2 as i32 + z);
+                    if block(pos) != BlockId::WATER {
+                        continue;
+                    }
+                    water += 1;
+                    for side in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::NEG_Y] {
+                        assert_ne!(block(pos + side), BlockId::AIR, "вода висит у {pos}");
+                    }
+                }
+            }
+        }
+        assert!(water > 100, "в озере {water} блоков воды");
     }
 
     #[test]
