@@ -54,6 +54,11 @@ impl ColumnLight {
         self.values[(y as usize * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize]
     }
 
+    /// Байты в куче — для замеров памяти.
+    pub fn heap_bytes(&self) -> usize {
+        self.values.len()
+    }
+
     #[cfg(test)]
     pub fn sky(&self, x: i32, y: i32, z: i32) -> u8 {
         sky_of(self.packed(x, y, z))
@@ -141,20 +146,39 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
         let base_x = column % side * CHUNK_SIZE;
         let base_z = column / side * CHUNK_SIZE;
         let base_y = section % WORLD_HEIGHT_CHUNKS as usize * CHUNK_SIZE;
-        for (local, block) in chunk.blocks().iter().enumerate() {
-            let def = block.def();
-            if def.light_filter == 0 && def.light_emission == 0 {
-                continue;
+        // Свойства считаются один раз на запись палитры.
+        let props: Vec<(u8, u8)> = chunk
+            .palette()
+            .iter()
+            .map(|block| (block.def().light_filter, block.def().light_emission))
+            .collect();
+        if props.iter().all(|&(filter, emission)| filter == 0 && emission == 0) {
+            continue;
+        }
+        if let [(uniform_filter, 0)] = props[..] {
+            // Однородная секция без свечения (камень под землёй): строками.
+            for ly in 0..CHUNK_SIZE {
+                for lz in 0..CHUNK_SIZE {
+                    let row = index(base_x, base_y + ly, base_z + lz);
+                    filter[row..row + CHUNK_SIZE].fill(uniform_filter);
+                }
+            }
+            continue;
+        }
+        chunk.for_each_index(|local, palette_index| {
+            let (block_filter, emission) = props[palette_index];
+            if block_filter == 0 && emission == 0 {
+                return;
             }
             let (lx, rest) = (local % CHUNK_SIZE, local / CHUNK_SIZE);
             let (lz, ly) = (rest % CHUNK_SIZE, rest / CHUNK_SIZE);
             let i = index(base_x + lx, base_y + ly, base_z + lz);
-            filter[i] = def.light_filter;
-            if def.light_emission > 0 {
-                glow[i] = def.light_emission;
+            filter[i] = block_filter;
+            if emission > 0 {
+                glow[i] = emission;
                 emitters.push_back(i as u32);
             }
-        }
+        });
     }
 
     // Прямой свет неба: сверху вниз, в воздухе без потерь. `top` — нижняя клетка столбца,

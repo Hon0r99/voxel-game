@@ -41,7 +41,26 @@ pub struct World {
     light_dirty: HashSet<IVec2>,
 }
 
+/// Память под данные загруженного мира, байт (см. `World::memory_usage`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorldMemory {
+    pub blocks: usize,
+    pub light: usize,
+}
+
 impl World {
+    /// Сколько памяти занимают блоки и свет. Обходит все чанки — не для каждого кадра.
+    pub fn memory_usage(&self) -> WorldMemory {
+        WorldMemory {
+            blocks: self
+                .chunks
+                .values()
+                .map(|chunk| size_of::<Chunk>() + chunk.heap_bytes())
+                .sum(),
+            light: self.light.values().map(|light| light.heap_bytes()).sum(),
+        }
+    }
+
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos).map(|chunk| &**chunk)
     }

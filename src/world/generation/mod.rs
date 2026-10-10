@@ -13,7 +13,7 @@ use glam::IVec3;
 use super::{
     WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS,
     block::BlockId,
-    chunk::{CHUNK_SIZE, Chunk, ChunkPos},
+    chunk::{CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkPos},
     noise::{Perlin, derive_seed, hash2},
 };
 
@@ -362,21 +362,24 @@ impl TerrainGenerator {
     }
 }
 
-/// Чанки одного столбца во время генерации. Запись за пределы столбца игнорируется.
+/// Чанки одного столбца во время генерации: плоские массивы (запись в них дешевле, чем
+/// в палитру), сжатые в `Chunk` в конце. Секция заводится при первой записи не воздуха.
+/// Запись за пределы столбца игнорируется.
 struct ColumnBuilder {
     origin: IVec3,
-    chunks: Vec<Chunk>,
+    sections: Vec<Option<Box<[BlockId]>>>,
 }
 
 impl ColumnBuilder {
     fn new(cx: i32, cz: i32) -> Self {
         Self {
             origin: ChunkPos(IVec3::new(cx, 0, cz)).origin(),
-            chunks: (0..WORLD_HEIGHT_CHUNKS).map(|_| Chunk::default()).collect(),
+            sections: (0..WORLD_HEIGHT_CHUNKS).map(|_| None).collect(),
         }
     }
 
-    fn locate(&self, pos: IVec3) -> Option<(usize, IVec3)> {
+    /// Номер секции и индекс блока в ней (порядок `Chunk::iter`).
+    fn locate(&self, pos: IVec3) -> Option<(usize, usize)> {
         let local = pos - self.origin;
         let size = CHUNK_SIZE as i32;
         let inside = (0..size).contains(&local.x)
@@ -384,34 +387,50 @@ impl ColumnBuilder {
             && (0..WORLD_HEIGHT).contains(&local.y);
         inside.then(|| {
             let section = local.y / size;
+            let y = local.y - section * size;
             (
                 section as usize,
-                IVec3::new(local.x, local.y - section * size, local.z),
+                ((y * size + local.z) * size + local.x) as usize,
             )
         })
     }
 
     fn get(&self, pos: IVec3) -> Option<BlockId> {
-        self.locate(pos)
-            .map(|(section, local)| self.chunks[section].get_local(local))
+        self.locate(pos).map(|(section, index)| {
+            self.sections[section]
+                .as_ref()
+                .map_or(BlockId::AIR, |blocks| blocks[index])
+        })
     }
 
     fn set(&mut self, pos: IVec3, block: BlockId) {
-        if let Some((section, local)) = self.locate(pos) {
-            self.chunks[section].set_local(local, block);
+        let Some((section, index)) = self.locate(pos) else {
+            return;
+        };
+        match &mut self.sections[section] {
+            Some(blocks) => blocks[index] = block,
+            None if block == BlockId::AIR => {}
+            empty => {
+                let mut blocks = vec![BlockId::AIR; CHUNK_VOLUME].into_boxed_slice();
+                blocks[index] = block;
+                *empty = Some(blocks);
+            }
         }
     }
 
     fn finish(self) -> Vec<(ChunkPos, Chunk)> {
-        let ColumnBuilder { origin, chunks } = self;
-        chunks
+        let ColumnBuilder { origin, sections } = self;
+        sections
             .into_iter()
             .enumerate()
-            .filter(|(_, chunk)| !chunk.is_empty())
-            .map(|(section, chunk)| {
+            .filter_map(|(section, blocks)| {
+                let chunk = Chunk::from_blocks(&blocks?);
+                if chunk.is_empty() {
+                    return None;
+                }
                 let pos =
                     ChunkPos::split(origin + IVec3::Y * (section as i32 * CHUNK_SIZE as i32)).0;
-                (pos, chunk)
+                Some((pos, chunk))
             })
             .collect()
     }
@@ -451,7 +470,7 @@ mod tests {
         generator
             .generate_column(cx, cz)
             .into_iter()
-            .map(|(pos, chunk)| (pos, chunk.blocks().to_vec()))
+            .map(|(pos, chunk)| (pos, chunk.iter().collect()))
             .collect()
     }
 

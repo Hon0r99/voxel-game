@@ -43,7 +43,7 @@ use crate::{
         column_of, spawn_world_tasks,
     },
     world::{
-        WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World,
+        WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World, WorldMemory,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
@@ -197,6 +197,8 @@ struct State {
     last_autosave: Instant,
     frame_stats: FrameStats,
     frame_summary: Option<FrameSummary>,
+    /// Память мира — обновляется вместе со сводкой кадров, раз в секунду.
+    world_memory: WorldMemory,
     log_frames: bool,
     /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
     phases: [Duration; 4],
@@ -377,6 +379,7 @@ impl State {
             last_autosave: Instant::now(),
             frame_stats: FrameStats::new(),
             frame_summary: None,
+            world_memory: WorldMemory::default(),
             log_frames: options.log_frames,
             phases: [Duration::ZERO; 4],
             phase_frames: 0,
@@ -1207,6 +1210,7 @@ impl State {
                 self.phase_frames = 0;
             }
             self.frame_summary = Some(summary);
+            self.world_memory = self.world.memory_usage();
         }
     }
 
@@ -1524,6 +1528,13 @@ impl State {
             self.streamer.loaded_columns(),
             self.streamer.pending_columns(),
             self.lod.loaded_tiles()
+        ));
+        let megabytes = |bytes: usize| bytes as f32 / (1024.0 * 1024.0);
+        lines.push(format!(
+            "память: блоки {:.0} МБ ({} чанков), свет {:.0} МБ",
+            megabytes(self.world_memory.blocks),
+            self.world.chunk_count(),
+            megabytes(self.world_memory.light),
         ));
 
         let position = self.player.position;

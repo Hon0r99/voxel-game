@@ -551,6 +551,12 @@ mod tests {
                             "последние результаты: генерация {:?} ({}), свет {:?} ({}), меши {:?} ({})",
                             last[0], counts[0], last[1], counts[1], last[2], counts[2]
                         );
+                        let memory = harness.world.memory_usage();
+                        eprintln!(
+                            "память: блоки {:.1} МБ, свет {:.1} МБ",
+                            memory.blocks as f64 / 1048576.0,
+                            memory.light as f64 / 1048576.0
+                        );
                         // Перелёт на 8 столбцов: догрузка полосы.
                         camera.x += 8.0 * 16.0;
                         moved_at = Some(Instant::now());

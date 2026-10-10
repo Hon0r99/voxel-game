@@ -12,7 +12,7 @@
 //!     block  u16    ID блока
 //! ```
 //!
-//! Блоки идут во внутреннем порядке `Chunk::blocks`, сжаты RLE — в воксельных данных
+//! Блоки идут во внутреннем порядке `Chunk::iter`, сжаты RLE — в воксельных данных
 //! длинные серии воздуха, камня и воды встречаются постоянно.
 
 use std::io;
@@ -37,7 +37,7 @@ pub fn encode_column(chunks: &[(ChunkPos, Chunk)]) -> Vec<u8> {
         out.extend_from_slice(&pos.0.y.to_le_bytes());
 
         let mut runs: Vec<(u16, BlockId)> = Vec::new();
-        for &block in chunk.blocks() {
+        for block in chunk.iter() {
             match runs.last_mut() {
                 Some((length, current)) if *current == block => *length += 1,
                 _ => runs.push((1, block)),
@@ -86,7 +86,7 @@ pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, C
         }
 
         let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
-        chunks.push((pos, Chunk::from_blocks(blocks.into_boxed_slice())));
+        chunks.push((pos, Chunk::from_blocks(&blocks)));
     }
 
     if !reader.bytes.is_empty() {
