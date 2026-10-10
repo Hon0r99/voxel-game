@@ -149,11 +149,22 @@ pub enum TextureId {
     Mud,
     DryGrassTop,
     DryGrassSide,
+    // Породы деревьев и декор (фаза E).
+    AcaciaLogSide,
+    AcaciaLeaves,
+    DarkOakLogSide,
+    DarkOakLeaves,
+    JungleLogSide,
+    JungleLeaves,
+    PalmLeaves,
+    MossyCobblestone,
+    Fern,
+    DeadBush,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 87] = [
+    pub const ALL: [TextureId; 97] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -241,6 +252,16 @@ impl TextureId {
         TextureId::Mud,
         TextureId::DryGrassTop,
         TextureId::DryGrassSide,
+        TextureId::AcaciaLogSide,
+        TextureId::AcaciaLeaves,
+        TextureId::DarkOakLogSide,
+        TextureId::DarkOakLeaves,
+        TextureId::JungleLogSide,
+        TextureId::JungleLeaves,
+        TextureId::PalmLeaves,
+        TextureId::MossyCobblestone,
+        TextureId::Fern,
+        TextureId::DeadBush,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -326,6 +347,22 @@ impl BlockId {
     pub const MUD: Self = Self(66);
     /// Трава саванны — выгоревшая.
     pub const DRY_GRASS: Self = Self(67);
+    pub const ACACIA_LOG: Self = Self(68);
+    pub const ACACIA_LEAVES: Self = Self(69);
+    pub const ACACIA_TRUNK: Self = Self(70);
+    pub const ACACIA_BRANCH: Self = Self(71);
+    pub const DARK_OAK_LOG: Self = Self(72);
+    pub const DARK_OAK_LEAVES: Self = Self(73);
+    pub const DARK_OAK_TRUNK: Self = Self(74);
+    pub const DARK_OAK_BRANCH: Self = Self(75);
+    pub const JUNGLE_LOG: Self = Self(76);
+    pub const JUNGLE_LEAVES: Self = Self(77);
+    pub const JUNGLE_TRUNK: Self = Self(78);
+    pub const JUNGLE_BRANCH: Self = Self(79);
+    pub const PALM_LEAVES: Self = Self(80);
+    pub const MOSSY_COBBLESTONE: Self = Self(81);
+    pub const FERN: Self = Self(82);
+    pub const DEAD_BUSH: Self = Self(83);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -581,7 +618,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 68] = [
+static BLOCKS: [BlockDef; 84] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -745,6 +782,22 @@ static BLOCKS: [BlockDef; 68] = [
         TextureId::DryGrassSide,
         TextureId::Dirt,
     ),
+    BlockDef::log("Бревно акации", TextureId::AcaciaLogSide),
+    BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves),
+    BlockDef::post("Ствол акации", TextureId::AcaciaLogSide, TRUNK_RADIUS),
+    BlockDef::post("Ветвь акации", TextureId::AcaciaLogSide, BRANCH_RADIUS),
+    BlockDef::log("Бревно тёмного дуба", TextureId::DarkOakLogSide),
+    BlockDef::foliage("Листва тёмного дуба", TextureId::DarkOakLeaves),
+    BlockDef::post("Ствол тёмного дуба", TextureId::DarkOakLogSide, TRUNK_RADIUS),
+    BlockDef::post("Ветвь тёмного дуба", TextureId::DarkOakLogSide, BRANCH_RADIUS),
+    BlockDef::log("Бревно тропического дерева", TextureId::JungleLogSide),
+    BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves),
+    BlockDef::post("Ствол тропического дерева", TextureId::JungleLogSide, TRUNK_RADIUS),
+    BlockDef::post("Ветвь тропического дерева", TextureId::JungleLogSide, BRANCH_RADIUS),
+    BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves),
+    BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone),
+    BlockDef::plant("Папоротник", TextureId::Fern),
+    BlockDef::plant("Сухой куст", TextureId::DeadBush),
 ];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.

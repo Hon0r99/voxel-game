@@ -72,8 +72,19 @@ fn mining(block: BlockId) -> Option<Mining> {
         | BlockId::PLANKS
         | BlockId::OAK_TRUNK
         | BlockId::BIRCH_TRUNK
-        | BlockId::SPRUCE_TRUNK => (2.0, Some(Axe), None),
-        BlockId::OAK_BRANCH | BlockId::BIRCH_BRANCH | BlockId::SPRUCE_BRANCH => {
+        | BlockId::SPRUCE_TRUNK
+        | BlockId::ACACIA_LOG
+        | BlockId::ACACIA_TRUNK
+        | BlockId::DARK_OAK_LOG
+        | BlockId::DARK_OAK_TRUNK
+        | BlockId::JUNGLE_LOG
+        | BlockId::JUNGLE_TRUNK => (2.0, Some(Axe), None),
+        BlockId::OAK_BRANCH
+        | BlockId::BIRCH_BRANCH
+        | BlockId::SPRUCE_BRANCH
+        | BlockId::ACACIA_BRANCH
+        | BlockId::DARK_OAK_BRANCH
+        | BlockId::JUNGLE_BRANCH => {
             (0.8, Some(Axe), None)
         }
         BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
@@ -81,9 +92,21 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::GLASS => (0.3, None, None),
         BlockId::WOOL => (0.8, None, None),
         BlockId::BED => (0.2, None, None),
-        BlockId::OAK_LEAVES | BlockId::BIRCH_LEAVES | BlockId::SPRUCE_LEAVES => (0.2, None, None),
+        BlockId::OAK_LEAVES
+        | BlockId::BIRCH_LEAVES
+        | BlockId::SPRUCE_LEAVES
+        | BlockId::ACACIA_LEAVES
+        | BlockId::DARK_OAK_LEAVES
+        | BlockId::JUNGLE_LEAVES
+        | BlockId::PALM_LEAVES => (0.2, None, None),
+        BlockId::MOSSY_COBBLESTONE => (2.0, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::CACTUS => (0.4, None, None),
-        BlockId::TALL_GRASS | BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER | BlockId::TORCH => {
+        BlockId::TALL_GRASS
+        | BlockId::YELLOW_FLOWER
+        | BlockId::RED_FLOWER
+        | BlockId::FERN
+        | BlockId::DEAD_BUSH
+        | BlockId::TORCH => {
             (0.0, None, None)
         }
         _ => return None,

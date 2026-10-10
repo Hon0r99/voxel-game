@@ -133,6 +133,9 @@ impl ItemId {
     pub const COBBLESTONE_SLAB: Self = Self(62);
     pub const PLANKS_SLAB: Self = Self(63);
     pub const SANDSTONE_SLAB: Self = Self(64);
+    pub const ACACIA_LOG: Self = Self(83);
+    pub const DARK_OAK_LOG: Self = Self(84);
+    pub const JUNGLE_LOG: Self = Self(85);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
 
@@ -180,7 +183,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 83] = [
+static ITEMS: [ItemDef; 93] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -344,6 +347,16 @@ static ITEMS: [ItemDef; 83] = [
     ItemDef::block("Подзол", BlockId::PODZOL),
     ItemDef::block("Ил", BlockId::MUD),
     ItemDef::block("Сухой дёрн", BlockId::DRY_GRASS),
+    ItemDef::block("Бревно акации", BlockId::ACACIA_LOG),
+    ItemDef::block("Бревно тёмного дуба", BlockId::DARK_OAK_LOG),
+    ItemDef::block("Бревно тропического дерева", BlockId::JUNGLE_LOG),
+    ItemDef::block("Листва акации", BlockId::ACACIA_LEAVES),
+    ItemDef::block("Листва тёмного дуба", BlockId::DARK_OAK_LEAVES),
+    ItemDef::block("Листва тропического дерева", BlockId::JUNGLE_LEAVES),
+    ItemDef::block("Листья пальмы", BlockId::PALM_LEAVES),
+    ItemDef::block("Замшелый булыжник", BlockId::MOSSY_COBBLESTONE),
+    ItemDef::block("Папоротник", BlockId::FERN),
+    ItemDef::block("Сухой куст", BlockId::DEAD_BUSH),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -359,7 +372,15 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         BlockId::OAK_TRUNK => ItemId::OAK_LOG,
         BlockId::BIRCH_TRUNK => ItemId::BIRCH_LOG,
         BlockId::SPRUCE_TRUNK => ItemId::SPRUCE_LOG,
-        BlockId::OAK_BRANCH | BlockId::BIRCH_BRANCH | BlockId::SPRUCE_BRANCH => {
+        BlockId::ACACIA_TRUNK => ItemId::ACACIA_LOG,
+        BlockId::DARK_OAK_TRUNK => ItemId::DARK_OAK_LOG,
+        BlockId::JUNGLE_TRUNK => ItemId::JUNGLE_LOG,
+        BlockId::OAK_BRANCH
+        | BlockId::BIRCH_BRANCH
+        | BlockId::SPRUCE_BRANCH
+        | BlockId::ACACIA_BRANCH
+        | BlockId::DARK_OAK_BRANCH
+        | BlockId::JUNGLE_BRANCH => {
             return Some((ItemId::STICK, 2));
         }
         BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
@@ -367,6 +388,12 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
         | BlockId::SPRUCE_LEAVES
+        | BlockId::ACACIA_LEAVES
+        | BlockId::DARK_OAK_LEAVES
+        | BlockId::JUNGLE_LEAVES
+        | BlockId::PALM_LEAVES
+        | BlockId::FERN
+        | BlockId::DEAD_BUSH
         | BlockId::TALL_GRASS
         | BlockId::GLASS
         | BlockId::ICE

@@ -17,7 +17,12 @@ impl Ingredient {
             Self::Item(wanted) => wanted == item,
             Self::AnyLog => matches!(
                 item,
-                ItemId::OAK_LOG | ItemId::BIRCH_LOG | ItemId::SPRUCE_LOG
+                ItemId::OAK_LOG
+                    | ItemId::BIRCH_LOG
+                    | ItemId::SPRUCE_LOG
+                    | ItemId::ACACIA_LOG
+                    | ItemId::DARK_OAK_LOG
+                    | ItemId::JUNGLE_LOG
             ),
         }
     }

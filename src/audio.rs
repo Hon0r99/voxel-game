@@ -49,7 +49,8 @@ impl Material {
             | BlockId::BROWN_TERRACOTTA
             | BlockId::BASALT
             | BlockId::ICE
-            | BlockId::PACKED_ICE => Self::Stone,
+            | BlockId::PACKED_ICE
+            | BlockId::MOSSY_COBBLESTONE => Self::Stone,
             BlockId::DIRT
             | BlockId::GRASS
             | BlockId::GRAVEL
@@ -73,6 +74,15 @@ impl Material {
             | BlockId::BIRCH_BRANCH
             | BlockId::SPRUCE_BRANCH
             | BlockId::BED
+            | BlockId::ACACIA_LOG
+            | BlockId::ACACIA_TRUNK
+            | BlockId::ACACIA_BRANCH
+            | BlockId::DARK_OAK_LOG
+            | BlockId::DARK_OAK_TRUNK
+            | BlockId::DARK_OAK_BRANCH
+            | BlockId::JUNGLE_LOG
+            | BlockId::JUNGLE_TRUNK
+            | BlockId::JUNGLE_BRANCH
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES
@@ -80,7 +90,13 @@ impl Material {
             | BlockId::CACTUS
             | BlockId::TALL_GRASS
             | BlockId::YELLOW_FLOWER
-            | BlockId::RED_FLOWER => Self::Plant,
+            | BlockId::RED_FLOWER
+            | BlockId::ACACIA_LEAVES
+            | BlockId::DARK_OAK_LEAVES
+            | BlockId::JUNGLE_LEAVES
+            | BlockId::PALM_LEAVES
+            | BlockId::FERN
+            | BlockId::DEAD_BUSH => Self::Plant,
             _ => return None,
         })
     }

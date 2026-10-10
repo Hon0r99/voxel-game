@@ -282,6 +282,32 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
                 opaque(dirt(x, y))
             }
         }
+        TextureId::AcaciaLogSide | TextureId::JungleLogSide | TextureId::DarkOakLogSide => {
+            let shade = match texture {
+                TextureId::AcaciaLogSide => [1.05, 1.0, 0.95],
+                TextureId::DarkOakLogSide => [0.6, 0.52, 0.45],
+                _ => [1.15, 1.0, 0.7],
+            };
+            let bark = tint(BARK, 0.7 + 0.25 * noise(x, 0, 300) + 0.15 * n);
+            opaque(tint_rgb(bark, shade))
+        }
+        TextureId::AcaciaLeaves => leaves([150, 140, 60], x, y, n),
+        TextureId::DarkOakLeaves => leaves([40, 80, 30], x, y, n),
+        TextureId::JungleLeaves => leaves([50, 150, 40], x, y, n),
+        TextureId::PalmLeaves => leaves([90, 170, 60], x, y, n),
+        TextureId::MossyCobblestone => {
+            let stone = tint([120, 120, 120], 0.75 + 0.35 * n);
+            opaque(if noise(x, y, 811) > 0.6 {
+                [70, 110, 50]
+            } else {
+                stone
+            })
+        }
+        TextureId::Fern => plant_stalks(x, y, size, None),
+        TextureId::DeadBush => {
+            let [r, g, b, a] = plant_stalks(x, y, size, None);
+            [r.saturating_add(70), g.saturating_add(20), b / 2, a]
+        }
         TextureId::Lava => {
             let heat = noise(x / 2, y / 2, 1000);
             opaque(tint(LAVA, 0.8 + 0.4 * heat))

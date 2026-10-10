@@ -166,6 +166,16 @@ fn source(texture: TextureId) -> Option<Source> {
         Mud => tinted("dirt.png", [0.55, 0.5, 0.52]),
         DryGrassTop => tinted("grass_top.png", [2.2, 1.15, 1.3]),
         DryGrassSide => tinted_over("grass_side.png", "dirt.png", [2.2, 1.15, 1.3]),
+        AcaciaLogSide => tinted("log_side.png", [1.05, 1.0, 0.95]),
+        AcaciaLeaves => tinted("leaves.png", [1.6, 1.2, 0.45]),
+        DarkOakLogSide => tinted("log_side.png", [0.6, 0.52, 0.45]),
+        DarkOakLeaves => tinted("leaves.png", [0.7, 0.85, 0.65]),
+        JungleLogSide => tinted("log_side.png", [1.15, 1.0, 0.7]),
+        JungleLeaves => tinted("leaves.png", [0.85, 1.25, 0.7]),
+        PalmLeaves => tinted("leaves.png", [1.1, 1.35, 0.8]),
+        MossyCobblestone => tinted("cobblestone.png", [0.85, 1.12, 0.78]),
+        Fern => tinted("tall_grass.png", [0.75, 1.0, 0.8]),
+        DeadBush => tinted("tall_grass.png", [2.2, 1.0, 0.4]),
     }
 }
 

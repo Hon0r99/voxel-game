@@ -35,7 +35,13 @@ pub fn smelting_result(item: ItemId) -> Option<ItemId> {
 pub fn fuel_time(item: ItemId) -> Option<f32> {
     Some(match item {
         ItemId::COAL => 80.0,
-        ItemId::OAK_LOG | ItemId::BIRCH_LOG | ItemId::SPRUCE_LOG | ItemId::PLANKS => 15.0,
+        ItemId::OAK_LOG
+        | ItemId::BIRCH_LOG
+        | ItemId::SPRUCE_LOG
+        | ItemId::ACACIA_LOG
+        | ItemId::DARK_OAK_LOG
+        | ItemId::JUNGLE_LOG
+        | ItemId::PLANKS => 15.0,
         ItemId::CRAFTING_TABLE | ItemId::CHEST => 15.0,
         ItemId::STICK => 5.0,
         _ => return None,
