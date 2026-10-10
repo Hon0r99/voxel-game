@@ -4,7 +4,7 @@ use glam::IVec3;
 
 use crate::{
     hud::InventoryTarget,
-    items::{ClickButton, Inventory, ItemId, ItemStack, block_drop},
+    items::{ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop},
     world::{block::BlockId, noise::hash2},
 };
 
@@ -14,6 +14,99 @@ pub enum GameMode {
     Survival,
     /// Бесконечные блоки, полёт, любые предметы из палитры.
     Creative,
+}
+
+/// Как добывается блок.
+struct Mining {
+    /// Секунд на добычу голыми руками без штрафа (как «прочность» в Minecraft).
+    hardness: f32,
+    /// Инструмент, который ускоряет добычу.
+    tool: Option<ToolKind>,
+    /// Без инструмента этого класса и не хуже этого материала блок ничего не роняет
+    /// и добывается втрое дольше.
+    required: Option<ToolTier>,
+}
+
+/// `None` — блок нельзя сломать (бедрок) или он не добывается (жидкости, воздух).
+fn mining(block: BlockId) -> Option<Mining> {
+    use ToolKind::{Axe, Pickaxe, Shovel};
+    let (hardness, tool, required) = match block {
+        BlockId::DIRT | BlockId::SAND => (0.5, Some(Shovel), None),
+        BlockId::GRASS | BlockId::GRAVEL => (0.6, Some(Shovel), None),
+        BlockId::SNOW => (0.2, Some(Shovel), None),
+        BlockId::STONE => (1.5, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::COBBLESTONE => (2.0, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::SANDSTONE => (0.8, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::COAL_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::IRON_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Stone)),
+        BlockId::GOLD_ORE | BlockId::DIAMOND_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Iron)),
+        BlockId::OAK_LOG | BlockId::BIRCH_LOG | BlockId::SPRUCE_LOG | BlockId::PLANKS => {
+            (2.0, Some(Axe), None)
+        }
+        BlockId::CRAFTING_TABLE => (2.5, Some(Axe), None),
+        BlockId::OAK_LEAVES | BlockId::BIRCH_LEAVES | BlockId::SPRUCE_LEAVES => (0.2, None, None),
+        BlockId::CACTUS => (0.4, None, None),
+        BlockId::TALL_GRASS | BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER | BlockId::TORCH => {
+            (0.0, None, None)
+        }
+        _ => return None,
+    };
+    Some(Mining {
+        hardness,
+        tool,
+        required,
+    })
+}
+
+fn tool_speed(tier: ToolTier) -> f32 {
+    match tier {
+        ToolTier::Wood => 2.0,
+        ToolTier::Stone => 4.0,
+        ToolTier::Iron => 6.0,
+        ToolTier::Diamond => 8.0,
+    }
+}
+
+/// Подходит ли предмет в руке: нужный класс инструмента и достаточный материал.
+fn tool_matches(mining: &Mining, held: Option<ItemId>) -> (bool, bool) {
+    let tool = held.and_then(|item| match item.def().kind {
+        ItemKind::Tool(kind, tier) => Some((kind, tier)),
+        _ => None,
+    });
+    let right_kind =
+        matches!((mining.tool, tool), (Some(wanted), Some((kind, _))) if wanted == kind);
+    let tier_ok = match (mining.required, tool) {
+        (None, _) => true,
+        (Some(required), Some((kind, tier))) => Some(kind) == mining.tool && tier >= required,
+        (Some(_), None) => false,
+    };
+    (right_kind, tier_ok)
+}
+
+/// Секунды на добычу блока предметом `held` (в выживании); `None` — блок не добывается.
+pub fn break_time(block: BlockId, held: Option<ItemId>) -> Option<f32> {
+    let mining = mining(block)?;
+    if mining.hardness == 0.0 {
+        return Some(0.05);
+    }
+    let (right_kind, tier_ok) = tool_matches(&mining, held);
+    let multiplier = if !tier_ok {
+        5.0
+    } else if right_kind {
+        let tier = match held.map(|item| item.def().kind) {
+            Some(ItemKind::Tool(_, tier)) => tier,
+            _ => ToolTier::Wood,
+        };
+        1.5 / tool_speed(tier)
+    } else {
+        1.5
+    };
+    Some(mining.hardness * multiplier)
+}
+
+/// Роняет ли блок добычу, если сломан предметом `held`.
+pub fn harvestable(block: BlockId, held: Option<ItemId>) -> bool {
+    mining(block).is_some_and(|mining| tool_matches(&mining, held).1)
 }
 
 pub struct Gameplay {
@@ -39,6 +132,10 @@ impl Gameplay {
     /// Блок сломан игроком: в выживании его добыча попадает в инвентарь.
     pub fn on_block_broken(&mut self, block: BlockId, pos: IVec3) {
         if self.is_creative() {
+            return;
+        }
+        let held = self.inventory.selected_stack().map(|stack| stack.item);
+        if !harvestable(block, held) {
             return;
         }
         // Случайность редкой добычи зависит от места — без отдельного генератора.
@@ -116,10 +213,15 @@ mod tests {
         let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
         gameplay.on_block_broken(BlockId::STONE, IVec3::new(1, 2, 3));
         assert_eq!(
-            gameplay.inventory.slots[0],
-            Some(ItemStack::new(ItemId::COBBLESTONE, 1))
+            gameplay.inventory.slots[0], None,
+            "камень руками не добывается"
         );
-        assert_eq!(gameplay.block_to_place(), Some(BlockId::COBBLESTONE));
+        gameplay.on_block_broken(BlockId::GRASS, IVec3::new(1, 2, 3));
+        assert_eq!(
+            gameplay.inventory.slots[0],
+            Some(ItemStack::new(ItemId::DIRT, 1))
+        );
+        assert_eq!(gameplay.block_to_place(), Some(BlockId::DIRT));
         gameplay.consume_placed();
         assert_eq!(gameplay.inventory.slots[0], None);
     }
@@ -140,6 +242,24 @@ mod tests {
             gameplay.inventory.slots[0],
             Some(ItemStack::new(ItemId::PLANKS, 64))
         );
+    }
+
+    #[test]
+    fn tools_speed_up_mining_and_gate_drops() {
+        let wooden = ItemId::tool(ToolKind::Pickaxe, ToolTier::Wood);
+        let iron = ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron);
+
+        let hand = break_time(BlockId::STONE, None).unwrap();
+        let with_wood = break_time(BlockId::STONE, Some(wooden)).unwrap();
+        let with_iron = break_time(BlockId::STONE, Some(iron)).unwrap();
+        assert!(hand > with_wood && with_wood > with_iron);
+
+        assert!(!harvestable(BlockId::STONE, None));
+        assert!(harvestable(BlockId::STONE, Some(wooden)));
+        assert!(!harvestable(BlockId::DIAMOND_ORE, Some(wooden)));
+        assert!(harvestable(BlockId::DIAMOND_ORE, Some(iron)));
+        assert!(harvestable(BlockId::DIRT, None));
+        assert_eq!(break_time(BlockId::BEDROCK, Some(iron)), None);
     }
 
     #[test]

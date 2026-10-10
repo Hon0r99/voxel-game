@@ -50,6 +50,8 @@ pub struct HudView<'a> {
     pub selection_label: f32,
     /// Здоровье и сытость в половинках (0–20); `None` — творческий режим, полосы скрыты.
     pub vitals: Option<(u8, u8)>,
+    /// Готовность добываемого блока (0–1), если идёт добыча.
+    pub break_progress: Option<f32>,
 }
 
 /// На что указывает курсор в окне инвентаря.
@@ -98,6 +100,12 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
         draw_vitals(ui, size, vitals);
     }
     draw_hotbar(ui, size, view);
+    if let Some(progress) = view.break_progress {
+        // Полоска под прицелом.
+        let (x, y) = ((size.0 / 2.0 - 12.0).floor(), (size.1 / 2.0 + 8.0).floor());
+        ui.rect(x, y, 24.0, 3.0, [0.0, 0.0, 0.0, 0.6]);
+        ui.rect(x, y, 24.0 * progress.clamp(0.0, 1.0), 3.0, WHITE);
+    }
 
     match view.screen {
         Screen::Playing => {}
@@ -552,6 +560,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         settings: &settings,
         selection_label: 1.0,
         vitals: (!creative).then_some((17, 12)),
+        break_progress: (variant == 3).then_some(0.4),
     };
     draw(ui, &view);
 }

@@ -18,7 +18,7 @@ use winit::{
 use crate::{
     audio::{Audio, Material, Sound},
     frame_stats::{FrameStats, FrameSummary},
-    gameplay::{GameMode, Gameplay},
+    gameplay::{self, GameMode, Gameplay},
     hud::{self, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
     items::{ClickButton, Inventory},
@@ -119,6 +119,10 @@ struct State {
     cursor_position: Option<(f64, f64)>,
     /// Блок под прицелом в этом кадре.
     target: Option<RayHit>,
+    /// Левая кнопка удерживается — в выживании идёт добыча блока под прицелом.
+    attack_held: bool,
+    /// Добываемый блок и доля готовности (0–1).
+    mining: Option<(IVec3, f32)>,
     selection_changed: Instant,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
@@ -272,6 +276,8 @@ impl State {
             cursor_grabbed: false,
             cursor_position: None,
             target: None,
+            attack_held: false,
+            mining: None,
             selection_changed: Instant::now(),
             occluded: false,
             overlay_visible: false,
@@ -365,6 +371,8 @@ impl State {
         }
         self.screen = screen;
         self.input.reset();
+        self.attack_held = false;
+        self.mining = None;
         self.set_cursor_grab(screen == Screen::Playing);
     }
 
@@ -446,7 +454,8 @@ impl State {
                     return Request::None;
                 }
                 match button {
-                    MouseButton::Left => self.break_block(),
+                    MouseButton::Left if self.gameplay.is_creative() => self.break_block(),
+                    MouseButton::Left => self.attack_held = true,
                     MouseButton::Right => self.place_block(),
                     MouseButton::Middle => self.pick_block(),
                     _ => {}
@@ -671,6 +680,7 @@ impl State {
                 )
             })
             .flatten();
+        self.update_mining(dt);
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         self.build_ui();
@@ -698,6 +708,35 @@ impl State {
             )
         {
             self.frame_summary = Some(summary);
+        }
+    }
+
+    /// Добыча в выживании: пока кнопка зажата и прицел на том же блоке, растёт прогресс;
+    /// смена блока начинает заново, готовый блок ломается.
+    fn update_mining(&mut self, dt: f32) {
+        let target = self.target.as_ref().map(|hit| hit.block);
+        let (Some(pos), true) = (target, self.attack_held && !self.gameplay.is_creative()) else {
+            self.mining = None;
+            return;
+        };
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        let Some(time) = gameplay::break_time(self.world.block(pos), held) else {
+            self.mining = None;
+            return;
+        };
+        let progress = match self.mining {
+            Some((mining_pos, progress)) if mining_pos == pos => progress,
+            _ => 0.0,
+        } + dt / time;
+        if progress >= 1.0 {
+            self.break_block();
+            self.mining = None;
+        } else {
+            self.mining = Some((pos, progress));
         }
     }
 
@@ -735,6 +774,7 @@ impl State {
             settings: &self.settings,
             selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
             vitals: (!self.gameplay.is_creative()).then_some((20, 20)),
+            break_progress: self.mining.map(|(_, progress)| progress),
         };
         hud::draw(&mut ui, &view);
         self.renderer.set_ui(&ui);
@@ -906,6 +946,15 @@ impl ApplicationHandler for App {
                 if let Request::Quit = state.on_mouse_button(button) {
                     event_loop.exit();
                 }
+            }
+
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                state.attack_held = false;
+                state.mining = None;
             }
 
             WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Playing => {
