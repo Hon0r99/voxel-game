@@ -160,6 +160,21 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DiamondAxe
         | TextureId::DiamondShovel
         | TextureId::DiamondSword => tool_icon(texture, x as i32, y as i32),
+        TextureId::Torch => {
+            // Палочка с пламенем наверху, на прозрачном фоне.
+            let stick = (7..=8).contains(&x) && (6..=15).contains(&y);
+            let flame = (6..=9).contains(&x) && (2..=5).contains(&y);
+            let core = (7..=8).contains(&x) && (3..=5).contains(&y);
+            if core {
+                opaque([255, 240, 160])
+            } else if flame {
+                opaque([250, 170, 40])
+            } else if stick {
+                opaque(HANDLE)
+            } else {
+                CLEAR
+            }
+        }
         TextureId::Lava => {
             let heat = noise(x / 2, y / 2, 1000);
             opaque(tint(LAVA, 0.8 + 0.4 * heat))

@@ -104,11 +104,12 @@ pub enum TextureId {
     DiamondAxe,
     DiamondShovel,
     DiamondSword,
+    Torch,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 54] = [
+    pub const ALL: [TextureId; 55] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -163,6 +164,7 @@ impl TextureId {
         TextureId::DiamondAxe,
         TextureId::DiamondShovel,
         TextureId::DiamondSword,
+        TextureId::Torch,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -204,6 +206,7 @@ impl BlockId {
     pub const COBBLESTONE: Self = Self(25);
     pub const PLANKS: Self = Self(26);
     pub const CRAFTING_TABLE: Self = Self(27);
+    pub const TORCH: Self = Self(28);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -249,9 +252,11 @@ pub struct BlockDef {
     pub solid: bool,
     /// Можно ли навести на блок прицел (жидкости и воздух пропускаются).
     pub targetable: bool,
-    /// Насколько блок ослабляет небесный свет сверх обычной потери 1 за шаг:
+    /// Насколько блок ослабляет свет сверх обычной потери 1 за шаг:
     /// 0 — воздух, `MAX_LIGHT` и больше — свет не проходит.
     pub light_filter: u8,
+    /// Собственное свечение блока (0–15): факелы, лава.
+    pub light_emission: u8,
     pub layer: RenderLayer,
     /// Текстура для каждой стороны (индекс — `Face::index`). `None` — блок не рисуется.
     pub textures: Option<[TextureId; 6]>,
@@ -266,6 +271,7 @@ impl BlockDef {
             solid: false,
             targetable: false,
             light_filter: 0,
+            light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: None,
         }
@@ -280,6 +286,7 @@ impl BlockDef {
             solid: true,
             targetable: true,
             light_filter: 15,
+            light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
         }
@@ -299,6 +306,7 @@ impl BlockDef {
             solid: true,
             targetable: true,
             light_filter: 15,
+            light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
         }
@@ -322,16 +330,25 @@ impl BlockDef {
             solid: false,
             targetable: true,
             light_filter: 0,
+            light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
         }
     }
 
-    /// Лава: непрозрачная на вид, но сквозь неё можно провалиться.
+    /// Лава: непрозрачная на вид, но сквозь неё можно провалиться; светится.
     const fn lava(name: &'static str) -> Self {
         let mut def = Self::uniform(name, TextureId::Lava);
         def.solid = false;
         def.targetable = false;
+        def.light_emission = 15;
+        def
+    }
+
+    /// Факел: «крестик», который светится.
+    const fn torch(name: &'static str) -> Self {
+        let mut def = Self::plant(name, TextureId::Torch);
+        def.light_emission = 14;
         def
     }
 
@@ -344,6 +361,7 @@ impl BlockDef {
             solid: false,
             targetable: false,
             light_filter: 1,
+            light_emission: 0,
             layer: RenderLayer::Translucent,
             textures: Some([texture; 6]),
         }
@@ -351,7 +369,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 28] = [
+static BLOCKS: [BlockDef; 29] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -415,4 +433,5 @@ static BLOCKS: [BlockDef; 28] = [
         TextureId::CraftingTableSide,
         TextureId::Planks,
     ),
+    BlockDef::torch("Факел"),
 ];
