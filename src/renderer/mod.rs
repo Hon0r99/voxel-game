@@ -775,6 +775,8 @@ impl Renderer {
             self.outline.draw(&mut pass, &self.frame_bind_group);
         }
 
+        self.post.encode_bloom(&mut encoder);
+
         // Тональная кривая в цвета экрана, поверх — прицел и интерфейс (они уже в sRGB).
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -1,19 +1,26 @@
-//! HDR-цель мира и финальный проход: тональная кривая из HDR в цвета экрана.
-//! Мир рисуется в `Rgba16Float` — яркость может превышать 1 (солнце, блики, свечение),
+//! HDR-цель мира, свечение (bloom) и финальный проход: тональная кривая из HDR в цвета
+//! экрана. Мир рисуется в `Rgba16Float` — яркость может превышать 1 (солнце, блики),
 //! а сжатие в диапазон экрана происходит один раз, в конце.
 
 const SHADER: &str = include_str!("../../shaders/post.wgsl");
+const BLOOM_SHADER: &str = include_str!("../../shaders/bloom.wgsl");
 
 /// Формат кадра мира до тональной кривой.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Экспозиция: множитель яркости перед кривой.
 const EXPOSURE: f32 = 1.0;
+/// Сила свечения при сложении с кадром.
+const BLOOM_INTENSITY: f32 = 0.35;
+/// Уровней цепочки свечения (первый — половина разрешения).
+const BLOOM_LEVELS: u32 = 6;
 
 pub struct PostProcess {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     settings: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    bloom: Bloom,
     /// Кадр мира в HDR: в него рисует основной проход.
     pub hdr_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
@@ -31,19 +38,20 @@ impl PostProcess {
             label: Some("post-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                texture_entry(0),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -54,38 +62,24 @@ impl PostProcess {
                     },
                     count: None,
                 },
+                texture_entry(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post-pipeline-layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("post-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = fullscreen_pipeline(
+            device,
+            "post",
+            &layout,
+            &shader,
+            "fs_main",
+            output_format,
+            None,
+        );
         let settings = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post-settings"),
             size: 16,
@@ -95,26 +89,51 @@ impl PostProcess {
         queue.write_buffer(
             &settings,
             0,
-            bytemuck::cast_slice(&[EXPOSURE, 0.0, 0.0, 0.0]),
+            bytemuck::cast_slice(&[EXPOSURE, BLOOM_INTENSITY, 0.0, 0.0]),
         );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("post-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
-        let hdr_view = create_hdr_view(device, width, height);
-        let bind_group = create_bind_group(device, &layout, &hdr_view, &settings);
+        let hdr_view = create_target(device, "hdr-target", width, height);
+        let bloom = Bloom::new(device, &sampler, &hdr_view, width, height);
+        let bind_group = create_bind_group(device, &layout, &hdr_view, &settings, &bloom, &sampler);
         Self {
             pipeline,
             layout,
             settings,
+            sampler,
+            bloom,
             hdr_view,
             bind_group,
         }
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        self.hdr_view = create_hdr_view(device, width, height);
-        self.bind_group = create_bind_group(device, &self.layout, &self.hdr_view, &self.settings);
+        self.hdr_view = create_target(device, "hdr-target", width, height);
+        self.bloom
+            .resize(device, &self.sampler, &self.hdr_view, width, height);
+        self.bind_group = create_bind_group(
+            device,
+            &self.layout,
+            &self.hdr_view,
+            &self.settings,
+            &self.bloom,
+            &self.sampler,
+        );
     }
 
-    /// Полноэкранный треугольник с тональной кривой.
+    /// Проходы свечения: после основного прохода, до финального.
+    pub fn encode_bloom(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.bloom.encode(encoder);
+    }
+
+    /// Полноэкранный треугольник: кадр + свечение, тональная кривая.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -122,10 +141,210 @@ impl PostProcess {
     }
 }
 
-fn create_hdr_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+/// Цепочка уровней свечения: уменьшение с отбором яркого, затем сложение обратно.
+struct Bloom {
+    prefilter: wgpu::RenderPipeline,
+    downsample: wgpu::RenderPipeline,
+    upsample: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    /// Уровни от половины разрешения к меньшим.
+    levels: Vec<wgpu::TextureView>,
+    /// Вход каждого уменьшения: кадр, затем уровни 0..n-2.
+    down_inputs: Vec<wgpu::BindGroup>,
+    /// Вход каждого увеличения: уровни n-1..1.
+    up_inputs: Vec<wgpu::BindGroup>,
+}
+
+impl Bloom {
+    fn new(
+        device: &wgpu::Device,
+        sampler: &wgpu::Sampler,
+        hdr_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bloom-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_SHADER.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        let pipeline = |entry, blend| {
+            fullscreen_pipeline(device, "bloom", &layout, &shader, entry, HDR_FORMAT, blend)
+        };
+        let mut bloom = Self {
+            prefilter: pipeline("fs_prefilter", None),
+            downsample: pipeline("fs_downsample", None),
+            upsample: pipeline("fs_upsample", Some(additive)),
+            layout,
+            levels: Vec::new(),
+            down_inputs: Vec::new(),
+            up_inputs: Vec::new(),
+        };
+        bloom.resize(device, sampler, hdr_view, width, height);
+        bloom
+    }
+
+    fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        sampler: &wgpu::Sampler,
+        hdr_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) {
+        self.levels = (1..=BLOOM_LEVELS)
+            .map(|level| create_target(device, "bloom-level", width >> level, height >> level))
+            .collect();
+        let input = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom-input"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        };
+        self.down_inputs = std::iter::once(hdr_view)
+            .chain(&self.levels[..self.levels.len() - 1])
+            .map(input)
+            .collect();
+        self.up_inputs = self.levels[1..].iter().rev().map(input).collect();
+    }
+
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let count = self.levels.len();
+        for (level, input) in self.down_inputs.iter().enumerate() {
+            let pipeline = if level == 0 {
+                &self.prefilter
+            } else {
+                &self.downsample
+            };
+            fullscreen_pass(encoder, &self.levels[level], true, pipeline, input);
+        }
+        // Уровень i+1 прибавляется к уровню i, от самого маленького к половине кадра.
+        for (step, input) in self.up_inputs.iter().enumerate() {
+            let target = count - 2 - step;
+            fullscreen_pass(encoder, &self.levels[target], false, &self.upsample, input);
+        }
+    }
+
+    fn result(&self) -> &wgpu::TextureView {
+        &self.levels[0]
+    }
+}
+
+fn fullscreen_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    clear: bool,
+    pipeline: &wgpu::RenderPipeline,
+    input: &wgpu::BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("bloom-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: if clear {
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, input, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_target(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
-            label: Some("hdr-target"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width: width.max(1),
                 height: height.max(1),
@@ -146,6 +365,8 @@ fn create_bind_group(
     layout: &wgpu::BindGroupLayout,
     hdr_view: &wgpu::TextureView,
     settings: &wgpu::Buffer,
+    bloom: &Bloom,
+    sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("post-bind-group"),
@@ -158,6 +379,14 @@ fn create_bind_group(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: settings.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(bloom.result()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
             },
         ],
     })

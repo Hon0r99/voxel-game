@@ -5,12 +5,19 @@
 var hdr: texture_2d<f32>;
 
 struct Settings {
-    // x — экспозиция.
+    // x — экспозиция, y — сила свечения.
     exposure: vec4<f32>,
 };
 
 @group(0) @binding(1)
 var<uniform> settings: Settings;
+
+// Свечение ярких мест (bloom.wgsl), половина разрешения.
+@group(0) @binding(2)
+var bloom: texture_2d<f32>;
+
+@group(0) @binding(3)
+var linear_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -37,6 +44,9 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureLoad(hdr, vec2<i32>(input.position.xy), 0).rgb;
+    let pixel = vec2<i32>(input.position.xy);
+    let uv = input.position.xy / vec2<f32>(textureDimensions(hdr));
+    let glow = textureSampleLevel(bloom, linear_sampler, uv, 0.0).rgb;
+    let color = textureLoad(hdr, pixel, 0).rgb + glow * settings.exposure.y;
     return vec4<f32>(shoulder(max(color * settings.exposure.x, vec3<f32>(0.0))), 1.0);
 }
