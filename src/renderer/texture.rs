@@ -64,6 +64,7 @@ impl BlockTextures {
                 }
                 None => placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE),
             };
+            bleed_colors(&mut level, BLOCK_TEXTURE_SIZE);
             let mut size = BLOCK_TEXTURE_SIZE;
             loop {
                 data.extend_from_slice(&level);
@@ -108,14 +109,16 @@ impl BlockTextures {
             ..Default::default()
         });
 
-        // Nearest вблизи сохраняет пиксельный стиль; мип-уровни убирают мерцание вдали.
+        // Линейная фильтрация с анизотропией убирает рябь вдали и под острым углом;
+        // пиксельность вблизи сохраняют шейдеры (`sample_crisp`).
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("block-sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
 
@@ -161,6 +164,61 @@ impl BlockTextures {
             view,
             bind_group_layout,
             bind_group,
+        }
+    }
+}
+
+/// Красит прозрачные тексели в цвет соседних непрозрачных. Линейная фильтрация смешивает
+/// соседей, и цвет «дырок» (в PNG обычно белый или чёрный) иначе ложился бы каймой на
+/// края листвы, травы и цветов. Альфа не меняется.
+fn bleed_colors(pixels: &mut [u8], size: u32) {
+    let size = size as i32;
+    let mut known: Vec<bool> = pixels.chunks(4).map(|pixel| pixel[3] > 0).collect();
+    if known.iter().all(|&k| k) || !known.iter().any(|&k| k) {
+        return;
+    }
+    // Волна за волной: каждый проход красит тексели на границе уже окрашенных.
+    loop {
+        let mut filled = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let index = (y * size + x) as usize;
+                if known[index] {
+                    continue;
+                }
+                let mut sum = [0u32; 3];
+                let mut count = 0;
+                for (dx, dy) in [
+                    (-1, 0),
+                    (1, 0),
+                    (0, -1),
+                    (0, 1),
+                    (-1, -1),
+                    (1, 1),
+                    (-1, 1),
+                    (1, -1),
+                ] {
+                    // Текстура повторяется, поэтому соседи — по модулю.
+                    let (nx, ny) = ((x + dx).rem_euclid(size), (y + dy).rem_euclid(size));
+                    let neighbor = (ny * size + nx) as usize;
+                    if known[neighbor] {
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            *total += pixels[neighbor * 4 + channel] as u32;
+                        }
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    filled.push((index, sum.map(|total| (total / count) as u8)));
+                }
+            }
+        }
+        if filled.is_empty() {
+            break;
+        }
+        for (index, color) in filled {
+            pixels[index * 4..index * 4 + 3].copy_from_slice(&color);
+            known[index] = true;
         }
     }
 }

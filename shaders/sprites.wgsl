@@ -18,6 +18,20 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
+// Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
+const TEXTURE_SIZE: f32 = 16.0;
+
+// Выборка «чётких пикселей» при линейном анизотропном сэмплере: вблизи текстура остаётся
+// пиксельной (сглажен только шов между текселями шириной в пиксель экрана), вдали работают
+// мипмапы и анизотропия — без ряби и муара. Мип выбирается по исходным производным.
+fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    let texel = uv * TEXTURE_SIZE;
+    let seam = floor(texel + 0.5);
+    let width = max(fwidth(texel), vec2<f32>(1e-5));
+    let crisp = (seam + clamp((texel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / TEXTURE_SIZE;
+    return textureSampleGrad(block_textures, block_sampler, crisp, layer, dpdx(uv), dpdy(uv));
+}
+
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -47,7 +61,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureSample(block_textures, block_sampler, input.uv, input.layer);
+    let color = sample_crisp(input.uv, input.layer);
     if color.a < 0.5 {
         discard;
     }
