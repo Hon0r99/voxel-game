@@ -107,6 +107,10 @@ impl BlockId {
     pub fn is_opaque(self) -> bool {
         self.def().opaque
     }
+
+    pub fn is_solid(self) -> bool {
+        self.def().solid
+    }
 }
 
 /// В каком проходе рисуется блок.
@@ -122,6 +126,8 @@ pub struct BlockDef {
     pub name: &'static str,
     /// Непрозрачный блок полностью закрывает грани соседей.
     pub opaque: bool,
+    /// Твёрдый блок останавливает игрока.
+    pub solid: bool,
     /// Можно ли навести на блок прицел (жидкости и воздух пропускаются).
     pub targetable: bool,
     pub layer: RenderLayer,
@@ -134,6 +140,7 @@ impl BlockDef {
         Self {
             name,
             opaque: false,
+            solid: false,
             targetable: false,
             layer: RenderLayer::Opaque,
             textures: None,
@@ -145,6 +152,7 @@ impl BlockDef {
         Self {
             name,
             opaque: true,
+            solid: true,
             targetable: true,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
@@ -161,6 +169,7 @@ impl BlockDef {
         Self {
             name,
             opaque: true,
+            solid: true,
             targetable: true,
             layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
@@ -172,6 +181,7 @@ impl BlockDef {
         Self {
             name,
             opaque: false,
+            solid: false,
             targetable: false,
             layer: RenderLayer::Translucent,
             textures: Some([texture; 6]),

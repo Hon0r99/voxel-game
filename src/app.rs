@@ -13,8 +13,9 @@ use winit::{
 };
 
 use crate::{
-    fly_camera::FlyCamera,
+    input::InputState,
     renderer::{Camera, RenderStats, Renderer},
+    simulation::player::Player,
     streaming::{
         ChunkStreamer, MeshScheduler, WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
     },
@@ -30,7 +31,7 @@ use crate::{
 const WINDOW_TITLE: &str = "Voxel Engine";
 
 /// Ограничение шага симуляции, чтобы после долгой паузы (перетаскивание окна, отладчик)
-/// камера не улетала на большое расстояние за один кадр.
+/// игрок не улетал на большое расстояние за один кадр.
 const MAX_FRAME_DT: f32 = 0.1;
 
 /// Время кадра главного потока на отправку чанков в мешинг (копирование окрестностей).
@@ -78,7 +79,8 @@ struct State {
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
     camera: Camera,
-    fly_camera: FlyCamera,
+    player: Player,
+    input: InputState,
     cursor_grabbed: bool,
     selected_block: BlockId,
 
@@ -127,13 +129,15 @@ impl State {
             "Мир создан"
         );
 
-        // Старт над началом координат, взгляд по диагонали вниз.
+        // Игрок появляется на поверхности (или воды) над началом координат.
         let spawn = Vec3::new(
             0.5,
-            generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 24.0,
+            generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 1.0,
             0.5,
         );
-        let camera = Camera::looking_at(spawn, spawn + Vec3::new(1.0, -0.45, 1.0));
+        let player = Player::new(spawn);
+        let eye = player.eye_position();
+        let camera = Camera::looking_at(eye, eye + Vec3::new(1.0, -0.2, 1.0));
 
         Self {
             window,
@@ -143,7 +147,8 @@ impl State {
             mesh_scheduler: MeshScheduler::default(),
             tasks,
             camera,
-            fly_camera: FlyCamera::default(),
+            player,
+            input: InputState::default(),
             cursor_grabbed: false,
             selected_block: PLACEABLE_BLOCKS[0],
             last_frame: Instant::now(),
@@ -192,11 +197,13 @@ impl State {
             BlockEdit::Place => {
                 // Нулевая нормаль — камера внутри блока; ставить некуда.
                 let target = hit.block + hit.normal;
-                let camera_cell = self.camera.position.floor().as_ivec3();
                 let target_loaded = self
                     .streamer
                     .is_loaded(column_of(ChunkPos::split(target).0));
-                if hit.normal != IVec3::ZERO && target != camera_cell && target_loaded {
+                if hit.normal != IVec3::ZERO
+                    && target_loaded
+                    && !self.player.intersects_block(target)
+                {
                     self.world.set_block(target, self.selected_block);
                 }
             }
@@ -279,8 +286,15 @@ impl State {
         let frame_time = now - self.last_frame;
         self.last_frame = now;
 
-        self.fly_camera
-            .update(&mut self.camera, frame_time.as_secs_f32().min(MAX_FRAME_DT));
+        self.input.apply_mouse_look(&mut self.camera);
+        // Пока столбец под игроком не загружен, мир под ним пуст — физику не запускаем.
+        let ground_column = column_of(ChunkPos::split(self.player.position.floor().as_ivec3()).0);
+        if self.streamer.is_loaded(ground_column) {
+            let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
+            self.player
+                .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
+        }
+        self.camera.position = self.player.eye_position();
         self.update_world();
         self.render_stats = self.renderer.render(&self.camera);
 
@@ -312,9 +326,14 @@ impl State {
             String::new()
         };
         title += &format!(
-            " | чанков {visible_chunks}/{total_chunks}, треуг. {:.1}k | столбцов {}{loading} | блок: {}",
+            " | чанков {visible_chunks}/{total_chunks}, треуг. {:.1}k | столбцов {}{loading} | {} | блок: {}",
             triangles as f32 / 1000.0,
             self.streamer.loaded_columns(),
+            if self.player.flying {
+                "полёт"
+            } else {
+                "ходьба"
+            },
             self.selected_block.def().name
         );
         self.window.set_title(&title);
@@ -351,7 +370,7 @@ impl ApplicationHandler for App {
 
             WindowEvent::Focused(false) => {
                 state.set_cursor_grab(false);
-                state.fly_camera.reset();
+                state.input.reset();
             }
 
             WindowEvent::MouseInput {
@@ -381,7 +400,11 @@ impl ApplicationHandler for App {
                         state.set_cursor_grab(false);
                     }
                 } else if !(pressed && !repeat && state.select_block(code)) {
-                    state.fly_camera.process_key(code, pressed);
+                    if code == KeyCode::KeyF && pressed && !repeat {
+                        state.player.toggle_flying();
+                        state.update_title();
+                    }
+                    state.input.process_key(code, pressed);
                 }
             }
 
@@ -407,7 +430,7 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && state.cursor_grabbed
         {
-            state.fly_camera.process_mouse(dx, dy);
+            state.input.process_mouse(dx, dy);
         }
     }
 }

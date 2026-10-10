@@ -1,6 +1,7 @@
 mod app;
-mod fly_camera;
+mod input;
 mod renderer;
+mod simulation;
 mod streaming;
 mod tasks;
 mod world;

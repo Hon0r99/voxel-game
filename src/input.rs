@@ -1,37 +1,35 @@
-//! Отладочное свободное перемещение камеры. Заменится управлением игроком на этапе 8.
+//! Состояние клавиатуры и мыши, переведённое в игровые намерения.
 
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use winit::keyboard::KeyCode;
 
-use crate::renderer::Camera;
+use crate::{renderer::Camera, simulation::player::MovementInput};
 
-const MOVE_SPEED: f32 = 10.0;
-const BOOST_MULTIPLIER: f32 = 4.0;
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 
-/// WASD — движение, Space / Shift — вверх / вниз, Control — ускорение.
+/// WASD — движение, Space — прыжок / вверх, Shift — вниз в полёте, Control — бег.
 #[derive(Default)]
-pub struct FlyCamera {
+pub struct InputState {
     forward: bool,
     backward: bool,
     left: bool,
     right: bool,
-    up: bool,
-    down: bool,
-    boost: bool,
+    jump: bool,
+    descend: bool,
+    sprint: bool,
     mouse_delta: Vec2,
 }
 
-impl FlyCamera {
+impl InputState {
     pub fn process_key(&mut self, code: KeyCode, pressed: bool) {
         match code {
             KeyCode::KeyW => self.forward = pressed,
             KeyCode::KeyS => self.backward = pressed,
             KeyCode::KeyA => self.left = pressed,
             KeyCode::KeyD => self.right = pressed,
-            KeyCode::Space => self.up = pressed,
-            KeyCode::ShiftLeft => self.down = pressed,
-            KeyCode::ControlLeft => self.boost = pressed,
+            KeyCode::Space => self.jump = pressed,
+            KeyCode::ShiftLeft => self.descend = pressed,
+            KeyCode::ControlLeft => self.sprint = pressed,
             _ => {}
         }
     }
@@ -45,29 +43,23 @@ impl FlyCamera {
         *self = Self::default();
     }
 
-    pub fn update(&mut self, camera: &mut Camera, dt: f32) {
+    /// Поворачивает камеру на накопленное движение мыши.
+    pub fn apply_mouse_look(&mut self, camera: &mut Camera) {
         camera.yaw =
             (camera.yaw + self.mouse_delta.x * MOUSE_SENSITIVITY).rem_euclid(std::f32::consts::TAU);
         camera.pitch = (camera.pitch - self.mouse_delta.y * MOUSE_SENSITIVITY)
             .clamp(-Camera::MAX_PITCH, Camera::MAX_PITCH);
         self.mouse_delta = Vec2::ZERO;
+    }
 
-        let (sin_yaw, cos_yaw) = camera.yaw.sin_cos();
-        let forward = Vec3::new(sin_yaw, 0.0, -cos_yaw);
-        let right = Vec3::new(cos_yaw, 0.0, sin_yaw);
+    pub fn movement(&self) -> MovementInput {
         let axis = |positive: bool, negative: bool| positive as i32 as f32 - negative as i32 as f32;
-
-        let direction = forward * axis(self.forward, self.backward)
-            + right * axis(self.right, self.left)
-            + Vec3::Y * axis(self.up, self.down);
-
-        if let Some(direction) = direction.try_normalize() {
-            let speed = if self.boost {
-                MOVE_SPEED * BOOST_MULTIPLIER
-            } else {
-                MOVE_SPEED
-            };
-            camera.position += direction * speed * dt;
+        MovementInput {
+            forward: axis(self.forward, self.backward),
+            strafe: axis(self.right, self.left),
+            jump: self.jump,
+            descend: self.descend,
+            sprint: self.sprint,
         }
     }
 }

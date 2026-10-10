@@ -1,0 +1,383 @@
+use glam::{IVec3, Vec2, Vec3};
+
+use crate::world::{World, block::BlockId};
+
+/// Размеры игрока в блоках, как в Minecraft.
+const HALF_WIDTH: f32 = 0.3;
+const HEIGHT: f32 = 1.8;
+const EYE_HEIGHT: f32 = 1.62;
+
+const WALK_SPEED: f32 = 4.3;
+const SPRINT_SPEED: f32 = 5.6;
+const FLY_SPEED: f32 = 10.0;
+const FLY_SPRINT_SPEED: f32 = 40.0;
+const GROUND_ACCELERATION: f32 = 60.0;
+const AIR_ACCELERATION: f32 = 12.0;
+
+const GRAVITY: f32 = 32.0;
+/// Прыжок примерно на 1,25 блока: v² / 2g.
+const JUMP_VELOCITY: f32 = 9.0;
+const TERMINAL_VELOCITY: f32 = 60.0;
+
+const WATER_GRAVITY: f32 = 6.0;
+const WATER_SINK_SPEED: f32 = 2.0;
+const SWIM_UP_SPEED: f32 = 4.0;
+const WATER_SPEED_FACTOR: f32 = 0.6;
+
+/// Шаг интегрирования. При предельной скорости за шаг пройдено меньше блока,
+/// поэтому проверки пересечения в конечной точке достаточно, чтобы не пролететь сквозь блок.
+const MAX_STEP: f32 = 1.0 / 120.0;
+/// Зазор между игроком и блоком после разрешения столкновения.
+const SKIN: f32 = 1e-3;
+
+/// Намерение игрока на этот кадр, независимо от устройства ввода.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MovementInput {
+    /// Вперёд-назад и вправо-влево в диапазоне `[-1, 1]`.
+    pub forward: f32,
+    pub strafe: f32,
+    pub jump: bool,
+    pub descend: bool,
+    pub sprint: bool,
+}
+
+pub struct Player {
+    /// Центр ступней.
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub on_ground: bool,
+    pub flying: bool,
+}
+
+impl Player {
+    pub fn new(position: Vec3) -> Self {
+        Self {
+            position,
+            velocity: Vec3::ZERO,
+            on_ground: false,
+            flying: false,
+        }
+    }
+
+    pub fn eye_position(&self) -> Vec3 {
+        self.position + Vec3::Y * EYE_HEIGHT
+    }
+
+    pub fn toggle_flying(&mut self) {
+        self.flying = !self.flying;
+        self.velocity = Vec3::ZERO;
+    }
+
+    fn aabb(&self) -> (Vec3, Vec3) {
+        (
+            self.position - Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH),
+            self.position + Vec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH),
+        )
+    }
+
+    /// Занимает ли игрок клетку блока — туда нельзя ставить блок.
+    pub fn intersects_block(&self, block: IVec3) -> bool {
+        let (min, max) = self.aabb();
+        let (block_min, block_max) = (block.as_vec3(), block.as_vec3() + Vec3::ONE);
+        min.cmplt(block_max).all() && max.cmpgt(block_min).all()
+    }
+
+    /// Продвигает симуляцию на `dt` секунд мелкими шагами. `yaw` — направление взгляда камеры.
+    pub fn update(&mut self, world: &World, input: &MovementInput, yaw: f32, dt: f32) {
+        let mut remaining = dt;
+        while remaining > 0.0 {
+            let step = remaining.min(MAX_STEP);
+            self.step(world, input, yaw, step);
+            remaining -= step;
+        }
+    }
+
+    fn step(&mut self, world: &World, input: &MovementInput, yaw: f32, dt: f32) {
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let forward = Vec3::new(sin_yaw, 0.0, -cos_yaw);
+        let right = Vec3::new(cos_yaw, 0.0, sin_yaw);
+        let wish = (forward * input.forward + right * input.strafe).normalize_or_zero();
+
+        if self.flying {
+            let speed = if input.sprint {
+                FLY_SPRINT_SPEED
+            } else {
+                FLY_SPEED
+            };
+            let vertical = input.jump as i32 as f32 - input.descend as i32 as f32;
+            self.velocity = (wish + Vec3::Y * vertical).normalize_or_zero() * speed;
+        } else {
+            let in_water = self.touches(world, BlockId::WATER);
+
+            let mut speed = if input.sprint {
+                SPRINT_SPEED
+            } else {
+                WALK_SPEED
+            };
+            if in_water {
+                speed *= WATER_SPEED_FACTOR;
+            }
+            let acceleration = if self.on_ground {
+                GROUND_ACCELERATION
+            } else {
+                AIR_ACCELERATION
+            };
+            let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
+            let target = Vec2::new(wish.x, wish.z) * speed;
+            let horizontal = move_towards(horizontal, target, acceleration * dt);
+            self.velocity.x = horizontal.x;
+            self.velocity.z = horizontal.y;
+
+            if in_water {
+                self.velocity.y -= WATER_GRAVITY * dt;
+                if input.jump {
+                    self.velocity.y = self.velocity.y.max(SWIM_UP_SPEED);
+                }
+                self.velocity.y = self.velocity.y.max(-WATER_SINK_SPEED);
+            } else {
+                if input.jump && self.on_ground {
+                    self.velocity.y = JUMP_VELOCITY;
+                }
+                self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_VELOCITY);
+            }
+        }
+
+        // Вертикаль первой: так игрок «приземляется» до горизонтального шага.
+        self.on_ground = false;
+        for axis in [1, 0, 2] {
+            self.move_axis(world, axis, self.velocity[axis] * dt);
+        }
+    }
+
+    /// Сдвигает игрока по одной оси и выталкивает из твёрдых блоков, с которыми он пересёкся.
+    fn move_axis(&mut self, world: &World, axis: usize, delta: f32) {
+        if delta == 0.0 {
+            return;
+        }
+        self.position[axis] += delta;
+
+        let (min, max) = self.aabb();
+        let mut limit: Option<i32> = None;
+        for_each_block(min, max, |block| {
+            if world.block(block).is_solid() {
+                let coordinate = block[axis];
+                limit = Some(match limit {
+                    None => coordinate,
+                    Some(current) if delta > 0.0 => current.min(coordinate),
+                    Some(current) => current.max(coordinate),
+                });
+            }
+        });
+        let Some(limit) = limit else {
+            return;
+        };
+
+        let (min_offset, max_offset) = (
+            min[axis] - self.position[axis],
+            max[axis] - self.position[axis],
+        );
+        if delta > 0.0 {
+            self.position[axis] = limit as f32 - max_offset - SKIN;
+        } else {
+            self.position[axis] = (limit + 1) as f32 - min_offset + SKIN;
+            if axis == 1 {
+                self.on_ground = true;
+            }
+        }
+        self.velocity[axis] = 0.0;
+    }
+
+    fn touches(&self, world: &World, kind: BlockId) -> bool {
+        let (min, max) = self.aabb();
+        let mut found = false;
+        for_each_block(min, max, |block| found |= world.block(block) == kind);
+        found
+    }
+}
+
+/// Все блоки, пересекающиеся с AABB `[min, max)`.
+fn for_each_block(min: Vec3, max: Vec3, mut visit: impl FnMut(IVec3)) {
+    let first = min.floor().as_ivec3();
+    let last = max.ceil().as_ivec3() - IVec3::ONE;
+    for y in first.y..=last.y {
+        for z in first.z..=last.z {
+            for x in first.x..=last.x {
+                visit(IVec3::new(x, y, z));
+            }
+        }
+    }
+}
+
+fn move_towards(current: Vec2, target: Vec2, max_delta: f32) -> Vec2 {
+    let difference = target - current;
+    let distance = difference.length();
+    if distance <= max_delta || distance == 0.0 {
+        target
+    } else {
+        current + difference / distance * max_delta
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOOR: i32 = 10;
+
+    /// Пол из камня на высоте `FLOOR` в квадрате 32×32 вокруг начала координат.
+    fn world_with_floor() -> World {
+        let mut world = World::default();
+        for z in -16..16 {
+            for x in -16..16 {
+                world.set_block(IVec3::new(x, FLOOR, z), BlockId::STONE);
+            }
+        }
+        world
+    }
+
+    fn simulate(player: &mut Player, world: &World, input: MovementInput, seconds: f32) {
+        // Как в игре: кадры по ~16 мс.
+        let frames = (seconds * 60.0) as usize;
+        for _ in 0..frames {
+            player.update(world, &input, 0.0, 1.0 / 60.0);
+        }
+    }
+
+    fn standing_player(world: &World) -> Player {
+        let mut player = Player::new(Vec3::new(0.5, FLOOR as f32 + 1.0, 0.5));
+        simulate(&mut player, world, MovementInput::default(), 0.2);
+        player
+    }
+
+    #[test]
+    fn falls_and_lands_on_floor() {
+        let world = world_with_floor();
+        let mut player = Player::new(Vec3::new(0.5, 30.0, 0.5));
+        simulate(&mut player, &world, MovementInput::default(), 3.0);
+
+        assert!(player.on_ground);
+        assert!(
+            (player.position.y - (FLOOR as f32 + 1.0)).abs() < 0.01,
+            "{}",
+            player.position.y
+        );
+    }
+
+    #[test]
+    fn wall_stops_horizontal_movement() {
+        let mut world = world_with_floor();
+        for z in -16..16 {
+            world.set_block(IVec3::new(5, FLOOR + 1, z), BlockId::STONE);
+            world.set_block(IVec3::new(5, FLOOR + 2, z), BlockId::STONE);
+        }
+        let mut player = standing_player(&world);
+        // yaw = 0 смотрит вдоль -Z, поэтому вправо — это +X.
+        let input = MovementInput {
+            strafe: 1.0,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 3.0);
+
+        assert!(player.position.x <= 5.0 - HALF_WIDTH);
+        assert!(player.position.x > 4.0);
+    }
+
+    #[test]
+    fn jump_reaches_about_one_and_a_quarter_blocks() {
+        let world = world_with_floor();
+        let mut player = standing_player(&world);
+        let ground = player.position.y;
+
+        let jump = MovementInput {
+            jump: true,
+            ..Default::default()
+        };
+        player.update(&world, &jump, 0.0, 1.0 / 60.0);
+        let mut peak = player.position.y;
+        for _ in 0..60 {
+            player.update(&world, &MovementInput::default(), 0.0, 1.0 / 60.0);
+            peak = peak.max(player.position.y);
+        }
+
+        let height = peak - ground;
+        assert!((1.1..1.4).contains(&height), "{height}");
+        assert!(player.on_ground);
+    }
+
+    #[test]
+    fn can_jump_onto_one_block_step() {
+        let mut world = world_with_floor();
+        for z in -16..16 {
+            for x in 3..16 {
+                world.set_block(IVec3::new(x, FLOOR + 1, z), BlockId::STONE);
+            }
+        }
+        let mut player = standing_player(&world);
+        let input = MovementInput {
+            strafe: 1.0,
+            jump: true,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 2.0);
+
+        assert!(player.position.x > 4.0);
+        assert!(player.position.y >= FLOOR as f32 + 2.0 - 0.01);
+    }
+
+    #[test]
+    fn ceiling_stops_jump() {
+        let mut world = world_with_floor();
+        world.set_block(IVec3::new(0, FLOOR + 3, 0), BlockId::STONE);
+        let mut player = standing_player(&world);
+
+        let jump = MovementInput {
+            jump: true,
+            ..Default::default()
+        };
+        player.update(&world, &jump, 0.0, 1.0 / 60.0);
+        let mut peak = player.position.y;
+        for _ in 0..60 {
+            player.update(&world, &MovementInput::default(), 0.0, 1.0 / 60.0);
+            peak = peak.max(player.position.y);
+        }
+
+        // Голова (высота 1,8) упирается в блок на FLOOR + 3.
+        assert!(peak + HEIGHT <= (FLOOR + 3) as f32 + 0.001, "{peak}");
+    }
+
+    #[test]
+    fn flying_ignores_gravity() {
+        let world = World::default();
+        let mut player = Player::new(Vec3::new(0.5, 50.0, 0.5));
+        player.toggle_flying();
+        simulate(&mut player, &world, MovementInput::default(), 1.0);
+        assert_eq!(player.position.y, 50.0);
+    }
+
+    #[test]
+    fn sinks_slowly_in_water() {
+        let mut world = world_with_floor();
+        for y in FLOOR + 1..FLOOR + 6 {
+            for z in -3..3 {
+                for x in -3..3 {
+                    world.set_block(IVec3::new(x, y, z), BlockId::WATER);
+                }
+            }
+        }
+        let mut player = Player::new(Vec3::new(0.5, FLOOR as f32 + 4.0, 0.5));
+        simulate(&mut player, &world, MovementInput::default(), 0.5);
+
+        assert!(player.velocity.y >= -WATER_SINK_SPEED);
+        assert!(player.position.y > FLOOR as f32 + 2.5);
+    }
+
+    #[test]
+    fn player_cell_blocks_placement() {
+        let player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+        assert!(player.intersects_block(IVec3::new(0, 10, 0)));
+        assert!(player.intersects_block(IVec3::new(0, 11, 0)));
+        assert!(!player.intersects_block(IVec3::new(0, 12, 0)));
+        assert!(!player.intersects_block(IVec3::new(1, 10, 0)));
+        assert!(!player.intersects_block(IVec3::new(0, 9, 0)));
+    }
+}
