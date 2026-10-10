@@ -1379,6 +1379,79 @@ mod tests {
         println!("пейзаж: {}", path.display());
     }
 
+    /// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`.
+    /// `cargo test --release trees_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn trees_preview() {
+        use crate::world::{
+            World,
+            block::BlockId,
+            lighting::{LightRegion, compute_column_light},
+            meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+        };
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — превью не построено");
+            return;
+        };
+        let (width, height) = (1600, 800);
+        let mut renderer = Renderer::headless(device, queue, width, height);
+        let mut world = World::default();
+        for z in -24..24 {
+            for x in -24..184 {
+                for y in 60..64 {
+                    world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
+                }
+                world.set_block(glam::IVec3::new(x, 64, z), BlockId::GRASS);
+            }
+        }
+        for (pos, block) in crate::world::generation::tree_gallery(glam::IVec3::new(0, 65, 0)) {
+            let leaves = block.def().waves;
+            if !leaves || world.block(pos) == BlockId::AIR {
+                world.set_block(pos, block);
+            }
+        }
+        for cz in -2..=1 {
+            for cx in -2..=11 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = compute_column_light(&LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        for cz in -1..=0 {
+            for cx in -1..=10 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = world.column_light(column).unwrap().clone();
+                for cy in 3..6 {
+                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                    if world.chunk(pos).is_some() {
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        renderer.upload_chunk_mesh(
+                            pos,
+                            &build_chunk_mesh(&snapshot.build()),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 1.1,
+            ..Atmosphere::default()
+        });
+        // Два кадра: первые пять пород и остальные.
+        for (half, center) in [(1, 32.0), (2, 112.0)] {
+            let camera =
+                Camera::looking_at(Vec3::new(center, 78.0, 38.0), Vec3::new(center, 72.0, 0.0));
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/trees-preview-{half}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("деревья: {}", path.display());
+        }
+    }
+
     /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
     /// рендерером в `target/world-preview.png`. Запуск: `cargo test world_preview -- --ignored`.
     #[test]

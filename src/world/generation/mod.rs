@@ -10,6 +10,9 @@ mod features;
 mod terrain;
 mod trees;
 
+#[cfg(test)]
+pub use trees::gallery as tree_gallery;
+
 pub use biomes::Biome;
 use biomes::{BiomeInput, Surface};
 
@@ -93,6 +96,8 @@ struct ColumnInfo {
     frozen: bool,
     /// Влажность климата — густота леса.
     humidity: f32,
+    /// Температура — пальмы на тёплых пляжах.
+    temperature: f32,
 }
 
 impl TerrainGenerator {
@@ -224,7 +229,9 @@ impl TerrainGenerator {
             self.ground_block(surface, 0, info.surface)
         };
         let canopy = match info.biome {
-            Biome::Forest | Biome::DarkForest => Some(BlockId::OAK_LEAVES),
+            Biome::Forest => Some(BlockId::OAK_LEAVES),
+            Biome::DarkForest => Some(BlockId::DARK_OAK_LEAVES),
+            Biome::Jungle => Some(BlockId::JUNGLE_LEAVES),
             Biome::BirchForest => Some(BlockId::BIRCH_LEAVES),
             Biome::Taiga | Biome::SnowyTaiga => Some(BlockId::SPRUCE_LEAVES),
             _ => None,
@@ -274,6 +281,7 @@ impl TerrainGenerator {
             surface: self.surface(x, z, biome, &input),
             frozen,
             humidity: relief.climate.humidity,
+            temperature: relief.climate.temperature,
         }
     }
 

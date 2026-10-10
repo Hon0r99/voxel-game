@@ -31,6 +31,7 @@ pub enum Biome {
     Forest,
     BirchForest,
     DarkForest,
+    Jungle,
     Swamp,
     Taiga,
     SnowyTaiga,
@@ -64,6 +65,7 @@ impl Biome {
             Biome::Forest => "лес",
             Biome::BirchForest => "березняк",
             Biome::DarkForest => "тёмный лес",
+            Biome::Jungle => "джунгли",
             Biome::Swamp => "болото",
             Biome::Taiga => "тайга",
             Biome::SnowyTaiga => "снежная тайга",
@@ -273,6 +275,9 @@ impl TerrainGenerator {
         }
         if temperature > 0.22 && humidity < 0.15 {
             return Biome::Savanna;
+        }
+        if temperature > 0.15 && humidity > 0.2 {
+            return Biome::Jungle;
         }
         if humidity > 0.2 && temperature > -0.05 && height < SEA_LEVEL + 10 {
             return Biome::Swamp;

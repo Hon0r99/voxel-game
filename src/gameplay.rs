@@ -84,9 +84,7 @@ fn mining(block: BlockId) -> Option<Mining> {
         | BlockId::SPRUCE_BRANCH
         | BlockId::ACACIA_BRANCH
         | BlockId::DARK_OAK_BRANCH
-        | BlockId::JUNGLE_BRANCH => {
-            (0.8, Some(Axe), None)
-        }
+        | BlockId::JUNGLE_BRANCH => (0.8, Some(Axe), None),
         BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
         BlockId::FURNACE | BlockId::FURNACE_LIT => (3.5, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::GLASS => (0.3, None, None),
@@ -106,9 +104,7 @@ fn mining(block: BlockId) -> Option<Mining> {
         | BlockId::RED_FLOWER
         | BlockId::FERN
         | BlockId::DEAD_BUSH
-        | BlockId::TORCH => {
-            (0.0, None, None)
-        }
+        | BlockId::TORCH => (0.0, None, None),
         _ => return None,
     };
     Some(Mining {

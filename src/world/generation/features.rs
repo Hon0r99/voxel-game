@@ -302,35 +302,41 @@ impl TerrainGenerator {
         }
     }
 
-    /// Высокая трава и цветы на травяной поверхности.
+    /// Высокая трава, папоротники и цветы на почве, сухие кусты на песке.
     pub(super) fn place_ground_cover(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
         let salt = derive_seed(self.seed, 77);
         for (index, info) in infos.iter().enumerate() {
-            let (grass, flowers) = match info.biome {
-                Biome::Plains => (0.25, 0.04),
-                Biome::FlowerMeadow => (0.2, 0.3),
-                Biome::Forest | Biome::BirchForest => (0.12, 0.02),
-                Biome::DarkForest => (0.08, 0.0),
-                Biome::Swamp => (0.3, 0.0),
-                Biome::Savanna => (0.45, 0.0),
-                Biome::Taiga => (0.1, 0.0),
-                Biome::AlpineMeadow => (0.25, 0.12),
-                Biome::Crags => (0.05, 0.0),
+            // Доля трав, доля цветов и какая «трава» растёт в биоме.
+            let (grass, flowers, herb) = match info.biome {
+                Biome::Plains => (0.25, 0.04, BlockId::TALL_GRASS),
+                Biome::FlowerMeadow => (0.2, 0.3, BlockId::TALL_GRASS),
+                Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS),
+                Biome::DarkForest => (0.1, 0.0, BlockId::FERN),
+                Biome::Jungle => (0.4, 0.0, BlockId::FERN),
+                Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS),
+                Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS),
+                Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN),
+                Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS),
+                Biome::Crags => (0.05, 0.0, BlockId::TALL_GRASS),
+                Biome::Desert | Biome::Badlands => (0.02, 0.0, BlockId::DEAD_BUSH),
                 _ => continue,
             };
             let x = column.origin.x + (index % CHUNK_SIZE) as i32;
             let z = column.origin.z + (index / CHUNK_SIZE) as i32;
             // На травяном полублоке растение стоит клеткой выше (меш опускает его на полублок).
             let mut ground = IVec3::new(x, info.height, z);
-            if column.get(ground + IVec3::Y) == Some(BlockId::GRASS_SLAB) {
+            let soil = if herb == BlockId::DEAD_BUSH {
+                matches!(column.get(ground), Some(BlockId::SAND | BlockId::RED_SAND))
+            } else if column.get(ground + IVec3::Y) == Some(BlockId::GRASS_SLAB) {
                 ground += IVec3::Y;
-            } else if !matches!(
-                column.get(ground),
-                Some(BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL)
-            ) {
-                continue;
-            }
-            if column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
+                true
+            } else {
+                matches!(
+                    column.get(ground),
+                    Some(BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL)
+                )
+            };
+            if !soil || column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
                 continue;
             }
 
@@ -343,7 +349,12 @@ impl TerrainGenerator {
                     BlockId::RED_FLOWER
                 }
             } else if roll < flowers + grass {
-                BlockId::TALL_GRASS
+                // В джунглях и тёмном лесу папоротник вперемешку с травой.
+                if herb == BlockId::FERN && hash & 0x20000 == 0 {
+                    BlockId::TALL_GRASS
+                } else {
+                    herb
+                }
             } else {
                 continue;
             };
@@ -406,6 +417,7 @@ impl TerrainGenerator {
         // Деревья — на почве, кактусы — на песке.
         let ground = match kind {
             TreeKind::Cactus => matches!(info.surface, Surface::Desert | Surface::RedSand),
+            TreeKind::Palm => info.surface == Surface::Sand,
             _ => info.surface.is_soil(),
         };
         if roll >= density * massing || !ground {
@@ -440,17 +452,27 @@ impl TerrainGenerator {
             Biome::FlowerMeadow => (0.03, if birch { TreeKind::Birch } else { oak }),
             Biome::Forest => (leafy, if birch { TreeKind::Birch } else { oak }),
             Biome::BirchForest => (0.5, TreeKind::Birch),
-            // Тёмный лес — густой, каждый третий дуб старый.
+            // Тёмный лес — густой: тёмные дубы, среди них старые дубы.
             Biome::DarkForest => (
                 0.7,
-                if (hash >> 44).is_multiple_of(3) {
+                if (hash >> 44).is_multiple_of(4) {
                     TreeKind::OldOak
                 } else {
-                    TreeKind::Oak
+                    TreeKind::DarkOak
+                },
+            ),
+            // Джунгли: самые густые, каждое пятое дерево — гигант.
+            Biome::Jungle => (
+                0.8,
+                if (hash >> 44).is_multiple_of(5) {
+                    TreeKind::GiantJungle
+                } else {
+                    TreeKind::Jungle
                 },
             ),
             Biome::Swamp => (0.08, oak),
-            Biome::Savanna => (0.04, TreeKind::OldOak),
+            Biome::Savanna => (0.05, TreeKind::Acacia),
+            Biome::Beach if info.temperature > 0.15 => (0.06, TreeKind::Palm),
             Biome::Taiga | Biome::SnowyTaiga => (0.55, TreeKind::Spruce),
             Biome::SnowyPlains => (0.02, TreeKind::Spruce),
             Biome::AlpineMeadow if info.height < STONE_LEVEL => (0.06, TreeKind::Spruce),
