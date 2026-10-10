@@ -49,6 +49,7 @@ fn main() {
             Some(other) => panic!("--vsync принимает on или off, а не {other}"),
         },
         log_frames: std::env::args().any(|arg| arg == "--log-frames"),
+        creative: std::env::args().any(|arg| arg == "--creative"),
         exit_after: arg_value("--exit-after").map(|value| {
             std::time::Duration::from_secs_f64(
                 value.parse().expect("--exit-after принимает число секунд"),

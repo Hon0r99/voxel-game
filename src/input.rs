@@ -51,6 +51,11 @@ impl InputState {
         }
     }
 
+    /// Зажат бег (Control) — с колесом мыши в полёте меняет скорость.
+    pub fn sprinting(&self) -> bool {
+        self.sprint
+    }
+
     pub fn process_mouse(&mut self, dx: f64, dy: f64) {
         self.mouse_delta += Vec2::new(dx as f32, dy as f32);
     }

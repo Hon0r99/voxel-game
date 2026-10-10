@@ -202,6 +202,20 @@ impl TerrainGenerator {
         column.set(top + IVec3::Y, slab);
     }
 
+    /// Климат и рельеф под точкой — строка для отладочной панели (F3).
+    pub fn describe(&self, x: i32, z: i32) -> String {
+        let (fx, fz) = (x as f32, z as f32);
+        let info = self.column_info(x, z);
+        format!(
+            "биом {:?}  высота {}  конт. {:.2}  темп. {:.2}  влаж. {:.2}",
+            info.biome,
+            info.height as f32 + if info.slab { 0.5 } else { 0.0 },
+            self.continents.fbm2(fx / 700.0, fz / 700.0, 4),
+            self.temperature.fbm2(fx / 800.0, fz / 800.0, 3),
+            self.humidity.fbm2(fx / 600.0, fz / 600.0, 3),
+        )
+    }
+
     /// Поверхность столбца для дальнего рельефа: высота, верхний блок и лес поверх него.
     /// Чистая функция, как и вся генерация, — без пещер, руд и отдельных деревьев.
     pub fn surface_sample(&self, x: i32, z: i32) -> SurfaceSample {

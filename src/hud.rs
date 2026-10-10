@@ -51,6 +51,8 @@ pub struct HudView<'a> {
     pub settings: &'a Settings,
     /// Непрозрачность названия выбранного предмета над хотбаром (0 — скрыто).
     pub selection_label: f32,
+    /// Подсказка вместо названия предмета (режим, скорость полёта, время суток).
+    pub notice: Option<&'a str>,
     /// Здоровье и сытость в половинках (0–20); `None` — творческий режим, полосы скрыты.
     pub vitals: Option<(u8, u8)>,
     /// Готовность добываемого блока (0–1), если идёт добыча.
@@ -215,10 +217,14 @@ fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
         WHITE,
     );
 
+    let label = view.notice.or_else(|| {
+        view.inventory
+            .selected_stack()
+            .map(|stack| stack.item.def().name)
+    });
     if view.selection_label > 0.0
-        && let Some(stack) = view.inventory.selected_stack()
+        && let Some(name) = label
     {
-        let name = stack.item.def().name;
         let x = ((size.0 - UiBuilder::text_width(name)) / 2.0).floor();
         let y = selected.y - 12.0 - if view.vitals.is_some() { 10.0 } else { 0.0 };
         ui.text(x, y, name, [1.0, 1.0, 1.0, view.selection_label]);
@@ -864,6 +870,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         debug_lines: Some(&debug),
         settings: &settings,
         selection_label: 1.0,
+        notice: None,
         vitals: (!creative).then_some((17, 12)),
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),

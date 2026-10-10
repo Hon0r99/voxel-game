@@ -41,7 +41,7 @@ use crate::{
         column_of, spawn_world_tasks,
     },
     world::{
-        WORLD_HEIGHT_CHUNKS, World,
+        WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
@@ -69,6 +69,9 @@ const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 /// Радиус дальнего рельефа в столбцах (1 км): за чанками до него видна грубая поверхность.
 const FAR_TERRAIN_RADIUS: i32 = 64;
 
+/// Два нажатия пробела быстрее этого — включение и выключение полёта.
+const DOUBLE_TAP: Duration = Duration::from_millis(300);
+
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 
 /// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
@@ -92,6 +95,8 @@ pub struct AppOptions {
     pub seed_explicit: bool,
     /// `--vsync`, если указан: важнее значения из настроек.
     pub vsync: Option<bool>,
+    /// `--creative`: начать (или продолжить мир) в творческом режиме.
+    pub creative: bool,
     /// `--log-frames`: раз в секунду писать в лог сводку кадров и разбивку CPU по фазам.
     pub log_frames: bool,
     /// `--exit-after`: выйти (с сохранением) через столько времени — для автоматических замеров.
@@ -162,6 +167,13 @@ struct State {
     /// Добываемый блок и доля готовности (0–1).
     mining: Option<(IVec3, f32)>,
     selection_changed: Instant,
+    /// Короткая подсказка над хотбаром (режим, скорость полёта, время) и когда она появилась.
+    notice: Option<(String, Instant)>,
+    /// Последнее нажатие пробела — двойное включает полёт в творческом режиме.
+    last_jump_press: Option<Instant>,
+    /// Время суток остановлено (творческий режим, G).
+    time_frozen: bool,
+    generator: Arc<TerrainGenerator>,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -268,7 +280,7 @@ impl State {
             .as_ref()
             .map_or_else(Vitals::default, |meta| Vitals::new(meta.health, meta.food));
         let saved_spawn = meta.as_ref().map(|meta| meta.spawn);
-        let (player, mut camera, gameplay) = match meta {
+        let (player, mut camera, mut gameplay) = match meta {
             Some(meta) => {
                 let mut player = Player::new(meta.player_position);
                 let mode = if meta.creative {
@@ -298,6 +310,9 @@ impl State {
                 )
             }
         };
+        if options.creative {
+            gameplay.mode = GameMode::Creative;
+        }
         camera.fov_y = (settings.fov as f32).to_radians();
         let spawn = saved_spawn.unwrap_or(player.position);
 
@@ -341,6 +356,10 @@ impl State {
             attack_held: false,
             mining: None,
             selection_changed: Instant::now(),
+            notice: None,
+            last_jump_press: None,
+            time_frozen: false,
+            generator: generator.clone(),
             occluded: false,
             overlay_visible: false,
             retry_at: None,
@@ -684,15 +703,7 @@ impl State {
         match action {
             PauseAction::Resume => self.set_screen(Screen::Playing),
             PauseAction::SaveAndQuit => return Request::Quit,
-            PauseAction::ToggleMode => {
-                self.gameplay.mode = match self.gameplay.mode {
-                    GameMode::Survival => GameMode::Creative,
-                    GameMode::Creative => {
-                        self.player.flying = false;
-                        GameMode::Survival
-                    }
-                };
-            }
+            PauseAction::ToggleMode => self.toggle_mode(),
             PauseAction::ViewDistance(delta) => {
                 self.settings.view_distance += delta;
                 self.settings.clamp();
@@ -717,6 +728,89 @@ impl State {
         }
         self.settings.save(SETTINGS_FILE.as_ref());
         Request::None
+    }
+
+    fn toggle_mode(&mut self) {
+        self.gameplay.mode = match self.gameplay.mode {
+            GameMode::Survival => GameMode::Creative,
+            GameMode::Creative => {
+                self.player.flying = false;
+                self.player.noclip = false;
+                GameMode::Survival
+            }
+        };
+        let name = match self.gameplay.mode {
+            GameMode::Survival => "Режим: выживание",
+            GameMode::Creative => "Режим: творческий",
+        };
+        self.notify(name);
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// Клавиши творческого режима для тестов: полёт, сквозь стены, время, телепорт.
+    fn creative_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Space => {
+                let now = Instant::now();
+                let double = self
+                    .last_jump_press
+                    .is_some_and(|last| now - last < DOUBLE_TAP);
+                self.last_jump_press = (!double).then_some(now);
+                if double {
+                    self.player.toggle_flying();
+                    let text = if self.player.flying {
+                        "Полёт"
+                    } else {
+                        "Ходьба"
+                    };
+                    self.notify(text);
+                }
+            }
+            KeyCode::KeyN => {
+                if !self.player.flying {
+                    self.player.toggle_flying();
+                }
+                self.player.noclip = !self.player.noclip;
+                let text = if self.player.noclip {
+                    "Сквозь стены: вкл"
+                } else {
+                    "Сквозь стены: выкл"
+                };
+                self.notify(text);
+            }
+            KeyCode::KeyT => {
+                let phase = self.clock.skip_to_next_phase();
+                self.notify(phase);
+            }
+            KeyCode::KeyG => {
+                self.time_frozen = !self.time_frozen;
+                let text = if self.time_frozen {
+                    "Время остановлено"
+                } else {
+                    "Время идёт"
+                };
+                self.notify(text);
+            }
+            KeyCode::KeyH => self.teleport_to_surface(),
+            _ => {}
+        }
+    }
+
+    /// На верх самого высокого твёрдого блока под (или над) игроком.
+    fn teleport_to_surface(&mut self) {
+        let column = self.player.position.floor().as_ivec3();
+        let top = (0..WORLD_HEIGHT)
+            .rev()
+            .map(|y| IVec3::new(column.x, y, column.z))
+            .find(|cell| self.world.block(*cell).is_solid());
+        if let Some(top) = top {
+            let feet = self.player.position.with_y(top.y as f32 + 1.0);
+            self.player.teleport(feet);
+            self.notify("На поверхность");
+        }
     }
 
     fn on_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
@@ -744,6 +838,12 @@ impl State {
             }
             if code == KeyCode::KeyQ {
                 self.throw_selected();
+            }
+            if code == KeyCode::F4 {
+                self.toggle_mode();
+            }
+            if self.gameplay.is_creative() {
+                self.creative_key(code);
             }
         }
         self.input.process_key(code, pressed);
@@ -875,7 +975,9 @@ impl State {
         let ground_column = column_of(ChunkPos::split(self.player.position.floor().as_ivec3()).0);
         let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
         if self.screen != Screen::Paused {
-            self.clock.advance(dt);
+            if !self.time_frozen {
+                self.clock.advance(dt);
+            }
             self.update_containers(dt);
             if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
@@ -1197,7 +1299,15 @@ impl State {
     fn build_ui(&mut self) {
         let mut ui = self.renderer.ui_begin();
         let debug_lines = self.overlay_visible.then(|| self.overlay_lines());
-        let since_selection = self.selection_changed.elapsed().as_secs_f32();
+        // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, at)| *at > self.selection_changed);
+        let since_selection = notice
+            .map_or(self.selection_changed, |(_, at)| *at)
+            .elapsed()
+            .as_secs_f32();
         let view = HudView {
             screen: self.screen,
             creative: self.gameplay.is_creative(),
@@ -1209,6 +1319,7 @@ impl State {
             debug_lines: debug_lines.as_deref(),
             settings: &self.settings,
             selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
+            notice: notice.map(|(text, _)| text.as_str()),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,
                 self.vitals.food.ceil() as u8,
@@ -1240,6 +1351,8 @@ impl State {
     /// остальное — каждый кадр.
     fn overlay_lines(&self) -> Vec<String> {
         let mut lines = vec![WINDOW_TITLE.to_string()];
+        let feet = self.player.position.floor().as_ivec3();
+        lines.push(self.generator.describe(feet.x, feet.z));
 
         match self.frame_summary {
             Some(FrameSummary {
@@ -1413,7 +1526,13 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
                     MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
                 };
-                if steps != 0 {
+                if steps != 0 && state.player.flying && state.input.sprinting() {
+                    // Control + колесо в полёте — скорость полёта.
+                    let speed = state.player.fly_speed * 1.25f32.powi(-steps);
+                    state.player.fly_speed = speed.clamp(2.0, 200.0);
+                    let text = format!("Скорость полёта: {:.0}", state.player.fly_speed);
+                    state.notify(text);
+                } else if steps != 0 {
                     state.gameplay.scroll_hotbar(steps);
                     state.selection_changed = Instant::now();
                 }

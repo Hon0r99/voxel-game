@@ -32,6 +32,26 @@ impl WorldClock {
         self.seconds += dt as f64;
     }
 
+    /// Переводит часы вперёд к следующей части суток (для тестов в творческом режиме).
+    /// Возвращает её название.
+    pub fn skip_to_next_phase(&mut self) -> &'static str {
+        const PHASES: [(f64, &str); 4] = [
+            (0.04, "Утро"),
+            (0.25, "Полдень"),
+            (0.48, "Закат"),
+            (0.75, "Полночь"),
+        ];
+        let day = (self.seconds / DAY_LENGTH).floor();
+        let now = self.time_of_day() as f64;
+        let (fraction, name, next_day) = PHASES
+            .iter()
+            .find(|(fraction, _)| *fraction > now + 1e-4)
+            .map(|&(fraction, name)| (fraction, name, 0.0))
+            .unwrap_or((PHASES[0].0, PHASES[0].1, 1.0));
+        self.seconds = (day + next_day + fraction) * DAY_LENGTH;
+        name
+    }
+
     /// Ночь: в кровати можно проспать до утра.
     pub fn is_night(&self) -> bool {
         self.daylight() < 0.5

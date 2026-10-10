@@ -9,8 +9,8 @@ const EYE_HEIGHT: f32 = 1.62;
 
 const WALK_SPEED: f32 = 4.3;
 const SPRINT_SPEED: f32 = 5.6;
-const FLY_SPEED: f32 = 10.0;
-const FLY_SPRINT_SPEED: f32 = 40.0;
+pub const FLY_SPEED: f32 = 10.0;
+const FLY_SPRINT_FACTOR: f32 = 4.0;
 const GROUND_ACCELERATION: f32 = 60.0;
 const AIR_ACCELERATION: f32 = 12.0;
 
@@ -49,6 +49,10 @@ pub struct Player {
     pub velocity: Vec3,
     pub on_ground: bool,
     pub flying: bool,
+    /// Скорость полёта, блоков в секунду (с бегом — вчетверо больше).
+    pub fly_speed: f32,
+    /// В полёте сквозь блоки (творческий режим, осмотр пещер).
+    pub noclip: bool,
     /// Наивысшая точка текущего полёта вниз; `None` — на земле, в воде или в режиме полёта.
     fall_peak: Option<f32>,
     /// Высота последнего завершённого падения — забирается через `take_fall_distance`.
@@ -62,6 +66,8 @@ impl Player {
             velocity: Vec3::ZERO,
             on_ground: false,
             flying: false,
+            fly_speed: FLY_SPEED,
+            noclip: false,
             fall_peak: None,
             landed_fall: None,
         }
@@ -93,6 +99,7 @@ impl Player {
     }
 
     pub fn toggle_flying(&mut self) {
+        self.noclip = false;
         self.flying = !self.flying;
         self.velocity = Vec3::ZERO;
     }
@@ -129,12 +136,17 @@ impl Player {
 
         if self.flying {
             let speed = if input.sprint {
-                FLY_SPRINT_SPEED
+                self.fly_speed * FLY_SPRINT_FACTOR
             } else {
-                FLY_SPEED
+                self.fly_speed
             };
             let vertical = input.jump as i32 as f32 - input.descend as i32 as f32;
             self.velocity = (wish + Vec3::Y * vertical).normalize_or_zero() * speed;
+            if self.noclip {
+                self.position += self.velocity * dt;
+                self.on_ground = false;
+                return;
+            }
         } else {
             let in_water = self.touches(world, BlockId::WATER);
 
