@@ -9,6 +9,8 @@ mod features;
 mod terrain;
 mod trees;
 
+use terrain::Climate;
+
 use glam::IVec3;
 
 use super::{
@@ -32,6 +34,9 @@ const ALPINE_CLIFF_GRADIENT: f32 = 1.3;
 const SOIL_DEPTH: i32 = 3;
 /// В пустыне под песком — песчаник такой толщины.
 const SANDSTONE_DEPTH: i32 = 4;
+/// На сколько блоков вверх и вниз от высоты рельефа трёхмерная плотность может сдвинуть
+/// поверхность при полной силе навесов.
+const OVERHANG_BAND: i32 = 28;
 
 pub struct TerrainGenerator {
     seed: u64,
@@ -46,6 +51,11 @@ pub struct TerrainGenerator {
     mountains: Perlin,
     massifs: Perlin,
     chains: Perlin,
+    plateaus: Perlin,
+    spires: Perlin,
+    canyons: Perlin,
+    drama: Perlin,
+    overhangs: Perlin,
     details: Perlin,
     forests: Perlin,
     temperature: Perlin,
@@ -71,6 +81,8 @@ enum Surface {
     Grass,
     Sand,
     Desert,
+    /// Крутой склон в пустыне: песчаник до самого верха.
+    DesertRock,
     Seabed,
     Rock,
     Snow,
@@ -100,6 +112,8 @@ struct ColumnInfo {
     slab: bool,
     /// Уровень воды (море или озеро); вода есть, если он выше `height`.
     water: i32,
+    /// Сила трёхмерной плотности у поверхности (навесы, арки); 0 — столбец до `height`.
+    overhang: f32,
     biome: Biome,
     surface: Surface,
 }
@@ -114,6 +128,11 @@ impl TerrainGenerator {
             mountains: layer(3),
             massifs: layer(4),
             chains: layer(18),
+            plateaus: layer(19),
+            spires: layer(20),
+            canyons: layer(21),
+            drama: layer(22),
+            overhangs: layer(23),
             details: layer(5),
             erosion: layer(12),
             ridges: layer(13),
@@ -174,7 +193,7 @@ impl TerrainGenerator {
     }
 
     /// Биом по высоте, уровню воды, температуре и влажности.
-    fn biome(&self, x: i32, z: i32, height: i32, water: i32) -> Biome {
+    fn biome(&self, x: i32, z: i32, height: i32, water: i32, climate: &Climate) -> Biome {
         let detail = self.details.noise2(x as f32 / 24.0, z as f32 / 24.0);
         if height < water - 1 && water == SEA_LEVEL {
             return Biome::Ocean;
@@ -182,12 +201,15 @@ impl TerrainGenerator {
         if height <= water + 1 + (detail * 1.5).round() as i32 {
             return Biome::Beach;
         }
+        let (temperature, humidity) = (climate.temperature, climate.humidity);
+        // Сухие плато и горы остаются пустыней — без снега.
+        if climate.aridity() > 0.5 {
+            return Biome::Desert;
+        }
         if height >= MOUNTAIN_LEVEL + (detail * 6.0).round() as i32 {
             return Biome::Mountains;
         }
 
-        let temperature = self.temperature.fbm2(x as f32 / 800.0, z as f32 / 800.0, 3);
-        let humidity = self.humidity.fbm2(x as f32 / 600.0, z as f32 / 600.0, 3);
         if temperature > 0.18 && humidity < 0.0 {
             Biome::Desert
         } else if temperature < -0.2 {
@@ -250,6 +272,7 @@ impl TerrainGenerator {
         let top = match info.surface {
             Surface::Grass => BlockId::GRASS,
             Surface::Sand | Surface::Desert | Surface::Seabed => BlockId::SAND,
+            Surface::DesertRock => BlockId::SANDSTONE,
             Surface::Rock => BlockId::STONE,
             Surface::Snow | Surface::SnowyGround => BlockId::SNOW,
         };
@@ -270,17 +293,19 @@ impl TerrainGenerator {
     fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
         let level = |dx: i32, dz: i32| self.relief(x + dx, z + dz).height;
         let slope = gradient(level(2, 0) - level(-2, 0), level(0, 2) - level(0, -2));
-        self.info_from(x, z, self.terrain(x, z), slope)
+        self.info_from(x, z, self.relief(x, z), slope)
     }
 
     /// Сведения о столбце по уже посчитанному рельефу и уклону.
-    fn info_from(&self, x: i32, z: i32, terrain: (i32, bool, i32), slope: f32) -> ColumnInfo {
-        let (height, slab, water) = terrain;
-        let biome = self.biome(x, z, height, water);
+    fn info_from(&self, x: i32, z: i32, relief: terrain::Relief, slope: f32) -> ColumnInfo {
+        let (height, slab, water) = Self::round_relief(relief);
+        let biome = self.biome(x, z, height, water, &relief.climate);
         ColumnInfo {
             height,
-            slab,
+            // У навесов верх столбца не там, где `height`, — без полублоков.
+            slab: slab && relief.overhang <= 0.0,
             water,
+            overhang: relief.overhang,
             biome,
             surface: self.surface(x, z, height, water, biome, slope),
         }
@@ -301,6 +326,7 @@ impl TerrainGenerator {
         match biome {
             Biome::Ocean => return Surface::Seabed,
             Biome::Beach => return Surface::Sand,
+            Biome::Desert if slope >= CLIFF_GRADIENT => return Surface::DesertRock,
             Biome::Desert => return Surface::Desert,
             _ => {}
         }
@@ -327,28 +353,24 @@ impl TerrainGenerator {
         }
     }
 
-    /// Блок нетронутого столбца (до пещер, руд и растительности) на высоте `y`.
-    fn column_block(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> BlockId {
-        if y <= self.bedrock_top(x, z, y) {
-            return BlockId::BEDROCK;
-        }
-        if y > info.height {
-            return if y <= info.water {
-                BlockId::WATER
-            } else {
-                BlockId::AIR
-            };
-        }
-
-        let depth = info.height - y;
-        match info.surface {
+    /// Материал твёрдого блока на глубине `depth` от ближайшего воздуха или воды над ним
+    /// (0 — верхний блок): почва поверх камня по типу поверхности. В пустыне выше уровня
+    /// моря вся толща — песчаник: обрывы плато не вскрывают серый камень.
+    fn ground_block(&self, pos: IVec3, depth: i32, surface: Surface) -> BlockId {
+        let (x, z) = (pos.x, pos.z);
+        match surface {
             Surface::Desert if depth <= SOIL_DEPTH => BlockId::SAND,
-            Surface::Desert if depth <= SOIL_DEPTH + SANDSTONE_DEPTH => BlockId::SANDSTONE,
+            Surface::Desert | Surface::DesertRock
+                if depth <= SOIL_DEPTH + SANDSTONE_DEPTH || pos.y > SEA_LEVEL =>
+            {
+                BlockId::SANDSTONE
+            }
             _ if depth > SOIL_DEPTH => BlockId::STONE,
             Surface::Grass if depth == 0 => BlockId::GRASS,
             Surface::SnowyGround | Surface::Snow if depth == 0 => BlockId::SNOW,
             Surface::Grass | Surface::SnowyGround => BlockId::DIRT,
             Surface::Sand | Surface::Desert => BlockId::SAND,
+            Surface::DesertRock => BlockId::SANDSTONE,
             Surface::Seabed => {
                 if self.details.noise2(x as f32 / 9.0, z as f32 / 9.0) > 0.15 {
                     BlockId::GRAVEL
@@ -403,36 +425,67 @@ impl TerrainGenerator {
                 let (lx, lz) = (i % 16, i / 16);
                 let level = |dx: i32, dz: i32| at(lx + dx, lz + dz).height;
                 let slope = gradient(level(2, 0) - level(-2, 0), level(0, 2) - level(0, -2));
-                let here = Self::round_relief(at(lx, lz));
-                self.info_from(origin.x + lx, origin.z + lz, here, slope)
+                self.info_from(origin.x + lx, origin.z + lz, at(lx, lz), slope)
             })
             .collect()
     }
 
     /// Камень, почва, вода и бедрок с вырезанными пещерами; полублоки поверх рельефа.
+    /// Столбец идёт сверху вниз: твёрдость — по высоте рельефа, а в зонах навесов — по
+    /// трёхмерной плотности около неё; почва кладётся от каждого воздуха над камнем,
+    /// поэтому у полок и арок тоже есть верх из травы или песка.
     fn fill_terrain(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
         let origin = column.origin;
-        let top = infos.iter().map(|info| info.height).max().unwrap_or(WORLD_MIN_Y);
-        let caves = features::CaveField::new(
+        let band = |info: &ColumnInfo| (OVERHANG_BAND as f32 * info.overhang).ceil() as i32;
+        let top = infos
+            .iter()
+            .map(|info| info.height + band(info))
+            .max()
+            .unwrap_or(WORLD_MIN_Y);
+        let overhangs = infos.iter().any(|info| info.overhang > 0.0);
+        let field = features::CaveField::new(
             self,
             origin,
             IVec3::new(origin.x + 15, top, origin.z + 15),
+            overhangs,
         );
 
         for (i, &info) in infos.iter().enumerate() {
             let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
-            let caves = caves.column(x, z);
-            for y in WORLD_MIN_Y..=info.height.max(info.water) {
-                let mut block = self.column_block(x, y, z, info);
-                if y <= info.height && block != BlockId::BEDROCK && self.is_cave_in(&caves, y, info)
-                {
-                    block = if y <= features::LAVA_LEVEL {
+            let noise = field.column(x, z);
+            let band = band(&info);
+            // Сколько твёрдых блоков подряд над текущим (−1 — над ним воздух или вода).
+            let mut depth = -1;
+            for y in (WORLD_MIN_Y..=(info.height + band).max(info.water)).rev() {
+                let pos = IVec3::new(x, y, z);
+                if y <= self.bedrock_top(x, z, y) {
+                    column.set(pos, BlockId::BEDROCK);
+                    continue;
+                }
+                let solid = if band > 0 && (y - info.height).abs() <= band {
+                    let shape = noise.sample(y)[3];
+                    (info.height - y) as f32 + OVERHANG_BAND as f32 * info.overhang * shape > 0.0
+                } else {
+                    y <= info.height
+                };
+                if !solid {
+                    depth = -1;
+                    if y <= info.water {
+                        column.set(pos, BlockId::WATER);
+                    }
+                    continue;
+                }
+                depth += 1;
+                let block = if self.is_cave_in(&noise, y, info) {
+                    if y <= features::LAVA_LEVEL {
                         BlockId::LAVA
                     } else {
                         BlockId::AIR
-                    };
-                }
-                column.set(IVec3::new(x, y, z), block);
+                    }
+                } else {
+                    self.ground_block(pos, depth, info.surface)
+                };
+                column.set(pos, block);
             }
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
@@ -578,7 +631,10 @@ mod tests {
         let generator = TerrainGenerator::new(7);
         for i in -100..100 {
             let height = generator.height(i * 53, i * -29);
-            assert!((WORLD_MIN_Y + 1..WORLD_MAX_Y - 9).contains(&height), "{height}");
+            assert!(
+                (WORLD_MIN_Y + 1..WORLD_MAX_Y - 9).contains(&height),
+                "{height}"
+            );
         }
     }
 

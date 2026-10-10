@@ -105,10 +105,9 @@ impl Chunk {
         if bits > 0 {
             let per_word = 64 / bits as usize;
             for (word, indices) in chunk.words.iter_mut().zip(indices.chunks_exact(per_word)) {
-                *word = indices
-                    .iter()
-                    .enumerate()
-                    .fold(0, |word, (k, &index)| word | (index as u64) << (k as u32 * bits));
+                *word = indices.iter().enumerate().fold(0, |word, (k, &index)| {
+                    word | (index as u64) << (k as u32 * bits)
+                });
             }
         }
         chunk

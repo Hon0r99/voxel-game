@@ -432,7 +432,8 @@ mod bench {
             .find(|&pos| block(pos) == BlockId::AIR)
             .expect("пещера под центром");
 
-        for (name, camera) in [("с поверхности", surface), ("из пещеры", cave)] {
+        for (name, camera) in [("с поверхности", surface), ("из пещеры", cave)]
+        {
             let camera_chunk = ChunkPos::split(camera).0;
             culler.dirty = true;
             let started = Instant::now();
@@ -445,7 +446,8 @@ mod bench {
             let reachable = chunks
                 .iter()
                 .filter(|(pos, chunk)| {
-                    ChunkVisibility::of(chunk) != ChunkVisibility::NONE && culler.is_reachable(**pos)
+                    ChunkVisibility::of(chunk) != ChunkVisibility::NONE
+                        && culler.is_reachable(**pos)
                 })
                 .count();
             let marked: u32 = culler.reachable.iter().map(|w| w.count_ones()).sum();

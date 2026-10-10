@@ -713,10 +713,7 @@ impl Renderer {
         stats.total_chunks = self.chunk_meshes.len() as u32;
         let camera_chunk = ChunkPos::split(camera.position.floor().as_ivec3()).0;
         let traverse_started = Instant::now();
-        if self
-            .occlusion
-            .update(camera_chunk, self.occlusion_enabled)
-        {
+        if self.occlusion.update(camera_chunk, self.occlusion_enabled) {
             stats.occlusion_time = Some(traverse_started.elapsed());
         }
         let in_frustum: Vec<&GpuChunkMesh> = self
@@ -1341,7 +1338,10 @@ mod tests {
             .ok()
             .and_then(|value| {
                 let (x, z) = value.split_once(',')?;
-                Some(glam::IVec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+                Some(glam::IVec2::new(
+                    x.trim().parse().ok()?,
+                    z.trim().parse().ok()?,
+                ))
             })
             .unwrap_or(glam::IVec2::new(224, 1024));
         let generator = TerrainGenerator::new(42);
@@ -1366,8 +1366,11 @@ mod tests {
         let ground = generator.height(target.x, target.y) as f32;
         let (eye_x, eye_z) = (target.x + 200, target.y + 260);
         let eye_ground = generator.height(eye_x, eye_z).max(ground as i32) as f32;
-        let eye = Vec3::new(eye_x as f32, eye_ground + 70.0, eye_z as f32);
-        let mut camera = Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
+        // Под облаками (192), если рельеф позволяет.
+        let eye_height = (eye_ground + 70.0).min(185.0).max(eye_ground + 15.0);
+        let eye = Vec3::new(eye_x as f32, eye_height, eye_z as f32);
+        let mut camera =
+            Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
         camera.z_far = 2000.0;
         let pixels = renderer.render_to_pixels(&camera);
         let path =

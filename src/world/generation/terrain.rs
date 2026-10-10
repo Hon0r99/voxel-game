@@ -7,6 +7,9 @@
 //!   у гористого побережья русло глубже и шире — фьорд.
 //! - Озёра — по клеткам: в клетке может быть озеро со своим уровнем воды, котловина
 //!   плавно переходит в окружающий рельеф.
+//! - Эффектные формы — только в своих зонах: в жарком сухом климате — плато-месы с
+//!   террасами, сухие каньоны и останцы-шпили; в изрезанных нагорьях и на месах —
+//!   навесы и арки (сила трёхмерной плотности `Relief::overhang`, её считает генерация).
 //!
 //! Всё — чистые функции координат, как и остальная генерация.
 
@@ -25,6 +28,15 @@ pub struct Climate {
     pub ridges: f32,
     /// Шум рек: у нуля — русло.
     pub river: f32,
+    pub temperature: f32,
+    pub humidity: f32,
+}
+
+impl Climate {
+    /// Жаркий сухой климат: 0..1.
+    pub fn aridity(&self) -> f32 {
+        smoothstep(0.0, 0.2, self.temperature) * smoothstep(0.1, -0.1, self.humidity)
+    }
 }
 
 /// Рельеф столбца без округления: высота поверхности и уровень воды над ней.
@@ -33,6 +45,16 @@ pub struct Relief {
     pub height: f32,
     /// Уровень воды: море или озеро. Ниже рельефа — воды нет.
     pub water: i32,
+    /// Сила трёхмерной плотности у поверхности (навесы, арки): 0 — обычный рельеф.
+    pub overhang: f32,
+    pub climate: Climate,
+}
+
+/// Террасы: ровные ступени высотой `step` с крутыми уступами.
+fn terrace(height: f32, step: f32) -> f32 {
+    let level = (height - SEA_LEVEL as f32) / step;
+    let floor = level.floor();
+    SEA_LEVEL as f32 + (floor + smoothstep(0.75, 1.0, level - floor)) * step
 }
 
 /// Клетка сетки озёр и её возможное озеро.
@@ -56,11 +78,14 @@ impl TerrainGenerator {
         let erosion = self.erosion.fbm2(wx / 800.0, wz / 800.0, 4) * 1.7;
         let ridges = self.ridges.fbm2(wx / 420.0, wz / 420.0, 4) * 1.7;
         let river = self.rivers.fbm2(wx / 900.0, wz / 900.0, 4);
+        let (fx, fz) = (x as f32, z as f32);
         Climate {
             continentalness,
             erosion,
             ridges: 1.0 - (3.0 * ridges.abs().min(1.0) - 2.0).abs(),
             river,
+            temperature: self.temperature.fbm2(fx / 800.0, fz / 800.0, 3),
+            humidity: self.humidity.fbm2(fx / 600.0, fz / 600.0, 3),
         }
     }
 
@@ -78,6 +103,7 @@ impl TerrainGenerator {
         let climate = self.climate(x, z);
         let land = self.land_height(x, z, &climate);
         let height = self.carve_river(land, &climate);
+        let overhang = self.overhang(x, z, &climate);
         match self.lake_at(x, z) {
             Some((lake, distance)) => {
                 // Дно — чаша глубиной до трети радиуса, к краю зоны — исходный рельеф,
@@ -86,14 +112,19 @@ impl TerrainGenerator {
                 let bottom = lake.level as f32 - depth;
                 let shore = height.max(lake.level as f32 + 1.0);
                 let t = smoothstep(0.75, LAKE_BLEND, distance / lake.radius);
+                // Навесы у озера вскрыли бы берег под водой — их здесь нет.
                 Relief {
                     height: bottom + (shore - bottom) * t,
                     water: lake.level,
+                    overhang: 0.0,
+                    climate,
                 }
             }
             None => Relief {
                 height,
                 water: SEA_LEVEL,
+                overhang,
+                climate,
             },
         }
     }
@@ -121,13 +152,24 @@ impl TerrainGenerator {
         let rugged = (1.0 - smoothstep(-0.45, 0.3, climate.erosion)) * inland;
         let flat = smoothstep(0.1, 0.6, climate.erosion);
 
-        let hills =
-            self.hills.fbm2(fx / 180.0, fz / 180.0, 4) * (3.0 + 15.0 * (1.0 - flat)) * (0.3 + 0.7 * inland);
+        let hills = self.hills.fbm2(fx / 180.0, fz / 180.0, 4)
+            * (3.0 + 15.0 * (1.0 - flat))
+            * (0.3 + 0.7 * inland);
         // Горные цепи — вдоль длинных извилистых нулевых линий своего шума, высота цепи
         // меняется по длине; внутри — острые гребни. Изрезанные районы вне цепей — нагорья.
         let (wx, wz) = self.warped(x, z);
-        let chain = 1.0 - smoothstep(0.0, 0.2, self.chains.fbm2(wx / 1400.0, wz / 1400.0, 3).abs());
-        let massif = 0.6 + 0.4 * self.massifs.fbm2(fx / 700.0, fz / 700.0, 2).clamp(-1.0, 1.0);
+        let chain = 1.0
+            - smoothstep(
+                0.0,
+                0.2,
+                self.chains.fbm2(wx / 1400.0, wz / 1400.0, 3).abs(),
+            );
+        let massif = 0.6
+            + 0.4
+                * self
+                    .massifs
+                    .fbm2(fx / 700.0, fz / 700.0, 2)
+                    .clamp(-1.0, 1.0);
         let crest = self.ridged(fx / 300.0, fz / 300.0);
         let chain_height = chain * chain * 230.0 * massif * (1.0 - 0.6 * flat);
         let highland = 70.0 * rugged;
@@ -135,7 +177,58 @@ impl TerrainGenerator {
         let peaks_and_valleys =
             climate.ridges.max(0.0) * 40.0 * rugged + climate.ridges * 8.0 * inland * (1.0 - flat);
 
-        (base + hills + mountains + peaks_and_valleys).min((WORLD_MAX_Y - 24) as f32)
+        let height = base + hills + mountains + peaks_and_valleys;
+        let height = self.mesa(x, z, height, climate);
+        height.min((WORLD_MAX_Y - 24) as f32)
+    }
+
+    /// Насколько точка — в зоне плато-мес (жарко, сухо, глубь суши): 0..1.
+    fn mesa_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+        let patches = self.plateaus.fbm2(x as f32 / 900.0, z as f32 / 900.0, 2);
+        climate.aridity()
+            * smoothstep(0.0, 0.2, climate.continentalness)
+            * smoothstep(-0.3, 0.0, patches)
+    }
+
+    /// Плато-месы: рельеф поднят до плато, нарезан террасами, прорезан сухими каньонами,
+    /// между террасами — останцы-шпили.
+    fn mesa(&self, x: i32, z: i32, height: f32, climate: &Climate) -> f32 {
+        let zone = self.mesa_zone(x, z, climate);
+        if zone <= 0.0 {
+            return height;
+        }
+        let (fx, fz) = (x as f32, z as f32);
+        let plateau = 92.0 + 40.0 * self.plateaus.fbm2(fx / 260.0, fz / 260.0, 3);
+        let mut lifted = height.max(plateau);
+        // Останцы: редкие высокие столбы.
+        let spire = self.spires.noise2(fx / 11.0, fz / 11.0);
+        if spire > 0.5 {
+            lifted += ((spire - 0.5) / 0.5).sqrt() * 40.0;
+        }
+        // Сухой каньон по нулевой линии своего шума — с отвесными стенами.
+        let (wx, wz) = self.warped(x, z);
+        let canyon = self.canyons.fbm2(wx / 500.0, wz / 500.0, 3).abs();
+        if canyon < 0.035 {
+            let floor = (SEA_LEVEL + 5) as f32;
+            let cut = (1.0 - canyon / 0.035).powf(0.4);
+            lifted -= (lifted - floor).max(0.0) * cut;
+        }
+        let terraced = terrace(lifted, 9.0);
+        height + (terraced - height) * zone
+    }
+
+    /// Сила навесов и арок: в изрезанных нагорьях и на месах, пятнами.
+    fn overhang(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+        let inland = smoothstep(0.02, 0.3, climate.continentalness);
+        if inland <= 0.0 {
+            return 0.0;
+        }
+        let rugged = 1.0 - smoothstep(-0.45, 0.3, climate.erosion);
+        let zone = rugged.max(self.mesa_zone(x, z, climate));
+        let patches = self.drama.fbm2(x as f32 / 600.0, z as f32 / 600.0, 2);
+        // Не у рек: навесы вскрыли бы берега русла.
+        let away_from_river = smoothstep(0.02, 0.06, climate.river.abs());
+        zone * inland * away_from_river * smoothstep(-0.05, 0.2, patches)
     }
 
     /// Гребневый мультифрактал: `1 - |шум|` в квадрате, каждая октава весится предыдущей —
@@ -145,7 +238,11 @@ impl TerrainGenerator {
         let (mut amplitude, mut frequency, mut weight) = (1.0, 1.0, 1.0);
         for octave in 0..5 {
             let offset = octave as f32 * 31.7;
-            let n = 1.0 - self.mountains.noise2(x * frequency + offset, z * frequency - offset).abs();
+            let n = 1.0
+                - self
+                    .mountains
+                    .noise2(x * frequency + offset, z * frequency - offset)
+                    .abs();
             let n = n * n * weight;
             weight = (n * 1.8).clamp(0.0, 1.0);
             sum += n * amplitude;
@@ -252,10 +349,7 @@ impl TerrainGenerator {
             level = level.min(self.carve_river(self.land_height(x, z, &climate), &climate));
         }
         let level = level.floor() as i32 - 1;
-        (level > SEA_LEVEL + 1 && level < 140).then_some(Lake {
-            radius,
-            level,
-        })
+        (level > SEA_LEVEL + 1 && level < 140).then_some(Lake { radius, level })
     }
 }
 
@@ -291,7 +385,9 @@ mod tests {
                 .collect();
             let block = |pos: IVec3| {
                 let (chunk, local) = ChunkPos::split(pos);
-                chunks.get(&chunk).map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+                chunks
+                    .get(&chunk)
+                    .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
             };
             let mut lake_water = 0;
             for z in (cz - 3) * 16..(cz + 4) * 16 {
@@ -355,7 +451,11 @@ mod tests {
                 .iter()
                 .filter(|&&h| h >= band as f32 && h < (band + 20) as f32)
                 .count();
-            println!("  {band}–{}: {:.1}%", band + 20, count as f32 * 100.0 / total as f32);
+            println!(
+                "  {band}–{}: {:.1}%",
+                band + 20,
+                count as f32 * 100.0 / total as f32
+            );
         }
     }
 }
@@ -421,11 +521,18 @@ mod relief_map {
                     if lake {
                         [40.0, 170.0 - 60.0 * depth, 220.0]
                     } else {
-                        [50.0 - 30.0 * depth, 110.0 - 70.0 * depth, 200.0 - 80.0 * depth]
+                        [
+                            50.0 - 30.0 * depth,
+                            110.0 - 70.0 * depth,
+                            200.0 - 80.0 * depth,
+                        ]
                     }
                 } else {
                     let h = relief.height;
-                    let index = stops.iter().position(|(level, _)| h < *level).unwrap_or(stops.len());
+                    let index = stops
+                        .iter()
+                        .position(|(level, _)| h < *level)
+                        .unwrap_or(stops.len());
                     let base = if index == 0 {
                         stops[0].1
                     } else if index == stops.len() {
@@ -436,9 +543,18 @@ mod relief_map {
                         std::array::from_fn(|k| c0[k] + (c1[k] - c0[k]) * t)
                     };
                     // Светотень с северо-запада.
-                    let west = if column > 0 { line[column - 1].height } else { h };
-                    let north = if row > 0 { rows[row - 1][column].height } else { h };
-                    let shade = (1.0 + (2.0 * h - west - north) / scale as f32 * 0.08).clamp(0.6, 1.4);
+                    let west = if column > 0 {
+                        line[column - 1].height
+                    } else {
+                        h
+                    };
+                    let north = if row > 0 {
+                        rows[row - 1][column].height
+                    } else {
+                        h
+                    };
+                    let shade =
+                        (1.0 + (2.0 * h - west - north) / scale as f32 * 0.08).clamp(0.6, 1.4);
                     base.map(|c| c * shade)
                 };
                 pixels.extend(color.map(|c| c.clamp(0.0, 255.0) as u8));
@@ -448,5 +564,54 @@ mod relief_map {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/relief-map.png");
         crate::world::map::save_png(&path, SIZE as u32, &pixels).unwrap();
         println!("карта высот: {}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod zones {
+    use super::*;
+
+    /// Доли особых зон на квадрате 16×16 км и ближайшие к началу мира места с ними —
+    /// куда смотреть превью: `cargo test --release terrain_zones -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn terrain_zones() {
+        let generator = TerrainGenerator::new(42);
+        let (mut arid, mut mesa, mut overhang, mut total) = (0, 0, 0, 0);
+        for z in (-8192..8192).step_by(64) {
+            for x in (-8192..8192).step_by(64) {
+                let climate = generator.climate(x, z);
+                total += 1;
+                arid += (climate.aridity() > 0.5) as u32;
+                mesa += (generator.mesa_zone(x, z, &climate) > 0.5) as u32;
+                overhang += (generator.overhang(x, z, &climate) > 0.5) as u32;
+            }
+        }
+        let share = |count: u32| count as f32 * 100.0 / total as f32;
+        println!(
+            "сухо {:.1}%, месы {:.1}%, навесы {:.1}%",
+            share(arid),
+            share(mesa),
+            share(overhang)
+        );
+        let nearest = |found: &dyn Fn(i32, i32) -> bool| {
+            (0..200).find_map(|ring: i32| {
+                (-ring..=ring)
+                    .flat_map(|i| [(i, -ring), (i, ring), (-ring, i), (ring, i)])
+                    .map(|(x, z)| (x * 32, z * 32))
+                    .find(|&(x, z)| found(x, z))
+            })
+        };
+        println!(
+            "ближайшая меса {:?}",
+            nearest(&|x, z| generator.mesa_zone(x, z, &generator.climate(x, z)) > 0.9)
+        );
+        println!(
+            "ближайшие навесы не в пустыне {:?}",
+            nearest(&|x, z| {
+                let climate = generator.climate(x, z);
+                generator.overhang(x, z, &climate) > 0.8 && climate.aridity() < 0.1
+            })
+        );
     }
 }

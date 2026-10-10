@@ -77,11 +77,15 @@ impl ColumnLight {
     fn from_layers(values: &[u8]) -> Self {
         debug_assert!(values.len().is_multiple_of(SECTION_LEN));
         let sections = (0..WORLD_HEIGHT_CHUNKS as usize)
-            .map(|cy| match values.get(cy * SECTION_LEN..(cy + 1) * SECTION_LEN) {
-                None => SectionLight::Uniform(pack(MAX_LIGHT, 0)),
-                Some(data) if data.iter().all(|&v| v == data[0]) => SectionLight::Uniform(data[0]),
-                Some(data) => SectionLight::Data(data.into()),
-            })
+            .map(
+                |cy| match values.get(cy * SECTION_LEN..(cy + 1) * SECTION_LEN) {
+                    None => SectionLight::Uniform(pack(MAX_LIGHT, 0)),
+                    Some(data) if data.iter().all(|&v| v == data[0]) => {
+                        SectionLight::Uniform(data[0])
+                    }
+                    Some(data) => SectionLight::Data(data.into()),
+                },
+            )
             .collect();
         Self { sections }
     }
@@ -244,7 +248,10 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
             .iter()
             .map(|block| (block.def().light_filter, block.def().light_emission))
             .collect();
-        if props.iter().all(|&(filter, emission)| filter == 0 && emission == 0) {
+        if props
+            .iter()
+            .all(|&(filter, emission)| filter == 0 && emission == 0)
+        {
             continue;
         }
         if let [(uniform_filter, 0)] = props[..] {

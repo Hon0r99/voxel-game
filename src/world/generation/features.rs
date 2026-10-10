@@ -3,8 +3,7 @@
 use glam::IVec3;
 
 use super::{
-    Biome, ColumnBuilder, ColumnInfo, STONE_LEVEL, Surface, TerrainGenerator,
-    smoothstep,
+    Biome, ColumnBuilder, ColumnInfo, STONE_LEVEL, Surface, TerrainGenerator, smoothstep,
     trees::{MAX_REACH, Tree, TreeKind},
 };
 use crate::world::{
@@ -77,17 +76,23 @@ const DIRECTIONS: [IVec3; 6] = [
 /// ценой генерации.
 const CAVE_STEP: i32 = 4;
 
-/// Шумы пещер в узлах решётки над областью: полости («сыр») и два шума туннелей.
+/// Шумы в узлах решётки над областью: полости («сыр»), два шума туннелей и форма навесов
+/// (трёхмерная плотность у поверхности; считается, только если навесы нужны).
 pub(super) struct CaveField {
     /// Первый узел (в шагах решётки) и число узлов по осям.
     min: IVec3,
     size: IVec3,
-    values: Vec<[f32; 3]>,
+    values: Vec<[f32; 4]>,
 }
 
 impl CaveField {
     /// Узлы, покрывающие блоки от `min` до `max` включительно.
-    pub(super) fn new(generator: &TerrainGenerator, min: IVec3, max: IVec3) -> Self {
+    pub(super) fn new(
+        generator: &TerrainGenerator,
+        min: IVec3,
+        max: IVec3,
+        overhangs: bool,
+    ) -> Self {
         let first = min.div_euclid(IVec3::splat(CAVE_STEP));
         let size = max.div_euclid(IVec3::splat(CAVE_STEP)) - first + IVec3::splat(2);
         let mut values = Vec::with_capacity((size.x * size.y * size.z) as usize);
@@ -95,7 +100,7 @@ impl CaveField {
             for ny in 0..size.y {
                 for nx in 0..size.x {
                     let node = (first + IVec3::new(nx, ny, nz)) * CAVE_STEP;
-                    values.push(generator.cave_noise(node));
+                    values.push(generator.cave_noise(node, overhangs));
                 }
             }
         }
@@ -143,11 +148,11 @@ impl CaveField {
 /// Шумы пещер на одной вертикали по уровням решётки.
 pub(super) struct CaveColumn {
     first_level: i32,
-    levels: Vec<[f32; 3]>,
+    levels: Vec<[f32; 4]>,
 }
 
 impl CaveColumn {
-    pub(super) fn sample(&self, y: i32) -> [f32; 3] {
+    pub(super) fn sample(&self, y: i32) -> [f32; 4] {
         let level = (y.div_euclid(CAVE_STEP) - self.first_level) as usize;
         let t = y.rem_euclid(CAVE_STEP) as f32 / CAVE_STEP as f32;
         let (below, above) = (self.levels[level], self.levels[level + 1]);
@@ -160,14 +165,21 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 impl TerrainGenerator {
-    /// Шумы пещер в точке (узле решётки).
-    fn cave_noise(&self, pos: IVec3) -> [f32; 3] {
+    /// Шумы пещер (и навесов) в точке — узле решётки.
+    fn cave_noise(&self, pos: IVec3, overhangs: bool) -> [f32; 4] {
         let (fx, fy, fz) = (pos.x as f32, pos.y as f32, pos.z as f32);
         let cheese = self.cave_cheese.noise3(fx / 48.0, fy / 28.0, fz / 48.0)
             + 0.25 * self.cave_cheese.noise3(fx / 16.0, fy / 12.0, fz / 16.0);
         let a = self.cave_tunnel_a.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
         let b = self.cave_tunnel_b.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
-        [cheese, a, b]
+        // Навесы: по вертикали шум мельче, чем по горизонтали, — полки и арки.
+        let shape = if overhangs {
+            self.overhangs.noise3(fx / 36.0, fy / 14.0, fz / 36.0) * 1.6
+                + 0.3 * self.overhangs.noise3(fx / 13.0, fy / 7.0, fz / 13.0)
+        } else {
+            0.0
+        };
+        [cheese, a, b, shape]
     }
 
     /// Вырезана ли в этой клетке пещера. Чистая функция координат: деревья соседних столбцов
@@ -175,7 +187,7 @@ impl TerrainGenerator {
     /// по общей решётке (`is_cave_in`) — с теми же операциями, поэтому результат совпадает.
     pub(super) fn is_cave(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> bool {
         let pos = IVec3::new(x, y, z);
-        let column = CaveField::new(self, pos, pos).column(x, z);
+        let column = CaveField::new(self, pos, pos, false).column(x, z);
         self.is_cave_in(&column, y, info)
     }
 
@@ -188,7 +200,7 @@ impl TerrainGenerator {
         if info.height <= info.water + 2 && y > info.height - 6 {
             return false;
         }
-        let [cheese, a, b] = column.sample(y);
+        let [cheese, a, b, _] = column.sample(y);
 
         // Полости: крупный 3D-шум, к глубине чаще; у поверхности их нет.
         let depth = info.height - y;
@@ -310,6 +322,10 @@ impl TerrainGenerator {
         let x = cell_x * TREE_CELL + (hash % TREE_CELL as u64) as i32;
         let z = cell_z * TREE_CELL + ((hash >> 8) % TREE_CELL as u64) as i32;
         let info = self.column_info(x, z);
+        // У навесов верх столбца не на `height` — дерево повисло бы или ушло в камень.
+        if info.overhang > 0.0 {
+            return None;
+        }
 
         let birch = (hash >> 40) & 1 == 1;
         // Один дуб из шестнадцати — старый, с полным стволом.
@@ -362,7 +378,7 @@ mod tests {
     fn point_cave_query_matches_column_field() {
         let generator = TerrainGenerator::new(9);
         let origin = IVec3::new(-48, WORLD_MIN_Y, 32);
-        let field = CaveField::new(&generator, origin, origin + IVec3::new(15, 200, 15));
+        let field = CaveField::new(&generator, origin, origin + IVec3::new(15, 200, 15), false);
         let mut caves = 0;
         for (x, z) in [(-48, 32), (-41, 39), (-33, 47), (-40, 33)] {
             let info = generator.column_info(x, z);
