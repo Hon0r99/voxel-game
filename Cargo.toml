@@ -1,0 +1,12 @@
+[package]
+name = "voxel-game"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+glam = "0.34.1"
+pollster = "1.0.1"
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+wgpu = "30.0.1"
+winit = "0.30.13"
