@@ -8,6 +8,7 @@ mod models;
 mod outline;
 mod placeholder_textures;
 mod post;
+mod shadows;
 mod sky;
 mod sprites;
 mod terrain_lod;
@@ -40,6 +41,7 @@ pub use models::ModelBox;
 use models::ModelRenderer;
 use outline::BlockOutline;
 use post::{HDR_FORMAT, PostProcess};
+use shadows::{SHADOW_RADIUS, ShadowMap};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
@@ -130,6 +132,36 @@ struct FrameUniform {
     /// Центр загруженного мира (x, z) и радиус, внутри которого дальний рельеф не рисуется.
     /// Объявлено только в `lod.wgsl`; остальным шейдерам хватает начала структуры.
     lod: [f32; 4],
+    /// Вид-проекция карты теней.
+    shadow_view_proj: [[f32; 4]; 4],
+    /// xyz — направление на светило (солнце или луну), w — сила прямого света.
+    light_direction: [f32; 4],
+    /// rgb — цвет прямого света, a — радиус области теней.
+    light_color: [f32; 4],
+}
+
+/// Прямой свет: направление на светило, сила и цвет. Днём — солнце (к закату теплее),
+/// ночью — слабая голубоватая луна напротив; в сумерках сила уходит в ноль.
+fn direct_light(sun_angle: f32) -> (Vec3, f32, Vec3) {
+    // Наклон по Z, чтобы тени не шли строго вдоль осей блоков.
+    let sun = Vec3::new(sun_angle.cos(), sun_angle.sin(), 0.35).normalize();
+    let smoothstep = |edge: f32, x: f32| {
+        let t = (x / edge).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    if sun.y > 0.0 {
+        let noon = Vec3::new(1.0, 0.95, 0.85);
+        let sunset = Vec3::new(1.0, 0.55, 0.3);
+        let color = sunset.lerp(noon, smoothstep(0.4, sun.y));
+        (sun, smoothstep(0.15, sun.y), color)
+    } else {
+        let moon = -sun;
+        (
+            moon,
+            smoothstep(0.15, moon.y) * 0.35,
+            Vec3::new(0.55, 0.65, 1.0) * 0.4,
+        )
+    }
 }
 
 struct GpuChunkMesh {
@@ -563,6 +595,9 @@ impl Renderer {
             (atmosphere.sky_color, self.fog_range)
         };
         let [r, g, b] = fog_color;
+        let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
+        let shadow_view_projection = shadows::light_view_projection(camera.position, toward_light);
+        let shadow_frustum = Frustum::from_view_projection(shadow_view_projection);
         let uniform = FrameUniform {
             view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
@@ -572,6 +607,9 @@ impl Renderer {
             daylight: atmosphere.daylight,
             time: (atmosphere.time % ANIMATION_PERIOD) as f32,
             lod: self.lod_clip,
+            shadow_view_proj: shadow_view_projection.to_cols_array_2d(),
+            light_direction: toward_light.extend(light_strength).to_array(),
+            light_color: light_color.extend(SHADOW_RADIUS).to_array(),
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -623,6 +661,17 @@ impl Renderer {
         );
         stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
         let draw_count = draws.len();
+        // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения.
+        let casts_shadows = light_strength > 0.0;
+        if casts_shadows {
+            draws.extend(
+                self.chunk_meshes
+                    .iter()
+                    .filter(|chunk| chunk.is_visible(&shadow_frustum))
+                    .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
+            );
+        }
+        let shadow_draws = draw_count..draws.len();
         stats.triangles += self.lod.prepare(&self.device, &self.queue, &frustum);
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
@@ -632,6 +681,31 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame-encoder"),
             });
+
+        // Карта теней: глубина из положения светила.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.pipelines.shadows.view(),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if casts_shadows {
+                pass.set_pipeline(self.pipelines.shadows.pipeline());
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+                self.chunk_pool.draw(&mut pass, shadow_draws);
+            }
+        }
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -672,6 +746,7 @@ impl Renderer {
 
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
 
             pass.set_pipeline(&self.pipelines.opaque);
             self.chunk_pool.draw(&mut pass, 0..opaque_draws);
@@ -689,6 +764,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.translucent);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
             self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
@@ -723,6 +799,7 @@ impl Renderer {
 /// Раскладка данных кадра и пайплайны мира. Не зависят от окна, поэтому создаются и в тестах.
 struct WorldPipelines {
     frame_layout: wgpu::BindGroupLayout,
+    shadows: ShadowMap,
     /// Привязки мира (кадр + текстуры блоков) — общие и для спрайтов.
     layout: wgpu::PipelineLayout,
     opaque: wgpu::RenderPipeline,
@@ -757,9 +834,20 @@ impl WorldPipelines {
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
 
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow-pipeline-layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
+            immediate_size: 0,
+        });
+        let shadows = ShadowMap::new(device, &shadow_layout, &shader);
+
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("block-pipeline-layout"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&block_textures.bind_group_layout),
+                Some(&shadows.bind_group_layout),
+            ],
             immediate_size: 0,
         });
 
@@ -768,6 +856,7 @@ impl WorldPipelines {
             opaque: pipeline(BlockPass::Opaque),
             translucent: pipeline(BlockPass::Translucent),
             frame_layout,
+            shadows,
             layout,
         }
     }
@@ -963,6 +1052,7 @@ mod tests {
             });
             pass.set_bind_group(0, &frame_bind_group, &[]);
             pass.set_bind_group(1, &block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &pipelines.shadows.bind_group, &[]);
             pass.set_pipeline(&pipelines.opaque);
             pool.draw(&mut pass, 0..6);
             pass.set_pipeline(&pipelines.translucent);
@@ -1112,6 +1202,11 @@ mod tests {
         );
         camera.z_far = 1500.0;
         renderer.set_fog_range(300.0, 620.0);
+        // Солнце после полудня: тени длинные и видны.
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 2.35,
+            ..Atmosphere::default()
+        });
 
         // Мобы перед камерой: проверка моделей.
         use crate::simulation::mobs::{Mob, MobKind};
@@ -1139,6 +1234,23 @@ mod tests {
 
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Второй кадр: лес сбоку при утреннем солнце — видны тени крон на траве.
+        renderer.set_models(Vec::new());
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.6,
+            ..Atmosphere::default()
+        });
+        let forest = generator.height(60, 20) as f32;
+        let camera = Camera::looking_at(
+            Vec3::new(38.0, forest + 14.0, 48.0),
+            Vec3::new(64.0, forest, 14.0),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-2.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }

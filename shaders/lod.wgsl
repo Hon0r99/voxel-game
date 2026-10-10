@@ -10,6 +10,11 @@ struct Frame {
     time: f32,
     // xy — центр загруженного мира (x, z), z — радиус, внутри которого рисуют чанки.
     lod: vec4<f32>,
+    shadow_view_proj: mat4x4<f32>,
+    // xyz — направление на светило, w — сила прямого света.
+    light_direction: vec4<f32>,
+    // rgb — цвет прямого света.
+    light_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -30,13 +35,15 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) layer: u32,
-    @location(1) brightness: f32,
+    @location(1) brightness: vec3<f32>,
     @location(2) world_position: vec3<f32>,
 };
 
 // Самый мелкий мип текстуры 16×16 — 1×1, то есть её средний цвет.
 const AVERAGE_MIP: f32 = 4.0;
 const MIN_BRIGHTNESS: f32 = 0.06;
+// Как в block.wgsl: доля рассеянного света неба.
+const SKY_AMBIENT: f32 = 0.45;
 // Плитки чуть ниже настоящего рельефа: там, где они заходят под чанки, побеждают чанки.
 const SINK: f32 = 0.75;
 
@@ -46,8 +53,12 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);
     output.layer = input.layer;
-    // Поверхность под открытым небом: небесный свет 15 с поправкой на время суток.
-    output.brightness = input.shade * max(frame.daylight, MIN_BRIGHTNESS);
+    // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила (без теней,
+    // как у чанков вдали). Сторону стенки знак не хранит: берётся модуль проекции света.
+    let toward = frame.light_direction.xyz;
+    let facing = select(select(abs(toward.z), abs(toward.x), input.shade < 0.7), max(toward.y, 0.0), input.shade > 0.9);
+    let direct = frame.light_color.rgb * frame.light_direction.w * facing;
+    output.brightness = max(vec3<f32>(input.shade * frame.daylight * SKY_AMBIENT) + direct, vec3<f32>(MIN_BRIGHTNESS));
     output.world_position = world_position;
     return output;
 }

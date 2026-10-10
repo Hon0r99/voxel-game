@@ -1,3 +1,5 @@
+// Раскладка совпадает с `FrameUniform` в renderer/mod.rs. Другие шейдеры объявляют только
+// начало структуры.
 struct Frame {
     view_proj: mat4x4<f32>,
     camera_position: vec4<f32>,
@@ -6,8 +8,15 @@ struct Frame {
     fog_end: f32,
     // Яркость неба: 1 днём, около 0.2 ночью.
     daylight: f32,
-    // Секунды с начала мира — для анимации воды.
+    // Секунды (по модулю периода анимаций) — для воды и ветра.
     time: f32,
+    lod: vec4<f32>,
+    // Вид-проекция карты теней (из положения солнца или луны).
+    shadow_view_proj: mat4x4<f32>,
+    // xyz — направление на светило, w — сила прямого света (0 в сумерках).
+    light_direction: vec4<f32>,
+    // rgb — цвет прямого света, a — радиус области теней.
+    light_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -19,8 +28,16 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
+@group(2) @binding(0)
+var shadow_map: texture_depth_2d;
+
+@group(2) @binding(1)
+var shadow_sampler: sampler_comparison;
+
 // Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
 const TEXTURE_SIZE: f32 = 16.0;
+// Сторона карты теней (SHADOW_MAP_SIZE в renderer/shadows.rs).
+const SHADOW_MAP_SIZE: f32 = 4096.0;
 
 // Выборка «чётких пикселей» при линейном анизотропном сэмплере: вблизи текстура остаётся
 // пиксельной (сглажен только шов между текселями шириной в пиксель экрана), вдали работают
@@ -36,7 +53,7 @@ fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
 // Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs):
 // `packed`: биты 0–14 — x, y, z; 15–24 — u, v; 25–27 — сторона.
 // `lighting`: биты 0–7 — слой текстуры; 8–11 — небесный свет; 12–15 — свет от блоков;
-// 16–17 — затенение AO.
+// 16–17 — затенение AO; 18 — качается на ветру.
 struct VertexInput {
     @location(0) packed: u32,
     @location(1) lighting: u32,
@@ -48,13 +65,24 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layer: u32,
-    @location(2) brightness: vec3<f32>,
-    @location(3) world_position: vec3<f32>,
+    @location(2) @interpolate(flat) face: u32,
+    // x — открытость небу (0..1), y — AO, z — свет от блоков (0..1).
+    @location(3) light: vec3<f32>,
+    @location(4) world_position: vec3<f32>,
 };
 
-// Постоянное затенение сторон, как в классическом Minecraft; порядок как в `Face`,
+// Рассеянный свет неба на сторонах, как в классическом Minecraft; порядок как в `Face`,
 // последний элемент — растения-«крестики» (`CROSS_FACE` в meshing.rs).
 var<private> FACE_SHADE: array<f32, 7> = array<f32, 7>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8, 0.9);
+var<private> FACE_NORMAL: array<vec3<f32>, 7> = array<vec3<f32>, 7>(
+    vec3<f32>(1.0, 0.0, 0.0),
+    vec3<f32>(-1.0, 0.0, 0.0),
+    vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, -1.0, 0.0),
+    vec3<f32>(0.0, 0.0, 1.0),
+    vec3<f32>(0.0, 0.0, -1.0),
+    vec3<f32>(0.0, 1.0, 0.0),
+);
 
 // Яркость за каждую ступень затенения AO (0 — нет, 3 — угол между двумя стенами).
 var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
@@ -63,14 +91,15 @@ var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
 // чтобы пещеры без источников света не были чёрными провалами.
 const LIGHT_FALLOFF: f32 = 0.8;
 const MIN_BRIGHTNESS: f32 = 0.06;
+// Доля рассеянного света неба; остальное даёт прямое солнце.
+const SKY_AMBIENT: f32 = 0.45;
 // Свет факелов и лавы тёплый.
 const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.85, 0.65);
 // Слой текстуры воды (`TextureId::Water`): её поверхность колышется.
 const WATER_LAYER: u32 = 10u;
 
-// Качание на ветру: два синуса с разными частотами по мировым координатам — соседние
-// блоки двигаются согласованно, без щелей. Растения качаются сильнее листвы.
-// Периоды (2π/1.7 и 2π/1.1 с) не обязаны делить период времени анимаций: сбой раз в час.
+// Качание на ветру: синусы с разными частотами по мировым координатам — соседние блоки
+// двигаются согласованно, без щелей. Растения качаются сильнее листвы.
 fn sway(position: vec3<f32>, plant: bool) -> vec3<f32> {
     let t = frame.time;
     let phase = position.x * 0.45 + position.z * 0.35 + position.y * 0.2;
@@ -83,35 +112,69 @@ fn sway(position: vec3<f32>, plant: bool) -> vec3<f32> {
     );
 }
 
-@vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
+struct Decoded {
+    world_position: vec3<f32>,
+    uv: vec2<f32>,
+    face: u32,
+    layer: u32,
+};
+
+// Позиция (с качанием), UV, сторона и слой — общее для основного прохода и теней.
+fn decode(input: VertexInput) -> Decoded {
     let p = input.packed;
     let local = vec3<f32>(f32(p & 31u), f32((p >> 5u) & 31u), f32((p >> 10u) & 31u));
-    let uv = vec2<f32>(f32((p >> 15u) & 31u), f32((p >> 20u) & 31u));
-    let face = (p >> 25u) & 7u;
+    var out: Decoded;
+    out.uv = vec2<f32>(f32((p >> 15u) & 31u), f32((p >> 20u) & 31u));
+    out.face = (p >> 25u) & 7u;
+    out.layer = input.lighting & 0xffu;
+    out.world_position = input.chunk_origin + local;
+    if ((input.lighting >> 18u) & 1u) == 1u {
+        out.world_position += sway(out.world_position, out.face == 6u);
+    }
+    return out;
+}
 
-    let layer = input.lighting & 0xffu;
+@vertex
+fn vs_main(input: VertexInput) -> VertexOutput {
+    let decoded = decode(input);
     let sky_light = f32((input.lighting >> 8u) & 15u);
     let block_light = f32((input.lighting >> 12u) & 15u);
     let occlusion = (input.lighting >> 16u) & 3u;
 
-    // Каналы не складываются: берётся более яркий, как в Minecraft.
-    let sky = pow(LIGHT_FALLOFF, 15.0 - sky_light) * frame.daylight;
-    let block = select(0.0, pow(LIGHT_FALLOFF, 15.0 - block_light), block_light > 0.0);
-    let light = max(max(vec3<f32>(sky), block * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
-
-    var world_position = input.chunk_origin + local;
-    if ((input.lighting >> 18u) & 1u) == 1u {
-        world_position += sway(world_position, face == 6u);
-    }
-
     var output: VertexOutput;
-    output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);
-    output.uv = uv;
-    output.layer = layer;
-    output.brightness = FACE_SHADE[face] * AO_BRIGHTNESS[occlusion] * light;
-    output.world_position = world_position;
+    output.clip_position = frame.view_proj * vec4<f32>(decoded.world_position, 1.0);
+    output.uv = decoded.uv;
+    output.layer = decoded.layer;
+    output.face = decoded.face;
+    output.light = vec3<f32>(
+        pow(LIGHT_FALLOFF, 15.0 - sky_light),
+        AO_BRIGHTNESS[occlusion],
+        select(0.0, pow(LIGHT_FALLOFF, 15.0 - block_light), block_light > 0.0),
+    );
+    output.world_position = decoded.world_position;
     return output;
+}
+
+// Доля прямого света (1 — освещено): PCF 3×3 по карте теней, к краю области — плавно 1.
+fn shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    // Сдвиг по нормали убирает самозатенение освещённых граней.
+    let clip = frame.shadow_view_proj * vec4<f32>(world_position + normal * 0.06, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let texel = 1.0 / SHADOW_MAP_SIZE;
+    var lit = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            let offset = vec2<f32>(f32(dx), f32(dy)) * texel;
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, ndc.z);
+        }
+    }
+    lit /= 9.0;
+    let radius = frame.light_color.a;
+    let distance = length(world_position.xz - frame.camera_position.xz);
+    let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0;
+    let fade = select(smoothstep(radius * 0.7, radius * 0.95, distance), 1.0, outside);
+    return mix(lit, 1.0, fade);
 }
 
 @fragment
@@ -124,10 +187,55 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
+    let openness = input.light.x;
+    let ao = input.light.y;
+    let normal = FACE_NORMAL[input.face];
+
+    // Рассеянный свет неба — по открытости (flood-fill света) и стороне грани.
+    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face];
+    // Прямой свет светила — только под открытым небом и не в тени.
+    let toward_light = frame.light_direction.xyz;
+    let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face == 6u);
+    var direct = vec3<f32>(0.0);
+    let outdoors = smoothstep(0.55, 1.0, openness);
+    if frame.light_direction.w > 0.0 && facing > 0.0 && outdoors > 0.0 {
+        direct = frame.light_color.rgb * frame.light_direction.w * facing * outdoors
+            * shadow(input.world_position, normal);
+    }
+    let sky = (vec3<f32>(ambient) + direct) * ao;
+    // Каналы не складываются: берётся более яркий, как в Minecraft.
+    let light = max(max(sky, input.light.z * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+
     // Туман по горизонтальному расстоянию, как в классическом Minecraft.
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    let rgb = mix(color.rgb * input.brightness, frame.fog_color.rgb, fog);
+    let rgb = mix(color.rgb * light, frame.fog_color.rgb, fog);
 
     return vec4<f32>(rgb, color.a);
+}
+
+// Проход теней: только глубина из положения светила.
+struct ShadowOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layer: u32,
+};
+
+@vertex
+fn vs_shadow(input: VertexInput) -> ShadowOutput {
+    let decoded = decode(input);
+    var output: ShadowOutput;
+    output.clip_position = frame.shadow_view_proj * vec4<f32>(decoded.world_position, 1.0);
+    output.uv = decoded.uv;
+    output.layer = decoded.layer;
+    return output;
+}
+
+// Просветы листвы и растений не отбрасывают тень.
+@fragment
+fn fs_shadow(input: ShadowOutput) {
+    let alpha = textureSampleLevel(block_textures, block_sampler, input.uv, input.layer, 0.0).a;
+    if alpha < 0.5 {
+        discard;
+    }
 }
