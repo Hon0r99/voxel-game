@@ -291,6 +291,8 @@ pub struct BlockDef {
     pub layer: RenderLayer,
     /// Текстура для каждой стороны (индекс — `Face::index`). `None` — блок не рисуется.
     pub textures: Option<[TextureId; 6]>,
+    /// Качается на ветру (листва целиком, растения — верхушкой).
+    pub waves: bool,
 }
 
 impl BlockDef {
@@ -305,6 +307,7 @@ impl BlockDef {
             light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: None,
+            waves: false,
         }
     }
 
@@ -320,6 +323,7 @@ impl BlockDef {
             light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
+            waves: false,
         }
     }
 
@@ -340,6 +344,7 @@ impl BlockDef {
             light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
+            waves: false,
         }
     }
 
@@ -349,6 +354,7 @@ impl BlockDef {
         let mut def = Self::uniform(name, texture);
         def.opaque = false;
         def.light_filter = 1;
+        def.waves = true;
         def
     }
 
@@ -364,6 +370,7 @@ impl BlockDef {
             light_emission: 0,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
+            waves: true,
         }
     }
 
@@ -380,6 +387,7 @@ impl BlockDef {
     const fn torch(name: &'static str) -> Self {
         let mut def = Self::plant(name, TextureId::Torch);
         def.light_emission = 14;
+        def.waves = false;
         def
     }
 
@@ -414,6 +422,7 @@ impl BlockDef {
             light_emission: 0,
             layer: RenderLayer::Translucent,
             textures: Some([texture; 6]),
+            waves: false,
         }
     }
 }

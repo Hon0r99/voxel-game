@@ -59,8 +59,9 @@ pub struct Atmosphere {
     pub sky_color: [f32; 3],
     /// Множитель небесного света: 1 днём, ~0.2 ночью.
     pub daylight: f32,
-    /// Секунды с начала мира — для анимаций.
-    pub time: f32,
+    /// Секунды с начала мира — для анимаций (в шейдер идут по модулю часа: f32 иначе теряет
+    /// точность за сотни часов, и анимации пошли бы рывками).
+    pub time: f64,
     /// Угол солнца: 0 — восход на востоке (+X), π/2 — полдень, π — закат.
     pub sun_angle: f32,
     /// Камера под водой: короткий синий туман.
@@ -78,6 +79,10 @@ impl Default for Atmosphere {
         }
     }
 }
+
+/// Период времени анимаций в шейдерах, секунды: кратен периодам волн, качания и течения
+/// воды, поэтому переход через ноль незаметен.
+const ANIMATION_PERIOD: f64 = 3600.0;
 
 /// Дальше этого расстояния облака не строятся.
 const MAX_CLOUD_RADIUS: f32 = 512.0;
@@ -559,7 +564,7 @@ impl Renderer {
             fog_start: fog_range.0,
             fog_end: fog_range.1,
             daylight: atmosphere.daylight,
-            time: atmosphere.time,
+            time: (atmosphere.time % ANIMATION_PERIOD) as f32,
             lod: self.lod_clip,
         };
         self.queue

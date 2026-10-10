@@ -68,6 +68,21 @@ const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.85, 0.65);
 // Слой текстуры воды (`TextureId::Water`): её поверхность колышется.
 const WATER_LAYER: u32 = 10u;
 
+// Качание на ветру: два синуса с разными частотами по мировым координатам — соседние
+// блоки двигаются согласованно, без щелей. Растения качаются сильнее листвы.
+// Периоды (2π/1.7 и 2π/1.1 с) не обязаны делить период времени анимаций: сбой раз в час.
+fn sway(position: vec3<f32>, plant: bool) -> vec3<f32> {
+    let t = frame.time;
+    let phase = position.x * 0.45 + position.z * 0.35 + position.y * 0.2;
+    let gust = 0.6 + 0.4 * sin(t * 0.37 + position.x * 0.05 + position.z * 0.04);
+    let strength = select(0.035, 0.09, plant) * gust;
+    return vec3<f32>(
+        sin(t * 1.7 + phase) * strength,
+        sin(t * 2.3 + phase * 1.3) * strength * 0.3,
+        sin(t * 1.1 + phase * 0.8 + 1.3) * strength,
+    );
+}
+
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
     let p = input.packed;
@@ -85,7 +100,10 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     let block = select(0.0, pow(LIGHT_FALLOFF, 15.0 - block_light), block_light > 0.0);
     let light = max(max(vec3<f32>(sky), block * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
 
-    let world_position = input.chunk_origin + local;
+    var world_position = input.chunk_origin + local;
+    if ((input.lighting >> 18u) & 1u) == 1u {
+        world_position += sway(world_position, face == 6u);
+    }
 
     var output: VertexOutput;
     output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);

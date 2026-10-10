@@ -40,9 +40,9 @@ struct CloudGrid {
 }
 
 /// Сетка облаков вокруг камеры и дробный сдвиг слоя в блоках.
-fn cloud_grid(camera: Vec3, radius: f32, time: f32) -> (CloudGrid, f32) {
+fn cloud_grid(camera: Vec3, radius: f32, time: f64) -> (CloudGrid, f32) {
     // Сдвиг всего слоя: целая часть — в номерах клеток, дробная — в положении.
-    let drift = time as f64 * DRIFT_SPEED as f64;
+    let drift = time * DRIFT_SPEED as f64;
     let shift = (drift / CELL as f64).floor();
     let offset = (drift - shift * CELL as f64) as f32;
     let grid = CloudGrid {

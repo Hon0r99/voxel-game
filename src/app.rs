@@ -860,7 +860,7 @@ impl State {
         self.renderer.set_atmosphere(Atmosphere {
             sky_color: self.clock.sky_color(),
             daylight: self.clock.daylight(),
-            time: self.clock.seconds as f32,
+            time: self.clock.seconds,
             sun_angle: self.clock.sun_angle(),
             underwater,
         });

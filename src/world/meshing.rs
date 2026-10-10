@@ -14,8 +14,9 @@ use super::{
 /// `packed`: биты 0–14 — позиция x, y, z внутри чанка (по 5 бит, 0..=16),
 /// 15–24 — UV u, v в размерах блока (по 5 бит, 0..=16), 25–27 — сторона (`Face::index`,
 /// или `CROSS_FACE` для растений-«крестиков»).
-/// `lighting`: биты 0–15 — слой texture array, 16–19 — небесный свет вершины (0–15),
-/// 20–21 — затенение AO (0 — нет, 3 — максимальное).
+/// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (0–15),
+/// 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
+/// 18 — вершина качается на ветру.
 /// Раскладка должна совпадать с распаковкой в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -25,7 +26,14 @@ pub struct BlockVertex {
 }
 
 impl BlockVertex {
-    fn new(position: UVec3, uv: [u32; 2], face: u32, layer: u32, corner: CornerLight) -> Self {
+    fn new(
+        position: UVec3,
+        uv: [u32; 2],
+        face: u32,
+        layer: u32,
+        corner: CornerLight,
+        sway: bool,
+    ) -> Self {
         debug_assert!(position.max_element() <= CHUNK_SIZE as u32);
         debug_assert!(uv[0] <= CHUNK_SIZE as u32 && uv[1] <= CHUNK_SIZE as u32);
         debug_assert!(layer <= 0xff);
@@ -39,7 +47,8 @@ impl BlockVertex {
             lighting: layer
                 | (corner.sky as u32) << 8
                 | (corner.block as u32) << 12
-                | (corner.occlusion as u32) << 16,
+                | (corner.occlusion as u32) << 16
+                | (sway as u32) << 18,
         }
     }
 
@@ -238,6 +247,7 @@ impl CornerLight {
 struct FaceKey {
     layer: u32,
     translucent: bool,
+    sway: bool,
     corners: [CornerLight; 4],
 }
 
@@ -260,6 +270,7 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     Some(FaceKey {
         layer: textures[face.index()].layer(),
         translucent: def.layer == RenderLayer::Translucent,
+        sway: def.waves,
         corners: std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner)),
     })
 }
@@ -406,7 +417,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     occlusion: 0,
                 };
                 mesh.opaque
-                    .push_cross(cell.as_uvec3(), textures[0].layer(), light);
+                    .push_cross(cell.as_uvec3(), textures[0].layer(), light, def.waves);
             }
         }
     }
@@ -415,13 +426,16 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
 }
 
 impl MeshData {
-    fn push_cross(&mut self, cell: UVec3, layer: u32, light: CornerLight) {
+    fn push_cross(&mut self, cell: UVec3, layer: u32, light: CornerLight, waves: bool) {
         for quad in CROSS_QUADS {
             let base = self.vertices.len() as u16;
             for (corner, uv) in quad.iter().zip(CORNER_UVS) {
                 let position = cell + UVec3::from(*corner);
-                self.vertices
-                    .push(BlockVertex::new(position, uv, CROSS_FACE, layer, light));
+                // Стебель стоит в земле: качается только верх.
+                let sway = waves && corner[1] == 1;
+                self.vertices.push(BlockVertex::new(
+                    position, uv, CROSS_FACE, layer, light, sway,
+                ));
             }
             // Обе стороны: лицевая и обратная (back-face culling включён).
             self.indices.extend(
@@ -450,6 +464,7 @@ impl MeshData {
                 face.index() as u32,
                 key.layer,
                 light,
+                key.sway,
             ));
         }
 
@@ -719,7 +734,9 @@ mod tests {
             Face::NegZ.index() as u32,
             7,
             corner,
+            true,
         );
+        assert_eq!(vertex.lighting >> 18 & 1, 1);
         assert_eq!(vertex.position(), UVec3::new(16, 0, 9));
         assert_eq!(vertex.uv(), [16, 3]);
         assert_eq!(vertex.face(), Face::NegZ.index());
