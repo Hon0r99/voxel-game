@@ -72,10 +72,115 @@ const DIRECTIONS: [IVec3; 6] = [
     IVec3::NEG_Z,
 ];
 
+/// Шаг решётки шумов пещер в блоках: между узлами — трилинейная интерполяция.
+/// Шумы плавные (масштабы 12–64 блока), а считать их в каждом блоке было главной
+/// ценой генерации.
+const CAVE_STEP: i32 = 4;
+
+/// Шумы пещер в узлах решётки над областью: полости («сыр») и два шума туннелей.
+pub(super) struct CaveField {
+    /// Первый узел (в шагах решётки) и число узлов по осям.
+    min: IVec3,
+    size: IVec3,
+    values: Vec<[f32; 3]>,
+}
+
+impl CaveField {
+    /// Узлы, покрывающие блоки от `min` до `max` включительно.
+    pub(super) fn new(generator: &TerrainGenerator, min: IVec3, max: IVec3) -> Self {
+        let first = min.div_euclid(IVec3::splat(CAVE_STEP));
+        let size = max.div_euclid(IVec3::splat(CAVE_STEP)) - first + IVec3::splat(2);
+        let mut values = Vec::with_capacity((size.x * size.y * size.z) as usize);
+        for nz in 0..size.z {
+            for ny in 0..size.y {
+                for nx in 0..size.x {
+                    let node = (first + IVec3::new(nx, ny, nz)) * CAVE_STEP;
+                    values.push(generator.cave_noise(node));
+                }
+            }
+        }
+        Self {
+            min: first,
+            size,
+            values,
+        }
+    }
+
+    /// Шумы на вертикали `(x, z)` внутри области: по горизонтали интерполируются
+    /// узлы каждого уровня, по высоте — уже `CaveColumn::sample`.
+    pub(super) fn column(&self, x: i32, z: i32) -> CaveColumn {
+        let step = CAVE_STEP as f32;
+        let (nx, nz) = (
+            x.div_euclid(CAVE_STEP) - self.min.x,
+            z.div_euclid(CAVE_STEP) - self.min.z,
+        );
+        let (tx, tz) = (
+            x.rem_euclid(CAVE_STEP) as f32 / step,
+            z.rem_euclid(CAVE_STEP) as f32 / step,
+        );
+        let at = |dx: i32, ny: i32, dz: i32| {
+            self.values[(((nz + dz) * self.size.y + ny) * self.size.x + nx + dx) as usize]
+        };
+        let levels = (0..self.size.y)
+            .map(|ny| {
+                let corners = [at(0, ny, 0), at(1, ny, 0), at(0, ny, 1), at(1, ny, 1)];
+                std::array::from_fn(|k| {
+                    lerp(
+                        lerp(corners[0][k], corners[1][k], tx),
+                        lerp(corners[2][k], corners[3][k], tx),
+                        tz,
+                    )
+                })
+            })
+            .collect();
+        CaveColumn {
+            first_level: self.min.y,
+            levels,
+        }
+    }
+}
+
+/// Шумы пещер на одной вертикали по уровням решётки.
+pub(super) struct CaveColumn {
+    first_level: i32,
+    levels: Vec<[f32; 3]>,
+}
+
+impl CaveColumn {
+    pub(super) fn sample(&self, y: i32) -> [f32; 3] {
+        let level = (y.div_euclid(CAVE_STEP) - self.first_level) as usize;
+        let t = y.rem_euclid(CAVE_STEP) as f32 / CAVE_STEP as f32;
+        let (below, above) = (self.levels[level], self.levels[level + 1]);
+        std::array::from_fn(|k| lerp(below[k], above[k], t))
+    }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 impl TerrainGenerator {
+    /// Шумы пещер в точке (узле решётки).
+    fn cave_noise(&self, pos: IVec3) -> [f32; 3] {
+        let (fx, fy, fz) = (pos.x as f32, pos.y as f32, pos.z as f32);
+        let cheese = self.cave_cheese.noise3(fx / 48.0, fy / 28.0, fz / 48.0)
+            + 0.25 * self.cave_cheese.noise3(fx / 16.0, fy / 12.0, fz / 16.0);
+        let a = self.cave_tunnel_a.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
+        let b = self.cave_tunnel_b.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
+        [cheese, a, b]
+    }
+
     /// Вырезана ли в этой клетке пещера. Чистая функция координат: деревья соседних столбцов
-    /// по ней проверяют, есть ли под ними земля.
+    /// по ней проверяют, есть ли под ними земля. Генерация столбца считает то же самое
+    /// по общей решётке (`is_cave_in`) — с теми же операциями, поэтому результат совпадает.
     pub(super) fn is_cave(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> bool {
+        let pos = IVec3::new(x, y, z);
+        let column = CaveField::new(self, pos, pos).column(x, z);
+        self.is_cave_in(&column, y, info)
+    }
+
+    /// `is_cave` по готовой вертикали шумов.
+    pub(super) fn is_cave_in(&self, column: &CaveColumn, y: i32, info: ColumnInfo) -> bool {
         if y <= WORLD_MIN_Y + 4 {
             return false;
         }
@@ -83,22 +188,18 @@ impl TerrainGenerator {
         if info.height <= SEA_LEVEL + 2 && y > info.height - 6 {
             return false;
         }
-        let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+        let [cheese, a, b] = column.sample(y);
 
         // Полости: крупный 3D-шум, к глубине чаще; у поверхности их нет.
         let depth = info.height - y;
         if depth > 6 {
             let deep = smoothstep(6.0, 40.0, depth as f32);
-            let cheese = self.cave_cheese.noise3(fx / 48.0, fy / 28.0, fz / 48.0)
-                + 0.25 * self.cave_cheese.noise3(fx / 16.0, fy / 12.0, fz / 16.0);
             if cheese > 0.62 - 0.14 * deep {
                 return true;
             }
         }
 
         // Туннели — пересечение двух нулевых поверхностей шума; могут выходить на поверхность.
-        let a = self.cave_tunnel_a.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
-        let b = self.cave_tunnel_b.noise3(fx / 64.0, fy / 40.0, fz / 64.0);
         a.abs() < 0.035 && b.abs() < 0.035
     }
 
@@ -255,6 +356,25 @@ impl TerrainGenerator {
 mod tests {
     use super::*;
     use crate::world::chunk::ChunkPos;
+
+    /// Точечный `is_cave` (деревья соседних столбцов) совпадает с решёткой столбца.
+    #[test]
+    fn point_cave_query_matches_column_field() {
+        let generator = TerrainGenerator::new(9);
+        let origin = IVec3::new(-48, WORLD_MIN_Y, 32);
+        let field = CaveField::new(&generator, origin, origin + IVec3::new(15, 200, 15));
+        let mut caves = 0;
+        for (x, z) in [(-48, 32), (-41, 39), (-33, 47), (-40, 33)] {
+            let info = generator.column_info(x, z);
+            let column = field.column(x, z);
+            for y in WORLD_MIN_Y..=info.height {
+                let cave = generator.is_cave_in(&column, y, info);
+                assert_eq!(cave, generator.is_cave(x, y, z, info), "{x} {y} {z}");
+                caves += cave as u32;
+            }
+        }
+        assert!(caves > 0);
+    }
 
     #[test]
     fn trees_crossing_column_border_match_on_both_sides() {

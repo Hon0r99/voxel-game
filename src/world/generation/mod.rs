@@ -331,35 +331,49 @@ impl TerrainGenerator {
     /// Все непустые чанки столбца `(cx, cz)`.
     pub fn generate_column(&self, cx: i32, cz: i32) -> Vec<(ChunkPos, Chunk)> {
         let mut column = ColumnBuilder::new(cx, cz);
-        let origin = column.origin;
-        let mut infos = Vec::with_capacity(CHUNK_SIZE * CHUNK_SIZE);
-
-        for lz in 0..CHUNK_SIZE as i32 {
-            for lx in 0..CHUNK_SIZE as i32 {
-                let (x, z) = (origin.x + lx, origin.z + lz);
-                let info = self.column_info(x, z);
-
-                for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
-                    let mut block = self.column_block(x, y, z, info);
-                    if y <= info.height && block != BlockId::BEDROCK && self.is_cave(x, y, z, info)
-                    {
-                        block = if y <= features::LAVA_LEVEL {
-                            BlockId::LAVA
-                        } else {
-                            BlockId::AIR
-                        };
-                    }
-                    column.set(IVec3::new(x, y, z), block);
-                }
-                self.place_surface_slab(&mut column, IVec3::new(x, info.height, z), info);
-                infos.push(info);
-            }
-        }
-
+        let infos = self.column_infos(&column);
+        self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
         self.place_ground_cover(&mut column, &infos);
         self.plant_trees(&mut column);
         column.finish()
+    }
+
+    /// Рельеф и биомы всех 16×16 вертикалей столбца (порядок `z, x`).
+    fn column_infos(&self, column: &ColumnBuilder) -> Vec<ColumnInfo> {
+        let origin = column.origin;
+        (0..(CHUNK_SIZE * CHUNK_SIZE) as i32)
+            .map(|i| self.column_info(origin.x + i % 16, origin.z + i / 16))
+            .collect()
+    }
+
+    /// Камень, почва, вода и бедрок с вырезанными пещерами; полублоки поверх рельефа.
+    fn fill_terrain(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
+        let origin = column.origin;
+        let top = infos.iter().map(|info| info.height).max().unwrap_or(WORLD_MIN_Y);
+        let caves = features::CaveField::new(
+            self,
+            origin,
+            IVec3::new(origin.x + 15, top, origin.z + 15),
+        );
+
+        for (i, &info) in infos.iter().enumerate() {
+            let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
+            let caves = caves.column(x, z);
+            for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
+                let mut block = self.column_block(x, y, z, info);
+                if y <= info.height && block != BlockId::BEDROCK && self.is_cave_in(&caves, y, info)
+                {
+                    block = if y <= features::LAVA_LEVEL {
+                        BlockId::LAVA
+                    } else {
+                        BlockId::AIR
+                    };
+                }
+                column.set(IVec3::new(x, y, z), block);
+            }
+            self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
+        }
     }
 }
 
@@ -570,26 +584,11 @@ mod bench {
         let started = Instant::now();
         for &(cx, cz) in &columns {
             let mut column = ColumnBuilder::new(cx, cz);
-            let origin = column.origin;
             let mut lap = Instant::now();
-            let infos: Vec<_> = (0..CHUNK_SIZE as i32 * CHUNK_SIZE as i32)
-                .map(|i| generator.column_info(origin.x + i % 16, origin.z + i / 16))
-                .collect();
+            let infos = generator.column_infos(&column);
             phases[0] += lap.elapsed();
             lap = Instant::now();
-            for (i, info) in infos.iter().enumerate() {
-                let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
-                for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
-                    let mut block = generator.column_block(x, y, z, *info);
-                    if y <= info.height
-                        && block != BlockId::BEDROCK
-                        && generator.is_cave(x, y, z, *info)
-                    {
-                        block = BlockId::AIR;
-                    }
-                    column.set(IVec3::new(x, y, z), block);
-                }
-            }
+            generator.fill_terrain(&mut column, &infos);
             phases[1] += lap.elapsed();
             lap = Instant::now();
             generator.place_ores(&mut column);
