@@ -4,6 +4,8 @@
 //! блоков. Высота и верхний блок клетки берутся из чистых функций генератора, поэтому
 //! плитки не зависят от загруженных чанков (и не видят правок игрока — издалека их не видно).
 //! Клетка — «столбик»: верхняя грань и стенки к более низким соседям, как у блоков.
+//! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до двух коробок:
+//! ствол и крона по габаритам чертежа.
 
 use glam::{IVec2, IVec3};
 
@@ -18,8 +20,8 @@ pub const TILE_BLOCKS: i32 = TILE_COLUMNS * CHUNK_SIZE as i32;
 /// Сторона клетки в блоках.
 const STEP: i32 = 4;
 const CELLS: i32 = TILE_BLOCKS / STEP;
-/// Высота крон леса над землёй.
-const CANOPY_HEIGHT: i32 = 5;
+/// Крона дерева вдали — коробка чуть меньше габаритов листвы: у настоящей кроны край рыхлый.
+const CROWN_SHRINK: f32 = 0.8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -58,15 +60,9 @@ fn sample(generator: &TerrainGenerator, x: i32, z: i32) -> Cell {
             block: BlockId::WATER,
         };
     }
-    match surface.canopy {
-        Some(leaves) => Cell {
-            top: (surface.height + 1 + CANOPY_HEIGHT) as f32,
-            block: leaves,
-        },
-        None => Cell {
-            top: surface.height as f32 + if surface.slab { 1.5 } else { 1.0 },
-            block: surface.top,
-        },
+    Cell {
+        top: surface.height as f32 + if surface.slab { 1.5 } else { 1.0 },
+        block: surface.top,
     }
 }
 
@@ -138,7 +134,69 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
             }
         }
     }
+
+    for tree in generator.tree_boxes(origin, origin + IVec2::splat(TILE_BLOCKS)) {
+        let (low, high) = tree.trunk;
+        push_box(
+            &mut mesh,
+            low.as_vec3().to_array(),
+            high.as_vec3().to_array(),
+            tree.wood,
+        );
+        if let Some((low, high, leaves)) = tree.crown {
+            let (low, high) = (low.as_vec3(), high.as_vec3());
+            let center = (low + high) * 0.5;
+            let half = ((high - low) * 0.5 * CROWN_SHRINK).max(glam::Vec3::splat(0.5));
+            push_box(
+                &mut mesh,
+                (center - half).to_array(),
+                (center + half).to_array(),
+                leaves,
+            );
+        }
+    }
     mesh
+}
+
+/// Коробка из шести граней с текстурами блока `block` (верх — его верхняя текстура).
+fn push_box(mesh: &mut LodMesh, min: [f32; 3], max: [f32; 3], block: BlockId) {
+    let [x0, y0, z0] = min;
+    let [x1, y1, z1] = max;
+    let faces = [
+        (
+            Face::PosY,
+            1.0,
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+        ),
+        (
+            Face::NegY,
+            0.5,
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+        ),
+        (
+            Face::PosX,
+            0.6,
+            [[x1, y1, z1], [x1, y0, z1], [x1, y0, z0], [x1, y1, z0]],
+        ),
+        (
+            Face::NegX,
+            0.6,
+            [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+        ),
+        (
+            Face::PosZ,
+            0.8,
+            [[x0, y1, z1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1]],
+        ),
+        (
+            Face::NegZ,
+            0.8,
+            [[x1, y1, z0], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0]],
+        ),
+    ];
+    for (face, shade, corners) in faces {
+        push_quad(mesh, corners, face_layer(block, face), shade);
+    }
 }
 
 fn push_quad(mesh: &mut LodMesh, corners: [[f32; 3]; 4], layer: u32, shade: f32) {
@@ -165,13 +223,40 @@ mod tests {
             // Каждая клетка даёт хотя бы верхнюю грань.
             assert!(mesh.indices.len() >= (CELLS * CELLS * 6) as usize);
 
+            // Кроны деревьев у края выступают за плитку не дальше, чем деревья вблизи.
             let origin = (tile * TILE_BLOCKS).as_vec2();
+            let reach = 10.0;
             for vertex in &mesh.vertices {
                 let [x, _, z] = vertex.position;
-                assert!((origin.x..=origin.x + TILE_BLOCKS as f32).contains(&x));
-                assert!((origin.y..=origin.y + TILE_BLOCKS as f32).contains(&z));
+                assert!((origin.x - reach..=origin.x + TILE_BLOCKS as f32 + reach).contains(&x));
+                assert!((origin.y - reach..=origin.y + TILE_BLOCKS as f32 + reach).contains(&z));
             }
         }
         assert_eq!(tile_of(IVec2::new(-1, 4)), IVec2::new(-1, 1));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// Время построения плитки с деревьями: `cargo test --release bench_lod_tile -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_lod_tile() {
+        let generator = TerrainGenerator::new(42);
+        let started = std::time::Instant::now();
+        let mut vertices = 0;
+        for i in 0..32 {
+            vertices += build_tile(&generator, IVec2::new(i % 8 - 4, i / 8 - 2))
+                .vertices
+                .len();
+        }
+        crate::bench::report_time(
+            "плитка дальнего рельефа",
+            started.elapsed() / 32,
+            std::time::Duration::from_millis(6),
+        );
+        println!("вершин на плитку в среднем {}", vertices / 32);
     }
 }

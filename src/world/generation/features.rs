@@ -22,6 +22,14 @@ const TREE_CELL: i32 = 6;
 /// они не выступают от места дальше `MAX_REACH`, как и деревья.
 const DECOR_CELL: i32 = 10;
 
+/// Дерево для дальнего рельефа: ствол (углы `[min, max)`) и его блок, крона (углы
+/// габаритов листвы и блок листвы).
+pub struct TreeBox {
+    pub trunk: (IVec3, IVec3),
+    pub wood: BlockId,
+    pub crown: Option<(IVec3, IVec3, BlockId)>,
+}
+
 /// Ком (листвы или камня) с неровным краем: эллипсоид с радиусами `rx`, `ry`.
 fn push_blob(
     out: &mut Vec<(IVec3, BlockId)>,
@@ -731,6 +739,55 @@ impl TerrainGenerator {
             }
         }
         Some(blueprint)
+    }
+
+    /// Деревья с основанием в прямоугольнике `[min, max)` (блоки x, z) — упрощённо, для
+    /// дальнего рельефа: ствол и крона коробками по габаритам настоящего чертежа.
+    pub fn tree_boxes(&self, min: glam::IVec2, max: glam::IVec2) -> Vec<TreeBox> {
+        let mut boxes = Vec::new();
+        for cell_z in min.y.div_euclid(TREE_CELL)..=(max.y - 1).div_euclid(TREE_CELL) {
+            for cell_x in min.x.div_euclid(TREE_CELL)..=(max.x - 1).div_euclid(TREE_CELL) {
+                let Some(tree) = self.tree_in_cell(cell_x, cell_z) else {
+                    continue;
+                };
+                let base = tree.base;
+                if base.x < min.x || base.x >= max.x || base.z < min.y || base.z >= max.y {
+                    continue;
+                }
+                let blueprint = tree.grow();
+                let Some(&(_, wood)) = blueprint.wood.first() else {
+                    continue;
+                };
+                // Ствол — от основания до верхней древесины над ним; у стволов 2×2 шире.
+                let top = blueprint
+                    .wood
+                    .iter()
+                    .filter(|(pos, _)| pos.x == base.x && pos.z == base.z)
+                    .map(|(pos, _)| pos.y)
+                    .max()
+                    .unwrap_or(base.y);
+                let thick = blueprint
+                    .wood
+                    .iter()
+                    .any(|(pos, _)| *pos == base + IVec3::new(1, 1, 1));
+                let width = if thick { 2 } else { 1 };
+                let crown = blueprint.leaves.first().map(|&(first, leaves)| {
+                    let (low, high) = blueprint
+                        .leaves
+                        .iter()
+                        .fold((first, first), |(low, high), (pos, _)| {
+                            (low.min(*pos), high.max(*pos))
+                        });
+                    (low, high + IVec3::ONE, leaves)
+                });
+                boxes.push(TreeBox {
+                    trunk: (base, IVec3::new(base.x + width, top + 1, base.z + width)),
+                    wood,
+                    crown,
+                });
+            }
+        }
+        boxes
     }
 
     /// Дерево в клетке сетки: место, порода и высота зависят от биома и seed.
