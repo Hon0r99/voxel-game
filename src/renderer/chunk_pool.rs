@@ -1,0 +1,399 @@
+//! Общие буферы мешей чанков. Вершины и индексы всех чанков лежат в двух больших буферах,
+//! смещения чанков — в общем буфере экземпляров (слот на чанк), а видимые чанки рисуются
+//! одним `multi_draw_indexed_indirect` на проход: без смены буферов и вызова на каждый чанк.
+
+use std::{collections::BTreeMap, ops::Range};
+
+use glam::Vec3;
+use wgpu::util::DrawIndexedIndirectArgs;
+
+use crate::world::meshing::{BlockVertex, MeshData};
+
+/// Начальная ёмкость: примерно мир с дальностью 12, дальше буферы растут удвоением.
+const INITIAL_VERTICES: u32 = 4 << 20;
+const INITIAL_INDICES: u32 = 6 << 20;
+const INITIAL_SLOTS: u32 = 4096;
+
+/// Свободные участки буфера (first-fit со слиянием соседних при освобождении).
+#[derive(Debug)]
+pub struct RangeAllocator {
+    /// Начало → длина.
+    free: BTreeMap<u32, u32>,
+    capacity: u32,
+}
+
+impl RangeAllocator {
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            free: BTreeMap::from([(0, capacity)]),
+            capacity,
+        }
+    }
+
+    pub fn allocate(&mut self, size: u32) -> Option<u32> {
+        let (&start, &length) = self.free.iter().find(|&(_, &length)| length >= size)?;
+        self.free.remove(&start);
+        if length > size {
+            self.free.insert(start + size, length - size);
+        }
+        Some(start)
+    }
+
+    pub fn release(&mut self, mut start: u32, mut size: u32) {
+        if let Some(next) = self.free.remove(&(start + size)) {
+            size += next;
+        }
+        if let Some((&previous, &length)) = self.free.range(..start).next_back()
+            && previous + length == start
+        {
+            start = previous;
+            size += length;
+        }
+        self.free.insert(start, size);
+    }
+
+    /// Добавляет в конец свободное место до новой ёмкости.
+    pub fn grow(&mut self, capacity: u32) {
+        let added = capacity - self.capacity;
+        self.release(self.capacity, added);
+        self.capacity = capacity;
+    }
+}
+
+/// GPU-буфер, который при нехватке места пересоздаётся вдвое больше с копированием содержимого.
+struct GrowableBuffer {
+    buffer: wgpu::Buffer,
+    /// Ёмкость в элементах.
+    capacity: u32,
+    element_size: u64,
+    usage: wgpu::BufferUsages,
+    label: &'static str,
+}
+
+impl GrowableBuffer {
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        usage: wgpu::BufferUsages,
+        element_size: u64,
+        capacity: u32,
+    ) -> Self {
+        let usage = usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        Self {
+            buffer: create_buffer(device, label, usage, element_size * capacity as u64),
+            capacity,
+            element_size,
+            usage,
+            label,
+        }
+    }
+
+    /// Новая ёмкость не меньше `required`; `None` — буфер такого размера GPU не позволяет.
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, required: u32) -> Option<u32> {
+        let capacity = (self.capacity * 2).max(required);
+        if capacity as u64 * self.element_size > device.limits().max_buffer_size {
+            return None;
+        }
+        let buffer = create_buffer(
+            device,
+            self.label,
+            self.usage,
+            capacity as u64 * self.element_size,
+        );
+        // Отложенные записи `write_buffer` в старый буфер выполнятся до этой копии.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("pool-grow"),
+        });
+        encoder.copy_buffer_to_buffer(
+            &self.buffer,
+            0,
+            &buffer,
+            0,
+            self.capacity as u64 * self.element_size,
+        );
+        queue.submit([encoder.finish()]);
+        self.buffer = buffer;
+        self.capacity = capacity;
+        Some(capacity)
+    }
+}
+
+fn create_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    size: u64,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
+}
+
+/// Место меша в общих буферах.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshRange {
+    vertex: u32,
+    vertex_count: u32,
+    index: u32,
+    pub index_count: u32,
+}
+
+impl MeshRange {
+    /// Аргументы отрисовки этого меша со смещением из слота `slot`.
+    pub fn draw_args(&self, slot: u32) -> DrawIndexedIndirectArgs {
+        DrawIndexedIndirectArgs {
+            index_count: self.index_count,
+            instance_count: 1,
+            first_index: self.index,
+            base_vertex: self.vertex as i32,
+            first_instance: slot,
+        }
+    }
+}
+
+pub struct ChunkPool {
+    vertices: GrowableBuffer,
+    vertex_space: RangeAllocator,
+    indices: GrowableBuffer,
+    index_space: RangeAllocator,
+    origins: GrowableBuffer,
+    free_slots: Vec<u32>,
+    next_slot: u32,
+    indirect: GrowableBuffer,
+    /// Аргументы отрисовки текущего кадра (копия того, что лежит в `indirect`).
+    draws: Vec<DrawIndexedIndirectArgs>,
+    /// GPU умеет `first_instance` в непрямой отрисовке; иначе чанки рисуются по одному.
+    multi_draw: bool,
+}
+
+impl ChunkPool {
+    /// Фичи устройства, при которых работает multi-draw.
+    pub const FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_capacity(device, INITIAL_VERTICES, INITIAL_INDICES, INITIAL_SLOTS)
+    }
+
+    pub(super) fn with_capacity(
+        device: &wgpu::Device,
+        vertices: u32,
+        indices: u32,
+        slots: u32,
+    ) -> Self {
+        let multi_draw = device.features().contains(Self::FEATURES);
+        tracing::info!(multi_draw, "Пул мешей чанков");
+        Self {
+            vertices: GrowableBuffer::new(
+                device,
+                "chunk-vertices",
+                wgpu::BufferUsages::VERTEX,
+                std::mem::size_of::<BlockVertex>() as u64,
+                vertices,
+            ),
+            vertex_space: RangeAllocator::new(vertices),
+            indices: GrowableBuffer::new(
+                device,
+                "chunk-indices",
+                wgpu::BufferUsages::INDEX,
+                2,
+                indices,
+            ),
+            index_space: RangeAllocator::new(indices),
+            origins: GrowableBuffer::new(
+                device,
+                "chunk-origins",
+                wgpu::BufferUsages::VERTEX,
+                12,
+                slots,
+            ),
+            free_slots: Vec::new(),
+            next_slot: 0,
+            indirect: GrowableBuffer::new(
+                device,
+                "chunk-draws",
+                wgpu::BufferUsages::INDIRECT,
+                std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
+                slots,
+            ),
+            draws: Vec::new(),
+            multi_draw,
+        }
+    }
+
+    /// Кладёт меш в общие буферы. `None` — меш пуст или для него нет места.
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &MeshData,
+    ) -> Option<MeshRange> {
+        if mesh.indices.is_empty() {
+            return None;
+        }
+        let vertex_count = mesh.vertices.len() as u32;
+        // Число индексов кратно 6, поэтому смещения в байтах выровнены на 4, как требует запись.
+        let index_count = mesh.indices.len() as u32;
+
+        let vertex = allocate(
+            &mut self.vertex_space,
+            &mut self.vertices,
+            device,
+            queue,
+            vertex_count,
+        )?;
+        let Some(index) = allocate(
+            &mut self.index_space,
+            &mut self.indices,
+            device,
+            queue,
+            index_count,
+        ) else {
+            self.vertex_space.release(vertex, vertex_count);
+            return None;
+        };
+
+        queue.write_buffer(
+            &self.vertices.buffer,
+            vertex as u64 * self.vertices.element_size,
+            bytemuck::cast_slice(&mesh.vertices),
+        );
+        queue.write_buffer(
+            &self.indices.buffer,
+            index as u64 * 2,
+            bytemuck::cast_slice(&mesh.indices),
+        );
+        Some(MeshRange {
+            vertex,
+            vertex_count,
+            index,
+            index_count,
+        })
+    }
+
+    pub fn release(&mut self, range: MeshRange) {
+        self.vertex_space.release(range.vertex, range.vertex_count);
+        self.index_space.release(range.index, range.index_count);
+    }
+
+    /// Слот смещения чанка в буфере экземпляров.
+    pub fn allocate_slot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        origin: Vec3,
+    ) -> u32 {
+        let slot = self.free_slots.pop().unwrap_or_else(|| {
+            self.next_slot += 1;
+            self.next_slot - 1
+        });
+        if slot >= self.origins.capacity {
+            self.origins
+                .grow(device, queue, slot + 1)
+                .expect("буфер смещений чанков слишком велик");
+        }
+        queue.write_buffer(
+            &self.origins.buffer,
+            slot as u64 * self.origins.element_size,
+            bytemuck::cast_slice(&origin.to_array()),
+        );
+        slot
+    }
+
+    pub fn release_slot(&mut self, slot: u32) {
+        self.free_slots.push(slot);
+    }
+
+    /// Записывает аргументы всех отрисовок кадра; проходы потом рисуют их диапазоны.
+    pub fn prepare_draws(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draws: Vec<DrawIndexedIndirectArgs>,
+    ) {
+        if draws.len() as u32 > self.indirect.capacity {
+            self.indirect
+                .grow(device, queue, draws.len() as u32)
+                .expect("буфер аргументов отрисовки слишком велик");
+        }
+        if self.multi_draw && !draws.is_empty() {
+            let bytes: Vec<u8> = draws
+                .iter()
+                .flat_map(|args| args.as_bytes().iter().copied())
+                .collect();
+            queue.write_buffer(&self.indirect.buffer, 0, &bytes);
+        }
+        self.draws = draws;
+    }
+
+    /// Рисует отрисовки `range` из подготовленных, пайплайн и группы привязок уже заданы.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
+        pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
+        if self.multi_draw {
+            pass.multi_draw_indexed_indirect(
+                &self.indirect.buffer,
+                range.start as u64 * self.indirect.element_size,
+                range.len() as u32,
+            );
+        } else {
+            for args in &self.draws[range] {
+                pass.draw_indexed(
+                    args.first_index..args.first_index + args.index_count,
+                    args.base_vertex,
+                    args.first_instance..args.first_instance + 1,
+                );
+            }
+        }
+    }
+}
+
+/// Место в буфере, при нехватке — с ростом буфера.
+fn allocate(
+    space: &mut RangeAllocator,
+    buffer: &mut GrowableBuffer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: u32,
+) -> Option<u32> {
+    if let Some(start) = space.allocate(size) {
+        return Some(start);
+    }
+    let Some(capacity) = buffer.grow(device, queue, buffer.capacity + size) else {
+        tracing::error!(buffer = buffer.label, "Нет места для меша чанка");
+        return None;
+    };
+    space.grow(capacity);
+    space.allocate(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocator_reuses_and_merges_freed_ranges() {
+        let mut space = RangeAllocator::new(100);
+        let a = space.allocate(30).unwrap();
+        let b = space.allocate(30).unwrap();
+        let c = space.allocate(30).unwrap();
+        assert_eq!((a, b, c), (0, 30, 60));
+        assert_eq!(space.allocate(20), None);
+
+        space.release(a, 30);
+        space.release(c, 30);
+        space.release(b, 30);
+        // Все три участка слились с хвостом обратно в один.
+        assert_eq!(space.allocate(100), Some(0));
+
+        space.release(0, 100);
+        space.grow(150);
+        assert_eq!(space.allocate(150), Some(0));
+    }
+}

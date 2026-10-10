@@ -40,7 +40,7 @@
 - `tasks.rs` — `TaskPool`: потоки + приоритетная очередь, `reprioritize` для пересчёта и отмены.
 - `streaming/light_scheduler.rs` и `mesh_scheduler.rs` — единственные места, где столбцы уходят на пересчёт света и чанки — в мешинг; результат принимается только для последней ревизии. Меш строится, только когда свет столбца уже есть.
 - `app.rs` — `update_world`: заказ столбцов → встраивание результатов (бюджет) → отправка света → отправка мешинга (бюджет). Главный поток не генерирует и не мешит сам.
-- `renderer/mod.rs` — меш на чанк, смещение чанка через instance-буфер (location 2); frustum culling; два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
+- `renderer/mod.rs` + `renderer/chunk_pool.rs` — меши всех чанков в общих буферах вершин и индексов (free-list, рост удвоением с копированием), смещение чанка — слот в общем instance-буфере (location 2, `first_instance`); видимые чанки рисуются одним `multi_draw_indexed_indirect` на проход (без `INDIRECT_FIRST_INSTANCE` — по одному `draw_indexed`); frustum culling; два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
 - Цикл кадра (`app.rs`): с vsync — по `RedrawRequested` и `ControlFlow::Wait`; без vsync — из `about_to_wait`. При `Occluded` кадры не рисуются. Не возвращать `ControlFlow::Poll` с безусловным `request_redraw`: при закрытом окне это холостой цикл на 100 % ядра.
 - FPS на macOS в окне ограничен частотой монитора (у пользователя основной монитор 60 Гц) даже без vsync — производительность оценивать по CPU/GPU-времени в отладочном оверлее.
 - `renderer/gpu_timer.rs` — у каждого слота свой query set, разрешение только в следующем кадре: на Apple GPU отметка конца прохода записывается позже resolve того же кадра.
@@ -52,4 +52,4 @@
 
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).
 
-Следующее: трек производительности из README (пул буферов, multi-draw, сжатие чанков, LOD, дальность 32), PNG-текстуры.
+Следующее: трек производительности из README (сжатие чанков, LOD, дальность 32), PNG-текстуры.

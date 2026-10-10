@@ -1,4 +1,5 @@
 mod camera;
+mod chunk_pool;
 mod clouds;
 mod crosshair;
 mod font;
@@ -13,6 +14,7 @@ mod ui;
 
 pub use camera::Camera;
 use camera::Frustum;
+use chunk_pool::{ChunkPool, MeshRange};
 
 use std::{
     collections::HashMap,
@@ -21,12 +23,11 @@ use std::{
 };
 
 use glam::Vec3;
-use wgpu::util::DeviceExt;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
-    meshing::{BlockVertex, ChunkMesh, MeshData},
+    meshing::{BlockVertex, ChunkMesh},
 };
 use clouds::CloudLayer;
 use crosshair::Crosshair;
@@ -91,8 +92,8 @@ fn block_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// Смещение чанка — per-instance атрибут. Сейчас у каждого чанка свой буфер из одного элемента;
-/// позже все смещения можно сложить в общий буфер для multi-draw.
+/// Смещение чанка — per-instance атрибут из общего буфера смещений; слот чанка задаётся
+/// через `first_instance` отрисовки.
 fn chunk_instance_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<[f32; 3]>() as wgpu::BufferAddress,
@@ -114,50 +115,12 @@ struct FrameUniform {
     time: f32,
 }
 
-struct GpuMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
-}
-
-impl GpuMesh {
-    fn new(device: &wgpu::Device, mesh: &MeshData) -> Option<Self> {
-        if mesh.indices.is_empty() {
-            return None;
-        }
-
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("chunk-vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("chunk-indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
-        Some(Self {
-            vertex_buffer,
-            index_buffer,
-            index_count: mesh.indices.len() as u32,
-        })
-    }
-
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, origin_buffer: &wgpu::Buffer) {
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, origin_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
-    }
-}
-
 struct GpuChunkMesh {
-    origin_buffer: wgpu::Buffer,
+    /// Слот смещения чанка в общем буфере.
+    slot: u32,
     origin: Vec3,
-    opaque: Option<GpuMesh>,
-    translucent: Option<GpuMesh>,
+    opaque: Option<MeshRange>,
+    translucent: Option<MeshRange>,
 }
 
 impl GpuChunkMesh {
@@ -196,12 +159,6 @@ pub struct RenderStats {
     pub gpu_time: Option<Duration>,
 }
 
-impl RenderStats {
-    fn record(&mut self, mesh: &GpuMesh) {
-        self.triangles += mesh.index_count / 3;
-    }
-}
-
 pub struct Renderer {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -228,6 +185,7 @@ pub struct Renderer {
     fog_range: (f32, f32),
     atmosphere: Atmosphere,
 
+    chunk_pool: ChunkPool,
     chunk_meshes: HashMap<ChunkPos, GpuChunkMesh>,
 }
 
@@ -259,7 +217,9 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 // Замер времени GPU, если адаптер его поддерживает.
-                required_features: adapter.features() & GpuTimer::FEATURES,
+                required_features: adapter.features() & (GpuTimer::FEATURES | ChunkPool::FEATURES),
+                // Общие буферы мешей при большой дальности больше лимитов WebGPU по умолчанию.
+                required_limits: adapter.limits(),
                 ..Default::default()
             })
             .await
@@ -320,6 +280,7 @@ impl Renderer {
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
         let sky = SkyRenderer::new(&device, config.format);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
+        let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, config.format);
         let models = ModelRenderer::new(&device, &pipelines.layout, config.format);
 
@@ -346,6 +307,7 @@ impl Renderer {
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             atmosphere: Atmosphere::default(),
+            chunk_pool,
             chunk_meshes: HashMap::new(),
         }
     }
@@ -409,31 +371,33 @@ impl Renderer {
     }
 
     pub fn remove_chunk_mesh(&mut self, pos: ChunkPos) {
-        self.chunk_meshes.remove(&pos);
+        if let Some(chunk) = self.chunk_meshes.remove(&pos) {
+            self.release(chunk);
+        }
+    }
+
+    fn release(&mut self, chunk: GpuChunkMesh) {
+        for range in [chunk.opaque, chunk.translucent].into_iter().flatten() {
+            self.chunk_pool.release(range);
+        }
+        self.chunk_pool.release_slot(chunk.slot);
     }
 
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
     pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
-        let opaque = GpuMesh::new(&self.device, &mesh.opaque);
-        let translucent = GpuMesh::new(&self.device, &mesh.translucent);
+        self.remove_chunk_mesh(pos);
+        let pool = &mut self.chunk_pool;
+        let opaque = pool.upload(&self.device, &self.queue, &mesh.opaque);
+        let translucent = pool.upload(&self.device, &self.queue, &mesh.translucent);
         if opaque.is_none() && translucent.is_none() {
-            self.chunk_meshes.remove(&pos);
             return;
         }
-
         let origin = pos.origin().as_vec3();
-        let origin_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("chunk-origin"),
-                contents: bytemuck::cast_slice(&origin.to_array()),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-
+        let slot = pool.allocate_slot(&self.device, &self.queue, origin);
         self.chunk_meshes.insert(
             pos,
             GpuChunkMesh {
-                origin_buffer,
+                slot,
                 origin,
                 opaque,
                 translucent,
@@ -514,15 +478,30 @@ impl Renderer {
             .collect();
         stats.visible_chunks = visible.len() as u32;
 
-        // Полупрозрачные чанки рисуются от дальних к ближним, чтобы смешивание было корректным.
+        // Сначала все непрозрачные, затем полупрозрачные от дальних к ближним,
+        // чтобы смешивание было корректным.
+        let mut draws: Vec<_> = visible
+            .iter()
+            .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot)))
+            .collect();
+        let opaque_draws = draws.len();
         let mut translucent: Vec<_> = visible
             .iter()
-            .filter_map(|chunk| Some((*chunk, chunk.translucent.as_ref()?)))
+            .filter_map(|chunk| Some((*chunk, chunk.translucent?)))
             .collect();
         translucent.sort_by(|(a, _), (b, _)| {
             let distance = |chunk: &GpuChunkMesh| chunk.center().distance_squared(camera.position);
             distance(b).total_cmp(&distance(a))
         });
+        draws.extend(
+            translucent
+                .iter()
+                .map(|(chunk, range)| range.draw_args(chunk.slot)),
+        );
+        stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
+        let draw_count = draws.len();
+        self.chunk_pool
+            .prepare_draws(&self.device, &self.queue, draws);
 
         let view = frame
             .texture
@@ -576,12 +555,7 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
 
             pass.set_pipeline(&self.pipelines.opaque);
-            for chunk in &visible {
-                if let Some(mesh) = &chunk.opaque {
-                    mesh.draw(&mut pass, &chunk.origin_buffer);
-                    stats.record(mesh);
-                }
-            }
+            self.chunk_pool.draw(&mut pass, 0..opaque_draws);
 
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
@@ -594,10 +568,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.translucent);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
-            for (chunk, mesh) in translucent {
-                mesh.draw(&mut pass, &chunk.origin_buffer);
-                stats.record(mesh);
-            }
+            self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
             self.crosshair.draw(&mut pass);
@@ -760,7 +731,118 @@ mod tests {
             apply_limit_buckets: true,
         }))
         .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & ChunkPool::FEATURES,
+            ..Default::default()
+        }))
+        .ok()
+    }
+
+    /// Пул с крошечными буферами: загрузка растит их с копированием, multi-draw проходит
+    /// валидацию в настоящем проходе отрисовки.
+    #[test]
+    fn chunk_pool_grows_and_draws() {
+        use crate::world::meshing::MeshData;
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — проверка пула пропущена");
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let block_textures = BlockTextures::new(&device, &queue);
+        let pipelines = WorldPipelines::new(&device, &block_textures, format);
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipelines.frame_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
+        });
+
+        let mut pool = ChunkPool::with_capacity(&device, 8, 12, 1);
+        let quad = MeshData {
+            vertices: vec![
+                BlockVertex {
+                    packed: 0,
+                    lighting: 0
+                };
+                4
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let mut draws = Vec::new();
+        let mut ranges = Vec::new();
+        for i in 0..10 {
+            let range = pool.upload(&device, &queue, &quad).unwrap();
+            let slot = pool.allocate_slot(&device, &queue, Vec3::splat(i as f32));
+            draws.push(range.draw_args(slot));
+            ranges.push(range);
+        }
+        // Освобождённое место переиспользуется.
+        pool.release(ranges[3]);
+        let reused = pool.upload(&device, &queue, &quad).unwrap();
+        assert_eq!(reused.draw_args(0).base_vertex, draws[3].base_vertex);
+        pool.prepare_draws(&device, &queue, draws);
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let depth = DepthTexture::new(&device, 64, 64);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &frame_bind_group, &[]);
+            pass.set_bind_group(1, &block_textures.bind_group, &[]);
+            pass.set_pipeline(&pipelines.opaque);
+            pool.draw(&mut pass, 0..6);
+            pass.set_pipeline(&pipelines.translucent);
+            pool.draw(&mut pass, 6..10);
+        }
+        queue.submit([encoder.finish()]);
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
