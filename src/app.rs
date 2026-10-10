@@ -21,10 +21,11 @@ use crate::{
     gameplay::{self, GameMode, Gameplay},
     hud::{self, CraftingView, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
-    items::{ClickButton, Inventory, ItemKind},
-    renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer},
+    items::{ClickButton, Inventory, ItemKind, ItemStack},
+    renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer, Sprite},
     settings::{SETTINGS_FILE, Settings},
     simulation::{
+        entities::Entities,
         player::Player,
         time::WorldClock,
         vitals::{Exposure, MAX_AIR, Vitals},
@@ -39,6 +40,8 @@ use crate::{
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
+        lighting,
+        noise::SplitMix64,
         raycast::{RayHit, raycast},
     },
 };
@@ -112,6 +115,9 @@ struct State {
     gameplay: Gameplay,
     clock: WorldClock,
     vitals: Vitals,
+    entities: Entities,
+    /// Случайность для разлёта выпавших предметов.
+    rng: SplitMix64,
     /// Точка возрождения.
     spawn: Vec3,
     /// Непрозрачность красной вспышки после урона, гаснет со временем.
@@ -282,6 +288,8 @@ impl State {
             gameplay,
             clock,
             vitals,
+            entities: Entities::default(),
+            rng: SplitMix64(seed),
             spawn,
             damage_flash: 0.0,
             audio: Audio::new(),
@@ -406,7 +414,9 @@ impl State {
         }
         let pos = hit.block;
         self.world.set_block(pos, BlockId::AIR);
-        self.gameplay.on_block_broken(block, pos);
+        if let Some(stack) = self.gameplay.on_block_broken(block, pos) {
+            self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
+        }
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
         }
@@ -612,6 +622,9 @@ impl State {
             if code == KeyCode::KeyF && self.gameplay.is_creative() {
                 self.player.toggle_flying();
             }
+            if code == KeyCode::KeyQ {
+                self.throw_selected();
+            }
         }
         self.input.process_key(code, pressed);
     }
@@ -709,6 +722,7 @@ impl State {
                 self.play_footsteps(before);
                 self.update_vitals(dt);
             }
+            self.update_entities(dt);
         }
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
@@ -738,6 +752,7 @@ impl State {
             })
             .flatten();
         self.update_mining(dt);
+        self.renderer.set_sprites(self.item_sprites());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         self.build_ui();
@@ -792,8 +807,74 @@ impl State {
             self.damage_flash = 0.35;
         }
         if self.vitals.is_dead() {
+            // Всё, что было при себе, рассыпается на месте смерти.
+            let position = self.player.position + Vec3::Y;
+            for stack in self.gameplay.take_all_items() {
+                self.drop_item(position, stack, Vec3::Y * 4.0);
+            }
             self.set_screen(Screen::Dead);
         }
+    }
+
+    /// Предмет выпадает в мир с небольшим случайным разлётом.
+    fn drop_item(&mut self, position: Vec3, stack: ItemStack, velocity: Vec3) {
+        let mut jitter = || ((self.rng.next() % 1000) as f32 / 1000.0 - 0.5) * 2.0;
+        let spread = Vec3::new(jitter(), 0.0, jitter());
+        self.entities.spawn_item(position, stack, velocity + spread);
+    }
+
+    /// `Q`: выбросить предмет из выбранного слота вперёд.
+    fn throw_selected(&mut self) {
+        if let Some(item) = self.gameplay.inventory.take_selected() {
+            let forward = self.camera.forward();
+            let position = self.camera.position + forward * 0.5 - Vec3::Y * 0.3;
+            self.drop_item(
+                position,
+                ItemStack::new(item, 1),
+                forward * 6.0 + Vec3::Y * 1.5,
+            );
+        }
+    }
+
+    /// Физика выпавших предметов и подбор тех, что долетели до игрока.
+    fn update_entities(&mut self, dt: f32) {
+        let collector = (self.screen != Screen::Dead).then(|| self.player.position + Vec3::Y * 0.9);
+        let mut reachable = self.entities.update(&self.world, dt, collector);
+        // С конца, чтобы удаление не сдвигало ещё не обработанные индексы.
+        reachable.sort_unstable_by(|a, b| b.cmp(a));
+        for index in reachable {
+            let stack = self.entities.items[index].stack;
+            let leftover = self.gameplay.inventory.add(stack.item, stack.count);
+            if leftover < stack.count {
+                self.audio.play(Sound::Pickup);
+            }
+            if leftover == 0 {
+                self.entities.items.swap_remove(index);
+            } else {
+                self.entities.items[index].stack.count = leftover;
+            }
+        }
+    }
+
+    /// Спрайты выпавших предметов с освещением в их точке.
+    fn item_sprites(&self) -> Vec<Sprite> {
+        let daylight = self.clock.daylight();
+        self.entities
+            .items
+            .iter()
+            .map(|item| {
+                let light = self.world.light_at(item.position.floor().as_ivec3());
+                let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * daylight;
+                let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
+                let bob = (item.age * 2.5).sin() * 0.06;
+                Sprite {
+                    center: item.position + Vec3::Y * (0.12 + bob),
+                    half_size: 0.22,
+                    layer: item.stack.item.icon_layer(),
+                    brightness: sky.max(block).max(0.06),
+                }
+            })
+            .collect()
     }
 
     fn respawn(&mut self) {

@@ -6,6 +6,7 @@ mod gpu_timer;
 mod outline;
 mod placeholder_textures;
 mod sky;
+mod sprites;
 mod texture;
 mod ui;
 
@@ -31,6 +32,8 @@ use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
 use outline::BlockOutline;
 use sky::SkyRenderer;
+pub use sprites::Sprite;
+use sprites::SpriteRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
@@ -213,6 +216,8 @@ pub struct Renderer {
     outline: BlockOutline,
     sky: SkyRenderer,
     clouds: CloudLayer,
+    sprites: SpriteRenderer,
+    sprite_list: Vec<Sprite>,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
@@ -310,6 +315,7 @@ impl Renderer {
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
         let sky = SkyRenderer::new(&device, config.format);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
+        let sprites = SpriteRenderer::new(&device, &pipelines.layout, config.format);
 
         Self {
             window,
@@ -327,6 +333,8 @@ impl Renderer {
             outline,
             sky,
             clouds,
+            sprites,
+            sprite_list: Vec::new(),
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             atmosphere: Atmosphere::default(),
@@ -372,6 +380,11 @@ impl Renderer {
             wgpu::PresentMode::AutoNoVsync
         };
         self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Спрайты (выпавшие предметы), которые будут нарисованы в следующих кадрах.
+    pub fn set_sprites(&mut self, sprites: Vec<Sprite>) {
+        self.sprite_list = sprites;
     }
 
     pub fn set_atmosphere(&mut self, atmosphere: Atmosphere) {
@@ -465,6 +478,11 @@ impl Renderer {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         self.sky
             .prepare(&self.queue, camera.sky_view_projection(aspect), &atmosphere);
+        let forward = camera.forward();
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward);
+        self.sprites
+            .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
         self.clouds.prepare(
             &self.device,
             &self.queue,
@@ -550,6 +568,8 @@ impl Renderer {
                 }
             }
 
+            self.sprites.draw(&mut pass);
+
             // Облака — после непрозрачного мира (горы их закрывают), до воды.
             if !atmosphere.underwater {
                 self.clouds.draw(&mut pass, &self.frame_bind_group);
@@ -592,6 +612,8 @@ impl Renderer {
 /// Раскладка данных кадра и пайплайны мира. Не зависят от окна, поэтому создаются и в тестах.
 struct WorldPipelines {
     frame_layout: wgpu::BindGroupLayout,
+    /// Привязки мира (кадр + текстуры блоков) — общие и для спрайтов.
+    layout: wgpu::PipelineLayout,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
 }
@@ -635,6 +657,7 @@ impl WorldPipelines {
             opaque: pipeline(BlockPass::Opaque),
             translucent: pipeline(BlockPass::Translucent),
             frame_layout,
+            layout,
         }
     }
 }
@@ -741,6 +764,7 @@ mod tests {
         crosshair.resize(&queue, 1280, 800, 2.0);
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
+        let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);

@@ -180,20 +180,26 @@ impl Gameplay {
         self.mode == GameMode::Creative
     }
 
-    /// Блок сломан игроком: в выживании его добыча попадает в инвентарь.
-    pub fn on_block_broken(&mut self, block: BlockId, pos: IVec3) {
+    /// Блок сломан игроком: в выживании возвращается его добыча (она выпадает в мир).
+    pub fn on_block_broken(&self, block: BlockId, pos: IVec3) -> Option<ItemStack> {
         if self.is_creative() {
-            return;
+            return None;
         }
         let held = self.inventory.selected_stack().map(|stack| stack.item);
         if !harvestable(block, held) {
-            return;
+            return None;
         }
         // Случайность редкой добычи зависит от места — без отдельного генератора.
         let roll = hash2(pos.y as u64, pos.x, pos.z);
-        if let Some((item, count)) = block_drop(block, roll) {
-            self.inventory.add(item, count);
-        }
+        block_drop(block, roll).map(|(item, count)| ItemStack::new(item, count))
+    }
+
+    /// Всё содержимое инвентаря, сетки крафта и руки — то, что рассыпается при смерти.
+    pub fn take_all_items(&mut self) -> Vec<ItemStack> {
+        let mut items: Vec<ItemStack> = self.cursor_stack.take().into_iter().collect();
+        items.extend(self.craft_grid.iter_mut().filter_map(Option::take));
+        items.extend(self.inventory.slots.iter_mut().filter_map(Option::take));
+        items
     }
 
     /// Блок, который поставит правая кнопка мыши.
@@ -274,16 +280,14 @@ mod tests {
     #[test]
     fn survival_collects_drops_and_spends_blocks() {
         let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
-        gameplay.on_block_broken(BlockId::STONE, IVec3::new(1, 2, 3));
         assert_eq!(
-            gameplay.inventory.slots[0], None,
+            gameplay.on_block_broken(BlockId::STONE, IVec3::new(1, 2, 3)),
+            None,
             "камень руками не добывается"
         );
-        gameplay.on_block_broken(BlockId::GRASS, IVec3::new(1, 2, 3));
-        assert_eq!(
-            gameplay.inventory.slots[0],
-            Some(ItemStack::new(ItemId::DIRT, 1))
-        );
+        let drop = gameplay.on_block_broken(BlockId::GRASS, IVec3::new(1, 2, 3));
+        assert_eq!(drop, Some(ItemStack::new(ItemId::DIRT, 1)));
+        gameplay.inventory.add(ItemId::DIRT, 1);
         assert_eq!(gameplay.block_to_place(), Some(BlockId::DIRT));
         gameplay.consume_placed();
         assert_eq!(gameplay.inventory.slots[0], None);
@@ -292,8 +296,7 @@ mod tests {
     #[test]
     fn creative_has_infinite_blocks_and_palette() {
         let mut gameplay = Gameplay::new(GameMode::Creative, Inventory::default());
-        gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO);
-        assert_eq!(gameplay.inventory.slots[0], None);
+        assert_eq!(gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO), None);
 
         gameplay.inventory_click(
             InventoryTarget::Palette(ItemId::PLANKS),

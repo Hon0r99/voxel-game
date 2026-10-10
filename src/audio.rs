@@ -77,6 +77,7 @@ pub enum Sound {
     Break(Material),
     Place(Material),
     Splash,
+    Pickup,
 }
 
 /// Параметры синтеза одного звука.
@@ -111,6 +112,13 @@ impl Sound {
                 attack: 0.002,
                 cutoff: material.cutoff() * 0.6,
                 knock: material.knock().map(|tone| tone * 0.7),
+            },
+            Sound::Pickup => Recipe {
+                duration: 0.06,
+                volume: 0.15,
+                attack: 0.002,
+                cutoff: 6000.0,
+                knock: Some(1300.0),
             },
             Sound::Splash => Recipe {
                 duration: 0.45,

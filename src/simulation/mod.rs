@@ -1,5 +1,6 @@
 //! Игровая симуляция: всё, что меняется со временем по правилам игры.
 
+pub mod entities;
 pub mod player;
 pub mod time;
 pub mod vitals;

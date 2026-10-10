@@ -174,6 +174,16 @@ impl World {
         self.dirty.remove(&pos);
     }
 
+    /// Оба канала света в точке (см. `lighting::pack`); без посчитанного света — полный день.
+    pub fn light_at(&self, pos: IVec3) -> u8 {
+        let (chunk, local) = ChunkPos::split(pos);
+        self.light
+            .get(&chunk.column())
+            .map_or(lighting::pack(lighting::MAX_LIGHT, 0), |light| {
+                light.packed(local.x, pos.y, local.z)
+            })
+    }
+
     pub fn column_light(&self, column: IVec2) -> Option<&Arc<ColumnLight>> {
         self.light.get(&column)
     }
