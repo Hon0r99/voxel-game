@@ -60,11 +60,28 @@ pub enum TextureId {
     Gravel,
     Snow,
     Water,
+    Bedrock,
+    CoalOre,
+    IronOre,
+    GoldOre,
+    DiamondOre,
+    SandstoneTop,
+    SandstoneSide,
+    BirchLogSide,
+    BirchLeaves,
+    SpruceLogSide,
+    SpruceLeaves,
+    CactusTop,
+    CactusSide,
+    TallGrass,
+    YellowFlower,
+    RedFlower,
+    Lava,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 11] = [
+    pub const ALL: [TextureId; 28] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -76,6 +93,23 @@ impl TextureId {
         TextureId::Gravel,
         TextureId::Snow,
         TextureId::Water,
+        TextureId::Bedrock,
+        TextureId::CoalOre,
+        TextureId::IronOre,
+        TextureId::GoldOre,
+        TextureId::DiamondOre,
+        TextureId::SandstoneTop,
+        TextureId::SandstoneSide,
+        TextureId::BirchLogSide,
+        TextureId::BirchLeaves,
+        TextureId::SpruceLogSide,
+        TextureId::SpruceLeaves,
+        TextureId::CactusTop,
+        TextureId::CactusSide,
+        TextureId::TallGrass,
+        TextureId::YellowFlower,
+        TextureId::RedFlower,
+        TextureId::Lava,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -99,6 +133,21 @@ impl BlockId {
     pub const GRAVEL: Self = Self(7);
     pub const SNOW: Self = Self(8);
     pub const WATER: Self = Self(9);
+    pub const BEDROCK: Self = Self(10);
+    pub const COAL_ORE: Self = Self(11);
+    pub const IRON_ORE: Self = Self(12);
+    pub const GOLD_ORE: Self = Self(13);
+    pub const DIAMOND_ORE: Self = Self(14);
+    pub const SANDSTONE: Self = Self(15);
+    pub const BIRCH_LOG: Self = Self(16);
+    pub const BIRCH_LEAVES: Self = Self(17);
+    pub const SPRUCE_LOG: Self = Self(18);
+    pub const SPRUCE_LEAVES: Self = Self(19);
+    pub const CACTUS: Self = Self(20);
+    pub const TALL_GRASS: Self = Self(21);
+    pub const YELLOW_FLOWER: Self = Self(22);
+    pub const RED_FLOWER: Self = Self(23);
+    pub const LAVA: Self = Self(24);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -126,8 +175,17 @@ pub enum RenderLayer {
     Translucent,
 }
 
+/// Геометрия блока.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockShape {
+    Cube,
+    /// Две пересекающиеся по диагоналям плоскости — трава, цветы.
+    Cross,
+}
+
 /// Описание типа блока.
 pub struct BlockDef {
+    pub shape: BlockShape,
     pub name: &'static str,
     /// Непрозрачный блок полностью закрывает грани соседей.
     pub opaque: bool,
@@ -147,6 +205,7 @@ impl BlockDef {
     const fn invisible(name: &'static str) -> Self {
         Self {
             name,
+            shape: BlockShape::Cube,
             opaque: false,
             solid: false,
             targetable: false,
@@ -160,6 +219,7 @@ impl BlockDef {
     const fn uniform(name: &'static str, texture: TextureId) -> Self {
         Self {
             name,
+            shape: BlockShape::Cube,
             opaque: true,
             solid: true,
             targetable: true,
@@ -178,6 +238,7 @@ impl BlockDef {
     ) -> Self {
         Self {
             name,
+            shape: BlockShape::Cube,
             opaque: true,
             solid: true,
             targetable: true,
@@ -187,11 +248,34 @@ impl BlockDef {
         }
     }
 
-    /// Листва: рисуется как непрозрачный блок («fast graphics»), но пропускает небесный свет,
-    /// ослабляя его, — под кронами полумрак, а не полная тень.
+    /// Листва: твёрдая, но с просветами в текстуре — соседей не закрывает (грани между
+    /// листьями одного вида всё равно отсекаются) и пропускает ослабленный небесный свет.
     const fn foliage(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::uniform(name, texture);
+        def.opaque = false;
         def.light_filter = 1;
+        def
+    }
+
+    /// Растение-«крестик»: не мешает ходить и не задерживает свет.
+    const fn plant(name: &'static str, texture: TextureId) -> Self {
+        Self {
+            name,
+            shape: BlockShape::Cross,
+            opaque: false,
+            solid: false,
+            targetable: true,
+            light_filter: 0,
+            layer: RenderLayer::Opaque,
+            textures: Some([texture; 6]),
+        }
+    }
+
+    /// Лава: непрозрачная на вид, но сквозь неё можно провалиться.
+    const fn lava(name: &'static str) -> Self {
+        let mut def = Self::uniform(name, TextureId::Lava);
+        def.solid = false;
+        def.targetable = false;
         def
     }
 
@@ -199,6 +283,7 @@ impl BlockDef {
     const fn liquid(name: &'static str, texture: TextureId) -> Self {
         Self {
             name,
+            shape: BlockShape::Cube,
             opaque: false,
             solid: false,
             targetable: false,
@@ -210,7 +295,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 10] = [
+static BLOCKS: [BlockDef; 25] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -231,4 +316,39 @@ static BLOCKS: [BlockDef; 10] = [
     BlockDef::uniform("Гравий", TextureId::Gravel),
     BlockDef::uniform("Снег", TextureId::Snow),
     BlockDef::liquid("Вода", TextureId::Water),
+    BlockDef::uniform("Бедрок", TextureId::Bedrock),
+    BlockDef::uniform("Угольная руда", TextureId::CoalOre),
+    BlockDef::uniform("Железная руда", TextureId::IronOre),
+    BlockDef::uniform("Золотая руда", TextureId::GoldOre),
+    BlockDef::uniform("Алмазная руда", TextureId::DiamondOre),
+    BlockDef::column(
+        "Песчаник",
+        TextureId::SandstoneTop,
+        TextureId::SandstoneSide,
+        TextureId::SandstoneTop,
+    ),
+    BlockDef::column(
+        "Бревно берёзы",
+        TextureId::LogTop,
+        TextureId::BirchLogSide,
+        TextureId::LogTop,
+    ),
+    BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves),
+    BlockDef::column(
+        "Бревно ели",
+        TextureId::LogTop,
+        TextureId::SpruceLogSide,
+        TextureId::LogTop,
+    ),
+    BlockDef::foliage("Хвоя ели", TextureId::SpruceLeaves),
+    BlockDef::column(
+        "Кактус",
+        TextureId::CactusTop,
+        TextureId::CactusSide,
+        TextureId::CactusTop,
+    ),
+    BlockDef::plant("Высокая трава", TextureId::TallGrass),
+    BlockDef::plant("Одуванчик", TextureId::YellowFlower),
+    BlockDef::plant("Мак", TextureId::RedFlower),
+    BlockDef::lava("Лава"),
 ];

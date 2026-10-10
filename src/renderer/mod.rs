@@ -761,6 +761,52 @@ mod tests {
     }
 
     /// Минимальный кодировщик PNG для превью в тестах: RGBA 8 бит, deflate без сжатия.
+    /// Сетка всех текстур блоков ×8 на шахматном фоне (видна прозрачность) —
+    /// `target/textures-preview.png`. Запуск: `cargo test textures_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn textures_preview() {
+        use crate::world::block::TextureId;
+
+        const SIZE: u32 = 16;
+        const ZOOM: u32 = 8;
+        const COLUMNS: u32 = 7;
+        let cell = SIZE * ZOOM + 4;
+        let rows = (TextureId::ALL.len() as u32).div_ceil(COLUMNS);
+        let (width, height) = (COLUMNS * cell, rows * cell);
+
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let light = ((x / 8 + y / 8) % 2) as u8 * 60 + 120;
+                let i = ((y * width + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&[light, light, light, 255]);
+            }
+        }
+        for (index, texture) in TextureId::ALL.into_iter().enumerate() {
+            let texels = placeholder_textures::generate(texture, SIZE);
+            let (ox, oy) = (
+                (index as u32 % COLUMNS) * cell,
+                (index as u32 / COLUMNS) * cell,
+            );
+            for y in 0..SIZE * ZOOM {
+                for x in 0..SIZE * ZOOM {
+                    let t = (((y / ZOOM) * SIZE + x / ZOOM) * 4) as usize;
+                    if texels[t + 3] == 0 {
+                        continue;
+                    }
+                    let i = (((oy + y) * width + ox + x) * 4) as usize;
+                    pixels[i..i + 3].copy_from_slice(&texels[t..t + 3]);
+                }
+            }
+        }
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/textures-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("{}", path.display());
+    }
+
     mod png {
         pub fn encode_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
             // Каждая строка изображения начинается с байта фильтра (0 — без фильтра).

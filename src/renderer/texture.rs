@@ -148,6 +148,8 @@ impl BlockTextures {
 }
 
 /// Уменьшает RGBA8 sRGB-изображение `size × size` вдвое, усредняя цвет в линейном пространстве.
+/// Цвет берётся только по непрозрачным пикселям, а альфа — максимальная: иначе дырки
+/// в листве и стебли травы вдали расползались бы и темнели по краям.
 fn downsample(src: &[u8], size: u32) -> Vec<u8> {
     let half = size / 2;
     let mut dst = Vec::with_capacity((half * half * 4) as usize);
@@ -156,16 +158,21 @@ fn downsample(src: &[u8], size: u32) -> Vec<u8> {
         for x in 0..half {
             let texels = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .map(|(dx, dy)| (((y * 2 + dy) * size + x * 2 + dx) * 4) as usize);
+            let visible: Vec<usize> = texels.into_iter().filter(|&i| src[i + 3] > 0).collect();
+            let samples: &[usize] = if visible.is_empty() {
+                &texels
+            } else {
+                &visible
+            };
 
             for channel in 0..3 {
-                let sum: f32 = texels
+                let sum: f32 = samples
                     .iter()
                     .map(|&i| srgb_to_linear(src[i + channel]))
                     .sum();
-                dst.push(linear_to_srgb(sum / 4.0));
+                dst.push(linear_to_srgb(sum / samples.len() as f32));
             }
-            let alpha: u32 = texels.iter().map(|&i| src[i + 3] as u32).sum();
-            dst.push((alpha / 4) as u8);
+            dst.push(texels.iter().map(|&i| src[i + 3]).max().unwrap_or(0));
         }
     }
 

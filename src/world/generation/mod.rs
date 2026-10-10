@@ -2,6 +2,10 @@
 //!
 //! Мир генерируется столбцами чанков. Столбец зависит только от seed и своих координат,
 //! поэтому порядок генерации не влияет на результат — это нужно для streaming.
+//! Объекты, выступающие за столбец (кроны, рудные жилы), считаются и для соседних столбцов,
+//! а всё, от чего они зависят (высота, биом, пещеры), — чистые функции координат.
+
+mod features;
 
 use glam::IVec3;
 
@@ -20,11 +24,8 @@ const SNOW_LEVEL: i32 = 98;
 const CLIFF_SLOPE: i32 = 4;
 /// Толщина слоя земли или песка под поверхностью.
 const SOIL_DEPTH: i32 = 3;
-
-/// Деревья ставятся не чаще одного на клетку `TREE_CELL × TREE_CELL`.
-const TREE_CELL: i32 = 6;
-/// Насколько крона выступает от ствола — столько столбцов вокруг чанка проверяется на деревья.
-const TREE_RADIUS: i32 = 2;
+/// В пустыне под песком — песчаник такой толщины.
+const SANDSTONE_DEPTH: i32 = 4;
 
 pub struct TerrainGenerator {
     seed: u64,
@@ -34,15 +35,42 @@ pub struct TerrainGenerator {
     mountain_mask: Perlin,
     details: Perlin,
     forests: Perlin,
+    temperature: Perlin,
+    humidity: Perlin,
+    cave_cheese: Perlin,
+    cave_tunnel_a: Perlin,
+    cave_tunnel_b: Perlin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Biome {
+    Ocean,
+    Beach,
+    Plains,
+    Forest,
+    Desert,
+    Taiga,
+    Mountains,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Surface {
     Grass,
-    Beach,
+    Sand,
+    Desert,
     Seabed,
     Rock,
     Snow,
+    /// Земля, присыпанная снегом (тайга).
+    SnowyGround,
+}
+
+/// Всё, что нужно знать о вертикальном столбце блоков.
+#[derive(Clone, Copy, Debug)]
+struct ColumnInfo {
+    height: i32,
+    biome: Biome,
+    surface: Surface,
 }
 
 impl TerrainGenerator {
@@ -56,10 +84,15 @@ impl TerrainGenerator {
             mountain_mask: layer(4),
             details: layer(5),
             forests: layer(6),
+            temperature: layer(7),
+            humidity: layer(8),
+            cave_cheese: layer(9),
+            cave_tunnel_a: layer(10),
+            cave_tunnel_b: layer(11),
         }
     }
 
-    /// Высота верхнего твёрдого блока столбца.
+    /// Высота верхнего твёрдого блока столбца (без учёта пещер).
     pub fn height(&self, x: i32, z: i32) -> i32 {
         let (fx, fz) = (x as f32, z as f32);
 
@@ -90,16 +123,51 @@ impl TerrainGenerator {
         height.clamp(1, WORLD_HEIGHT - 10)
     }
 
-    fn surface(&self, x: i32, z: i32, height: i32) -> Surface {
+    /// Биом по высоте, температуре и влажности.
+    pub fn biome(&self, x: i32, z: i32, height: i32) -> Biome {
         let detail = self.details.noise2(x as f32 / 24.0, z as f32 / 24.0);
-        let jitter = (detail * 4.0).round() as i32;
-
         if height < SEA_LEVEL - 1 {
-            return Surface::Seabed;
+            return Biome::Ocean;
         }
         if height <= SEA_LEVEL + 1 + (detail * 1.5).round() as i32 {
-            return Surface::Beach;
+            return Biome::Beach;
         }
+        if height >= STONE_LEVEL - 8 + (detail * 4.0).round() as i32 {
+            return Biome::Mountains;
+        }
+
+        let temperature = self.temperature.fbm2(x as f32 / 800.0, z as f32 / 800.0, 3);
+        let humidity = self.humidity.fbm2(x as f32 / 600.0, z as f32 / 600.0, 3);
+        if temperature > 0.18 && humidity < 0.0 {
+            Biome::Desert
+        } else if temperature < -0.2 {
+            Biome::Taiga
+        } else if humidity > 0.08 {
+            Biome::Forest
+        } else {
+            Biome::Plains
+        }
+    }
+
+    fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
+        let height = self.height(x, z);
+        let biome = self.biome(x, z, height);
+        ColumnInfo {
+            height,
+            biome,
+            surface: self.surface(x, z, height, biome),
+        }
+    }
+
+    fn surface(&self, x: i32, z: i32, height: i32, biome: Biome) -> Surface {
+        match biome {
+            Biome::Ocean => return Surface::Seabed,
+            Biome::Beach => return Surface::Sand,
+            Biome::Desert => return Surface::Desert,
+            _ => {}
+        }
+
+        let jitter = (self.details.noise2(x as f32 / 24.0, z as f32 / 24.0) * 4.0).round() as i32;
         if height >= SNOW_LEVEL + jitter {
             return Surface::Snow;
         }
@@ -111,12 +179,19 @@ impl TerrainGenerator {
             return Surface::Rock;
         }
 
-        Surface::Grass
+        if biome == Biome::Taiga {
+            Surface::SnowyGround
+        } else {
+            Surface::Grass
+        }
     }
 
-    /// Блок столбца на высоте `y`, если поверхность находится на `height`.
-    fn column_block(&self, x: i32, z: i32, y: i32, height: i32, surface: Surface) -> BlockId {
-        if y > height {
+    /// Блок нетронутого столбца (до пещер, руд и растительности) на высоте `y`.
+    fn column_block(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> BlockId {
+        if y <= self.bedrock_top(x, z, y) {
+            return BlockId::BEDROCK;
+        }
+        if y > info.height {
             return if y <= SEA_LEVEL {
                 BlockId::WATER
             } else {
@@ -124,12 +199,15 @@ impl TerrainGenerator {
             };
         }
 
-        let depth = height - y;
-        match surface {
+        let depth = info.height - y;
+        match info.surface {
+            Surface::Desert if depth <= SOIL_DEPTH => BlockId::SAND,
+            Surface::Desert if depth <= SOIL_DEPTH + SANDSTONE_DEPTH => BlockId::SANDSTONE,
             _ if depth > SOIL_DEPTH => BlockId::STONE,
             Surface::Grass if depth == 0 => BlockId::GRASS,
-            Surface::Grass => BlockId::DIRT,
-            Surface::Beach => BlockId::SAND,
+            Surface::SnowyGround | Surface::Snow if depth == 0 => BlockId::SNOW,
+            Surface::Grass | Surface::SnowyGround => BlockId::DIRT,
+            Surface::Sand | Surface::Desert => BlockId::SAND,
             Surface::Seabed => {
                 if self.details.noise2(x as f32 / 9.0, z as f32 / 9.0) > 0.15 {
                     BlockId::GRAVEL
@@ -137,8 +215,24 @@ impl TerrainGenerator {
                     BlockId::SAND
                 }
             }
-            Surface::Snow if depth == 0 => BlockId::SNOW,
             Surface::Snow | Surface::Rock => BlockId::STONE,
+        }
+    }
+
+    /// Дно мира: сплошной бедрок на y = 0 и редеющие выступы до y = 3.
+    /// Возвращает `y`, если блок на этой высоте — бедрок, иначе меньшее значение.
+    fn bedrock_top(&self, x: i32, z: i32, y: i32) -> i32 {
+        if y == 0 {
+            return 0;
+        }
+        if y > 3 {
+            return -1;
+        }
+        let roll = hash2(derive_seed(self.seed, 50 + y as u64), x, z);
+        if roll.is_multiple_of(y as u64 + 1) {
+            y
+        } else {
+            -1
         }
     }
 
@@ -146,90 +240,33 @@ impl TerrainGenerator {
     pub fn generate_column(&self, cx: i32, cz: i32) -> Vec<(ChunkPos, Chunk)> {
         let mut column = ColumnBuilder::new(cx, cz);
         let origin = column.origin;
+        let mut infos = Vec::with_capacity(CHUNK_SIZE * CHUNK_SIZE);
 
         for lz in 0..CHUNK_SIZE as i32 {
             for lx in 0..CHUNK_SIZE as i32 {
                 let (x, z) = (origin.x + lx, origin.z + lz);
-                let height = self.height(x, z);
-                let surface = self.surface(x, z, height);
+                let info = self.column_info(x, z);
 
-                for y in 0..=height.max(SEA_LEVEL) {
-                    let block = self.column_block(x, z, y, height, surface);
+                for y in 0..=info.height.max(SEA_LEVEL) {
+                    let mut block = self.column_block(x, y, z, info);
+                    if y <= info.height && block != BlockId::BEDROCK && self.is_cave(x, y, z, info)
+                    {
+                        block = if y <= features::LAVA_LEVEL {
+                            BlockId::LAVA
+                        } else {
+                            BlockId::AIR
+                        };
+                    }
                     column.set(IVec3::new(x, y, z), block);
                 }
+                infos.push(info);
             }
         }
 
+        self.place_ores(&mut column);
+        self.place_ground_cover(&mut column, &infos);
         self.plant_trees(&mut column);
         column.finish()
-    }
-
-    /// Деревья с соседних столбцов тоже проверяются: их крона может заходить в этот столбец.
-    fn plant_trees(&self, column: &mut ColumnBuilder) {
-        let min = column.origin - IVec3::splat(TREE_RADIUS);
-        let max = column.origin + IVec3::splat(CHUNK_SIZE as i32 - 1 + TREE_RADIUS);
-
-        let mut trunks = Vec::new();
-        for cell_z in min.z.div_euclid(TREE_CELL)..=max.z.div_euclid(TREE_CELL) {
-            for cell_x in min.x.div_euclid(TREE_CELL)..=max.x.div_euclid(TREE_CELL) {
-                if let Some(trunk) = self.tree_in_cell(cell_x, cell_z) {
-                    trunks.push(trunk);
-                }
-            }
-        }
-
-        // Сначала вся листва, потом стволы: результат не зависит от порядка деревьев.
-        for &(base, trunk_height) in &trunks {
-            place_leaves(column, base, trunk_height);
-        }
-        for &(base, trunk_height) in &trunks {
-            for y in 0..trunk_height {
-                column.set(base + IVec3::Y * y, BlockId::OAK_LOG);
-            }
-        }
-    }
-
-    /// Основание ствола и его высота, если в клетке растёт дерево.
-    fn tree_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<(IVec3, i32)> {
-        let hash = hash2(self.seed, cell_x, cell_z);
-        let x = cell_x * TREE_CELL + (hash % TREE_CELL as u64) as i32;
-        let z = cell_z * TREE_CELL + ((hash >> 8) % TREE_CELL as u64) as i32;
-
-        let forest = self.forests.fbm2(x as f32 / 250.0, z as f32 / 250.0, 2);
-        let density = 0.04 + 0.8 * smoothstep(-0.1, 0.35, forest);
-        let roll = ((hash >> 16) & 0xffff) as f32 / 65535.0;
-        if roll >= density {
-            return None;
-        }
-
-        let height = self.height(x, z);
-        if self.surface(x, z, height) != Surface::Grass {
-            return None;
-        }
-
-        let trunk_height = 4 + ((hash >> 32) % 3) as i32;
-        Some((IVec3::new(x, height + 1, z), trunk_height))
-    }
-}
-
-fn place_leaves(column: &mut ColumnBuilder, base: IVec3, trunk_height: i32) {
-    let top = base.y + trunk_height - 1;
-
-    // Крона: два широких слоя у вершины ствола и два узких над ними.
-    for dy in -2..=1 {
-        let radius: i32 = if dy < 0 { TREE_RADIUS } else { 1 };
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let corner = dx.abs() == radius && dz.abs() == radius;
-                if corner && (radius == TREE_RADIUS || dy == 1) {
-                    continue;
-                }
-                let pos = IVec3::new(base.x + dx, top + dy, base.z + dz);
-                if column.get(pos) == Some(BlockId::AIR) {
-                    column.set(pos, BlockId::OAK_LEAVES);
-                }
-            }
-        }
     }
 }
 
@@ -310,6 +347,8 @@ fn piecewise_linear(x: f32, points: &[(f32, f32)]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn column_blocks(
@@ -320,17 +359,7 @@ mod tests {
         generator
             .generate_column(cx, cz)
             .into_iter()
-            .map(|(pos, chunk)| {
-                let mut blocks = Vec::new();
-                for y in 0..CHUNK_SIZE {
-                    for z in 0..CHUNK_SIZE {
-                        for x in 0..CHUNK_SIZE {
-                            blocks.push(chunk.get(x, y, z));
-                        }
-                    }
-                }
-                (pos, blocks)
-            })
+            .map(|(pos, chunk)| (pos, chunk.blocks().to_vec()))
             .collect()
     }
 
@@ -360,28 +389,47 @@ mod tests {
         }
     }
 
+    /// Подсчёт блоков в квадрате столбцов: пещеры, руды и биомы должны встречаться
+    /// в разумных пропорциях, а дно — быть сплошным бедроком.
     #[test]
-    fn trees_crossing_column_border_match_on_both_sides() {
-        // Ищем дерево у самой границы столбцов и проверяем, что его крона есть в соседнем столбце.
-        let generator = TerrainGenerator::new(99);
-        let found = (-40..40)
-            .flat_map(|cz| (-40..40).map(move |cx| (cx, cz)))
-            .find_map(|(cx, cz)| {
-                let (base, trunk_height) = generator.tree_in_cell(cx, cz)?;
-                (base.x.rem_euclid(CHUNK_SIZE as i32) == CHUNK_SIZE as i32 - 1)
-                    .then_some((base, trunk_height))
-            });
-        let (base, trunk_height) = found.expect("в области нет дерева у границы столбца");
+    fn underground_has_caves_ores_and_bedrock_floor() {
+        let generator = TerrainGenerator::new(42);
+        let mut counts: HashMap<BlockId, usize> = HashMap::new();
+        let mut underground = 0;
+        let mut carved = 0;
 
-        // Лист на соседнем столбце справа от ствола, на уровне широкой части кроны.
-        let leaf = base + IVec3::new(1, trunk_height - 2, 0);
-        let (chunk_pos, local) = ChunkPos::split(leaf);
-        let column = generator.generate_column(chunk_pos.0.x, chunk_pos.0.z);
-        let (_, chunk) = column
-            .iter()
-            .find(|(pos, _)| *pos == chunk_pos)
-            .expect("чанк с кроной должен существовать");
-        assert_eq!(chunk.get_local(local), BlockId::OAK_LEAVES);
+        for cz in -2..2 {
+            for cx in -2..2 {
+                let chunks: HashMap<ChunkPos, Chunk> =
+                    generator.generate_column(cx, cz).into_iter().collect();
+                let block_at = |x: i32, y: i32, z: i32| {
+                    let (pos, local) = ChunkPos::split(IVec3::new(x, y, z));
+                    chunks
+                        .get(&pos)
+                        .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+                };
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                        assert_eq!(block_at(x, 0, z), BlockId::BEDROCK);
+                        let height = generator.height(x, z);
+                        for y in 5..height - 6 {
+                            let block = block_at(x, y, z);
+                            *counts.entry(block).or_default() += 1;
+                            underground += 1;
+                            if matches!(block, BlockId::AIR | BlockId::LAVA) {
+                                carved += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let share = carved as f32 / underground as f32;
+        assert!((0.01..0.2).contains(&share), "доля пещер {share}");
+        assert!(counts.get(&BlockId::COAL_ORE).copied().unwrap_or(0) > 50);
+        assert!(counts.get(&BlockId::IRON_ORE).copied().unwrap_or(0) > 20);
     }
 
     #[test]

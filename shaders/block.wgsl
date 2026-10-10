@@ -33,8 +33,9 @@ struct VertexOutput {
     @location(3) world_position: vec3<f32>,
 };
 
-// Постоянное затенение сторон, как в классическом Minecraft; порядок как в `Face`.
-var<private> FACE_SHADE: array<f32, 6> = array<f32, 6>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8);
+// Постоянное затенение сторон, как в классическом Minecraft; порядок как в `Face`,
+// последний элемент — растения-«крестики» (`CROSS_FACE` в meshing.rs).
+var<private> FACE_SHADE: array<f32, 7> = array<f32, 7>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8, 0.9);
 
 // Яркость за каждую ступень затенения AO (0 — нет, 3 — угол между двумя стенами).
 var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
@@ -70,6 +71,10 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(block_textures, block_sampler, input.uv, input.layer);
+    // Просветы в листве и фон у растений: прозрачные пиксели отбрасываются.
+    if color.a < 0.5 {
+        discard;
+    }
 
     // Туман по горизонтальному расстоянию, как в классическом Minecraft.
     let distance = length(input.world_position.xz - frame.camera_position.xz);

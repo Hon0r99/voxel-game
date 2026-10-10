@@ -2,7 +2,7 @@ use glam::{IVec3, UVec3};
 
 use super::{
     World,
-    block::{BlockId, Face, RenderLayer},
+    block::{BlockId, BlockShape, Face, RenderLayer},
     chunk::{CHUNK_SIZE, ChunkPos},
     lighting::ColumnLight,
 };
@@ -10,7 +10,8 @@ use super::{
 /// Упакованная вершина меша блоков, 8 байт.
 ///
 /// `packed`: биты 0–14 — позиция x, y, z внутри чанка (по 5 бит, 0..=16),
-/// 15–24 — UV u, v в размерах блока (по 5 бит, 0..=16), 25–27 — сторона (`Face::index`).
+/// 15–24 — UV u, v в размерах блока (по 5 бит, 0..=16), 25–27 — сторона (`Face::index`,
+/// или `CROSS_FACE` для растений-«крестиков»).
 /// `lighting`: биты 0–15 — слой texture array, 16–19 — небесный свет вершины (0–15),
 /// 20–21 — затенение AO (0 — нет, 3 — максимальное).
 /// Раскладка должна совпадать с распаковкой в `block.wgsl`.
@@ -22,7 +23,7 @@ pub struct BlockVertex {
 }
 
 impl BlockVertex {
-    fn new(position: UVec3, uv: [u32; 2], face: Face, layer: u32, corner: CornerLight) -> Self {
+    fn new(position: UVec3, uv: [u32; 2], face: u32, layer: u32, corner: CornerLight) -> Self {
         debug_assert!(position.max_element() <= CHUNK_SIZE as u32);
         debug_assert!(uv[0] <= CHUNK_SIZE as u32 && uv[1] <= CHUNK_SIZE as u32);
         debug_assert!(layer <= 0xffff);
@@ -32,7 +33,7 @@ impl BlockVertex {
                 | position.z << 10
                 | uv[0] << 15
                 | uv[1] << 20
-                | (face.index() as u32) << 25,
+                | face << 25,
             lighting: layer | (corner.light as u32) << 16 | (corner.occlusion as u32) << 20,
         }
     }
@@ -173,6 +174,16 @@ const FACE_CORNERS: [[[u32; 3]; 4]; 6] = [
 
 const CORNER_UVS: [[u32; 2]; 4] = [[0, 1], [1, 1], [1, 0], [0, 0]];
 
+/// Значение поля «сторона» для растений: в шейдере у него своё затенение.
+const CROSS_FACE: u32 = 6;
+
+/// Две диагональные плоскости «крестика»: углы в порядке нижний-левый, нижний-правый,
+/// верхний-правый, верхний-левый.
+const CROSS_QUADS: [[[u32; 3]; 4]; 2] = [
+    [[0, 0, 0], [1, 0, 1], [1, 1, 1], [0, 1, 0]],
+    [[1, 0, 0], [0, 0, 1], [0, 1, 1], [1, 1, 0]],
+];
+
 /// Оси, вдоль которых на каждой стороне растут u и v текстуры (следует из `FACE_CORNERS`).
 /// Они же — оси двумерной маски при жадном объединении граней.
 const FACE_UV_AXES: [(usize, usize); 6] = [(2, 1), (2, 1), (0, 2), (0, 2), (0, 1), (0, 1)];
@@ -206,6 +217,9 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     let block = neighborhood.get(cell);
     let def = block.def();
     let textures = def.textures?;
+    if def.shape != BlockShape::Cube {
+        return None;
+    }
 
     let front = cell + IVec3::from(face.normal());
     let neighbor = neighborhood.get(front);
@@ -337,10 +351,49 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    // Растения-«крестики»: две диагональные плоскости, видимые с обеих сторон.
+    for y in 0..SIZE as i32 {
+        for z in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                let cell = IVec3::new(x, y, z);
+                let def = neighborhood.get(cell).def();
+                if def.shape != BlockShape::Cross {
+                    continue;
+                }
+                let Some(textures) = def.textures else {
+                    continue;
+                };
+                let light = CornerLight {
+                    light: neighborhood.light(cell),
+                    occlusion: 0,
+                };
+                mesh.opaque
+                    .push_cross(cell.as_uvec3(), textures[0].layer(), light);
+            }
+        }
+    }
+
     mesh
 }
 
 impl MeshData {
+    fn push_cross(&mut self, cell: UVec3, layer: u32, light: CornerLight) {
+        for quad in CROSS_QUADS {
+            let base = self.vertices.len() as u16;
+            for (corner, uv) in quad.iter().zip(CORNER_UVS) {
+                let position = cell + UVec3::from(*corner);
+                self.vertices
+                    .push(BlockVertex::new(position, uv, CROSS_FACE, layer, light));
+            }
+            // Обе стороны: лицевая и обратная (back-face culling включён).
+            self.indices.extend(
+                [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]
+                    .into_iter()
+                    .map(|offset| base + offset),
+            );
+        }
+    }
+
     /// Прямоугольник грани: `origin` — минимальный угол ячеек, `extent` — размер в блоках
     /// (по оси нормали всегда 1). UV растут вместе с размером, текстура повторяется по блокам.
     fn push_quad(&mut self, origin: UVec3, extent: UVec3, face: Face, key: &FaceKey) {
@@ -353,8 +406,13 @@ impl MeshData {
         {
             let position = origin + UVec3::from(*corner) * extent;
             let uv = [cu * extent[u_axis], cv * extent[v_axis]];
-            self.vertices
-                .push(BlockVertex::new(position, uv, face, key.layer, light));
+            self.vertices.push(BlockVertex::new(
+                position,
+                uv,
+                face.index() as u32,
+                key.layer,
+                light,
+            ));
         }
 
         // Квад делится по диагонали через более светлую пару углов: тогда одиночная тень
@@ -593,12 +651,36 @@ mod tests {
     }
 
     #[test]
+    fn plants_are_two_double_sided_diagonal_quads() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::STONE);
+        world.set_block(IVec3::new(3, 5, 5), BlockId::TALL_GRASS);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+
+        let plant: Vec<_> = mesh
+            .opaque
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.face() == CROSS_FACE as usize)
+            .collect();
+        assert_eq!(plant.len(), 8);
+        // Растение не закрывает верх камня под собой.
+        assert_eq!(side_quads(&mesh.opaque, Face::PosY).len(), 1);
+    }
+
+    #[test]
     fn vertex_packing_round_trips() {
         let corner = CornerLight {
             light: 13,
             occlusion: 2,
         };
-        let vertex = BlockVertex::new(UVec3::new(16, 0, 9), [16, 3], Face::NegZ, 7, corner);
+        let vertex = BlockVertex::new(
+            UVec3::new(16, 0, 9),
+            [16, 3],
+            Face::NegZ.index() as u32,
+            7,
+            corner,
+        );
         assert_eq!(vertex.position(), UVec3::new(16, 0, 9));
         assert_eq!(vertex.uv(), [16, 3]);
         assert_eq!(vertex.face(), Face::NegZ.index());
