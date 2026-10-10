@@ -334,10 +334,14 @@ impl TerrainGenerator {
         } else {
             TreeKind::Oak
         };
+        // Равнина и лес различаются влажностью: густота деревьев растёт с ней плавно,
+        // без скачка на границе биомов.
+        let humidity = self.climate(x, z).humidity;
+        let leafy = 0.05 + 0.5 * smoothstep(-0.02, 0.2, humidity);
         let (density, kind, ground) = match info.biome {
-            Biome::Plains => (0.05, oak, Surface::Grass),
+            Biome::Plains => (leafy, oak, Surface::Grass),
             Biome::Forest => (
-                0.55,
+                leafy,
                 if birch { TreeKind::Birch } else { oak },
                 Surface::Grass,
             ),

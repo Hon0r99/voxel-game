@@ -201,6 +201,15 @@ impl TerrainGenerator {
         if height <= water + 1 + (detail * 1.5).round() as i32 {
             return Biome::Beach;
         }
+        // Граница биомов — не линия, а полоса в несколько блоков: климат для выбора биома
+        // чуть дрожит мелким шумом, и соседние биомы на кромке перемежаются.
+        let (fx, fz) = (x as f32, z as f32);
+        let climate = &Climate {
+            temperature: climate.temperature + 0.04 * self.details.noise2(fx / 6.0, fz / 6.0),
+            humidity: climate.humidity
+                + 0.04 * self.details.noise2(fx / 6.0 + 57.0, fz / 6.0 - 31.0),
+            ..*climate
+        };
         let (temperature, humidity) = (climate.temperature, climate.humidity);
         // Сухие плато и горы остаются пустыней — без снега.
         if climate.aridity() > 0.5 {
