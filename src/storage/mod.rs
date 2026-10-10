@@ -39,6 +39,10 @@ pub struct WorldMeta {
     pub inventory: Inventory,
     /// Секунды с создания мира (время суток).
     pub world_time: f64,
+    pub health: f32,
+    pub food: f32,
+    /// Точка возрождения.
+    pub spawn: Vec3,
 }
 
 /// Каталог одного мира. Сам по себе не хранит состояния, поэтому безопасно делится между потоками.
@@ -101,7 +105,7 @@ impl WorldStorage {
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
         let p = meta.player_position;
         let text = format!(
-            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\ntime={}\n",
+            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\ntime={}\nhealth={}\nfood={}\nspawn={},{},{}\n",
             meta.seed,
             p.x,
             p.y,
@@ -117,6 +121,11 @@ impl WorldStorage {
             meta.inventory.selected,
             meta.inventory.serialize(),
             meta.world_time,
+            meta.health,
+            meta.food,
+            meta.spawn.x,
+            meta.spawn.y,
+            meta.spawn.z,
         );
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
@@ -144,6 +153,8 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     let mut selected = 0;
     let mut inventory_text = None;
     let mut world_time = None;
+    let (mut health, mut food) = (20.0, 20.0);
+    let mut spawn = None;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
@@ -168,6 +179,12 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
             "selected" => selected = value.trim().parse().map_err(|_| invalid(line))?,
             "inventory" => inventory_text = Some(value.trim().to_string()),
             "time" => world_time = Some(value.trim().parse().map_err(|_| invalid(line))?),
+            "health" => health = value.trim().parse().map_err(|_| invalid(line))?,
+            "food" => food = value.trim().parse().map_err(|_| invalid(line))?,
+            "spawn" => match floats()?[..] {
+                [x, y, z] => spawn = Some(Vec3::new(x, y, z)),
+                _ => return Err(invalid(line)),
+            },
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
         }
@@ -187,6 +204,9 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
             None => Inventory::default(),
         },
         world_time: world_time.unwrap_or_default(),
+        health,
+        food,
+        spawn: spawn.unwrap_or(player_position),
     })
 }
 
@@ -259,6 +279,9 @@ pub(crate) mod tests {
                 inventory
             },
             world_time: 1234.5,
+            health: 13.0,
+            food: 7.5,
+            spawn: Vec3::new(0.5, 70.0, 0.5),
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta));

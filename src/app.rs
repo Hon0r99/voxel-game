@@ -21,10 +21,14 @@ use crate::{
     gameplay::{self, GameMode, Gameplay},
     hud::{self, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
-    items::{ClickButton, Inventory},
+    items::{ClickButton, Inventory, ItemKind},
     renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer},
     settings::{SETTINGS_FILE, Settings},
-    simulation::{player::Player, time::WorldClock},
+    simulation::{
+        player::Player,
+        time::WorldClock,
+        vitals::{Exposure, MAX_AIR, Vitals},
+    },
     storage::{WorldMeta, WorldStorage},
     streaming::{
         ChunkStreamer, LightScheduler, MeshScheduler, WorldJobResult, WorldTasks, column_of,
@@ -107,6 +111,11 @@ struct State {
     input: InputState,
     gameplay: Gameplay,
     clock: WorldClock,
+    vitals: Vitals,
+    /// Точка возрождения.
+    spawn: Vec3,
+    /// Непрозрачность красной вспышки после урона, гаснет со временем.
+    damage_flash: f32,
     audio: Audio,
     /// Пройденное по земле расстояние с последнего шага — для звука шагов.
     stride: f32,
@@ -217,6 +226,10 @@ impl State {
             .map_or_else(WorldClock::default, |meta| WorldClock {
                 seconds: meta.world_time,
             });
+        let vitals = meta
+            .as_ref()
+            .map_or_else(Vitals::default, |meta| Vitals::new(meta.health, meta.food));
+        let saved_spawn = meta.as_ref().map(|meta| meta.spawn);
         let (player, mut camera, gameplay) = match meta {
             Some(meta) => {
                 let mut player = Player::new(meta.player_position);
@@ -248,6 +261,7 @@ impl State {
             }
         };
         camera.fov_y = (settings.fov as f32).to_radians();
+        let spawn = saved_spawn.unwrap_or(player.position);
 
         let mut input = InputState::default();
         input.sensitivity = settings.sensitivity;
@@ -267,6 +281,9 @@ impl State {
             input,
             gameplay,
             clock,
+            vitals,
+            spawn,
+            damage_flash: 0.0,
             audio: Audio::new(),
             stride: 0.0,
             was_underwater: false,
@@ -331,6 +348,9 @@ impl State {
             creative: self.gameplay.is_creative(),
             inventory: self.gameplay.inventory.clone(),
             world_time: self.clock.seconds,
+            health: self.vitals.health,
+            food: self.vitals.food,
+            spawn: self.spawn,
         };
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
@@ -390,6 +410,20 @@ impl State {
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
         }
+    }
+
+    /// Правая кнопка: еда съедается (если голоден), иначе ставится блок.
+    fn use_item(&mut self) {
+        if let Some(stack) = self.gameplay.inventory.selected_stack()
+            && let ItemKind::Food(nourishment) = stack.item.def().kind
+        {
+            if !self.gameplay.is_creative() && self.vitals.is_hungry() {
+                self.gameplay.inventory.take_selected();
+                self.vitals.eat(nourishment);
+            }
+            return;
+        }
+        self.place_block();
     }
 
     fn place_block(&mut self) {
@@ -456,7 +490,7 @@ impl State {
                 match button {
                     MouseButton::Left if self.gameplay.is_creative() => self.break_block(),
                     MouseButton::Left => self.attack_held = true,
-                    MouseButton::Right => self.place_block(),
+                    MouseButton::Right => self.use_item(),
                     MouseButton::Middle => self.pick_block(),
                     _ => {}
                 }
@@ -476,6 +510,15 @@ impl State {
                     self.set_screen(Screen::Playing);
                 } else {
                     self.gameplay.inventory_click(target, button);
+                }
+            }
+            Screen::Dead => {
+                let Some(point) = self.ui_cursor() else {
+                    return Request::None;
+                };
+                let size = self.renderer.ui_begin().size();
+                if button == MouseButton::Left && hud::respawn_clicked(size, point) {
+                    self.respawn();
                 }
             }
             Screen::Paused => {
@@ -538,6 +581,7 @@ impl State {
         let fresh_press = pressed && !repeat;
         if fresh_press {
             match (code, self.screen) {
+                (KeyCode::Escape, Screen::Dead) => return,
                 (KeyCode::Escape, Screen::Playing) => return self.set_screen(Screen::Paused),
                 (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
@@ -646,11 +690,12 @@ impl State {
         let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
         if self.screen != Screen::Paused {
             self.clock.advance(dt);
-            if self.streamer.is_loaded(ground_column) {
+            if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
                 self.play_footsteps(before);
+                self.update_vitals(dt);
             }
         }
         self.camera.position = self.player.eye_position();
@@ -709,6 +754,41 @@ impl State {
         {
             self.frame_summary = Some(summary);
         }
+    }
+
+    /// Здоровье и сытость: урон от падения, воды, лавы и голода; смерть открывает свой экран.
+    fn update_vitals(&mut self, dt: f32) {
+        self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
+        let fall = self.player.take_fall_distance();
+        if self.gameplay.is_creative() {
+            return;
+        }
+
+        let movement = self.input.movement();
+        let moving = movement.forward != 0.0 || movement.strafe != 0.0;
+        let exposure = Exposure {
+            moving,
+            sprinting: moving && movement.sprint,
+            head_in_water: self.player.head_in_water(&self.world),
+            in_lava: self.player.in_lava(&self.world),
+        };
+        let mut damage = self.vitals.tick(dt, exposure);
+        if let Some(distance) = fall {
+            damage += self.vitals.land(distance);
+        }
+        if damage > 0.0 {
+            self.damage_flash = 0.35;
+        }
+        if self.vitals.is_dead() {
+            self.set_screen(Screen::Dead);
+        }
+    }
+
+    fn respawn(&mut self) {
+        self.vitals = Vitals::default();
+        self.player.teleport(self.spawn);
+        self.damage_flash = 0.0;
+        self.set_screen(Screen::Playing);
     }
 
     /// Добыча в выживании: пока кнопка зажата и прицел на том же блоке, растёт прогресс;
@@ -773,7 +853,12 @@ impl State {
             debug_lines: debug_lines.as_deref(),
             settings: &self.settings,
             selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
-            vitals: (!self.gameplay.is_creative()).then_some((20, 20)),
+            vitals: (!self.gameplay.is_creative()).then_some((
+                self.vitals.health.ceil() as u8,
+                self.vitals.food.ceil() as u8,
+            )),
+            air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
+            damage_flash: self.damage_flash,
             break_progress: self.mining.map(|(_, progress)| progress),
         };
         hud::draw(&mut ui, &view);

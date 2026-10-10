@@ -32,6 +32,7 @@ pub enum Screen {
     Playing,
     Inventory,
     Paused,
+    Dead,
 }
 
 /// Всё, что нужно интерфейсу на этот кадр.
@@ -52,6 +53,10 @@ pub struct HudView<'a> {
     pub vitals: Option<(u8, u8)>,
     /// Готовность добываемого блока (0–1), если идёт добыча.
     pub break_progress: Option<f32>,
+    /// Пузырьки воздуха (0–10) под водой; `None` — над водой.
+    pub air: Option<u8>,
+    /// Непрозрачность красной вспышки после урона.
+    pub damage_flash: f32,
 }
 
 /// На что указывает курсор в окне инвентаря.
@@ -93,11 +98,17 @@ impl Rect {
 pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     let size = ui.size();
 
+    if view.damage_flash > 0.0 {
+        ui.rect(0.0, 0.0, size.0, size.1, [0.8, 0.0, 0.0, view.damage_flash]);
+    }
     if let Some(lines) = view.debug_lines {
         draw_debug(ui, lines);
     }
     if let Some(vitals) = view.vitals {
         draw_vitals(ui, size, vitals);
+        if let Some(air) = view.air {
+            draw_air(ui, size, air);
+        }
     }
     draw_hotbar(ui, size, view);
     if let Some(progress) = view.break_progress {
@@ -111,6 +122,7 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
         Screen::Playing => {}
         Screen::Inventory => draw_inventory(ui, size, view),
         Screen::Paused => draw_pause(ui, size, view),
+        Screen::Dead => draw_death(ui, size, view.mouse),
     }
 }
 
@@ -173,6 +185,56 @@ fn draw_vitals(ui: &mut UiBuilder, size: (f32, f32), (health, food): (u8, u8)) {
         draw_pip(ui, heart_x, y, health, index, [0.9, 0.15, 0.15, 1.0]);
         draw_pip(ui, food_x, y, food, index, [0.85, 0.55, 0.2, 1.0]);
     }
+}
+
+/// Пузырьки воздуха над полосой сытости.
+fn draw_air(ui: &mut UiBuilder, size: (f32, f32), air: u8) {
+    let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
+    let y = last.y - 18.0;
+    for index in 0..air.min(10) {
+        let x = last.x + last.w - 7.0 - index as f32 * 8.0;
+        ui.rect(x + 1.0, y + 1.0, 5.0, 5.0, [0.55, 0.75, 1.0, 0.9]);
+        ui.frame(x, y, 7.0, 7.0, 1.0, [0.1, 0.2, 0.5, 0.9]);
+    }
+}
+
+fn respawn_button(size: (f32, f32)) -> Rect {
+    Rect {
+        x: ((size.0 - 140.0) / 2.0).floor(),
+        y: (size.1 / 2.0).floor(),
+        w: 140.0,
+        h: 16.0,
+    }
+}
+
+/// Нажата ли кнопка «Возродиться» на экране смерти.
+pub fn respawn_clicked(size: (f32, f32), point: (f32, f32)) -> bool {
+    respawn_button(size).contains(point)
+}
+
+fn draw_death(ui: &mut UiBuilder, size: (f32, f32), mouse: Option<(f32, f32)>) {
+    ui.rect(0.0, 0.0, size.0, size.1, [0.45, 0.0, 0.0, 0.55]);
+    let title = "Вы погибли";
+    let x = ((size.0 - UiBuilder::text_width(title)) / 2.0).floor();
+    ui.text(x, (size.1 / 2.0 - 24.0).floor(), title, WHITE);
+
+    let button = respawn_button(size);
+    let hovered = mouse.is_some_and(|point| button.contains(point));
+    ui.rect(
+        button.x,
+        button.y,
+        button.w,
+        button.h,
+        if hovered { BUTTON_HOVER } else { BUTTON },
+    );
+    let label = "Возродиться";
+    let tx = (button.x + (button.w - UiBuilder::text_width(label)) / 2.0).floor();
+    ui.text(
+        tx,
+        button.y + 4.0,
+        label,
+        if hovered { YELLOW } else { WHITE },
+    );
 }
 
 fn draw_pip(ui: &mut UiBuilder, x: f32, y: f32, value: u8, index: u8, color: Color) {
@@ -561,6 +623,8 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         selection_label: 1.0,
         vitals: (!creative).then_some((17, 12)),
         break_progress: (variant == 3).then_some(0.4),
+        air: (variant == 3).then_some(6),
+        damage_flash: 0.0,
     };
     draw(ui, &view);
 }

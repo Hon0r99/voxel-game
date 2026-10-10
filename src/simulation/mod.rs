@@ -2,3 +2,4 @@
 
 pub mod player;
 pub mod time;
+pub mod vitals;

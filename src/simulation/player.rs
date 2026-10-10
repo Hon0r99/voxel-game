@@ -47,6 +47,10 @@ pub struct Player {
     pub velocity: Vec3,
     pub on_ground: bool,
     pub flying: bool,
+    /// Наивысшая точка текущего полёта вниз; `None` — на земле, в воде или в режиме полёта.
+    fall_peak: Option<f32>,
+    /// Высота последнего завершённого падения — забирается через `take_fall_distance`.
+    landed_fall: Option<f32>,
 }
 
 impl Player {
@@ -56,7 +60,30 @@ impl Player {
             velocity: Vec3::ZERO,
             on_ground: false,
             flying: false,
+            fall_peak: None,
+            landed_fall: None,
         }
+    }
+
+    /// Высота, с которой игрок только что упал, — для урона от падения.
+    pub fn take_fall_distance(&mut self) -> Option<f32> {
+        self.landed_fall.take()
+    }
+
+    pub fn head_in_water(&self, world: &World) -> bool {
+        world.block(self.eye_position().floor().as_ivec3()) == BlockId::WATER
+    }
+
+    pub fn in_lava(&self, world: &World) -> bool {
+        self.touches(world, BlockId::LAVA)
+    }
+
+    /// Перенос игрока (возрождение): скорость и падение сбрасываются.
+    pub fn teleport(&mut self, position: Vec3) {
+        self.position = position;
+        self.velocity = Vec3::ZERO;
+        self.fall_peak = None;
+        self.landed_fall = None;
     }
 
     pub fn eye_position(&self) -> Vec3 {
@@ -146,6 +173,21 @@ impl Player {
         self.on_ground = false;
         for axis in [1, 0, 2] {
             self.move_axis(world, axis, self.velocity[axis] * dt);
+        }
+        self.track_fall(world);
+    }
+
+    /// Падение отсчитывается от наивысшей точки в воздухе; вода и полёт его обнуляют.
+    fn track_fall(&mut self, world: &World) {
+        let y = self.position.y;
+        if self.flying || self.touches(world, BlockId::WATER) {
+            self.fall_peak = None;
+        } else if self.on_ground {
+            if let Some(peak) = self.fall_peak.take() {
+                self.landed_fall = Some(peak - y);
+            }
+        } else {
+            self.fall_peak = Some(self.fall_peak.map_or(y, |peak| peak.max(y)));
         }
     }
 
@@ -369,6 +411,18 @@ mod tests {
 
         assert!(player.velocity.y >= -WATER_SINK_SPEED);
         assert!(player.position.y > FLOOR as f32 + 2.5);
+    }
+
+    #[test]
+    fn reports_fall_height_on_landing() {
+        let world = world_with_floor();
+        let mut player = Player::new(Vec3::new(0.5, FLOOR as f32 + 9.0, 0.5));
+        simulate(&mut player, &world, MovementInput::default(), 3.0);
+        let fall = player
+            .take_fall_distance()
+            .expect("падение должно быть замечено");
+        assert!((fall - 8.0).abs() < 0.1, "{fall}");
+        assert_eq!(player.take_fall_distance(), None);
     }
 
     #[test]
