@@ -116,6 +116,7 @@ impl ItemId {
     pub const DIAMOND: Self = Self(29);
     pub const APPLE: Self = Self(30);
     pub const TORCH: Self = Self(47);
+    pub const RAW_PORKCHOP: Self = Self(48);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
 
@@ -163,7 +164,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 48] = [
+static ITEMS: [ItemDef; 49] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -292,6 +293,7 @@ static ITEMS: [ItemDef; 48] = [
         TextureId::DiamondSword,
     ),
     ItemDef::block("Факел", BlockId::TORCH),
+    ItemDef::food("Сырая свинина", 3, TextureId::RawPorkchop),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число

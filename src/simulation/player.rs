@@ -193,48 +193,94 @@ impl Player {
 
     /// Сдвигает игрока по одной оси и выталкивает из твёрдых блоков, с которыми он пересёкся.
     fn move_axis(&mut self, world: &World, axis: usize, delta: f32) {
-        if delta == 0.0 {
-            return;
-        }
-        self.position[axis] += delta;
-
-        let (min, max) = self.aabb();
-        let mut limit: Option<i32> = None;
-        for_each_block(min, max, |block| {
-            if world.block(block).is_solid() {
-                let coordinate = block[axis];
-                limit = Some(match limit {
-                    None => coordinate,
-                    Some(current) if delta > 0.0 => current.min(coordinate),
-                    Some(current) => current.max(coordinate),
-                });
-            }
-        });
-        let Some(limit) = limit else {
-            return;
-        };
-
-        let (min_offset, max_offset) = (
-            min[axis] - self.position[axis],
-            max[axis] - self.position[axis],
+        let outcome = move_body(
+            world,
+            &mut self.position,
+            &mut self.velocity,
+            (HALF_WIDTH, HEIGHT),
+            axis,
+            delta,
         );
-        if delta > 0.0 {
-            self.position[axis] = limit as f32 - max_offset - SKIN;
-        } else {
-            self.position[axis] = (limit + 1) as f32 - min_offset + SKIN;
-            if axis == 1 {
-                self.on_ground = true;
-            }
+        if outcome == Collision::Landed {
+            self.on_ground = true;
         }
-        self.velocity[axis] = 0.0;
     }
 
     fn touches(&self, world: &World, kind: BlockId) -> bool {
-        let (min, max) = self.aabb();
-        let mut found = false;
-        for_each_block(min, max, |block| found |= world.block(block) == kind);
-        found
+        body_touches(world, self.position, (HALF_WIDTH, HEIGHT), kind)
     }
+}
+
+/// Чем закончился шаг тела по одной оси.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collision {
+    None,
+    /// Упёрлось в блок сбоку или головой.
+    Blocked,
+    /// Встало на блок.
+    Landed,
+}
+
+/// AABB тела: `size` — полуширина и высота, `position` — центр основания.
+fn body_aabb(position: Vec3, (half_width, height): (f32, f32)) -> (Vec3, Vec3) {
+    (
+        position - Vec3::new(half_width, 0.0, half_width),
+        position + Vec3::new(half_width, height, half_width),
+    )
+}
+
+/// Сдвигает тело по одной оси и выталкивает из твёрдых блоков, с которыми оно пересеклось.
+/// Общая физика игрока и мобов.
+pub fn move_body(
+    world: &World,
+    position: &mut Vec3,
+    velocity: &mut Vec3,
+    size: (f32, f32),
+    axis: usize,
+    delta: f32,
+) -> Collision {
+    if delta == 0.0 {
+        return Collision::None;
+    }
+    position[axis] += delta;
+
+    let (min, max) = body_aabb(*position, size);
+    let mut limit: Option<i32> = None;
+    for_each_block(min, max, |block| {
+        if world.block(block).is_solid() {
+            let coordinate = block[axis];
+            limit = Some(match limit {
+                None => coordinate,
+                Some(current) if delta > 0.0 => current.min(coordinate),
+                Some(current) => current.max(coordinate),
+            });
+        }
+    });
+    let Some(limit) = limit else {
+        return Collision::None;
+    };
+
+    let (min_offset, max_offset) = (min[axis] - position[axis], max[axis] - position[axis]);
+    velocity[axis] = 0.0;
+    if delta > 0.0 {
+        position[axis] = limit as f32 - max_offset - SKIN;
+        Collision::Blocked
+    } else {
+        position[axis] = (limit + 1) as f32 - min_offset + SKIN;
+        if axis == 1 {
+            Collision::Landed
+        } else {
+            Collision::Blocked
+        }
+    }
+}
+
+/// Пересекается ли тело с блоком этого вида (вода, лава).
+pub fn body_touches(world: &World, position: Vec3, size: (f32, f32), kind: BlockId) -> bool {
+    let (min, max) = body_aabb(position, size);
+    let mut found = false;
+    for_each_block(min, max, |block| found |= world.block(block) == kind);
+    found
 }
 
 /// Все блоки, пересекающиеся с AABB `[min, max)`.

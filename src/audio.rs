@@ -78,6 +78,8 @@ pub enum Sound {
     Place(Material),
     Splash,
     Pickup,
+    /// Удар по мобу или по игроку.
+    Hurt,
 }
 
 /// Параметры синтеза одного звука.
@@ -119,6 +121,13 @@ impl Sound {
                 attack: 0.002,
                 cutoff: 6000.0,
                 knock: Some(1300.0),
+            },
+            Sound::Hurt => Recipe {
+                duration: 0.15,
+                volume: 0.35,
+                attack: 0.003,
+                cutoff: 700.0,
+                knock: Some(110.0),
             },
             Sound::Splash => Recipe {
                 duration: 0.45,

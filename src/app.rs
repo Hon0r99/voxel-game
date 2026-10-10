@@ -22,10 +22,12 @@ use crate::{
     hud::{self, CraftingView, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
     items::{ClickButton, Inventory, ItemKind, ItemStack},
-    renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer, Sprite},
+    mob_models::mob_boxes,
+    renderer::{Atmosphere, Camera, FrameOutcome, ModelBox, RenderStats, Renderer, Sprite},
     settings::{SETTINGS_FILE, Settings},
     simulation::{
         entities::Entities,
+        mobs::{MobContext, Mobs},
         player::Player,
         time::WorldClock,
         vitals::{Exposure, MAX_AIR, Vitals},
@@ -42,7 +44,7 @@ use crate::{
         generation::{self, TerrainGenerator},
         lighting,
         noise::SplitMix64,
-        raycast::{RayHit, raycast},
+        raycast::{RayHit, ray_box, raycast},
     },
 };
 
@@ -116,6 +118,7 @@ struct State {
     clock: WorldClock,
     vitals: Vitals,
     entities: Entities,
+    mobs: Mobs,
     /// Случайность для разлёта выпавших предметов.
     rng: SplitMix64,
     /// Точка возрождения.
@@ -289,6 +292,7 @@ impl State {
             clock,
             vitals,
             entities: Entities::default(),
+            mobs: Mobs::new(seed),
             rng: SplitMix64(seed),
             spawn,
             damage_flash: 0.0,
@@ -505,6 +509,7 @@ impl State {
                     return Request::None;
                 }
                 match button {
+                    MouseButton::Left if self.attack_mob() => {}
                     MouseButton::Left if self.gameplay.is_creative() => self.break_block(),
                     MouseButton::Left => self.attack_held = true,
                     MouseButton::Right => self.use_item(),
@@ -723,6 +728,7 @@ impl State {
                 self.update_vitals(dt);
             }
             self.update_entities(dt);
+            self.update_mobs(dt);
         }
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
@@ -753,6 +759,7 @@ impl State {
             .flatten();
         self.update_mining(dt);
         self.renderer.set_sprites(self.item_sprites());
+        self.renderer.set_models(self.mob_models());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         self.build_ui();
@@ -856,22 +863,83 @@ impl State {
         }
     }
 
+    /// Удар по мобу под прицелом, если он ближе блока. `false` — мобов на прицеле нет.
+    fn attack_mob(&mut self) -> bool {
+        let (origin, direction) = (self.camera.position, self.camera.forward());
+        let Some((index, distance)) = self.mobs.raycast(origin, direction, REACH) else {
+            return false;
+        };
+        let block_distance = self.target.as_ref().and_then(|hit| {
+            ray_box(
+                origin,
+                direction,
+                hit.block.as_vec3(),
+                hit.block.as_vec3() + Vec3::ONE,
+            )
+        });
+        if block_distance.is_some_and(|block| block < distance) {
+            return false;
+        }
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        if self.mobs.list[index].hurt(gameplay::attack_damage(held), origin) {
+            self.audio.play(Sound::Hurt);
+        }
+        true
+    }
+
+    /// Мобы: их ИИ и физика, удары по игроку, добыча с убитых.
+    fn update_mobs(&mut self, dt: f32) {
+        let alive = self.screen != Screen::Dead && !self.gameplay.is_creative();
+        let context = MobContext {
+            target: alive.then_some(self.player.position),
+            player: self.player.position,
+            daylight: self.clock.daylight(),
+        };
+        let events = self.mobs.update(&self.world, dt, context);
+        for (damage, direction) in events.hits {
+            self.vitals.health = (self.vitals.health - damage).max(0.0);
+            self.damage_flash = 0.35;
+            self.player.velocity += direction * 6.0 + Vec3::Y * 4.0;
+            self.audio.play(Sound::Hurt);
+        }
+        for (position, stack) in events.drops {
+            self.drop_item(position, stack, Vec3::Y * 3.0);
+        }
+    }
+
+    /// Освещённость точки с учётом времени суток — для спрайтов и моделей.
+    fn brightness_at(&self, position: Vec3) -> f32 {
+        let light = self.world.light_at(position.floor().as_ivec3());
+        let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * self.clock.daylight();
+        let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
+        sky.max(block).max(0.06)
+    }
+
+    fn mob_models(&self) -> Vec<ModelBox> {
+        let mut boxes = Vec::new();
+        for mob in &self.mobs.list {
+            let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
+            mob_boxes(mob, brightness, &mut boxes);
+        }
+        boxes
+    }
+
     /// Спрайты выпавших предметов с освещением в их точке.
     fn item_sprites(&self) -> Vec<Sprite> {
-        let daylight = self.clock.daylight();
         self.entities
             .items
             .iter()
             .map(|item| {
-                let light = self.world.light_at(item.position.floor().as_ivec3());
-                let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * daylight;
-                let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
                 let bob = (item.age * 2.5).sin() * 0.06;
                 Sprite {
                     center: item.position + Vec3::Y * (0.12 + bob),
                     half_size: 0.22,
                     layer: item.stack.item.icon_layer(),
-                    brightness: sky.max(block).max(0.06),
+                    brightness: self.brightness_at(item.position),
                 }
             })
             .collect()

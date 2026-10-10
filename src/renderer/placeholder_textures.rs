@@ -143,7 +143,8 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::IronIngot
         | TextureId::GoldIngot
         | TextureId::Diamond
-        | TextureId::Apple => item_icon(texture, x, y),
+        | TextureId::Apple
+        | TextureId::RawPorkchop => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -305,6 +306,22 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
             let inside = fx.abs() + fy.abs() * 1.2 < 6.5;
             if inside {
                 opaque(tint([90, 225, 215], 0.85 + 0.3 * (fx - fy).abs() / 10.0))
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::RawPorkchop => {
+            // Кусок мяса: розовый овал с полосой жира и косточкой.
+            let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);
+            let meat = rx * rx / 40.0 + ry * ry / 18.0 < 1.0;
+            let fat = meat && (rx * rx / 40.0 + ry * ry / 18.0) > 0.65;
+            let bone = (x == 13 || x == 14) && (10..=12).contains(&y);
+            if bone {
+                opaque([235, 230, 215])
+            } else if fat {
+                opaque(tint([250, 220, 215], 0.95 + 0.1 * noise(x, y, 2100)))
+            } else if meat {
+                opaque(tint([230, 120, 125], 0.85 + 0.25 * noise(x, y, 2100)))
             } else {
                 CLEAR
             }

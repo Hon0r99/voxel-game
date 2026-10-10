@@ -52,6 +52,16 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
     }
 }
 
+/// Пересечение луча с AABB (метод плит): расстояние до входа.
+pub fn ray_box(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let inverse = direction.recip();
+    let t1 = (min - origin) * inverse;
+    let t2 = (max - origin) * inverse;
+    let near = t1.min(t2).max_element();
+    let far = t1.max(t2).min_element();
+    (far >= near.max(0.0)).then_some(near.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

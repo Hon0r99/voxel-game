@@ -3,6 +3,7 @@ mod clouds;
 mod crosshair;
 mod font;
 mod gpu_timer;
+mod models;
 mod outline;
 mod placeholder_textures;
 mod sky;
@@ -30,6 +31,8 @@ use crate::world::{
 use clouds::CloudLayer;
 use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
+pub use models::ModelBox;
+use models::ModelRenderer;
 use outline::BlockOutline;
 use sky::SkyRenderer;
 pub use sprites::Sprite;
@@ -218,6 +221,8 @@ pub struct Renderer {
     clouds: CloudLayer,
     sprites: SpriteRenderer,
     sprite_list: Vec<Sprite>,
+    models: ModelRenderer,
+    model_list: Vec<ModelBox>,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
@@ -316,6 +321,7 @@ impl Renderer {
         let sky = SkyRenderer::new(&device, config.format);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, config.format);
+        let models = ModelRenderer::new(&device, &pipelines.layout, config.format);
 
         Self {
             window,
@@ -335,6 +341,8 @@ impl Renderer {
             clouds,
             sprites,
             sprite_list: Vec::new(),
+            models,
+            model_list: Vec::new(),
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             atmosphere: Atmosphere::default(),
@@ -385,6 +393,11 @@ impl Renderer {
     /// Спрайты (выпавшие предметы), которые будут нарисованы в следующих кадрах.
     pub fn set_sprites(&mut self, sprites: Vec<Sprite>) {
         self.sprite_list = sprites;
+    }
+
+    /// Модели мобов для следующих кадров.
+    pub fn set_models(&mut self, models: Vec<ModelBox>) {
+        self.model_list = models;
     }
 
     pub fn set_atmosphere(&mut self, atmosphere: Atmosphere) {
@@ -483,6 +496,8 @@ impl Renderer {
         let up = right.cross(forward);
         self.sprites
             .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
+        self.models
+            .prepare(&self.device, &self.queue, &self.model_list);
         self.clouds.prepare(
             &self.device,
             &self.queue,
@@ -569,6 +584,7 @@ impl Renderer {
             }
 
             self.sprites.draw(&mut pass);
+            self.models.draw(&mut pass);
 
             // Облака — после непрозрачного мира (горы их закрывают), до воды.
             if !atmosphere.underwater {
@@ -765,6 +781,7 @@ mod tests {
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
+        let _models = ModelRenderer::new(&device, &pipelines.layout, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);

@@ -105,11 +105,12 @@ pub enum TextureId {
     DiamondShovel,
     DiamondSword,
     Torch,
+    RawPorkchop,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 55] = [
+    pub const ALL: [TextureId; 56] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -165,6 +166,7 @@ impl TextureId {
         TextureId::DiamondShovel,
         TextureId::DiamondSword,
         TextureId::Torch,
+        TextureId::RawPorkchop,
     ];
 
     pub const fn layer(self) -> u32 {

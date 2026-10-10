@@ -113,6 +113,15 @@ pub fn harvestable(block: BlockId, held: Option<ItemId>) -> bool {
     mining(block).is_some_and(|mining| tool_matches(&mining, held).1)
 }
 
+/// Урон удара предметом `held`: меч бьёт сильнее прочих инструментов, рука слабее всего.
+pub fn attack_damage(held: Option<ItemId>) -> f32 {
+    match held.map(|item| item.def().kind) {
+        Some(ItemKind::Tool(ToolKind::Sword, tier)) => 4.0 + tier as u8 as f32,
+        Some(ItemKind::Tool(_, tier)) => 2.0 + tier as u8 as f32 * 0.5,
+        _ => 1.0,
+    }
+}
+
 pub struct Gameplay {
     pub mode: GameMode,
     pub inventory: Inventory,

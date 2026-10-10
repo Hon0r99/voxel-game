@@ -6,6 +6,7 @@ mod gameplay;
 mod hud;
 mod input;
 mod items;
+mod mob_models;
 mod renderer;
 mod settings;
 mod simulation;
