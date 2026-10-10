@@ -721,14 +721,14 @@ impl MeshData {
     /// крышку кроны. Освещается как растение, видна с обеих сторон.
     fn push_leaf_card(&mut self, cell: IVec3, layer: u32, light: CornerLight) {
         let jitter = cell_hash(cell.as_uvec3(), 9);
-        if jitter % 2 == 0 {
+        if jitter.is_multiple_of(2) {
             return;
         }
         let half = SUB as i32 * 6 / 10;
         let lift = 4 + ((jitter >> 3) % 4) as i32;
         let tilt = 5 + ((jitter >> 6) % 4) as i32;
         // Ось наклона — вдоль X или Z, сторона — по хешу.
-        let along_x = (jitter >> 9) % 2 == 0;
+        let along_x = (jitter >> 9).is_multiple_of(2);
         let center = cell * SUB as i32 + IVec3::new(8, SUB as i32 + lift, 8);
         let (side, rise) = if along_x {
             (IVec3::new(half, 0, 0), IVec3::new(0, tilt, half))
