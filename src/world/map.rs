@@ -5,7 +5,7 @@ use glam::IVec2;
 
 use super::{
     block::BlockId,
-    generation::{SEA_LEVEL, SurfaceSample, TerrainGenerator},
+    generation::{SurfaceSample, TerrainGenerator},
 };
 
 /// Что показать: центр в блоках, блоков на пиксель и сторона картинки в пикселях.
@@ -83,9 +83,9 @@ pub fn render(generator: &TerrainGenerator, view: MapView) -> Vec<u8> {
         for column in 0..size {
             let here = &samples[(row + 1) * side + column + 1];
             let northwest = &samples[row * side + column];
-            let color = if here.height < SEA_LEVEL {
+            let color = if here.height < here.water {
                 // Вода: чем глубже, тем темнее.
-                let depth = (SEA_LEVEL - here.height) as f32;
+                let depth = (here.water - here.height) as f32;
                 let t = (depth / 24.0).min(1.0);
                 [60.0 - 30.0 * t, 110.0 - 55.0 * t, 200.0 - 60.0 * t]
             } else {
@@ -131,13 +131,25 @@ mod tests {
     }
 
     /// Карта мира 1024×1024 по 4 блока на пиксель:
-    /// `cargo test --release world_map -- --ignored` → `target/world-map.png`.
+    /// `cargo test --release world_map -- --ignored` → `target/world-map.png`;
+    /// `MAP_CENTER=x,z` и `MAP_SCALE=n` (блоков на пиксель) — другой участок.
     #[test]
     #[ignore]
     fn world_map() {
+        let center = std::env::var("MAP_CENTER")
+            .ok()
+            .and_then(|value| {
+                let (x, z) = value.split_once(',')?;
+                Some(IVec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+            })
+            .unwrap_or(IVec2::ZERO);
+        let scale = std::env::var("MAP_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4);
         let view = MapView {
-            center: IVec2::ZERO,
-            scale: 4,
+            center,
+            scale,
             size: 1024,
         };
         let started = std::time::Instant::now();

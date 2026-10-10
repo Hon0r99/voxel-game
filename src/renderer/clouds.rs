@@ -9,7 +9,7 @@ use crate::world::noise::Perlin;
 
 const SHADER: &str = include_str!("../../shaders/clouds.wgsl");
 
-const CLOUD_HEIGHT: f32 = 120.0;
+const CLOUD_HEIGHT: f32 = 192.0;
 const CELL: f32 = 12.0;
 /// Скорость дрейфа, блоков в секунду.
 const DRIFT_SPEED: f32 = 1.2;

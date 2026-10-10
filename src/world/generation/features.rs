@@ -3,7 +3,7 @@
 use glam::IVec3;
 
 use super::{
-    Biome, ColumnBuilder, ColumnInfo, SEA_LEVEL, STONE_LEVEL, Surface, TerrainGenerator,
+    Biome, ColumnBuilder, ColumnInfo, STONE_LEVEL, Surface, TerrainGenerator,
     smoothstep,
     trees::{MAX_REACH, Tree, TreeKind},
 };
@@ -185,7 +185,7 @@ impl TerrainGenerator {
             return false;
         }
         // Не вскрывать дно океанов и пляжи: вода не течёт и повисла бы стеной.
-        if info.height <= SEA_LEVEL + 2 && y > info.height - 6 {
+        if info.height <= info.water + 2 && y > info.height - 6 {
             return false;
         }
         let [cheese, a, b] = column.sample(y);

@@ -6,6 +6,7 @@
 //! а всё, от чего они зависят (высота, биом, пещеры), — чистые функции координат.
 
 mod features;
+mod terrain;
 mod trees;
 
 use glam::IVec3;
@@ -17,12 +18,16 @@ use super::{
     noise::{Perlin, derive_seed, hash2},
 };
 
-pub const SEA_LEVEL: i32 = 48;
+pub const SEA_LEVEL: i32 = 63;
 /// Выше этого уровня поверхность — камень, ещё выше — снег (с небольшим разбросом).
-const STONE_LEVEL: i32 = 86;
-const SNOW_LEVEL: i32 = 98;
-/// Перепад высот к соседям, начиная с которого склон считается скалой.
-const CLIFF_SLOPE: i32 = 4;
+const STONE_LEVEL: i32 = 150;
+const SNOW_LEVEL: i32 = 175;
+/// С этой высоты — горный биом.
+const MOUNTAIN_LEVEL: i32 = 125;
+/// Уклон (блоков высоты на блок), начиная с которого склон — голая скала.
+const CLIFF_GRADIENT: f32 = 1.6;
+/// Выше границы камня скала начинается с меньшего уклона: снег держится на пологих склонах.
+const ALPINE_CLIFF_GRADIENT: f32 = 1.3;
 /// Толщина слоя земли или песка под поверхностью.
 const SOIL_DEPTH: i32 = 3;
 /// В пустыне под песком — песчаник такой толщины.
@@ -31,9 +36,16 @@ const SANDSTONE_DEPTH: i32 = 4;
 pub struct TerrainGenerator {
     seed: u64,
     continents: Perlin,
+    erosion: Perlin,
+    ridges: Perlin,
+    rivers: Perlin,
+    warp_x: Perlin,
+    warp_z: Perlin,
+    lake_shape: Perlin,
     hills: Perlin,
     mountains: Perlin,
-    mountain_mask: Perlin,
+    massifs: Perlin,
+    chains: Perlin,
     details: Perlin,
     forests: Perlin,
     temperature: Perlin,
@@ -76,6 +88,8 @@ pub struct SurfaceSample {
     pub top: BlockId,
     /// Листва крон, если это лес.
     pub canopy: Option<BlockId>,
+    /// Уровень воды (море или озеро); вода есть, если он выше `height`.
+    pub water: i32,
 }
 
 /// Всё, что нужно знать о вертикальном столбце блоков.
@@ -84,6 +98,8 @@ struct ColumnInfo {
     height: i32,
     /// Поверх верхнего блока лежит полублок.
     slab: bool,
+    /// Уровень воды (море или озеро); вода есть, если он выше `height`.
+    water: i32,
     biome: Biome,
     surface: Surface,
 }
@@ -96,8 +112,15 @@ impl TerrainGenerator {
             continents: layer(1),
             hills: layer(2),
             mountains: layer(3),
-            mountain_mask: layer(4),
+            massifs: layer(4),
+            chains: layer(18),
             details: layer(5),
+            erosion: layer(12),
+            ridges: layer(13),
+            rivers: layer(14),
+            warp_x: layer(15),
+            warp_z: layer(16),
+            lake_shape: layer(17),
             forests: layer(6),
             temperature: layer(7),
             humidity: layer(8),
@@ -108,59 +131,58 @@ impl TerrainGenerator {
     }
 
     /// Высота верхнего твёрдого блока столбца (без учёта пещер).
+    #[cfg(test)]
     pub fn height(&self, x: i32, z: i32) -> i32 {
         self.terrain(x, z).0
     }
 
-    /// Высота и полублок поверх неё: рельеф непрерывен, и если до следующего целого
-    /// блока осталось меньше половины, сверху лежит полублок — ступени вдвое ниже.
-    fn terrain(&self, x: i32, z: i32) -> (i32, bool) {
-        let level = self.continuous_height(x, z);
+    /// Верх рельефа или воды над ним — куда ставить игрока при телепорте.
+    pub fn surface_level(&self, x: i32, z: i32) -> i32 {
+        let (height, _, water) = self.terrain(x, z);
+        height.max(water)
+    }
+
+    /// Точка появления в новом мире: ближайшая к началу координат суша не в горах
+    /// (поиск по расширяющимся квадратам с шагом 16 блоков).
+    pub fn spawn_point(&self) -> IVec3 {
+        for ring in 0..256 {
+            for i in -ring..=ring {
+                for (x, z) in [(i, -ring), (i, ring), (-ring, i), (ring, i)] {
+                    let (x, z) = (x * 16 + 8, z * 16 + 8);
+                    let (height, _, water) = self.terrain(x, z);
+                    if height > water + 1 && height < MOUNTAIN_LEVEL - 20 {
+                        return IVec3::new(x, height + 1, z);
+                    }
+                }
+            }
+        }
+        IVec3::new(8, self.surface_level(8, 8) + 1, 8)
+    }
+
+    /// Высота, полублок поверх неё и уровень воды: рельеф непрерывен, и если до следующего
+    /// целого блока осталось меньше половины, сверху лежит полублок — ступени вдвое ниже.
+    fn terrain(&self, x: i32, z: i32) -> (i32, bool, i32) {
+        Self::round_relief(self.relief(x, z))
+    }
+
+    fn round_relief(relief: terrain::Relief) -> (i32, bool, i32) {
+        let level = relief.height;
         let height = level.floor() as i32;
         let clamped = height.clamp(WORLD_MIN_Y + 1, WORLD_MAX_Y - 10);
-        (clamped, clamped == height && level - level.floor() >= 0.5)
+        let slab = clamped == height && level - level.floor() >= 0.5;
+        (clamped, slab, relief.water)
     }
 
-    /// Высота рельефа без округления до блоков.
-    fn continuous_height(&self, x: i32, z: i32) -> f32 {
-        let (fx, fz) = (x as f32, z as f32);
-
-        // Континентальность: океаны, побережья, равнины.
-        let continent = self.continents.fbm2(fx / 700.0, fz / 700.0, 4);
-        let base = piecewise_linear(
-            continent,
-            &[
-                (-0.6, 26.0),
-                (-0.2, 38.0),
-                (-0.02, 46.0),
-                (0.08, 50.0),
-                (0.4, 60.0),
-                (0.7, 66.0),
-            ],
-        );
-        let inland = smoothstep(-0.05, 0.25, continent);
-
-        let hills = self.hills.fbm2(fx / 140.0, fz / 140.0, 4) * 10.0 * (0.3 + 0.7 * inland);
-
-        // Горы: «хребтовый» шум под маской, которая отводит им отдельные районы.
-        let mask_noise = self.mountain_mask.fbm2(fx / 500.0, fz / 500.0, 2);
-        let mask = smoothstep(0.05, 0.4, mask_noise + 0.3 * continent) * inland;
-        let ridge = 1.0 - self.mountains.fbm2(fx / 220.0, fz / 220.0, 5).abs();
-        let mountains = ridge.powi(3) * 70.0 * mask;
-
-        base + hills + mountains
-    }
-
-    /// Биом по высоте, температуре и влажности.
-    pub fn biome(&self, x: i32, z: i32, height: i32) -> Biome {
+    /// Биом по высоте, уровню воды, температуре и влажности.
+    fn biome(&self, x: i32, z: i32, height: i32, water: i32) -> Biome {
         let detail = self.details.noise2(x as f32 / 24.0, z as f32 / 24.0);
-        if height < SEA_LEVEL - 1 {
+        if height < water - 1 && water == SEA_LEVEL {
             return Biome::Ocean;
         }
-        if height <= SEA_LEVEL + 1 + (detail * 1.5).round() as i32 {
+        if height <= water + 1 + (detail * 1.5).round() as i32 {
             return Biome::Beach;
         }
-        if height >= STONE_LEVEL - 8 + (detail * 4.0).round() as i32 {
+        if height >= MOUNTAIN_LEVEL + (detail * 6.0).round() as i32 {
             return Biome::Mountains;
         }
 
@@ -180,7 +202,7 @@ impl TerrainGenerator {
     /// Полублок поверх столбца из того же материала, что его верх (трава под ним — земля).
     /// Не под водой и не над вскрытой пещерой.
     fn place_surface_slab(&self, column: &mut ColumnBuilder, top: IVec3, info: ColumnInfo) {
-        if !info.slab || top.y < SEA_LEVEL {
+        if !info.slab || top.y < info.water {
             return;
         }
         let Some(ground) = column.get(top) else {
@@ -206,11 +228,16 @@ impl TerrainGenerator {
     pub fn describe(&self, x: i32, z: i32) -> String {
         let (fx, fz) = (x as f32, z as f32);
         let info = self.column_info(x, z);
+        let climate = self.climate(x, z);
         format!(
-            "биом {:?}  высота {}  конт. {:.2}  темп. {:.2}  влаж. {:.2}",
+            "биом {:?}  высота {}  вода {}  конт. {:.2}  эроз. {:.2}  хребты {:.2}  река {:.3}  темп. {:.2}  влаж. {:.2}",
             info.biome,
             info.height as f32 + if info.slab { 0.5 } else { 0.0 },
-            self.continents.fbm2(fx / 700.0, fz / 700.0, 4),
+            info.water,
+            climate.continentalness,
+            climate.erosion,
+            climate.ridges,
+            climate.river,
             self.temperature.fbm2(fx / 800.0, fz / 800.0, 3),
             self.humidity.fbm2(fx / 600.0, fz / 600.0, 3),
         )
@@ -236,21 +263,41 @@ impl TerrainGenerator {
             slab: info.slab,
             top,
             canopy,
+            water: info.water,
         }
     }
 
     fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
-        let (height, slab) = self.terrain(x, z);
-        let biome = self.biome(x, z, height);
+        let level = |dx: i32, dz: i32| self.relief(x + dx, z + dz).height;
+        let slope = gradient(level(2, 0) - level(-2, 0), level(0, 2) - level(0, -2));
+        self.info_from(x, z, self.terrain(x, z), slope)
+    }
+
+    /// Сведения о столбце по уже посчитанному рельефу и уклону.
+    fn info_from(&self, x: i32, z: i32, terrain: (i32, bool, i32), slope: f32) -> ColumnInfo {
+        let (height, slab, water) = terrain;
+        let biome = self.biome(x, z, height, water);
         ColumnInfo {
             height,
             slab,
+            water,
             biome,
-            surface: self.surface(x, z, height, biome),
+            surface: self.surface(x, z, height, water, biome, slope),
         }
     }
 
-    fn surface(&self, x: i32, z: i32, height: i32, biome: Biome) -> Surface {
+    fn surface(
+        &self,
+        x: i32,
+        z: i32,
+        height: i32,
+        water: i32,
+        biome: Biome,
+        slope: f32,
+    ) -> Surface {
+        if height < water {
+            return Surface::Seabed;
+        }
         match biome {
             Biome::Ocean => return Surface::Seabed,
             Biome::Beach => return Surface::Sand,
@@ -258,15 +305,18 @@ impl TerrainGenerator {
             _ => {}
         }
 
-        let jitter = (self.details.noise2(x as f32 / 24.0, z as f32 / 24.0) * 4.0).round() as i32;
+        let jitter = (self.details.noise2(x as f32 / 24.0, z as f32 / 24.0) * 4.0
+            + self.details.noise2(x as f32 / 90.0, z as f32 / 90.0) * 10.0)
+            .round() as i32;
+        // Порог уклона слегка плавает, чтобы граница скалы не шла по изолинии.
+        let wobble = 0.25 * self.details.noise2(x as f32 / 11.0, z as f32 / 11.0);
+        if slope >= ALPINE_CLIFF_GRADIENT + wobble && height >= STONE_LEVEL - 20 + jitter {
+            return Surface::Rock;
+        }
         if height >= SNOW_LEVEL + jitter {
             return Surface::Snow;
         }
-
-        let slope = (self.height(x + 1, z) - self.height(x - 1, z))
-            .abs()
-            .max((self.height(x, z + 1) - self.height(x, z - 1)).abs());
-        if slope >= CLIFF_SLOPE || height >= STONE_LEVEL + jitter {
+        if slope >= CLIFF_GRADIENT + wobble || height >= STONE_LEVEL + jitter {
             return Surface::Rock;
         }
 
@@ -283,7 +333,7 @@ impl TerrainGenerator {
             return BlockId::BEDROCK;
         }
         if y > info.height {
-            return if y <= SEA_LEVEL {
+            return if y <= info.water {
                 BlockId::WATER
             } else {
                 BlockId::AIR
@@ -340,10 +390,22 @@ impl TerrainGenerator {
     }
 
     /// Рельеф и биомы всех 16×16 вертикалей столбца (порядок `z, x`).
+    /// Рельеф считается один раз сеткой 20×20 (с рамкой в 2 блока — для уклона).
     fn column_infos(&self, column: &ColumnBuilder) -> Vec<ColumnInfo> {
+        const SIDE: i32 = CHUNK_SIZE as i32 + 4;
         let origin = column.origin;
+        let relief: Vec<terrain::Relief> = (0..SIDE * SIDE)
+            .map(|i| self.relief(origin.x + i % SIDE - 2, origin.z + i / SIDE - 2))
+            .collect();
+        let at = |lx: i32, lz: i32| relief[((lz + 2) * SIDE + lx + 2) as usize];
         (0..(CHUNK_SIZE * CHUNK_SIZE) as i32)
-            .map(|i| self.column_info(origin.x + i % 16, origin.z + i / 16))
+            .map(|i| {
+                let (lx, lz) = (i % 16, i / 16);
+                let level = |dx: i32, dz: i32| at(lx + dx, lz + dz).height;
+                let slope = gradient(level(2, 0) - level(-2, 0), level(0, 2) - level(0, -2));
+                let here = Self::round_relief(at(lx, lz));
+                self.info_from(origin.x + lx, origin.z + lz, here, slope)
+            })
             .collect()
     }
 
@@ -360,7 +422,7 @@ impl TerrainGenerator {
         for (i, &info) in infos.iter().enumerate() {
             let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
             let caves = caves.column(x, z);
-            for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
+            for y in WORLD_MIN_Y..=info.height.max(info.water) {
                 let mut block = self.column_block(x, y, z, info);
                 if y <= info.height && block != BlockId::BEDROCK && self.is_cave_in(&caves, y, info)
                 {
@@ -449,6 +511,11 @@ impl ColumnBuilder {
             })
             .collect()
     }
+}
+
+/// Уклон по перепадам высоты на базе в 4 блока по X и Z.
+fn gradient(dx: f32, dz: f32) -> f32 {
+    (dx * dx + dz * dz).sqrt() / 4.0
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {

@@ -1,0 +1,452 @@
+//! Модель рельефа: климат из нескольких шумов и сплайны высоты над ним, затем реки и озёра.
+//!
+//! - Континентальность — океаны, побережья, глубь материков (масштаб ~1.5 км).
+//! - Эрозия — насколько местность изрезана: низкая — горы, высокая — равнины.
+//! - Хребты (`ridges`) — «сложенный» шум: пики и долины поперёк горных районов.
+//! - Реки — нулевая линия своего шума: русло ниже уровня моря и долина к нему;
+//!   у гористого побережья русло глубже и шире — фьорд.
+//! - Озёра — по клеткам: в клетке может быть озеро со своим уровнем воды, котловина
+//!   плавно переходит в окружающий рельеф.
+//!
+//! Всё — чистые функции координат, как и остальная генерация.
+
+use super::{SEA_LEVEL, TerrainGenerator, piecewise_linear, smoothstep};
+use crate::world::{
+    WORLD_MAX_Y,
+    noise::{SplitMix64, derive_seed, hash2},
+};
+
+/// Климат в точке — то, из чего строится рельеф; показывается в F3.
+#[derive(Clone, Copy, Debug)]
+pub struct Climate {
+    pub continentalness: f32,
+    pub erosion: f32,
+    /// Пики и долины: 1 — гребень, −1 — дно долины.
+    pub ridges: f32,
+    /// Шум рек: у нуля — русло.
+    pub river: f32,
+}
+
+/// Рельеф столбца без округления: высота поверхности и уровень воды над ней.
+#[derive(Clone, Copy, Debug)]
+pub struct Relief {
+    pub height: f32,
+    /// Уровень воды: море или озеро. Ниже рельефа — воды нет.
+    pub water: i32,
+}
+
+/// Клетка сетки озёр и её возможное озеро.
+const LAKE_CELL: i32 = 320;
+const LAKE_CHANCE: f64 = 0.25;
+const LAKE_MIN_RADIUS: f32 = 18.0;
+const LAKE_MAX_RADIUS: f32 = 48.0;
+/// Котловина переходит в окружающий рельеф до такой доли радиуса.
+const LAKE_BLEND: f32 = 1.6;
+
+/// Озеро: радиус и уровень воды.
+struct Lake {
+    radius: f32,
+    level: i32,
+}
+
+impl TerrainGenerator {
+    pub fn climate(&self, x: i32, z: i32) -> Climate {
+        let (wx, wz) = self.warped(x, z);
+        let continentalness = self.continents.fbm2(wx / 1600.0, wz / 1600.0, 5) * 1.7 + 0.1;
+        let erosion = self.erosion.fbm2(wx / 800.0, wz / 800.0, 4) * 1.7;
+        let ridges = self.ridges.fbm2(wx / 420.0, wz / 420.0, 4) * 1.7;
+        let river = self.rivers.fbm2(wx / 900.0, wz / 900.0, 4);
+        Climate {
+            continentalness,
+            erosion,
+            ridges: 1.0 - (3.0 * ridges.abs().min(1.0) - 2.0).abs(),
+            river,
+        }
+    }
+
+    /// Координаты, искривлённые низкочастотным шумом: берега и русла без «шумовой» гладкости.
+    fn warped(&self, x: i32, z: i32) -> (f32, f32) {
+        let (fx, fz) = (x as f32, z as f32);
+        (
+            fx + 90.0 * self.warp_x.fbm2(fx / 350.0, fz / 350.0, 3),
+            fz + 90.0 * self.warp_z.fbm2(fx / 350.0, fz / 350.0, 3),
+        )
+    }
+
+    /// Высота и уровень воды столбца.
+    pub(super) fn relief(&self, x: i32, z: i32) -> Relief {
+        let climate = self.climate(x, z);
+        let land = self.land_height(x, z, &climate);
+        let height = self.carve_river(land, &climate);
+        match self.lake_at(x, z) {
+            Some((lake, distance)) => {
+                // Дно — чаша глубиной до трети радиуса, к краю зоны — исходный рельеф,
+                // но не ниже уровня воды: берег держит воду.
+                let depth = 2.0 + lake.radius / 3.0 * (1.0 - distance / lake.radius).max(0.0);
+                let bottom = lake.level as f32 - depth;
+                let shore = height.max(lake.level as f32 + 1.0);
+                let t = smoothstep(0.75, LAKE_BLEND, distance / lake.radius);
+                Relief {
+                    height: bottom + (shore - bottom) * t,
+                    water: lake.level,
+                }
+            }
+            None => Relief {
+                height,
+                water: SEA_LEVEL,
+            },
+        }
+    }
+
+    /// Рельеф суши по климату (без рек и озёр).
+    fn land_height(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+        let (fx, fz) = (x as f32, z as f32);
+        let c = climate.continentalness;
+        let base = piecewise_linear(
+            c,
+            &[
+                (-1.0, 16.0),
+                (-0.5, 28.0),
+                (-0.25, 42.0),
+                (-0.1, 55.0),
+                (-0.03, 61.0),
+                (0.02, 64.5),
+                (0.2, 70.0),
+                (0.5, 82.0),
+                (1.0, 100.0),
+            ],
+        );
+        let inland = smoothstep(-0.02, 0.3, c);
+        // Изрезанность: при низкой эрозии — горы, при высокой — равнины.
+        let rugged = (1.0 - smoothstep(-0.45, 0.3, climate.erosion)) * inland;
+        let flat = smoothstep(0.1, 0.6, climate.erosion);
+
+        let hills =
+            self.hills.fbm2(fx / 180.0, fz / 180.0, 4) * (3.0 + 15.0 * (1.0 - flat)) * (0.3 + 0.7 * inland);
+        // Горные цепи — вдоль длинных извилистых нулевых линий своего шума, высота цепи
+        // меняется по длине; внутри — острые гребни. Изрезанные районы вне цепей — нагорья.
+        let (wx, wz) = self.warped(x, z);
+        let chain = 1.0 - smoothstep(0.0, 0.2, self.chains.fbm2(wx / 1400.0, wz / 1400.0, 3).abs());
+        let massif = 0.6 + 0.4 * self.massifs.fbm2(fx / 700.0, fz / 700.0, 2).clamp(-1.0, 1.0);
+        let crest = self.ridged(fx / 300.0, fz / 300.0);
+        let chain_height = chain * chain * 230.0 * massif * (1.0 - 0.6 * flat);
+        let highland = 70.0 * rugged;
+        let mountains = crest.powf(1.3) * (chain_height * inland + highland);
+        let peaks_and_valleys =
+            climate.ridges.max(0.0) * 40.0 * rugged + climate.ridges * 8.0 * inland * (1.0 - flat);
+
+        (base + hills + mountains + peaks_and_valleys).min((WORLD_MAX_Y - 24) as f32)
+    }
+
+    /// Гребневый мультифрактал: `1 - |шум|` в квадрате, каждая октава весится предыдущей —
+    /// острые гребни, гладкие долины между ними. Значения 0..1.
+    fn ridged(&self, x: f32, z: f32) -> f32 {
+        let (mut sum, mut norm) = (0.0, 0.0);
+        let (mut amplitude, mut frequency, mut weight) = (1.0, 1.0, 1.0);
+        for octave in 0..5 {
+            let offset = octave as f32 * 31.7;
+            let n = 1.0 - self.mountains.noise2(x * frequency + offset, z * frequency - offset).abs();
+            let n = n * n * weight;
+            weight = (n * 1.8).clamp(0.0, 1.0);
+            sum += n * amplitude;
+            norm += amplitude;
+            amplitude *= 0.5;
+            frequency *= 2.1;
+        }
+        sum / norm
+    }
+
+    /// Русло реки и долина к нему. Реки текут на уровне моря; в горах долина
+    /// становится каньоном, у гористого побережья — глубоким фьордом.
+    fn carve_river(&self, height: f32, climate: &Climate) -> f32 {
+        let c = climate.continentalness;
+        let rugged = 1.0 - smoothstep(-0.45, 0.3, climate.erosion);
+        // Фьорды — где горы подходят к морю.
+        let fjord = (1.0 - smoothstep(0.0, 0.25, c)) * smoothstep(-0.15, 0.05, c) * rugged;
+        let width = 0.006 * (1.0 + 2.5 * fjord);
+        let valley = width + 0.012 + 0.03 * smoothstep(-0.2, 0.5, climate.erosion);
+        let distance = climate.river.abs();
+        if distance >= valley {
+            return height;
+        }
+        // Реки не начинаются в открытом океане.
+        let land = smoothstep(-0.12, 0.02, c);
+        if land <= 0.0 {
+            return height;
+        }
+        let bed = SEA_LEVEL as f32 - 3.0 - 22.0 * fjord;
+        let bank = SEA_LEVEL as f32 + 1.0;
+        let carved = if distance < width {
+            let t = smoothstep(0.0, width, distance);
+            bed + (bank - bed) * t * t
+        } else {
+            let t = smoothstep(width, valley, distance);
+            bank + (height - bank).max(0.0) * t.powf(1.5)
+        };
+        let carved = carved.min(height);
+        height + (carved - height) * land
+    }
+
+    /// Озеро, в зону которого попадает точка, и расстояние до его центра (с искажением
+    /// формы). Проверяется только клетка точки и её соседи.
+    fn lake_at(&self, x: i32, z: i32) -> Option<(Lake, f32)> {
+        let (cell_x, cell_z) = (x.div_euclid(LAKE_CELL), z.div_euclid(LAKE_CELL));
+        let reach = LAKE_MAX_RADIUS * LAKE_BLEND;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let Some((center, radius)) = self.lake_site(cell_x + dx, cell_z + dz) else {
+                    continue;
+                };
+                let (ox, oz) = (x as f32 - center.0, z as f32 - center.1);
+                if ox.abs() > reach || oz.abs() > reach {
+                    continue;
+                }
+                // Неровный берег: расстояние искажено шумом.
+                let wobble = 1.0
+                    + 0.4 * self.lake_shape.noise2(x as f32 / 45.0, z as f32 / 45.0)
+                    + 0.15 * self.lake_shape.noise2(x as f32 / 14.0, z as f32 / 14.0);
+                let distance = (ox * ox + oz * oz).sqrt() * wobble;
+                if distance >= radius * LAKE_BLEND {
+                    continue;
+                }
+                let lake = self.lake(center, radius)?;
+                return Some((lake, distance));
+            }
+        }
+        None
+    }
+
+    /// Место возможного озера в клетке (центр и радиус) — без дорогой проверки рельефа.
+    fn lake_site(&self, cell_x: i32, cell_z: i32) -> Option<((f32, f32), f32)> {
+        let mut rng = SplitMix64(hash2(derive_seed(self.seed, 300), cell_x, cell_z));
+        if (rng.next() % 1000) as f64 >= LAKE_CHANCE * 1000.0 {
+            return None;
+        }
+        let margin = LAKE_MAX_RADIUS * LAKE_BLEND;
+        let span = LAKE_CELL as f32 - 2.0 * margin;
+        let unit = |rng: &mut SplitMix64| (rng.next() % 10_000) as f32 / 10_000.0;
+        let center = (
+            (cell_x * LAKE_CELL) as f32 + margin + span * unit(&mut rng),
+            (cell_z * LAKE_CELL) as f32 + margin + span * unit(&mut rng),
+        );
+        let radius = LAKE_MIN_RADIUS + (LAKE_MAX_RADIUS - LAKE_MIN_RADIUS) * unit(&mut rng);
+        Some((center, radius))
+    }
+
+    /// Озеро на месте: уровень — чуть ниже самой низкой точки берега, чтобы вода не
+    /// висела. Не бывает в море, на реке, в горах и ниже уровня моря.
+    fn lake(&self, center: (f32, f32), radius: f32) -> Option<Lake> {
+        let (cx, cz) = (center.0 as i32, center.1 as i32);
+        let climate = self.climate(cx, cz);
+        if climate.river.abs() < 0.06 || climate.continentalness < 0.05 {
+            return None;
+        }
+        let mut level = f32::MAX;
+        for i in 0..8 {
+            let angle = i as f32 * std::f32::consts::TAU / 8.0;
+            let (x, z) = (
+                cx + (angle.cos() * radius) as i32,
+                cz + (angle.sin() * radius) as i32,
+            );
+            let climate = self.climate(x, z);
+            level = level.min(self.carve_river(self.land_height(x, z, &climate), &climate));
+        }
+        let level = level.floor() as i32 - 1;
+        (level > SEA_LEVEL + 1 && level < 140).then_some(Lake {
+            radius,
+            level,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{
+        block::BlockId,
+        chunk::{Chunk, ChunkPos},
+    };
+    use glam::IVec3;
+    use std::collections::HashMap;
+
+    /// Вода озёр и рек держится берегами: рядом с водой по горизонтали нет воздуха.
+    #[test]
+    fn lake_and_river_water_does_not_hang() {
+        let generator = TerrainGenerator::new(42);
+        // Первые несколько озёр около начала мира.
+        let lakes: Vec<(i32, i32)> = (-6..6)
+            .flat_map(|z| (-6..6).map(move |x| (x, z)))
+            .filter_map(|(x, z)| {
+                let (center, radius) = generator.lake_site(x, z)?;
+                generator.lake(center, radius)?;
+                Some((center.0 as i32 / 16, center.1 as i32 / 16))
+            })
+            .take(3)
+            .collect();
+        assert!(!lakes.is_empty(), "нет озёр около начала мира");
+        for (cx, cz) in lakes {
+            let chunks: HashMap<ChunkPos, Chunk> = (-4..=4)
+                .flat_map(|dz| (-4..=4).map(move |dx| (cx + dx, cz + dz)))
+                .flat_map(|(x, z)| generator.generate_column(x, z))
+                .collect();
+            let block = |pos: IVec3| {
+                let (chunk, local) = ChunkPos::split(pos);
+                chunks.get(&chunk).map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+            };
+            let mut lake_water = 0;
+            for z in (cz - 3) * 16..(cz + 4) * 16 {
+                for x in (cx - 3) * 16..(cx + 4) * 16 {
+                    for y in SEA_LEVEL - 30..140 {
+                        let pos = IVec3::new(x, y, z);
+                        if block(pos) != BlockId::WATER {
+                            continue;
+                        }
+                        lake_water += (y > SEA_LEVEL) as u32;
+                        for side in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+                            assert_ne!(block(pos + side), BlockId::AIR, "вода висит у {pos}");
+                        }
+                    }
+                }
+            }
+            assert!(lake_water > 0);
+        }
+    }
+
+    #[test]
+    fn spawn_is_on_dry_land() {
+        let generator = TerrainGenerator::new(42);
+        let spawn = generator.spawn_point();
+        let relief = generator.relief(spawn.x, spawn.z);
+        assert!(relief.height > relief.water as f32);
+    }
+
+    /// Распределение высот на квадрате 8×8 км:
+    /// `cargo test --release terrain_histogram -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn terrain_histogram() {
+        let generator = TerrainGenerator::new(42);
+        let mut heights = Vec::new();
+        let mut water = 0;
+        for z in (-4096..4096).step_by(16) {
+            for x in (-4096..4096).step_by(16) {
+                let relief = generator.relief(x, z);
+                if relief.height < relief.water as f32 {
+                    water += 1;
+                } else {
+                    heights.push(relief.height);
+                }
+            }
+        }
+        heights.sort_by(f32::total_cmp);
+        let total = heights.len() + water;
+        let percentile = |p: f32| heights[((heights.len() - 1) as f32 * p) as usize];
+        println!("под водой {:.0}%", water as f32 * 100.0 / total as f32);
+        println!(
+            "суша: p10 {:.0}, p50 {:.0}, p90 {:.0}, p99 {:.0}, макс {:.0}",
+            percentile(0.1),
+            percentile(0.5),
+            percentile(0.9),
+            percentile(0.99),
+            heights.last().unwrap()
+        );
+        for band in (60..300).step_by(20) {
+            let count = heights
+                .iter()
+                .filter(|&&h| h >= band as f32 && h < (band + 20) as f32)
+                .count();
+            println!("  {band}–{}: {:.1}%", band + 20, count as f32 * 100.0 / total as f32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod relief_map {
+    use super::*;
+
+    /// Гипсометрическая карта для настройки рельефа: цвет по высоте, вода по глубине.
+    /// `cargo test --release relief_map -- --ignored`, `MAP_SCALE=n` — блоков на пиксель
+    /// (по умолчанию 8) → `target/relief-map.png`.
+    #[test]
+    #[ignore]
+    fn relief_map() {
+        const SIZE: i32 = 1024;
+        let scale: i32 = std::env::var("MAP_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(8);
+        let generator = TerrainGenerator::new(42);
+        let rows: Vec<Vec<Relief>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..SIZE)
+                .collect::<Vec<_>>()
+                .chunks(64)
+                .map(|rows| {
+                    let generator = &generator;
+                    let rows = rows.to_vec();
+                    scope.spawn(move || {
+                        rows.iter()
+                            .map(|&row| {
+                                (0..SIZE)
+                                    .map(|column| {
+                                        generator.relief(
+                                            (column - SIZE / 2) * scale,
+                                            (row - SIZE / 2) * scale,
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .collect::<Vec<Vec<Relief>>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let stops = [
+            (63.0, [70.0, 140.0, 60.0]),
+            (80.0, [120.0, 170.0, 80.0]),
+            (110.0, [200.0, 190.0, 110.0]),
+            (150.0, [170.0, 120.0, 70.0]),
+            (200.0, [130.0, 110.0, 105.0]),
+            (260.0, [250.0, 250.0, 250.0]),
+        ];
+        let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+        for (row, line) in rows.iter().enumerate() {
+            for (column, relief) in line.iter().enumerate() {
+                let color = if relief.height < relief.water as f32 {
+                    let depth = ((relief.water as f32 - relief.height) / 40.0).min(1.0);
+                    let lake = relief.water != SEA_LEVEL;
+                    if lake {
+                        [40.0, 170.0 - 60.0 * depth, 220.0]
+                    } else {
+                        [50.0 - 30.0 * depth, 110.0 - 70.0 * depth, 200.0 - 80.0 * depth]
+                    }
+                } else {
+                    let h = relief.height;
+                    let index = stops.iter().position(|(level, _)| h < *level).unwrap_or(stops.len());
+                    let base = if index == 0 {
+                        stops[0].1
+                    } else if index == stops.len() {
+                        stops[stops.len() - 1].1
+                    } else {
+                        let ((l0, c0), (l1, c1)) = (stops[index - 1], stops[index]);
+                        let t = (h - l0) / (l1 - l0);
+                        std::array::from_fn(|k| c0[k] + (c1[k] - c0[k]) * t)
+                    };
+                    // Светотень с северо-запада.
+                    let west = if column > 0 { line[column - 1].height } else { h };
+                    let north = if row > 0 { rows[row - 1][column].height } else { h };
+                    let shade = (1.0 + (2.0 * h - west - north) / scale as f32 * 0.08).clamp(0.6, 1.4);
+                    base.map(|c| c * shade)
+                };
+                pixels.extend(color.map(|c| c.clamp(0.0, 255.0) as u8));
+                pixels.push(255);
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/relief-map.png");
+        crate::world::map::save_png(&path, SIZE as u32, &pixels).unwrap();
+        println!("карта высот: {}", path.display());
+    }
+}

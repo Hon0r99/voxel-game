@@ -1257,17 +1257,131 @@ mod tests {
         }
     }
 
+    /// Мир превью: столбцы в квадрате `radius` вокруг `center` — генерация (в потоках),
+    /// свет и меши; на GPU — меши всех столбцов, кроме крайних.
+    fn load_preview_world(
+        renderer: &mut Renderer,
+        generator: &crate::world::generation::TerrainGenerator,
+        center: glam::IVec2,
+        radius: i32,
+    ) {
+        use crate::world::{
+            World,
+            lighting::{LightRegion, compute_column_light},
+            meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+            visibility::ChunkVisibility,
+        };
+
+        let columns: Vec<glam::IVec2> = (-radius..=radius)
+            .flat_map(|z| (-radius..=radius).map(move |x| center + glam::IVec2::new(x, z)))
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let generated: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = columns
+                .chunks(columns.len().div_ceil(threads))
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .flat_map(|column| generator.generate_column(column.x, column.y))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let mut world = World::default();
+        for (pos, chunk) in generated {
+            world.insert_chunk(pos, chunk);
+        }
+        let inner: Vec<glam::IVec2> = columns
+            .iter()
+            .copied()
+            .filter(|column| (*column - center).abs().max_element() < radius)
+            .collect();
+        for &column in &inner {
+            let light = compute_column_light(&LightRegion::gather(&world, column));
+            world.set_column_light(column, light);
+        }
+        for &column in &inner {
+            let light = world.column_light(column).unwrap().clone();
+            for cy in crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y {
+                let pos = ChunkPos(glam::IVec3::new(column.x, cy, column.y));
+                let Some(chunk) = world.chunk(pos) else {
+                    continue;
+                };
+                let visibility = ChunkVisibility::of(chunk);
+                let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                let neighborhood = snapshot.build();
+                let mut mesh = build_chunk_mesh(&neighborhood);
+                mesh.decor = crate::world::meshing::build_decor(&neighborhood, pos.origin());
+                mesh.visibility = visibility;
+                renderer.upload_chunk_mesh(pos, &mesh, true);
+            }
+        }
+    }
+
+    /// Пейзаж вокруг точки `LANDSCAPE=x,z` (по умолчанию — горы у начала мира): вид сверху
+    /// наискосок на рельеф с дальностью 16 столбцов и дальним рельефом за ней →
+    /// `target/landscape-preview.png`. `cargo test --release landscape_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn landscape_preview() {
+        use crate::world::generation::TerrainGenerator;
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — превью не построено");
+            return;
+        };
+        let (width, height) = (1280, 720);
+        let mut renderer = Renderer::headless(device, queue, width, height);
+        let target = std::env::var("LANDSCAPE")
+            .ok()
+            .and_then(|value| {
+                let (x, z) = value.split_once(',')?;
+                Some(glam::IVec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+            })
+            .unwrap_or(glam::IVec2::new(224, 1024));
+        let generator = TerrainGenerator::new(42);
+        let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
+        let radius = 16;
+        load_preview_world(&mut renderer, &generator, center, radius);
+        let tile_center = center.div_euclid(glam::IVec2::splat(crate::world::lod::TILE_COLUMNS));
+        for z in -12..=12 {
+            for x in -12..=12 {
+                let tile = tile_center + glam::IVec2::new(x, z);
+                renderer.upload_lod_tile(tile, &crate::world::lod::build_tile(&generator, tile));
+            }
+        }
+        let middle = (center * CHUNK_SIZE as i32).as_vec2() + glam::Vec2::splat(8.0);
+        renderer.set_lod_clip(middle, (radius as f32 - 1.5) * 16.0);
+        renderer.set_fog_range(500.0, 900.0);
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.9,
+            ..Atmosphere::default()
+        });
+
+        let ground = generator.height(target.x, target.y) as f32;
+        let (eye_x, eye_z) = (target.x + 200, target.y + 260);
+        let eye_ground = generator.height(eye_x, eye_z).max(ground as i32) as f32;
+        let eye = Vec3::new(eye_x as f32, eye_ground + 70.0, eye_z as f32);
+        let mut camera = Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
+        camera.z_far = 2000.0;
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/landscape-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("пейзаж: {}", path.display());
+    }
+
     /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
     /// рендерером в `target/world-preview.png`. Запуск: `cargo test world_preview -- --ignored`.
     #[test]
     #[ignore]
     fn world_preview() {
-        use crate::world::{
-            World,
-            generation::TerrainGenerator,
-            lighting::{LightRegion, compute_column_light},
-            meshing::{NeighborhoodSnapshot, build_chunk_mesh},
-        };
+        use crate::world::generation::TerrainGenerator;
 
         let Some((device, queue)) = headless_device() else {
             eprintln!("GPU недоступен — превью не построено");
@@ -1278,38 +1392,7 @@ mod tests {
 
         let radius = 8;
         let generator = TerrainGenerator::new(42);
-        let mut world = World::default();
-        for cz in -radius..=radius {
-            for cx in -radius..=radius {
-                for (pos, chunk) in generator.generate_column(cx, cz) {
-                    world.insert_chunk(pos, chunk);
-                }
-            }
-        }
-        for cz in 1 - radius..radius {
-            for cx in 1 - radius..radius {
-                let column = glam::IVec2::new(cx, cz);
-                let light = compute_column_light(&LightRegion::gather(&world, column));
-                world.set_column_light(column, light);
-            }
-        }
-        for cz in 1 - radius..radius {
-            for cx in 1 - radius..radius {
-                let column = glam::IVec2::new(cx, cz);
-                let light = world.column_light(column).unwrap().clone();
-                for cy in crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y {
-                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
-                    if world.chunk(pos).is_some() {
-                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
-                        let neighborhood = snapshot.build();
-                        let mut mesh = build_chunk_mesh(&neighborhood);
-                        mesh.decor =
-                            crate::world::meshing::build_decor(&neighborhood, pos.origin());
-                        renderer.upload_chunk_mesh(pos, &mesh, true);
-                    }
-                }
-            }
-        }
+        load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius);
 
         // Дальний рельеф до 40 столбцов вокруг загруженного квадрата.
         for z in -10..10 {

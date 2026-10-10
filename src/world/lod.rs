@@ -10,7 +10,7 @@ use glam::{IVec2, IVec3};
 use super::{
     block::{BlockId, Face},
     chunk::CHUNK_SIZE,
-    generation::{SEA_LEVEL, TerrainGenerator},
+    generation::TerrainGenerator,
 };
 
 pub const TILE_COLUMNS: i32 = 4;
@@ -52,9 +52,9 @@ struct Cell {
 
 fn sample(generator: &TerrainGenerator, x: i32, z: i32) -> Cell {
     let surface = generator.surface_sample(x, z);
-    if surface.height < SEA_LEVEL {
+    if surface.height < surface.water {
         return Cell {
-            top: (SEA_LEVEL + 1) as f32,
+            top: (surface.water + 1) as f32,
             block: BlockId::WATER,
         };
     }

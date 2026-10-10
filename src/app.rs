@@ -46,7 +46,7 @@ use crate::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
-        generation::{self, TerrainGenerator},
+        generation::TerrainGenerator,
         lighting,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
@@ -306,12 +306,8 @@ impl State {
                 (player, camera, Gameplay::new(mode, meta.inventory))
             }
             None => {
-                // Новый мир: игрок на поверхности (или воды) над началом координат.
-                let spawn = Vec3::new(
-                    0.5,
-                    generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 1.0,
-                    0.5,
-                );
+                // Новый мир: игрок на ближайшей к началу координат суше.
+                let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
                 let player = Player::new(spawn);
                 let eye = player.eye_position();
                 (
@@ -878,10 +874,7 @@ impl State {
             return;
         };
         let block = view.block_at(px, py);
-        let ground = self
-            .generator
-            .height(block.x, block.y)
-            .max(generation::SEA_LEVEL);
+        let ground = self.generator.surface_level(block.x, block.y);
         self.player.teleport(Vec3::new(
             block.x as f32 + 0.5,
             ground as f32 + 3.0,
