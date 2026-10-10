@@ -20,12 +20,41 @@ pub const MAX_LIGHT: u8 = 15;
 
 /// Столбец с рамкой в один блок по X и Z: этого достаточно для мешей его секций.
 const PADDED: usize = CHUNK_SIZE + 2;
-const HEIGHT: usize = WORLD_HEIGHT as usize;
 
 /// Свет одного столбца вместе с рамкой в один блок из соседних столбцов.
 /// Каждый байт — оба канала: младшие 4 бита — небо, старшие — свет от блоков.
+/// Хранится по секциям высотой в чанк: однородная секция (открытое небо над рельефом,
+/// темнота в толще камня) — один байт.
+#[derive(PartialEq, Eq)]
 pub struct ColumnLight {
-    values: Box<[u8]>,
+    sections: Box<[SectionLight]>,
+}
+
+#[derive(PartialEq, Eq)]
+enum SectionLight {
+    Uniform(u8),
+    /// `CHUNK_SIZE` слоёв `PADDED × PADDED` в порядке `y, z, x`.
+    Data(Box<[u8]>),
+}
+
+const LAYER_LEN: usize = PADDED * PADDED;
+const SECTION_LEN: usize = LAYER_LEN * CHUNK_SIZE;
+
+/// Слой столбца для сравнения: однородный или данные.
+enum Layer<'a> {
+    Uniform(u8),
+    Data(&'a [u8]),
+}
+
+impl Layer<'_> {
+    fn equals(&self, other: &Layer) -> bool {
+        match (self, other) {
+            (Layer::Uniform(a), Layer::Uniform(b)) => a == b,
+            (Layer::Uniform(value), Layer::Data(data))
+            | (Layer::Data(data), Layer::Uniform(value)) => data.iter().all(|v| v == value),
+            (Layer::Data(a), Layer::Data(b)) => a == b,
+        }
+    }
 }
 
 /// Упаковка двух каналов в байт.
@@ -42,8 +71,23 @@ pub fn block_of(packed: u8) -> u8 {
 }
 
 impl ColumnLight {
+    /// Из слоёв `PADDED × PADDED` (порядок `y, z, x`) от низа мира; длина кратна секции.
+    /// Выше переданных слоёв — открытое небо.
+    fn from_layers(values: &[u8]) -> Self {
+        debug_assert!(values.len().is_multiple_of(SECTION_LEN));
+        let sections = (0..WORLD_HEIGHT_CHUNKS as usize)
+            .map(|cy| match values.get(cy * SECTION_LEN..(cy + 1) * SECTION_LEN) {
+                None => SectionLight::Uniform(pack(MAX_LIGHT, 0)),
+                Some(data) if data.iter().all(|&v| v == data[0]) => SectionLight::Uniform(data[0]),
+                Some(data) => SectionLight::Data(data.into()),
+            })
+            .collect();
+        Self { sections }
+    }
+
     /// Оба канала по координатам внутри столбца: `x`, `z` от `-1` до `CHUNK_SIZE` включительно,
     /// `y` — любой (выше мира — полный свет неба, ниже — темнота).
+    #[inline]
     pub fn packed(&self, x: i32, y: i32, z: i32) -> u8 {
         if y >= WORLD_HEIGHT {
             return pack(MAX_LIGHT, 0);
@@ -51,12 +95,26 @@ impl ColumnLight {
         if y < 0 {
             return 0;
         }
-        self.values[(y as usize * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize]
+        let y = y as usize;
+        match &self.sections[y / CHUNK_SIZE] {
+            SectionLight::Uniform(value) => *value,
+            SectionLight::Data(data) => {
+                data[((y % CHUNK_SIZE) * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize]
+            }
+        }
     }
 
     /// Байты в куче — для замеров памяти.
     pub fn heap_bytes(&self) -> usize {
-        self.values.len()
+        self.sections.len() * size_of::<SectionLight>()
+            + self
+                .sections
+                .iter()
+                .map(|section| match section {
+                    SectionLight::Uniform(_) => 0,
+                    SectionLight::Data(data) => data.len(),
+                })
+                .sum::<usize>()
     }
 
     #[cfg(test)]
@@ -69,12 +127,21 @@ impl ColumnLight {
         block_of(self.packed(x, y, z))
     }
 
+    fn layer(&self, y: usize) -> Layer<'_> {
+        match &self.sections[y / CHUNK_SIZE] {
+            SectionLight::Uniform(value) => Layer::Uniform(*value),
+            SectionLight::Data(data) => {
+                let start = (y % CHUNK_SIZE) * LAYER_LEN;
+                Layer::Data(&data[start..start + LAYER_LEN])
+            }
+        }
+    }
+
     /// Совпадает ли свет, который видит меш секции `cy`: её слои и по слою сверху и снизу.
     pub fn section_equals(&self, other: &ColumnLight, cy: i32) -> bool {
         let first = (cy * CHUNK_SIZE as i32 - 1).max(0) as usize;
         let last = ((cy + 1) * CHUNK_SIZE as i32 + 1).min(WORLD_HEIGHT) as usize;
-        let range = first * PADDED * PADDED..last * PADDED * PADDED;
-        self.values[range.clone()] == other.values[range]
+        (first..last).all(|y| self.layer(y).equals(&other.layer(y)))
     }
 }
 
@@ -108,6 +175,16 @@ impl LightRegion {
         (2 * self.radius + 1) as usize
     }
 
+    /// Самая высокая секция, где в регионе есть хоть один не воздух.
+    fn highest_section(&self) -> Option<usize> {
+        self.chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, chunk)| chunk.as_ref().is_some_and(|chunk| !chunk.is_empty()))
+            .map(|(section, _)| section % WORLD_HEIGHT_CHUNKS as usize)
+            .max()
+    }
+
     fn width(&self) -> usize {
         self.side() * CHUNK_SIZE
     }
@@ -127,10 +204,18 @@ impl LightRegion {
 }
 
 /// Считает небесный свет центрального столбца региона.
+///
+/// Считается только до секции над самой высокой непустой секцией региона: выше всё —
+/// воздух под открытым небом (полный свет неба), а свет от блоков, поднимаясь не больше
+/// чем на 14 блоков, остаётся в этой секции.
 pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
+    let Some(highest) = region.highest_section() else {
+        return ColumnLight::from_layers(&[]);
+    };
+    let height = (highest + 2).min(WORLD_HEIGHT_CHUNKS as usize) * CHUNK_SIZE;
     let width = region.width();
     let layer = width * width;
-    let volume = layer * HEIGHT;
+    let volume = layer * height;
     let index = |x: usize, y: usize, z: usize| y * layer + z * width + x;
 
     // Фильтры и свечение — посекционно в порядке хранения блоков; пустая секция — воздух.
@@ -146,6 +231,9 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
         let base_x = column % side * CHUNK_SIZE;
         let base_z = column / side * CHUNK_SIZE;
         let base_y = section % WORLD_HEIGHT_CHUNKS as usize * CHUNK_SIZE;
+        if base_y >= height {
+            continue;
+        }
         // Свойства считаются один раз на запись палитры.
         let props: Vec<(u8, u8)> = chunk
             .palette()
@@ -188,8 +276,8 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
     for z in 0..width {
         for x in 0..width {
             let mut level = MAX_LIGHT;
-            let mut full = HEIGHT;
-            for y in (0..HEIGHT).rev() {
+            let mut full = height;
+            for y in (0..height).rev() {
                 let i = index(x, y, z);
                 level = level.saturating_sub(filter[i]);
                 if level == MAX_LIGHT {
@@ -221,13 +309,13 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
                     highest = highest.max(top[nz * width + nx]);
                 }
             }
-            for y in 0..=highest.min(HEIGHT - 1) {
+            for y in 0..=highest.min(height - 1) {
                 let i = index(x, y, z);
                 let level = light[i];
                 if level <= 1 {
                     continue;
                 }
-                let darker_neighbor = neighbors(i, width).any(|n| {
+                let darker_neighbor = neighbors(i, width, height).any(|n| {
                     // Сосед сверху (`n > i` на целый слой) не темнее прямого света.
                     n < i + layer && filter[n] < MAX_LIGHT && light[n] + 1 < level
                 });
@@ -238,36 +326,40 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
         }
     }
 
-    propagate(&mut light, &filter, queue, width);
+    propagate(&mut light, &filter, queue, width, height);
     // Свет от блоков растекается от светящихся блоков по тем же правилам.
-    propagate(&mut glow, &filter, emitters, width);
+    propagate(&mut glow, &filter, emitters, width, height);
 
     // Центральный столбец с рамкой в один блок.
     let offset = region.radius as usize * CHUNK_SIZE - 1;
-    let mut values = vec![0u8; PADDED * PADDED * HEIGHT];
-    for y in 0..HEIGHT {
+    let mut values = vec![0u8; LAYER_LEN * height];
+    for y in 0..height {
         for z in 0..PADDED {
+            let row = index(offset, y, offset + z);
+            let out = (y * PADDED + z) * PADDED;
             for x in 0..PADDED {
-                let i = index(offset + x, y, offset + z);
-                values[(y * PADDED + z) * PADDED + x] = pack(light[i], glow[i]);
+                values[out + x] = pack(light[row + x], glow[row + x]);
             }
         }
     }
-
-    ColumnLight {
-        values: values.into_boxed_slice(),
-    }
+    ColumnLight::from_layers(&values)
 }
 
 /// Заливка в ширину: каждый шаг теряет 1 и `light_filter` клетки, куда приходит свет;
 /// непрозрачные клетки свет не пропускают (но светящийся непрозрачный блок сам светит).
-fn propagate(light: &mut [u8], filter: &[u8], mut queue: VecDeque<u32>, width: usize) {
+fn propagate(
+    light: &mut [u8],
+    filter: &[u8],
+    mut queue: VecDeque<u32>,
+    width: usize,
+    height: usize,
+) {
     while let Some(i) = queue.pop_front() {
         let level = light[i as usize];
         if level <= 1 {
             continue;
         }
-        for n in neighbors(i as usize, width) {
+        for n in neighbors(i as usize, width, height) {
             if filter[n] >= MAX_LIGHT {
                 continue;
             }
@@ -280,8 +372,8 @@ fn propagate(light: &mut [u8], filter: &[u8], mut queue: VecDeque<u32>, width: u
     }
 }
 
-/// Индексы шести соседей клетки `i` в пределах региона (раскладка `y, z, x`).
-fn neighbors(i: usize, width: usize) -> impl Iterator<Item = usize> {
+/// Индексы шести соседей клетки `i` в пределах региона высотой `height` (раскладка `y, z, x`).
+fn neighbors(i: usize, width: usize, height: usize) -> impl Iterator<Item = usize> {
     let layer = width * width;
     let (x, z, y) = (i % width, i / width % width, i / layer);
     [
@@ -290,7 +382,7 @@ fn neighbors(i: usize, width: usize) -> impl Iterator<Item = usize> {
         (z > 0).then(|| i - width),
         (z + 1 < width).then_some(i + width),
         (y > 0).then(|| i - layer),
-        (y + 1 < HEIGHT).then_some(i + layer),
+        (y + 1 < height).then_some(i + layer),
     ]
     .into_iter()
     .flatten()
@@ -300,6 +392,8 @@ fn neighbors(i: usize, width: usize) -> impl Iterator<Item = usize> {
 mod tests {
     use super::*;
     use crate::world::block::BlockId;
+
+    const HEIGHT: usize = WORLD_HEIGHT as usize;
 
     /// Прежний прямолинейный расчёт — эталон для сравнения с оптимизированным.
     fn reference_light(region: &LightRegion) -> ColumnLight {
@@ -375,10 +469,7 @@ mod tests {
                 }
             }
         }
-
-        ColumnLight {
-            values: values.into_boxed_slice(),
-        }
+        ColumnLight::from_layers(&values)
     }
 
     /// Заливка в ширину: каждый шаг теряет 1 и `light_filter` клетки, куда приходит свет;
@@ -458,8 +549,32 @@ mod tests {
             // Факел в воздухе над поверхностью — проверка второго канала.
             world.set_block(IVec3::new(cx * 16 + 5, 120, cz * 16 + 5), BlockId::TORCH);
             let region = LightRegion::gather(&world, IVec2::new(cx, cz));
-            assert!(compute_column_light(&region).values == reference_light(&region).values);
+            assert!(compute_column_light(&region) == reference_light(&region));
         }
+    }
+
+    /// Расчёт обрезан над самой высокой непустой секцией: свет факела у её верха
+    /// уходит в следующую секцию так же, как при полном расчёте.
+    #[test]
+    fn bounded_height_matches_reference() {
+        let mut world = World::default();
+        fill(
+            &mut world,
+            IVec3::new(-4, 0, -4),
+            IVec3::new(20, 40, 20),
+            BlockId::STONE,
+        );
+        fill(
+            &mut world,
+            IVec3::new(6, 41, 6),
+            IVec3::new(6, 46, 6),
+            BlockId::STONE,
+        );
+        world.set_block(IVec3::new(6, 47, 6), BlockId::TORCH);
+        let region = LightRegion::gather(&world, IVec2::ZERO);
+        let light = compute_column_light(&region);
+        assert!(light == reference_light(&region));
+        assert_eq!(light.block(6, 47 + 13, 6), 1);
     }
 
     #[test]
@@ -585,7 +700,7 @@ mod tests {
         let column = IVec2::ZERO;
         let exact = compute_column_light(&LightRegion::gather_with_radius(&world, column, 2));
         let local = light_of(&world, column);
-        assert!(local.values == exact.values);
+        assert!(local == exact);
     }
 
     /// Замер на настоящем рельефе: `cargo test --release bench_generated -- --ignored --nocapture`.
