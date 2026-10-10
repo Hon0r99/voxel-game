@@ -1,4 +1,5 @@
 mod app;
+mod audio;
 mod frame_stats;
 mod gameplay;
 mod hud;

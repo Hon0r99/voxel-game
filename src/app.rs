@@ -16,6 +16,7 @@ use winit::{
 };
 
 use crate::{
+    audio::{Audio, Material, Sound},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{GameMode, Gameplay},
     hud::{self, HudView, InventoryTarget, PauseAction, Screen},
@@ -106,6 +107,11 @@ struct State {
     input: InputState,
     gameplay: Gameplay,
     clock: WorldClock,
+    audio: Audio,
+    /// Пройденное по земле расстояние с последнего шага — для звука шагов.
+    stride: f32,
+    /// Камера была под водой в прошлом кадре — для всплеска при погружении.
+    was_underwater: bool,
     settings: Settings,
     screen: Screen,
     cursor_grabbed: bool,
@@ -257,6 +263,9 @@ impl State {
             input,
             gameplay,
             clock,
+            audio: Audio::new(),
+            stride: 0.0,
+            was_underwater: false,
             vsync: settings.vsync,
             settings,
             screen: Screen::Playing,
@@ -370,6 +379,9 @@ impl State {
         let pos = hit.block;
         self.world.set_block(pos, BlockId::AIR);
         self.gameplay.on_block_broken(block, pos);
+        if let Some(material) = Material::of(block) {
+            self.audio.play(Sound::Break(material));
+        }
     }
 
     fn place_block(&mut self) {
@@ -388,6 +400,9 @@ impl State {
         if hit.normal != IVec3::ZERO && target_loaded && !blocks_player {
             self.world.set_block(target, block);
             self.gameplay.consume_placed();
+            if let Some(material) = Material::of(block) {
+                self.audio.play(Sound::Place(material));
+            }
         }
     }
 
@@ -623,18 +638,25 @@ impl State {
         if self.screen != Screen::Paused {
             self.clock.advance(dt);
             if self.streamer.is_loaded(ground_column) {
+                let before = self.player.position;
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
+                self.play_footsteps(before);
             }
         }
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
+        let underwater = eye_block == BlockId::WATER;
+        if underwater && !self.was_underwater {
+            self.audio.play(Sound::Splash);
+        }
+        self.was_underwater = underwater;
         self.renderer.set_atmosphere(Atmosphere {
             sky_color: self.clock.sky_color(),
             daylight: self.clock.daylight(),
             time: self.clock.seconds as f32,
             sun_angle: self.clock.sun_angle(),
-            underwater: eye_block == BlockId::WATER,
+            underwater,
         });
         self.update_world();
         self.autosave();
@@ -676,6 +698,24 @@ impl State {
             )
         {
             self.frame_summary = Some(summary);
+        }
+    }
+
+    /// Шаг звучит каждые 1,7 блока, пройденных по земле; звук — по материалу под ногами.
+    fn play_footsteps(&mut self, before: Vec3) {
+        const STEP_LENGTH: f32 = 1.7;
+        if !self.player.on_ground || self.player.flying {
+            return;
+        }
+        let moved = (self.player.position - before) * Vec3::new(1.0, 0.0, 1.0);
+        self.stride += moved.length();
+        if self.stride < STEP_LENGTH {
+            return;
+        }
+        self.stride = 0.0;
+        let below = (self.player.position - Vec3::Y * 0.1).floor().as_ivec3();
+        if let Some(material) = Material::of(self.world.block(below)) {
+            self.audio.play(Sound::Step(material));
         }
     }
 

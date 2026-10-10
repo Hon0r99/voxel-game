@@ -1,0 +1,211 @@
+//! Звуки, синтезированные на лету: шаги, ломание и установка блоков, всплеск.
+//! Без звуковых файлов — шум с огибающей и фильтром, тембр зависит от материала.
+
+use std::num::NonZero;
+
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, buffer::SamplesBuffer};
+
+use crate::world::{block::BlockId, noise::SplitMix64};
+
+const SAMPLE_RATE: u32 = 44_100;
+/// Сколько вариантов каждого звука: повторы одного и того же семпла режут слух.
+const VARIANTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Material {
+    Stone,
+    Earth,
+    Sand,
+    Wood,
+    Plant,
+}
+
+impl Material {
+    pub fn of(block: BlockId) -> Option<Self> {
+        Some(match block {
+            BlockId::STONE
+            | BlockId::COBBLESTONE
+            | BlockId::BEDROCK
+            | BlockId::SANDSTONE
+            | BlockId::COAL_ORE
+            | BlockId::IRON_ORE
+            | BlockId::GOLD_ORE
+            | BlockId::DIAMOND_ORE => Self::Stone,
+            BlockId::DIRT | BlockId::GRASS | BlockId::GRAVEL | BlockId::SNOW => Self::Earth,
+            BlockId::SAND => Self::Sand,
+            BlockId::OAK_LOG
+            | BlockId::BIRCH_LOG
+            | BlockId::SPRUCE_LOG
+            | BlockId::PLANKS
+            | BlockId::CRAFTING_TABLE
+            | BlockId::TORCH => Self::Wood,
+            BlockId::OAK_LEAVES
+            | BlockId::BIRCH_LEAVES
+            | BlockId::SPRUCE_LEAVES
+            | BlockId::CACTUS
+            | BlockId::TALL_GRASS
+            | BlockId::YELLOW_FLOWER
+            | BlockId::RED_FLOWER => Self::Plant,
+            _ => return None,
+        })
+    }
+
+    /// Частота среза фильтра шума: камень звонкий, земля и песок глухие.
+    fn cutoff(self) -> f32 {
+        match self {
+            Self::Stone => 3500.0,
+            Self::Earth => 900.0,
+            Self::Sand => 1600.0,
+            Self::Wood => 1200.0,
+            Self::Plant => 2500.0,
+        }
+    }
+
+    /// Тон «удара» для дерева и камня; у сыпучих материалов его нет.
+    fn knock(self) -> Option<f32> {
+        match self {
+            Self::Wood => Some(320.0),
+            Self::Stone => Some(180.0),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    Step(Material),
+    Break(Material),
+    Place(Material),
+    Splash,
+}
+
+/// Параметры синтеза одного звука.
+struct Recipe {
+    duration: f32,
+    volume: f32,
+    attack: f32,
+    cutoff: f32,
+    knock: Option<f32>,
+}
+
+impl Sound {
+    fn recipe(self) -> Recipe {
+        match self {
+            Sound::Step(material) => Recipe {
+                duration: 0.07,
+                volume: 0.12,
+                attack: 0.004,
+                cutoff: material.cutoff() * 0.7,
+                knock: None,
+            },
+            Sound::Break(material) => Recipe {
+                duration: 0.18,
+                volume: 0.35,
+                attack: 0.002,
+                cutoff: material.cutoff(),
+                knock: material.knock(),
+            },
+            Sound::Place(material) => Recipe {
+                duration: 0.09,
+                volume: 0.3,
+                attack: 0.002,
+                cutoff: material.cutoff() * 0.6,
+                knock: material.knock().map(|tone| tone * 0.7),
+            },
+            Sound::Splash => Recipe {
+                duration: 0.45,
+                volume: 0.25,
+                attack: 0.04,
+                cutoff: 2000.0,
+                knock: None,
+            },
+        }
+    }
+}
+
+/// Моно-семплы звука: фильтрованный шум и, для твёрдых материалов, затухающий тон.
+fn synthesize(sound: Sound, variant: u64) -> Vec<f32> {
+    let recipe = sound.recipe();
+    let mut rng = SplitMix64(0x50_0d ^ variant.wrapping_mul(0x9e37_79b9));
+    // Небольшой разброс высоты между вариантами.
+    let pitch = 0.85 + 0.3 * (rng.next() % 1000) as f32 / 1000.0;
+    let length = (recipe.duration * SAMPLE_RATE as f32) as usize;
+
+    let dt = 1.0 / SAMPLE_RATE as f32;
+    let rc = 1.0 / (std::f32::consts::TAU * recipe.cutoff * pitch);
+    let alpha = dt / (rc + dt);
+    let mut filtered = 0.0f32;
+
+    (0..length)
+        .map(|i| {
+            let t = i as f32 * dt;
+            let envelope = (t / recipe.attack).min(1.0) * (-t * 5.0 / recipe.duration).exp();
+            let white = (rng.next() >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0;
+            filtered += alpha * (white - filtered);
+            let tone = recipe.knock.map_or(0.0, |frequency| {
+                (std::f32::consts::TAU * frequency * pitch * t).sin() * (-t * 30.0).exp()
+            });
+            ((filtered * 1.8 + tone * 0.6) * envelope * recipe.volume).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+pub struct Audio {
+    /// `None`, если звукового устройства нет: игра работает без звука.
+    sink: Option<MixerDeviceSink>,
+    next_variant: u64,
+}
+
+impl Audio {
+    pub fn new() -> Self {
+        let sink = match DeviceSinkBuilder::open_default_sink() {
+            Ok(mut sink) => {
+                sink.log_on_drop(false);
+                Some(sink)
+            }
+            Err(err) => {
+                tracing::warn!("Звук недоступен: {err}");
+                None
+            }
+        };
+        Self {
+            sink,
+            next_variant: 0,
+        }
+    }
+
+    pub fn play(&mut self, sound: Sound) {
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        self.next_variant = (self.next_variant + 1) % VARIANTS as u64;
+        let samples = synthesize(sound, self.next_variant);
+        let buffer = SamplesBuffer::new(
+            NonZero::new(1).expect("1 канал"),
+            NonZero::new(SAMPLE_RATE).expect("ненулевая частота"),
+            samples,
+        );
+        sink.mixer().add(buffer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthesized_sounds_are_audible_and_bounded() {
+        for sound in [
+            Sound::Step(Material::Earth),
+            Sound::Break(Material::Stone),
+            Sound::Place(Material::Wood),
+            Sound::Splash,
+        ] {
+            let samples = synthesize(sound, 1);
+            assert!(!samples.is_empty());
+            assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)));
+            let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+            assert!(peak > 0.01, "{sound:?} слишком тихий: {peak}");
+        }
+    }
+}
