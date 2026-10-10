@@ -1,6 +1,6 @@
 use glam::{IVec3, Vec3};
 
-use super::World;
+use super::{World, block::BlockShape, shape};
 
 pub struct RayHit {
     /// Блок, в который попал луч.
@@ -33,11 +33,30 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
     }
 
     loop {
-        if world.block(cell).def().targetable {
-            return Some(RayHit {
-                block: cell,
-                normal,
-            });
+        let def = world.block(cell).def();
+        if def.targetable {
+            if def.shape == BlockShape::Cube {
+                return Some(RayHit {
+                    block: cell,
+                    normal,
+                });
+            }
+            // Блок неполной формы: попадание — только в его части (иначе луч идёт дальше).
+            let hit = shape::target_boxes(world, cell)
+                .iter()
+                .filter_map(|cuboid| {
+                    let (min, max) = cuboid.world(cell);
+                    ray_box_face(origin, direction, min, max)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, face_normal)) = hit
+                && distance <= max_distance
+            {
+                return Some(RayHit {
+                    block: cell,
+                    normal: face_normal,
+                });
+            }
         }
 
         let axis = t_max.min_position();
@@ -50,6 +69,27 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
         normal = IVec3::ZERO;
         normal[axis] = -step[axis];
     }
+}
+
+/// Пересечение луча с AABB: расстояние до входа и нормаль грани входа
+/// (нулевая, если луч начинается внутри).
+fn ray_box_face(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<(f32, IVec3)> {
+    let inverse = direction.recip();
+    let t1 = (min - origin) * inverse;
+    let t2 = (max - origin) * inverse;
+    let entry = t1.min(t2);
+    let near = entry.max_element();
+    let far = t1.max(t2).min_element();
+    if far < near.max(0.0) {
+        return None;
+    }
+    if near < 0.0 {
+        return Some((0.0, IVec3::ZERO));
+    }
+    let axis = entry.max_position();
+    let mut normal = IVec3::ZERO;
+    normal[axis] = if direction[axis] > 0.0 { -1 } else { 1 };
+    Some((near, normal))
 }
 
 /// Пересечение луча с AABB (метод плит): расстояние до входа.

@@ -1286,6 +1286,22 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-3.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
+
+        // Четвёртый кадр: склон вблизи — полублоки рельефа, деревья, трава на полублоках.
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.9,
+            ..Atmosphere::default()
+        });
+        let slope = generator.height(30, 30) as f32;
+        let camera = Camera::looking_at(
+            Vec3::new(22.0, slope + 5.0, 40.0),
+            Vec3::new(38.0, slope - 1.0, 22.0),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-4.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,

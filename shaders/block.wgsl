@@ -126,7 +126,8 @@ struct Decoded {
 // Позиция (с качанием), UV, сторона и слой — общее для основного прохода и теней.
 fn decode(input: VertexInput) -> Decoded {
     let p = input.position;
-    let local = vec3<f32>(f32(p & 511u), f32((p >> 9u) & 511u), f32((p >> 18u) & 511u)) / SUB;
+    // Координаты упакованы со сдвигом на блок (`POSITION_BIAS` в meshing.rs).
+    let local = vec3<f32>(f32(p & 511u), f32((p >> 9u) & 511u), f32((p >> 18u) & 511u)) / SUB - 1.0;
     var out: Decoded;
     out.uv = vec2<f32>(f32(input.uv & 1023u), f32((input.uv >> 10u) & 1023u)) / SUB;
     out.face = (p >> 27u) & 7u;

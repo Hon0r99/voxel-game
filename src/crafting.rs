@@ -82,6 +82,17 @@ fn recipes() -> &'static [Recipe] {
             ),
         ];
 
+        // Три блока в ряд — шесть полублоков.
+        for (block, slab) in [
+            (ItemId::STONE, ItemId::STONE_SLAB),
+            (ItemId::COBBLESTONE, ItemId::COBBLESTONE_SLAB),
+            (ItemId::PLANKS, ItemId::PLANKS_SLAB),
+            (ItemId::SANDSTONE, ItemId::SANDSTONE_SLAB),
+            (ItemId::SNOW, ItemId::SNOW_SLAB),
+        ] {
+            recipes.push(shaped(&["MMM"], &[('M', Item(block))], slab, 6));
+        }
+
         for (material, tier) in [
             (ItemId::PLANKS, ToolTier::Wood),
             (ItemId::COBBLESTONE, ToolTier::Stone),

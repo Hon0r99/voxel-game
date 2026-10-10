@@ -35,6 +35,17 @@ impl Face {
         self as usize
     }
 
+    pub const fn opposite(self) -> Face {
+        match self {
+            Face::PosX => Face::NegX,
+            Face::NegX => Face::PosX,
+            Face::PosY => Face::NegY,
+            Face::NegY => Face::PosY,
+            Face::PosZ => Face::NegZ,
+            Face::NegZ => Face::PosZ,
+        }
+    }
+
     /// Ось нормали: 0 — X, 1 — Y, 2 — Z.
     pub const fn axis(self) -> usize {
         match self {
@@ -238,6 +249,15 @@ impl BlockId {
     pub const GLASS: Self = Self(32);
     pub const WOOL: Self = Self(33);
     pub const BED: Self = Self(34);
+    pub const GRASS_SLAB: Self = Self(35);
+    pub const DIRT_SLAB: Self = Self(36);
+    pub const SAND_SLAB: Self = Self(37);
+    pub const GRAVEL_SLAB: Self = Self(38);
+    pub const SNOW_SLAB: Self = Self(39);
+    pub const STONE_SLAB: Self = Self(40);
+    pub const COBBLESTONE_SLAB: Self = Self(41);
+    pub const PLANKS_SLAB: Self = Self(42);
+    pub const SANDSTONE_SLAB: Self = Self(43);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -255,6 +275,22 @@ impl BlockId {
     pub fn is_solid(self) -> bool {
         self.def().solid
     }
+
+    /// Полный блок, в который превращаются два полублока одного вида.
+    pub fn slab_full(self) -> Option<BlockId> {
+        Some(match self {
+            BlockId::GRASS_SLAB => BlockId::GRASS,
+            BlockId::DIRT_SLAB => BlockId::DIRT,
+            BlockId::SAND_SLAB => BlockId::SAND,
+            BlockId::GRAVEL_SLAB => BlockId::GRAVEL,
+            BlockId::SNOW_SLAB => BlockId::SNOW,
+            BlockId::STONE_SLAB => BlockId::STONE,
+            BlockId::COBBLESTONE_SLAB => BlockId::COBBLESTONE,
+            BlockId::PLANKS_SLAB => BlockId::PLANKS,
+            BlockId::SANDSTONE_SLAB => BlockId::SANDSTONE,
+            _ => return None,
+        })
+    }
 }
 
 /// В каком проходе рисуется блок.
@@ -271,6 +307,13 @@ pub enum BlockShape {
     Cube,
     /// Две пересекающиеся по диагоналям плоскости — трава, цветы.
     Cross,
+    /// Нижняя половина блока.
+    Slab,
+    /// Брус толщиной `2 · radius` шестнадцатых с отростками к соседней древесине
+    /// (тонкий ствол, ветвь); см. `world::shape`.
+    Post {
+        radius: u8,
+    },
 }
 
 /// Описание типа блока.
@@ -293,6 +336,8 @@ pub struct BlockDef {
     pub textures: Option<[TextureId; 6]>,
     /// Качается на ветру (листва целиком, растения — верхушкой).
     pub waves: bool,
+    /// Древесина: к ней тянутся отростки стволов и ветвей.
+    pub wood: bool,
 }
 
 impl BlockDef {
@@ -308,6 +353,7 @@ impl BlockDef {
             layer: RenderLayer::Opaque,
             textures: None,
             waves: false,
+            wood: false,
         }
     }
 
@@ -324,6 +370,7 @@ impl BlockDef {
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
             waves: false,
+            wood: false,
         }
     }
 
@@ -345,7 +392,25 @@ impl BlockDef {
             layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
             waves: false,
+            wood: false,
         }
+    }
+
+    /// Полублок: нижняя половина блока. Свет проходит (верхняя половина клетки пуста),
+    /// соседей закрывает только снизу.
+    const fn slab(name: &'static str, top: TextureId, side: TextureId, bottom: TextureId) -> Self {
+        let mut def = Self::column(name, top, side, bottom);
+        def.shape = BlockShape::Slab;
+        def.opaque = false;
+        def.light_filter = 0;
+        def
+    }
+
+    /// Бревно: древесина с кольцами на торцах — к нему тянутся ветви.
+    const fn log(name: &'static str, side: TextureId) -> Self {
+        let mut def = Self::column(name, TextureId::LogTop, side, TextureId::LogTop);
+        def.wood = true;
+        def
     }
 
     /// Листва: твёрдая, но с просветами в текстуре — соседей не закрывает (грани между
@@ -371,6 +436,7 @@ impl BlockDef {
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
             waves: true,
+            wood: false,
         }
     }
 
@@ -423,12 +489,13 @@ impl BlockDef {
             layer: RenderLayer::Translucent,
             textures: Some([texture; 6]),
             waves: false,
+            wood: false,
         }
     }
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 35] = [
+static BLOCKS: [BlockDef; 44] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -439,12 +506,7 @@ static BLOCKS: [BlockDef; 35] = [
         TextureId::Dirt,
     ),
     BlockDef::uniform("Песок", TextureId::Sand),
-    BlockDef::column(
-        "Бревно дуба",
-        TextureId::LogTop,
-        TextureId::LogSide,
-        TextureId::LogTop,
-    ),
+    BlockDef::log("Бревно дуба", TextureId::LogSide),
     BlockDef::foliage("Листва дуба", TextureId::Leaves),
     BlockDef::uniform("Гравий", TextureId::Gravel),
     BlockDef::uniform("Снег", TextureId::Snow),
@@ -460,19 +522,9 @@ static BLOCKS: [BlockDef; 35] = [
         TextureId::SandstoneSide,
         TextureId::SandstoneTop,
     ),
-    BlockDef::column(
-        "Бревно берёзы",
-        TextureId::LogTop,
-        TextureId::BirchLogSide,
-        TextureId::LogTop,
-    ),
+    BlockDef::log("Бревно берёзы", TextureId::BirchLogSide),
     BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves),
-    BlockDef::column(
-        "Бревно ели",
-        TextureId::LogTop,
-        TextureId::SpruceLogSide,
-        TextureId::LogTop,
-    ),
+    BlockDef::log("Бревно ели", TextureId::SpruceLogSide),
     BlockDef::foliage("Хвоя ели", TextureId::SpruceLeaves),
     BlockDef::column(
         "Кактус",
@@ -513,5 +565,59 @@ static BLOCKS: [BlockDef; 35] = [
         TextureId::BedTop,
         TextureId::BedSide,
         TextureId::Planks,
+    ),
+    BlockDef::slab(
+        "Полублок травы",
+        TextureId::GrassTop,
+        TextureId::GrassSide,
+        TextureId::Dirt,
+    ),
+    BlockDef::slab(
+        "Полублок земли",
+        TextureId::Dirt,
+        TextureId::Dirt,
+        TextureId::Dirt,
+    ),
+    BlockDef::slab(
+        "Полублок песка",
+        TextureId::Sand,
+        TextureId::Sand,
+        TextureId::Sand,
+    ),
+    BlockDef::slab(
+        "Полублок гравия",
+        TextureId::Gravel,
+        TextureId::Gravel,
+        TextureId::Gravel,
+    ),
+    BlockDef::slab(
+        "Слой снега",
+        TextureId::Snow,
+        TextureId::Snow,
+        TextureId::Snow,
+    ),
+    BlockDef::slab(
+        "Полублок камня",
+        TextureId::Stone,
+        TextureId::Stone,
+        TextureId::Stone,
+    ),
+    BlockDef::slab(
+        "Полублок булыжника",
+        TextureId::Cobblestone,
+        TextureId::Cobblestone,
+        TextureId::Cobblestone,
+    ),
+    BlockDef::slab(
+        "Полублок досок",
+        TextureId::Planks,
+        TextureId::Planks,
+        TextureId::Planks,
+    ),
+    BlockDef::slab(
+        "Полублок песчаника",
+        TextureId::SandstoneTop,
+        TextureId::SandstoneSide,
+        TextureId::SandstoneTop,
     ),
 ];

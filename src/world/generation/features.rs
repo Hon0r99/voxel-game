@@ -157,10 +157,14 @@ impl TerrainGenerator {
             };
             let x = column.origin.x + (index % CHUNK_SIZE) as i32;
             let z = column.origin.z + (index / CHUNK_SIZE) as i32;
-            let ground = IVec3::new(x, info.height, z);
-            if column.get(ground) != Some(BlockId::GRASS)
-                || column.get(ground + IVec3::Y) != Some(BlockId::AIR)
-            {
+            // На травяном полублоке растение стоит клеткой выше (меш опускает его на полублок).
+            let mut ground = IVec3::new(x, info.height, z);
+            if column.get(ground + IVec3::Y) == Some(BlockId::GRASS_SLAB) {
+                ground += IVec3::Y;
+            } else if column.get(ground) != Some(BlockId::GRASS) {
+                continue;
+            }
+            if column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
                 continue;
             }
 

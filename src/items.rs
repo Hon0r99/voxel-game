@@ -125,6 +125,14 @@ impl ItemId {
     pub const BED: Self = Self(54);
     pub const RAW_BEEF: Self = Self(55);
     pub const COOKED_BEEF: Self = Self(56);
+    pub const DIRT_SLAB: Self = Self(57);
+    pub const SAND_SLAB: Self = Self(58);
+    pub const GRAVEL_SLAB: Self = Self(59);
+    pub const SNOW_SLAB: Self = Self(60);
+    pub const STONE_SLAB: Self = Self(61);
+    pub const COBBLESTONE_SLAB: Self = Self(62);
+    pub const PLANKS_SLAB: Self = Self(63);
+    pub const SANDSTONE_SLAB: Self = Self(64);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
 
@@ -172,7 +180,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 57] = [
+static ITEMS: [ItemDef; 65] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -310,6 +318,14 @@ static ITEMS: [ItemDef; 57] = [
     ItemDef::block("Кровать", BlockId::BED),
     ItemDef::food("Сырая говядина", 3, TextureId::RawBeef),
     ItemDef::food("Стейк", 8, TextureId::CookedBeef),
+    ItemDef::block("Полублок земли", BlockId::DIRT_SLAB),
+    ItemDef::block("Полублок песка", BlockId::SAND_SLAB),
+    ItemDef::block("Полублок гравия", BlockId::GRAVEL_SLAB),
+    ItemDef::block("Слой снега", BlockId::SNOW_SLAB),
+    ItemDef::block("Полублок камня", BlockId::STONE_SLAB),
+    ItemDef::block("Полублок булыжника", BlockId::COBBLESTONE_SLAB),
+    ItemDef::block("Полублок досок", BlockId::PLANKS_SLAB),
+    ItemDef::block("Полублок песчаника", BlockId::SANDSTONE_SLAB),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -321,6 +337,8 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         BlockId::COAL_ORE => ItemId::COAL,
         BlockId::DIAMOND_ORE => ItemId::DIAMOND,
         BlockId::FURNACE_LIT => ItemId::FURNACE,
+        BlockId::GRASS_SLAB => ItemId::DIRT_SLAB,
+        BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES

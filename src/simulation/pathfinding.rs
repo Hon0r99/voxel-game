@@ -7,19 +7,27 @@ use std::{
 
 use glam::IVec3;
 
-use crate::world::World;
+use crate::world::{World, block::BlockShape};
 
 /// Насколько глубоко моб готов спрыгнуть.
 const MAX_DROP: i32 = 3;
 const DIRECTIONS: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
 
+/// Клетка занята по всей высоте (полублок — это пол, а не стена).
 fn solid(world: &World, cell: IVec3) -> bool {
-    world.block(cell).is_solid()
+    let block = world.block(cell);
+    block.is_solid() && block.def().shape != BlockShape::Slab
 }
 
-/// В клетке можно стоять: два блока свободны, под ногами опора.
+fn slab(world: &World, cell: IVec3) -> bool {
+    world.block(cell).def().shape == BlockShape::Slab
+}
+
+/// В клетке можно стоять: два блока свободны, под ногами опора или сама клетка — полублок.
 fn standable(world: &World, cell: IVec3) -> bool {
-    !solid(world, cell) && !solid(world, cell + IVec3::Y) && solid(world, cell - IVec3::Y)
+    !solid(world, cell)
+        && !solid(world, cell + IVec3::Y)
+        && (world.block(cell - IVec3::Y).is_solid() || slab(world, cell))
 }
 
 /// Куда можно шагнуть из клетки и сколько это стоит.

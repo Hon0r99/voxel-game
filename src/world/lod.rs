@@ -45,7 +45,8 @@ pub fn tile_of(column: IVec2) -> IVec2 {
 /// Верх клетки и блок, чьи текстуры её окрашивают.
 #[derive(Clone, Copy)]
 struct Cell {
-    top: i32,
+    /// Верх клетки в блоках (с полублоком — половинный).
+    top: f32,
     block: BlockId,
 }
 
@@ -53,17 +54,17 @@ fn sample(generator: &TerrainGenerator, x: i32, z: i32) -> Cell {
     let surface = generator.surface_sample(x, z);
     if surface.height < SEA_LEVEL {
         return Cell {
-            top: SEA_LEVEL + 1,
+            top: (SEA_LEVEL + 1) as f32,
             block: BlockId::WATER,
         };
     }
     match surface.canopy {
         Some(leaves) => Cell {
-            top: surface.height + 1 + CANOPY_HEIGHT,
+            top: (surface.height + 1 + CANOPY_HEIGHT) as f32,
             block: leaves,
         },
         None => Cell {
-            top: surface.height + 1,
+            top: surface.height as f32 + if surface.slab { 1.5 } else { 1.0 },
             block: surface.top,
         },
     }
@@ -96,7 +97,7 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
             let here = cell(cx, cz);
             let min = IVec3::new(origin.x + cx * STEP, 0, origin.y + cz * STEP);
             let max = min + IVec3::new(STEP, 0, STEP);
-            let top = here.top as f32;
+            let top = here.top;
             let (x0, z0, x1, z1) = (min.x as f32, min.z as f32, max.x as f32, max.z as f32);
 
             push_quad(
@@ -117,7 +118,7 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
                 if neighbor.top >= here.top {
                     continue;
                 }
-                let bottom = neighbor.top as f32;
+                let bottom = neighbor.top;
                 let shade = if matches!(face, Face::PosX | Face::NegX) {
                     0.6
                 } else {

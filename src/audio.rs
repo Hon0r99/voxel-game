@@ -22,6 +22,9 @@ pub enum Material {
 
 impl Material {
     pub fn of(block: BlockId) -> Option<Self> {
+        if let Some(full) = block.slab_full() {
+            return Self::of(full);
+        }
         Some(match block {
             BlockId::STONE
             | BlockId::COBBLESTONE

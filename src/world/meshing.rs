@@ -7,15 +7,20 @@ use super::{
     block::{BlockId, BlockShape, Face, RenderLayer},
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
+    shape::{self, Cuboid},
 };
 
 /// Доли блока в координатах вершин: формы блоков (полублоки, тонкие стволы) задаются
 /// с точностью 1/16.
 pub const SUB: u32 = 16;
 
+/// Сдвиг координат вершины: в упаковке они неотрицательны (см. `block.wgsl`).
+const POSITION_BIAS: i32 = SUB as i32;
+
 /// Упакованная вершина меша блоков, 12 байт. Координаты и UV — в 1/16 блока (`SUB`).
 ///
-/// `position`: биты 0–26 — x, y, z внутри чанка (по 9 бит, 0..=256), 27–29 — сторона
+/// `position`: биты 0–26 — x, y, z внутри чанка со сдвигом `POSITION_BIAS` (по 9 бит:
+/// растение на полублоке опускается ниже клетки), 27–29 — сторона
 /// (`Face::index`, или `CROSS_FACE` для растений-«крестиков»).
 /// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам).
 /// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (0–15),
@@ -33,18 +38,20 @@ pub struct BlockVertex {
 impl BlockVertex {
     /// `position` и `uv` — в 1/16 блока.
     fn new(
-        position: UVec3,
+        position: IVec3,
         uv: [u32; 2],
         face: u32,
         layer: u32,
         corner: CornerLight,
         sway: bool,
     ) -> Self {
-        debug_assert!(position.max_element() <= CHUNK_SIZE as u32 * SUB);
+        let biased = (position + IVec3::splat(POSITION_BIAS)).as_uvec3();
+        debug_assert!(position.min_element() >= -POSITION_BIAS);
+        debug_assert!(biased.max_element() < 512);
         debug_assert!(uv[0] < 1024 && uv[1] < 1024);
         debug_assert!(layer <= 0xff);
         Self {
-            position: position.x | position.y << 9 | position.z << 18 | face << 27,
+            position: biased.x | biased.y << 9 | biased.z << 18 | face << 27,
             uv: uv[0] | uv[1] << 10,
             lighting: layer
                 | (corner.sky as u32) << 8
@@ -57,11 +64,12 @@ impl BlockVertex {
     /// Позиция в 1/16 блока.
     #[cfg(test)]
     fn position_sub(self) -> UVec3 {
-        UVec3::new(
-            self.position & 511,
-            (self.position >> 9) & 511,
-            (self.position >> 18) & 511,
-        )
+        (IVec3::new(
+            (self.position & 511) as i32,
+            ((self.position >> 9) & 511) as i32,
+            ((self.position >> 18) & 511) as i32,
+        ) - IVec3::splat(POSITION_BIAS))
+        .as_uvec3()
     }
 
     /// Позиция в целых блоках (для вершин на границах блоков).
@@ -261,8 +269,9 @@ struct FaceKey {
     corners: [CornerLight; 4],
 }
 
-/// Грань `face` блока `cell` видна, если её не закрывает непрозрачный сосед
-/// или такой же блок (вода рядом с водой).
+/// Грань `face` блока `cell` видна, если её не закрывает непрозрачный сосед,
+/// такой же блок (вода рядом с водой) или сосед, закрывающий эту сторону целиком
+/// (полублок над блоком).
 fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Option<FaceKey> {
     let block = neighborhood.get(cell);
     let def = block.def();
@@ -273,7 +282,7 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
 
     let front = cell + IVec3::from(face.normal());
     let neighbor = neighborhood.get(front);
-    if neighbor.is_opaque() || neighbor == block {
+    if neighbor.is_opaque() || neighbor == block || shape::covers(neighbor, face.opposite()) {
         return None;
     }
 
@@ -408,6 +417,34 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно.
+    for y in 0..SIZE as i32 {
+        for z in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                let cell = IVec3::new(x, y, z);
+                let block = neighborhood.get(cell);
+                let def = block.def();
+                if !matches!(def.shape, BlockShape::Slab | BlockShape::Post { .. }) {
+                    continue;
+                }
+                let Some(textures) = def.textures else {
+                    continue;
+                };
+                let connections = shape::connections(block, cell, |p| neighborhood.get(p));
+                for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
+                    mesh.opaque.push_cuboid(
+                        neighborhood,
+                        cell,
+                        cuboid,
+                        CuboidRole::of(def.shape, index, cuboid),
+                        connections,
+                        &textures,
+                    );
+                }
+            }
+        }
+    }
+
     // Растения-«крестики»: две диагональные плоскости, видимые с обеих сторон.
     for y in 0..SIZE as i32 {
         for z in 0..SIZE as i32 {
@@ -426,8 +463,14 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     block: lighting::block_of(packed),
                     occlusion: 0,
                 };
-                mesh.opaque
-                    .push_cross(cell.as_uvec3(), textures[0].layer(), light, def.waves);
+                let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
+                mesh.opaque.push_cross(
+                    cell.as_uvec3(),
+                    textures[0].layer(),
+                    light,
+                    def.waves,
+                    lowered,
+                );
             }
         }
     }
@@ -435,12 +478,147 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
     mesh
 }
 
+/// Какие грани параллелепипеда скрыты внутри формы: у бруса центр закрыт отростками
+/// по сторонам соединений, а отросток — центром и соседом, к которому он тянется.
+#[derive(Clone, Copy)]
+enum CuboidRole {
+    Whole,
+    Center,
+    Arm(Face),
+}
+
+impl CuboidRole {
+    fn of(block_shape: BlockShape, index: usize, cuboid: Cuboid) -> Self {
+        if !matches!(block_shape, BlockShape::Post { .. }) {
+            return Self::Whole;
+        }
+        if index == 0 {
+            return Self::Center;
+        }
+        // Отросток упирается в границу блока ровно с одной стороны.
+        let face = Face::ALL
+            .into_iter()
+            .find(|face| {
+                let axis = face.axis();
+                let at_border = if face.normal()[axis] > 0 {
+                    cuboid.max[axis] == shape::SUB
+                } else {
+                    cuboid.min[axis] == 0
+                };
+                let center_span = cuboid.min[axis] > 0 || cuboid.max[axis] < shape::SUB;
+                at_border && center_span
+            })
+            .unwrap_or(Face::PosY);
+        Self::Arm(face)
+    }
+
+    fn hides(self, face: Face, connections: u8) -> bool {
+        match self {
+            Self::Whole => false,
+            Self::Center => connections & (1 << face.index()) != 0,
+            Self::Arm(direction) => face == direction || face == direction.opposite(),
+        }
+    }
+}
+
 impl MeshData {
-    fn push_cross(&mut self, cell: UVec3, layer: u32, light: CornerLight, waves: bool) {
+    /// Грани параллелепипеда блока неполной формы. Грань на границе блока скрыта, если её
+    /// закрывает сосед; свет — из клетки перед гранью (на границе) или из своей (внутри).
+    fn push_cuboid(
+        &mut self,
+        neighborhood: &ChunkNeighborhood,
+        cell: IVec3,
+        cuboid: Cuboid,
+        role: CuboidRole,
+        connections: u8,
+        textures: &[super::block::TextureId; 6],
+    ) {
+        let block = neighborhood.get(cell);
+        for face in Face::ALL {
+            if role.hides(face, connections) {
+                continue;
+            }
+            let axis = face.axis();
+            let positive = face.normal()[axis] > 0;
+            let on_border = if positive {
+                cuboid.max[axis] == shape::SUB
+            } else {
+                cuboid.min[axis] == 0
+            };
+            let light_cell = if on_border {
+                let front = cell + IVec3::from(face.normal());
+                let neighbor = neighborhood.get(front);
+                // Соседние полублоки закрывают друг другу бока.
+                let same_slab =
+                    neighbor == block && axis != 1 && block.def().shape == BlockShape::Slab;
+                if neighbor.is_opaque() || shape::covers(neighbor, face.opposite()) || same_slab {
+                    continue;
+                }
+                front
+            } else {
+                cell
+            };
+            let packed = neighborhood.light(light_cell);
+            let light = CornerLight {
+                sky: lighting::sky_of(packed),
+                block: lighting::block_of(packed),
+                occlusion: 0,
+            };
+
+            let base = self.vertices.len() as u16;
+            let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+            let corners = FACE_CORNERS[face.index()];
+            // Текстура привязана к блоку: та же ориентация, что у целой грани куба.
+            let flip_u = corners
+                .iter()
+                .zip(CORNER_UVS)
+                .any(|(corner, uv)| corner[u_axis] == 0 && uv[0] == 1);
+            let flip_v = corners
+                .iter()
+                .zip(CORNER_UVS)
+                .any(|(corner, uv)| corner[v_axis] == 0 && uv[1] == 1);
+            let origin = cell.as_uvec3() * SUB;
+            for corner in corners {
+                let local: [u32; 3] = std::array::from_fn(|i| {
+                    if corner[i] == 1 {
+                        cuboid.max[i] as u32
+                    } else {
+                        cuboid.min[i] as u32
+                    }
+                });
+                let along = |axis: usize, flip: bool| {
+                    if flip { SUB - local[axis] } else { local[axis] }
+                };
+                self.vertices.push(BlockVertex::new(
+                    (origin + UVec3::from(local)).as_ivec3(),
+                    [along(u_axis, flip_u), along(v_axis, flip_v)],
+                    face.index() as u32,
+                    textures[face.index()].layer(),
+                    light,
+                    false,
+                ));
+            }
+            self.indices
+                .extend([0, 1, 2, 0, 2, 3].into_iter().map(|offset| base + offset));
+        }
+    }
+
+    fn push_cross(
+        &mut self,
+        cell: UVec3,
+        layer: u32,
+        light: CornerLight,
+        waves: bool,
+        lowered: bool,
+    ) {
         for quad in CROSS_QUADS {
             let base = self.vertices.len() as u16;
             for (corner, uv) in quad.iter().zip(CORNER_UVS) {
-                let position = (cell + UVec3::from(*corner)) * SUB;
+                let mut position = ((cell + UVec3::from(*corner)) * SUB).as_ivec3();
+                // Растение на полублоке стоит на его верху.
+                if lowered {
+                    position.y -= SUB as i32 / 2;
+                }
                 // Стебель стоит в земле: качается только верх.
                 let sway = waves && corner[1] == 1;
                 self.vertices.push(BlockVertex::new(
@@ -471,7 +649,7 @@ impl MeshData {
             .iter()
             .zip(CORNER_UVS.into_iter().zip(key.corners))
         {
-            let position = (origin + UVec3::from(*corner) * extent) * SUB;
+            let position = ((origin + UVec3::from(*corner) * extent) * SUB).as_ivec3();
             let uv = [cu * extent[u_axis] * SUB, cv * extent[v_axis] * SUB];
             self.vertices.push(BlockVertex::new(
                 position,
@@ -737,6 +915,22 @@ mod tests {
     }
 
     #[test]
+    fn slab_hides_top_below_and_has_half_height_top() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(4, 4, 4), BlockId::STONE);
+        world.set_block(IVec3::new(4, 5, 4), BlockId::STONE_SLAB);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+
+        let tops: Vec<UVec3> = side_quads(&mesh.opaque, Face::PosY)
+            .iter()
+            .map(|quad| quad[0].position_sub())
+            .collect();
+        // Верх камня закрыт полублоком; видна одна верхняя грань — на высоте 5.5.
+        assert_eq!(tops.len(), 1);
+        assert_eq!(tops[0].y, 5 * SUB + SUB / 2);
+    }
+
+    #[test]
     fn vertex_packing_round_trips() {
         let corner = CornerLight {
             sky: 13,
@@ -744,7 +938,7 @@ mod tests {
             occlusion: 2,
         };
         let vertex = BlockVertex::new(
-            UVec3::new(256, 0, 9 * SUB),
+            IVec3::new(256, 0, 9 * SUB as i32),
             [256, 3 * SUB],
             Face::NegZ.index() as u32,
             7,

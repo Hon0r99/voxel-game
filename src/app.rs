@@ -559,8 +559,14 @@ impl State {
         let Some(block) = self.gameplay.block_to_place() else {
             return;
         };
-        // Нулевая нормаль — камера внутри блока; ставить некуда.
-        let target = hit.block + hit.normal;
+        // Полублок на верх такого же полублока — вместе целый блок.
+        let (target, block) = match block.slab_full() {
+            Some(full) if hit.normal == IVec3::Y && self.world.block(hit.block) == block => {
+                (hit.block, full)
+            }
+            // Нулевая нормаль — камера внутри блока; ставить некуда.
+            _ => (hit.block + hit.normal, block),
+        };
         let target_loaded = self
             .streamer
             .is_loaded(column_of(ChunkPos::split(target).0));

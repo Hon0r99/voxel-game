@@ -1,6 +1,6 @@
 use glam::{IVec3, Vec2, Vec3};
 
-use crate::world::{World, block::BlockId};
+use crate::world::{World, block::BlockId, shape};
 
 /// Размеры игрока в блоках, как в Minecraft.
 const HALF_WIDTH: f32 = 0.3;
@@ -17,6 +17,8 @@ const AIR_ACCELERATION: f32 = 12.0;
 const GRAVITY: f32 = 32.0;
 /// Прыжок примерно на 1,25 блока: v² / 2g.
 const JUMP_VELOCITY: f32 = 9.0;
+/// Ступенька, на которую игрок заходит без прыжка: полублок с запасом.
+const STEP_HEIGHT: f32 = 0.6;
 const TERMINAL_VELOCITY: f32 = 60.0;
 
 const WATER_GRAVITY: f32 = 6.0;
@@ -170,9 +172,16 @@ impl Player {
         }
 
         // Вертикаль первой: так игрок «приземляется» до горизонтального шага.
+        let was_on_ground = self.on_ground;
         self.on_ground = false;
         for axis in [1, 0, 2] {
-            self.move_axis(world, axis, self.velocity[axis] * dt);
+            let delta = self.velocity[axis] * dt;
+            let before = (self.position, self.velocity);
+            let blocked = self.move_axis(world, axis, delta);
+            // Невысокую ступеньку (полублок) игрок проходит без прыжка.
+            if blocked && axis != 1 && was_on_ground && !self.flying {
+                self.try_step_up(world, axis, delta, before);
+            }
         }
         self.track_fall(world);
     }
@@ -191,8 +200,29 @@ impl Player {
         }
     }
 
+    /// Шаг на ступеньку: подняться на `STEP_HEIGHT`, пройти по оси и опуститься на неё.
+    /// Не вышло (над ступенькой стена или потолок) — остаётся упор.
+    fn try_step_up(&mut self, world: &World, axis: usize, delta: f32, before: (Vec3, Vec3)) {
+        let size = (HALF_WIDTH, HEIGHT);
+        let (mut position, mut velocity) = before;
+        if move_body(world, &mut position, &mut velocity, size, 1, STEP_HEIGHT) != Collision::None {
+            return;
+        }
+        if move_body(world, &mut position, &mut velocity, size, axis, delta) != Collision::None {
+            return;
+        }
+        if move_body(world, &mut position, &mut velocity, size, 1, -STEP_HEIGHT)
+            == Collision::Landed
+        {
+            self.position = position;
+            self.velocity[axis] = before.1[axis];
+            self.on_ground = true;
+        }
+    }
+
     /// Сдвигает игрока по одной оси и выталкивает из твёрдых блоков, с которыми он пересёкся.
-    fn move_axis(&mut self, world: &World, axis: usize, delta: f32) {
+    /// Возвращает, упёрся ли он сбоку.
+    fn move_axis(&mut self, world: &World, axis: usize, delta: f32) -> bool {
         let outcome = move_body(
             world,
             &mut self.position,
@@ -204,6 +234,7 @@ impl Player {
         if outcome == Collision::Landed {
             self.on_ground = true;
         }
+        outcome == Collision::Blocked && axis != 1
     }
 
     fn touches(&self, world: &World, kind: BlockId) -> bool {
@@ -244,15 +275,20 @@ pub fn move_body(
     }
     position[axis] += delta;
 
+    // Ближайшая по ходу движения граница твёрдых частей блоков, с которыми тело пересеклось.
     let (min, max) = body_aabb(*position, size);
-    let mut limit: Option<i32> = None;
+    let mut limit: Option<f32> = None;
     for_each_block(min, max, |block| {
-        if world.block(block).is_solid() {
-            let coordinate = block[axis];
-            limit = Some(match limit {
-                None => coordinate,
-                Some(current) if delta > 0.0 => current.min(coordinate),
-                Some(current) => current.max(coordinate),
+        for (box_min, box_max) in shape::solid_boxes(world, block) {
+            let overlaps = (0..3).all(|i| box_min[i] < max[i] && box_max[i] > min[i]);
+            if !overlaps {
+                continue;
+            }
+            limit = Some(match (limit, delta > 0.0) {
+                (None, true) => box_min[axis],
+                (None, false) => box_max[axis],
+                (Some(current), true) => current.min(box_min[axis]),
+                (Some(current), false) => current.max(box_max[axis]),
             });
         }
     });
@@ -263,10 +299,10 @@ pub fn move_body(
     let (min_offset, max_offset) = (min[axis] - position[axis], max[axis] - position[axis]);
     velocity[axis] = 0.0;
     if delta > 0.0 {
-        position[axis] = limit as f32 - max_offset - SKIN;
+        position[axis] = limit - max_offset - SKIN;
         Collision::Blocked
     } else {
-        position[axis] = (limit + 1) as f32 - min_offset + SKIN;
+        position[axis] = limit - min_offset + SKIN;
         if axis == 1 {
             Collision::Landed
         } else {
@@ -349,6 +385,27 @@ mod tests {
             "{}",
             player.position.y
         );
+    }
+
+    #[test]
+    fn walks_onto_slab_without_jumping_but_not_onto_block() {
+        let mut world = world_with_floor();
+        for z in -16..16 {
+            world.set_block(IVec3::new(3, FLOOR + 1, z), BlockId::STONE_SLAB);
+            world.set_block(IVec3::new(8, FLOOR + 1, z), BlockId::STONE);
+        }
+        let mut player = standing_player(&world);
+        let input = MovementInput {
+            strafe: 1.0,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 0.8);
+        assert!(player.position.x > 3.5, "{}", player.position.x);
+        assert!((player.position.y - (FLOOR as f32 + 1.5)).abs() < 0.01);
+
+        // Целый блок без прыжка не пройти.
+        simulate(&mut player, &world, input, 2.0);
+        assert!(player.position.x < 8.0, "{}", player.position.x);
     }
 
     #[test]

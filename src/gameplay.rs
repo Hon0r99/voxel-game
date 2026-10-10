@@ -34,6 +34,13 @@ struct Mining {
 /// `None` — блок нельзя сломать (бедрок) или он не добывается (жидкости, воздух).
 fn mining(block: BlockId) -> Option<Mining> {
     use ToolKind::{Axe, Pickaxe, Shovel};
+    // Полублок добывается как его полный блок, только вдвое быстрее.
+    if let Some(full) = block.slab_full() {
+        return mining(full).map(|full| Mining {
+            hardness: full.hardness * 0.5,
+            ..full
+        });
+    }
     let (hardness, tool, required) = match block {
         BlockId::DIRT | BlockId::SAND => (0.5, Some(Shovel), None),
         BlockId::GRASS | BlockId::GRAVEL => (0.6, Some(Shovel), None),

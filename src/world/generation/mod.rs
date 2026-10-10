@@ -70,6 +70,8 @@ enum Surface {
 pub struct SurfaceSample {
     /// Высота верхнего твёрдого блока.
     pub height: i32,
+    /// Поверх него — полублок.
+    pub slab: bool,
     pub top: BlockId,
     /// Листва крон, если это лес.
     pub canopy: Option<BlockId>,
@@ -79,6 +81,8 @@ pub struct SurfaceSample {
 #[derive(Clone, Copy, Debug)]
 struct ColumnInfo {
     height: i32,
+    /// Поверх верхнего блока лежит полублок.
+    slab: bool,
     biome: Biome,
     surface: Surface,
 }
@@ -104,6 +108,20 @@ impl TerrainGenerator {
 
     /// Высота верхнего твёрдого блока столбца (без учёта пещер).
     pub fn height(&self, x: i32, z: i32) -> i32 {
+        self.terrain(x, z).0
+    }
+
+    /// Высота и полублок поверх неё: рельеф непрерывен, и если до следующего целого
+    /// блока осталось меньше половины, сверху лежит полублок — ступени вдвое ниже.
+    fn terrain(&self, x: i32, z: i32) -> (i32, bool) {
+        let level = self.continuous_height(x, z);
+        let height = level.floor() as i32;
+        let clamped = height.clamp(1, WORLD_HEIGHT - 10);
+        (clamped, clamped == height && level - level.floor() >= 0.5)
+    }
+
+    /// Высота рельефа без округления до блоков.
+    fn continuous_height(&self, x: i32, z: i32) -> f32 {
         let (fx, fz) = (x as f32, z as f32);
 
         // Континентальность: океаны, побережья, равнины.
@@ -129,8 +147,7 @@ impl TerrainGenerator {
         let ridge = 1.0 - self.mountains.fbm2(fx / 220.0, fz / 220.0, 5).abs();
         let mountains = ridge.powi(3) * 70.0 * mask;
 
-        let height = (base + hills + mountains).round() as i32;
-        height.clamp(1, WORLD_HEIGHT - 10)
+        base + hills + mountains
     }
 
     /// Биом по высоте, температуре и влажности.
@@ -159,6 +176,31 @@ impl TerrainGenerator {
         }
     }
 
+    /// Полублок поверх столбца из того же материала, что его верх (трава под ним — земля).
+    /// Не под водой и не над вскрытой пещерой.
+    fn place_surface_slab(&self, column: &mut ColumnBuilder, top: IVec3, info: ColumnInfo) {
+        if !info.slab || top.y < SEA_LEVEL {
+            return;
+        }
+        let Some(ground) = column.get(top) else {
+            return;
+        };
+        let slab = match ground {
+            BlockId::GRASS => BlockId::GRASS_SLAB,
+            BlockId::DIRT => BlockId::DIRT_SLAB,
+            BlockId::SAND => BlockId::SAND_SLAB,
+            BlockId::GRAVEL => BlockId::GRAVEL_SLAB,
+            BlockId::SNOW => BlockId::SNOW_SLAB,
+            BlockId::STONE => BlockId::STONE_SLAB,
+            BlockId::SANDSTONE => BlockId::SANDSTONE_SLAB,
+            _ => return,
+        };
+        if ground == BlockId::GRASS {
+            column.set(top, BlockId::DIRT);
+        }
+        column.set(top + IVec3::Y, slab);
+    }
+
     /// Поверхность столбца для дальнего рельефа: высота, верхний блок и лес поверх него.
     /// Чистая функция, как и вся генерация, — без пещер, руд и отдельных деревьев.
     pub fn surface_sample(&self, x: i32, z: i32) -> SurfaceSample {
@@ -176,16 +218,18 @@ impl TerrainGenerator {
         };
         SurfaceSample {
             height: info.height,
+            slab: info.slab,
             top,
             canopy,
         }
     }
 
     fn column_info(&self, x: i32, z: i32) -> ColumnInfo {
-        let height = self.height(x, z);
+        let (height, slab) = self.terrain(x, z);
         let biome = self.biome(x, z, height);
         ColumnInfo {
             height,
+            slab,
             biome,
             surface: self.surface(x, z, height, biome),
         }
@@ -291,6 +335,7 @@ impl TerrainGenerator {
                     }
                     column.set(IVec3::new(x, y, z), block);
                 }
+                self.place_surface_slab(&mut column, IVec3::new(x, info.height, z), info);
                 infos.push(info);
             }
         }
