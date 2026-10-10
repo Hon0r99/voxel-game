@@ -51,8 +51,15 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::COAL_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::IRON_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Stone)),
         BlockId::GOLD_ORE | BlockId::DIAMOND_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Iron)),
-        BlockId::OAK_LOG | BlockId::BIRCH_LOG | BlockId::SPRUCE_LOG | BlockId::PLANKS => {
-            (2.0, Some(Axe), None)
+        BlockId::OAK_LOG
+        | BlockId::BIRCH_LOG
+        | BlockId::SPRUCE_LOG
+        | BlockId::PLANKS
+        | BlockId::OAK_TRUNK
+        | BlockId::BIRCH_TRUNK
+        | BlockId::SPRUCE_TRUNK => (2.0, Some(Axe), None),
+        BlockId::OAK_BRANCH | BlockId::BIRCH_BRANCH | BlockId::SPRUCE_BRANCH => {
+            (0.8, Some(Axe), None)
         }
         BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
         BlockId::FURNACE | BlockId::FURNACE_LIT => (3.5, Some(Pickaxe), Some(ToolTier::Wood)),

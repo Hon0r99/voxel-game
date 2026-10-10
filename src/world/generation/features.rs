@@ -3,7 +3,9 @@
 use glam::IVec3;
 
 use super::{
-    Biome, ColumnBuilder, ColumnInfo, SEA_LEVEL, STONE_LEVEL, Surface, TerrainGenerator, smoothstep,
+    Biome, ColumnBuilder, ColumnInfo, SEA_LEVEL, STONE_LEVEL, Surface, TerrainGenerator,
+    smoothstep,
+    trees::{MAX_REACH, Tree, TreeKind},
 };
 use crate::world::{
     block::BlockId,
@@ -16,8 +18,6 @@ pub(super) const LAVA_LEVEL: i32 = 10;
 
 /// Деревья ставятся не чаще одного на клетку `TREE_CELL × TREE_CELL`.
 const TREE_CELL: i32 = 6;
-/// Насколько крона выступает от ствола — столько столбцов вокруг чанка проверяется на деревья.
-const TREE_RADIUS: i32 = 2;
 
 struct OreKind {
     block: BlockId,
@@ -68,21 +68,6 @@ const DIRECTIONS: [IVec3; 6] = [
     IVec3::Z,
     IVec3::NEG_Z,
 ];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum TreeKind {
-    Oak,
-    Birch,
-    Spruce,
-    Cactus,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Tree {
-    base: IVec3,
-    kind: TreeKind,
-    trunk_height: i32,
-}
 
 impl TerrainGenerator {
     /// Вырезана ли в этой клетке пещера. Чистая функция координат: деревья соседних столбцов
@@ -187,31 +172,30 @@ impl TerrainGenerator {
 
     /// Деревья с соседних столбцов тоже проверяются: их крона может заходить в этот столбец.
     pub(super) fn plant_trees(&self, column: &mut ColumnBuilder) {
-        let min = column.origin - IVec3::splat(TREE_RADIUS);
-        let max = column.origin + IVec3::splat(CHUNK_SIZE as i32 - 1 + TREE_RADIUS);
+        let min = column.origin - IVec3::splat(MAX_REACH);
+        let max = column.origin + IVec3::splat(CHUNK_SIZE as i32 - 1 + MAX_REACH);
 
-        let mut trees = Vec::new();
+        let mut blueprints = Vec::new();
         for cell_z in min.z.div_euclid(TREE_CELL)..=max.z.div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=max.x.div_euclid(TREE_CELL) {
                 if let Some(tree) = self.tree_in_cell(cell_x, cell_z) {
-                    trees.push(tree);
+                    blueprints.push(tree.grow());
                 }
             }
         }
 
-        // Сначала вся листва, потом стволы: результат не зависит от порядка деревьев.
-        for tree in &trees {
-            place_leaves(column, tree);
+        // Сначала вся листва (только в воздух), потом древесина: результат не зависит
+        // от порядка деревьев.
+        for blueprint in &blueprints {
+            for &(pos, leaves) in &blueprint.leaves {
+                if column.get(pos) == Some(BlockId::AIR) {
+                    column.set(pos, leaves);
+                }
+            }
         }
-        for tree in &trees {
-            let trunk = match tree.kind {
-                TreeKind::Oak => BlockId::OAK_LOG,
-                TreeKind::Birch => BlockId::BIRCH_LOG,
-                TreeKind::Spruce => BlockId::SPRUCE_LOG,
-                TreeKind::Cactus => BlockId::CACTUS,
-            };
-            for y in 0..tree.trunk_height {
-                column.set(tree.base + IVec3::Y * y, trunk);
+        for blueprint in &blueprints {
+            for &(pos, wood) in &blueprint.wood {
+                column.set(pos, wood);
             }
         }
     }
@@ -224,15 +208,17 @@ impl TerrainGenerator {
         let info = self.column_info(x, z);
 
         let birch = (hash >> 40) & 1 == 1;
+        // Один дуб из шестнадцати — старый, с полным стволом.
+        let oak = if (hash >> 44).is_multiple_of(16) {
+            TreeKind::OldOak
+        } else {
+            TreeKind::Oak
+        };
         let (density, kind, ground) = match info.biome {
-            Biome::Plains => (0.05, TreeKind::Oak, Surface::Grass),
+            Biome::Plains => (0.05, oak, Surface::Grass),
             Biome::Forest => (
-                0.8,
-                if birch {
-                    TreeKind::Birch
-                } else {
-                    TreeKind::Oak
-                },
+                0.55,
+                if birch { TreeKind::Birch } else { oak },
                 Surface::Grass,
             ),
             Biome::Taiga => (0.55, TreeKind::Spruce, Surface::SnowyGround),
@@ -254,72 +240,11 @@ impl TerrainGenerator {
             return None;
         }
 
-        let variation = ((hash >> 32) % 3) as i32;
-        let trunk_height = match kind {
-            TreeKind::Oak => 4 + variation,
-            TreeKind::Birch => 5 + variation,
-            TreeKind::Spruce => 6 + variation,
-            TreeKind::Cactus => 1 + variation,
-        };
         Some(Tree {
             base: IVec3::new(x, info.height + 1, z),
             kind,
-            trunk_height,
+            seed: hash,
         })
-    }
-}
-
-fn place_leaves(column: &mut ColumnBuilder, tree: &Tree) {
-    let top = tree.base.y + tree.trunk_height - 1;
-    let mut put = |dx: i32, y: i32, dz: i32, leaves: BlockId| {
-        let pos = IVec3::new(tree.base.x + dx, y, tree.base.z + dz);
-        if column.get(pos) == Some(BlockId::AIR) {
-            column.set(pos, leaves);
-        }
-    };
-
-    match tree.kind {
-        TreeKind::Cactus => {}
-        TreeKind::Oak | TreeKind::Birch => {
-            let leaves = if tree.kind == TreeKind::Oak {
-                BlockId::OAK_LEAVES
-            } else {
-                BlockId::BIRCH_LEAVES
-            };
-            // Крона: два широких слоя у вершины ствола и два узких над ними.
-            for dy in -2..=1 {
-                let radius: i32 = if dy < 0 { TREE_RADIUS } else { 1 };
-                for dz in -radius..=radius {
-                    for dx in -radius..=radius {
-                        let corner = dx.abs() == radius && dz.abs() == radius;
-                        if corner && (radius == TREE_RADIUS || dy == 1) {
-                            continue;
-                        }
-                        put(dx, top + dy, dz, leaves);
-                    }
-                }
-            }
-        }
-        TreeKind::Spruce => {
-            // Конус: макушка, затем ярусы радиусом 1 и 2 через один, до третьего блока ствола.
-            for layer in 0..tree.trunk_height - 1 {
-                let y = top + 1 - layer;
-                let radius = match layer {
-                    0 => 0,
-                    1 | 2 => 1,
-                    _ if layer % 2 == 1 => TREE_RADIUS,
-                    _ => 1,
-                };
-                for dz in -radius..=radius {
-                    for dx in -radius..=radius {
-                        if radius == TREE_RADIUS && dx.abs() == radius && dz.abs() == radius {
-                            continue;
-                        }
-                        put(dx, y, dz, BlockId::SPRUCE_LEAVES);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -330,7 +255,7 @@ mod tests {
 
     #[test]
     fn trees_crossing_column_border_match_on_both_sides() {
-        // Ищем лиственное дерево у самой границы столбцов: его крона должна быть и у соседа.
+        // Дерево у самой границы столбцов: его блоки в соседнем столбце должны быть и там.
         let generator = TerrainGenerator::new(99);
         let tree = (-60..60)
             .flat_map(|cz| (-60..60).map(move |cx| (cx, cz)))
@@ -341,17 +266,20 @@ mod tests {
             })
             .expect("в области нет лиственного дерева у границы столбца");
 
-        // Блок кроны в соседнем столбце справа от ствола, на уровне широкой части кроны.
-        let leaf = tree.base + IVec3::new(1, tree.trunk_height - 2, 0);
-        let (chunk_pos, local) = ChunkPos::split(leaf);
+        let blueprint = tree.grow();
+        let (pos, leaves) = *blueprint
+            .leaves
+            .iter()
+            .find(|(pos, _)| pos.x > tree.base.x && !blueprint.wood.iter().any(|(w, _)| w == pos))
+            .expect("крона выходит в соседний столбец");
+        let (chunk_pos, local) = ChunkPos::split(pos);
         let column = generator.generate_column(chunk_pos.0.x, chunk_pos.0.z);
         let (_, chunk) = column
             .iter()
-            .find(|(pos, _)| *pos == chunk_pos)
+            .find(|(candidate, _)| *candidate == chunk_pos)
             .expect("чанк с кроной должен существовать");
-        assert!(matches!(
-            chunk.get_local(local),
-            BlockId::OAK_LEAVES | BlockId::BIRCH_LEAVES
-        ));
+        let block = chunk.get_local(local);
+        // Там листва этого дерева — или древесина соседнего, она ставится поверх.
+        assert!(block == leaves || block.def().wood, "{block:?}");
     }
 }

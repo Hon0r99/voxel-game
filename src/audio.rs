@@ -47,6 +47,12 @@ impl Material {
             | BlockId::PLANKS
             | BlockId::CRAFTING_TABLE
             | BlockId::CHEST
+            | BlockId::OAK_TRUNK
+            | BlockId::BIRCH_TRUNK
+            | BlockId::SPRUCE_TRUNK
+            | BlockId::OAK_BRANCH
+            | BlockId::BIRCH_BRANCH
+            | BlockId::SPRUCE_BRANCH
             | BlockId::BED
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES

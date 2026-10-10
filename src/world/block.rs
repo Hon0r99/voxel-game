@@ -258,6 +258,12 @@ impl BlockId {
     pub const COBBLESTONE_SLAB: Self = Self(41);
     pub const PLANKS_SLAB: Self = Self(42);
     pub const SANDSTONE_SLAB: Self = Self(43);
+    pub const OAK_TRUNK: Self = Self(44);
+    pub const BIRCH_TRUNK: Self = Self(45);
+    pub const SPRUCE_TRUNK: Self = Self(46);
+    pub const OAK_BRANCH: Self = Self(47);
+    pub const BIRCH_BRANCH: Self = Self(48);
+    pub const SPRUCE_BRANCH: Self = Self(49);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -406,6 +412,15 @@ impl BlockDef {
         def
     }
 
+    /// Тонкий ствол или ветвь: брус с отростками к соседней древесине и опоре снизу.
+    const fn post(name: &'static str, side: TextureId, radius: u8) -> Self {
+        let mut def = Self::log(name, side);
+        def.shape = BlockShape::Post { radius };
+        def.opaque = false;
+        def.light_filter = 0;
+        def
+    }
+
     /// Бревно: древесина с кольцами на торцах — к нему тянутся ветви.
     const fn log(name: &'static str, side: TextureId) -> Self {
         let mut def = Self::column(name, TextureId::LogTop, side, TextureId::LogTop);
@@ -495,7 +510,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 44] = [
+static BLOCKS: [BlockDef; 50] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -620,4 +635,14 @@ static BLOCKS: [BlockDef; 44] = [
         TextureId::SandstoneSide,
         TextureId::SandstoneTop,
     ),
+    BlockDef::post("Ствол дуба", TextureId::LogSide, TRUNK_RADIUS),
+    BlockDef::post("Ствол берёзы", TextureId::BirchLogSide, TRUNK_RADIUS),
+    BlockDef::post("Ствол ели", TextureId::SpruceLogSide, TRUNK_RADIUS),
+    BlockDef::post("Ветвь дуба", TextureId::LogSide, BRANCH_RADIUS),
+    BlockDef::post("Ветвь берёзы", TextureId::BirchLogSide, BRANCH_RADIUS),
+    BlockDef::post("Ветвь ели", TextureId::SpruceLogSide, BRANCH_RADIUS),
 ];
+
+/// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
+const TRUNK_RADIUS: u8 = 4;
+const BRANCH_RADIUS: u8 = 2;

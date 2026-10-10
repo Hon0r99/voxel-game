@@ -338,6 +338,12 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         BlockId::DIAMOND_ORE => ItemId::DIAMOND,
         BlockId::FURNACE_LIT => ItemId::FURNACE,
         BlockId::GRASS_SLAB => ItemId::DIRT_SLAB,
+        BlockId::OAK_TRUNK => ItemId::OAK_LOG,
+        BlockId::BIRCH_TRUNK => ItemId::BIRCH_LOG,
+        BlockId::SPRUCE_TRUNK => ItemId::SPRUCE_LOG,
+        BlockId::OAK_BRANCH | BlockId::BIRCH_BRANCH | BlockId::SPRUCE_BRANCH => {
+            return Some((ItemId::STICK, 2));
+        }
         BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
