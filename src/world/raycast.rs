@@ -1,0 +1,95 @@
+use glam::{IVec3, Vec3};
+
+use super::{World, block::BlockId};
+
+pub struct RayHit {
+    /// Блок, в который попал луч.
+    pub block: IVec3,
+    /// Нормаль грани, через которую луч вошёл в блок. Нулевая, если луч начался внутри блока.
+    pub normal: IVec3,
+}
+
+/// Первый непустой блок вдоль луча (обход сетки по Amanatides–Woo).
+/// `direction` должен быть нормализован, тогда `max_distance` измеряется в блоках.
+pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RayHit> {
+    let mut cell = origin.floor().as_ivec3();
+    let mut normal = IVec3::ZERO;
+
+    let step = IVec3::new(
+        direction.x.signum() as i32 * (direction.x != 0.0) as i32,
+        direction.y.signum() as i32 * (direction.y != 0.0) as i32,
+        direction.z.signum() as i32 * (direction.z != 0.0) as i32,
+    );
+    // Расстояние вдоль луча между соседними границами блоков по каждой оси.
+    let t_delta = direction.abs().recip();
+    // Расстояние до первой границы по каждой оси.
+    let mut t_max = Vec3::ZERO;
+    for axis in 0..3 {
+        t_max[axis] = match step[axis] {
+            1 => (cell[axis] as f32 + 1.0 - origin[axis]) * t_delta[axis],
+            -1 => (origin[axis] - cell[axis] as f32) * t_delta[axis],
+            _ => f32::INFINITY,
+        };
+    }
+
+    loop {
+        if world.block(cell) != BlockId::AIR {
+            return Some(RayHit {
+                block: cell,
+                normal,
+            });
+        }
+
+        let axis = t_max.min_position();
+        if t_max[axis] > max_distance {
+            return None;
+        }
+
+        cell[axis] += step[axis];
+        t_max[axis] += t_delta[axis];
+        normal = IVec3::ZERO;
+        normal[axis] = -step[axis];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_block_and_reports_entry_face() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(5, 0, 0), BlockId::STONE);
+
+        let hit = raycast(&world, Vec3::new(0.5, 0.5, 0.5), Vec3::X, 10.0).unwrap();
+        assert_eq!(hit.block, IVec3::new(5, 0, 0));
+        assert_eq!(hit.normal, IVec3::NEG_X);
+    }
+
+    #[test]
+    fn hits_block_in_negative_coordinates_from_above() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(-3, -2, -7), BlockId::DIRT);
+
+        let hit = raycast(&world, Vec3::new(-2.5, 3.0, -6.5), Vec3::NEG_Y, 10.0).unwrap();
+        assert_eq!(hit.block, IVec3::new(-3, -2, -7));
+        assert_eq!(hit.normal, IVec3::Y);
+    }
+
+    #[test]
+    fn diagonal_ray_finds_block() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 3, 0), BlockId::STONE);
+
+        let direction = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let hit = raycast(&world, Vec3::new(0.5, 0.4, 0.5), direction, 10.0).unwrap();
+        assert_eq!(hit.block, IVec3::new(3, 3, 0));
+    }
+
+    #[test]
+    fn respects_max_distance() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(8, 0, 0), BlockId::STONE);
+        assert!(raycast(&world, Vec3::new(0.5, 0.5, 0.5), Vec3::X, 5.0).is_none());
+    }
+}
