@@ -9,6 +9,9 @@ use super::{
 };
 use crate::world::{World, lighting::LightRegion};
 
+/// Больше столбцов за кадр в бюджет отправки не помещается.
+const DISPATCH_LIMIT: usize = 1024;
+
 /// Отправляет столбцы с устаревшим светом на пересчёт и отбрасывает устаревшие результаты.
 #[derive(Default)]
 pub struct LightScheduler {
@@ -35,7 +38,7 @@ impl LightScheduler {
         let started = Instant::now();
         let center = streamer.center().unwrap_or_default();
 
-        for column in world.light_dirty_by_distance(center) {
+        for column in world.light_dirty_by_distance(center, DISPATCH_LIMIT) {
             if started.elapsed() >= budget {
                 break;
             }

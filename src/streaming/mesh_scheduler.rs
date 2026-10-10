@@ -16,6 +16,9 @@ use crate::world::{
     visibility::ChunkVisibility,
 };
 
+/// Больше чанков за кадр в бюджет отправки не помещается.
+const DISPATCH_LIMIT: usize = 2048;
+
 /// Отправляет изменённые чанки на мешинг в рабочие потоки и отбрасывает устаревшие результаты.
 #[derive(Default)]
 pub struct MeshScheduler {
@@ -44,7 +47,7 @@ impl MeshScheduler {
         let mut removed = Vec::new();
 
         let center_chunk = ChunkPos(IVec3::new(center.x, 0, center.y));
-        for pos in world.dirty_chunks_by_distance(center_chunk) {
+        for pos in world.dirty_chunks_by_distance(center_chunk, DISPATCH_LIMIT) {
             if started.elapsed() >= budget {
                 break;
             }

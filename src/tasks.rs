@@ -63,6 +63,24 @@ impl<J> Ord for Entry<J> {
     }
 }
 
+/// Рабочие потоки уступают главному: когда они заняли все ядра, планировщик иначе
+/// вытесняет главный поток посреди кадра — всплески времени кадра до 10 мс.
+/// На macOS — класс QoS «utility» (может работать и на производительных ядрах).
+fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    {
+        const QOS_CLASS_UTILITY: u32 = 0x11;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // SAFETY: функция меняет только класс QoS текущего потока.
+        let result = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+        if result != 0 {
+            tracing::warn!(result, "Не удалось понизить приоритет рабочего потока");
+        }
+    }
+}
+
 impl<J: Send + 'static, R: Send + 'static> TaskPool<J, R> {
     pub fn new(name: &str, threads: usize, run: impl Fn(J) -> R + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared {
@@ -83,7 +101,10 @@ impl<J: Send + 'static, R: Send + 'static> TaskPool<J, R> {
                 let run = run.clone();
                 std::thread::Builder::new()
                     .name(format!("{name}-{index}"))
-                    .spawn(move || worker_loop(&shared, &sender, &*run))
+                    .spawn(move || {
+                        lower_thread_priority();
+                        worker_loop(&shared, &sender, &*run)
+                    })
                     .expect("Не удалось запустить рабочий поток")
             })
             .collect();

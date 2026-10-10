@@ -190,11 +190,9 @@ impl World {
         }
     }
 
-    /// Чанки, требующие перестройки меша, от ближайших к `center` к дальним.
-    pub fn dirty_chunks_by_distance(&self, center: ChunkPos) -> Vec<ChunkPos> {
-        let mut dirty: Vec<_> = self.dirty.iter().copied().collect();
-        dirty.sort_by_key(|pos| (pos.0 - center.0).length_squared());
-        dirty
+    /// До `limit` чанков, требующих перестройки меша, от ближайших к `center` к дальним.
+    pub fn dirty_chunks_by_distance(&self, center: ChunkPos, limit: usize) -> Vec<ChunkPos> {
+        nearest_first(&self.dirty, |pos| (pos.0 - center.0).length_squared(), limit)
     }
 
     pub fn dirty_count(&self) -> usize {
@@ -227,11 +225,9 @@ impl World {
         }
     }
 
-    /// Столбцы, чей свет нужно пересчитать, от ближайших к `center` к дальним.
-    pub fn light_dirty_by_distance(&self, center: IVec2) -> Vec<IVec2> {
-        let mut dirty: Vec<_> = self.light_dirty.iter().copied().collect();
-        dirty.sort_by_key(|column| (*column - center).length_squared());
-        dirty
+    /// До `limit` столбцов, чей свет нужно пересчитать, от ближайших к `center` к дальним.
+    pub fn light_dirty_by_distance(&self, center: IVec2, limit: usize) -> Vec<IVec2> {
+        nearest_first(&self.light_dirty, |column| (*column - center).length_squared(), limit)
     }
 
     pub fn light_dirty_count(&self) -> usize {
@@ -263,6 +259,19 @@ impl World {
         self.light.remove(&column);
         self.light_dirty.remove(&column);
     }
+}
+
+/// До `limit` ближайших элементов по возрастанию `distance`. При загрузке мира грязных
+/// чанков — десятки тысяч, а за кадр разбирается несколько сотен: полная сортировка
+/// каждый кадр стоила миллисекунды, отбор ближайших — линейный.
+fn nearest_first<T: Copy>(items: &HashSet<T>, distance: impl Fn(&T) -> i32, limit: usize) -> Vec<T> {
+    let mut keyed: Vec<(i32, T)> = items.iter().map(|item| (distance(item), *item)).collect();
+    if keyed.len() > limit {
+        keyed.select_nth_unstable_by_key(limit, |(key, _)| *key);
+        keyed.truncate(limit);
+    }
+    keyed.sort_unstable_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, item)| item).collect()
 }
 
 #[cfg(test)]
@@ -298,7 +307,7 @@ mod tests {
         let mut world = clean_world_with_chunks(&[IVec3::ZERO, IVec3::X]);
         world.set_block(IVec3::new(5, 5, 5), BlockId::STONE);
         assert_eq!(
-            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO)),
+            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO), usize::MAX),
             [ChunkPos(IVec3::ZERO)]
         );
     }
@@ -309,7 +318,7 @@ mod tests {
         world.set_block(IVec3::new(15, 5, 0), BlockId::STONE);
         // Сосед по +X загружен и помечается; соседа по -Z нет — он пропускается.
         assert_eq!(
-            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO)),
+            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO), usize::MAX),
             [ChunkPos(IVec3::ZERO), ChunkPos(IVec3::X)]
         );
     }
@@ -325,7 +334,7 @@ mod tests {
         assert!(!modified);
         // Удалённые чанки помечены, чтобы их меши были убраны.
         assert_eq!(
-            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO)).len(),
+            world.dirty_chunks_by_distance(ChunkPos(IVec3::ZERO), usize::MAX).len(),
             2
         );
     }
@@ -344,7 +353,7 @@ mod tests {
         world.set_block(IVec3::new(1, 1, 1), BlockId::AIR);
         assert!(
             world
-                .dirty_chunks_by_distance(ChunkPos(IVec3::ZERO))
+                .dirty_chunks_by_distance(ChunkPos(IVec3::ZERO), usize::MAX)
                 .is_empty()
         );
     }
