@@ -11,6 +11,7 @@ mod sky;
 mod sprites;
 mod terrain_lod;
 mod texture;
+mod texture_pack;
 mod ui;
 
 pub use camera::Camera;
@@ -1290,7 +1291,12 @@ mod tests {
             }
         }
         for (index, texture) in TextureId::ALL.into_iter().enumerate() {
-            let texels = placeholder_textures::generate(texture, SIZE);
+            let texels = texture_pack::load(
+                std::path::Path::new(texture_pack::TEXTURES_DIR),
+                texture,
+                SIZE,
+            )
+            .unwrap_or_else(|| placeholder_textures::generate(texture, SIZE));
             let (ox, oy) = (
                 (index as u32 % COLUMNS) * cell,
                 (index as u32 / COLUMNS) * cell,

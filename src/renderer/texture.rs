@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::placeholder_textures;
+use super::{placeholder_textures, texture_pack};
 use crate::world::block::TextureId;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -54,8 +54,16 @@ impl BlockTextures {
 
         // Порядок LayerMajor: для каждого слоя подряд все его мип-уровни.
         let mut data = Vec::new();
+        let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
+        let mut loaded = 0;
         for texture in TextureId::ALL {
-            let mut level = placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE);
+            let mut level = match texture_pack::load(pack, texture, BLOCK_TEXTURE_SIZE) {
+                Some(pixels) => {
+                    loaded += 1;
+                    pixels
+                }
+                None => placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE),
+            };
             let mut size = BLOCK_TEXTURE_SIZE;
             loop {
                 data.extend_from_slice(&level);
@@ -66,6 +74,13 @@ impl BlockTextures {
                 size /= 2;
             }
         }
+
+        tracing::info!(
+            loaded,
+            total = TextureId::ALL.len(),
+            "Текстуры из {}",
+            pack.display()
+        );
 
         let texture = device.create_texture_with_data(
             queue,

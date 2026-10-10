@@ -1,0 +1,241 @@
+//! Текстуры блоков и предметов из PNG в `assets/textures` (сейчас — Pixel Perfection,
+//! см. `assets/textures/LICENSE.md`). У каждой текстуры игры своё имя файла: пак меняется
+//! заменой файлов. Чего нет на диске, рисует `placeholder_textures`.
+
+use std::{io::Cursor, path::Path};
+
+use crate::world::block::TextureId;
+
+/// Каталог текстур относительно рабочего каталога игры.
+pub const TEXTURES_DIR: &str = "assets/textures";
+
+/// Откуда берётся текстура: файл и, для накладок с прозрачностью (руды, бок травы), —
+/// текстура под ним; `tint` — множитель цвета (листва берёзы — осветлённая обычная).
+struct Source {
+    file: &'static str,
+    under: Option<&'static str>,
+    tint: [f32; 3],
+    /// Не прозрачнее этого (вода пака почти прозрачна и сереет над песком).
+    min_alpha: u8,
+}
+
+const fn file(file: &'static str) -> Option<Source> {
+    Some(Source {
+        file,
+        under: None,
+        tint: [1.0; 3],
+        min_alpha: 0,
+    })
+}
+
+const fn over(file: &'static str, under: &'static str) -> Option<Source> {
+    Some(Source {
+        file,
+        under: Some(under),
+        tint: [1.0; 3],
+        min_alpha: 0,
+    })
+}
+
+const fn tinted(file: &'static str, tint: [f32; 3]) -> Option<Source> {
+    Some(Source {
+        file,
+        under: None,
+        tint,
+        min_alpha: 0,
+    })
+}
+
+const fn opaque_at_least(file: &'static str, min_alpha: u8) -> Option<Source> {
+    Some(Source {
+        file,
+        under: None,
+        tint: [1.0; 3],
+        min_alpha,
+    })
+}
+
+fn source(texture: TextureId) -> Option<Source> {
+    use TextureId::*;
+    match texture {
+        GrassTop => file("grass_top.png"),
+        GrassSide => over("grass_side.png", "dirt.png"),
+        Dirt => file("dirt.png"),
+        Stone => file("stone.png"),
+        Sand => file("sand.png"),
+        LogTop => file("log_top.png"),
+        LogSide => file("log_side.png"),
+        Leaves => file("leaves.png"),
+        Gravel => file("gravel.png"),
+        Snow => file("snow.png"),
+        Water => opaque_at_least("water.png", 190),
+        Bedrock => file("bedrock.png"),
+        CoalOre => over("ore_coal.png", "stone.png"),
+        IronOre => over("ore_iron.png", "stone.png"),
+        GoldOre => over("ore_gold.png", "stone.png"),
+        DiamondOre => over("ore_diamond.png", "stone.png"),
+        SandstoneTop | SandstoneSide => file("sandstone.png"),
+        BirchLogSide => file("birch_log.png"),
+        // Своей листвы берёзы в паке нет (осина — осенняя): светлее и желтее дуба.
+        BirchLeaves => tinted("leaves.png", [1.35, 1.3, 0.8]),
+        SpruceLogSide => file("spruce_log.png"),
+        SpruceLeaves => file("spruce_leaves.png"),
+        CactusTop => file("cactus_top.png"),
+        CactusSide => file("cactus_side.png"),
+        TallGrass => file("tall_grass.png"),
+        YellowFlower => file("dandelion.png"),
+        RedFlower => file("rose.png"),
+        Lava => file("lava.png"),
+        Cobblestone => file("cobblestone.png"),
+        Planks => file("planks.png"),
+        CraftingTableTop => file("crafting_table_top.png"),
+        CraftingTableSide => file("crafting_table_side.png"),
+        Stick => file("stick.png"),
+        Coal => file("coal.png"),
+        IronIngot => file("iron_ingot.png"),
+        GoldIngot => file("gold_ingot.png"),
+        Diamond => file("diamond.png"),
+        Apple => file("apple.png"),
+        WoodenPickaxe => file("wooden_pickaxe.png"),
+        WoodenAxe => file("wooden_axe.png"),
+        WoodenShovel => file("wooden_shovel.png"),
+        WoodenSword => file("wooden_sword.png"),
+        StonePickaxe => file("stone_pickaxe.png"),
+        StoneAxe => file("stone_axe.png"),
+        StoneShovel => file("stone_shovel.png"),
+        StoneSword => file("stone_sword.png"),
+        IronPickaxe => file("iron_pickaxe.png"),
+        IronAxe => file("iron_axe.png"),
+        IronShovel => file("iron_shovel.png"),
+        IronSword => file("iron_sword.png"),
+        DiamondPickaxe => file("diamond_pickaxe.png"),
+        DiamondAxe => file("diamond_axe.png"),
+        DiamondShovel => file("diamond_shovel.png"),
+        DiamondSword => file("diamond_sword.png"),
+        Torch => file("torch.png"),
+        ChestTop => file("chest_top.png"),
+        ChestSide => file("chest_side.png"),
+        FurnaceFront => file("furnace_front.png"),
+        FurnaceFrontLit => file("furnace_front_lit.png"),
+        Wool => file("wool.png"),
+        BedTop => file("bed_top.png"),
+        BedSide => file("bed_side.png"),
+        // Мяса в паке нет — остаётся процедурным.
+        RawPorkchop | CookedPorkchop | RawBeef | CookedBeef => None,
+        // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
+        Glass => None,
+    }
+}
+
+/// RGBA8 sRGB-пиксели текстуры `size × size` из каталога `dir`; `None` — у текстуры нет
+/// файла или он не читается (тогда берётся процедурная).
+pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
+    let source = source(texture)?;
+    let read = |name: &str| match read_png(&dir.join(name), size) {
+        Ok(pixels) => Some(pixels),
+        Err(err) => {
+            tracing::warn!("Текстура {name} не загружена: {err}");
+            None
+        }
+    };
+    let mut pixels = read(source.file)?;
+    if let Some(under) = source.under {
+        let base = read(under)?;
+        blend_over(&mut pixels, &base);
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = pixel[3].max(source.min_alpha);
+    }
+    if source.tint != [1.0; 3] {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            for (channel, factor) in pixel.iter_mut().zip(source.tint) {
+                *channel = (*channel as f32 * factor).round().min(255.0) as u8;
+            }
+        }
+    }
+    Some(pixels)
+}
+
+/// Накладывает `top` поверх `base` по альфе (обе — RGBA8 одного размера).
+fn blend_over(top: &mut [u8], base: &[u8]) {
+    for (pixel, under) in top
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(base.as_chunks::<4>().0)
+    {
+        let alpha = pixel[3] as u32;
+        for channel in 0..3 {
+            pixel[channel] = ((pixel[channel] as u32 * alpha
+                + under[channel] as u32 * (255 - alpha))
+                / 255) as u8;
+        }
+        pixel[3] = pixel[3].max(under[3]);
+    }
+}
+
+/// Читает PNG и приводит к RGBA8 `size × size`. Вертикальная полоса кадров анимации
+/// (вода, лава) даёт первый кадр; другой размер масштабируется по ближайшему пикселю.
+fn read_png(path: &Path, size: u32) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|err| err.to_string())?;
+    let mut buffer =
+        vec![0; reader.output_buffer_size().ok_or("слишком большой PNG")?];
+    let info = reader
+        .next_frame(&mut buffer)
+        .map_err(|err| err.to_string())?;
+
+    let channels = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return Err("палитра не развернулась".into()),
+    };
+    let rgba = |x: u32, y: u32| -> [u8; 4] {
+        let i = y as usize * info.line_size + x as usize * channels;
+        match channels {
+            4 => [buffer[i], buffer[i + 1], buffer[i + 2], buffer[i + 3]],
+            3 => [buffer[i], buffer[i + 1], buffer[i + 2], 255],
+            2 => [buffer[i], buffer[i], buffer[i], buffer[i + 1]],
+            _ => [buffer[i], buffer[i], buffer[i], 255],
+        }
+    };
+
+    // Квадратный кадр сверху: у полосы анимации ширина — сторона кадра.
+    let frame = info.width.min(info.height);
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            pixels.extend_from_slice(&rgba(x * frame / size, y * frame / size));
+        }
+    }
+    Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_texture_file_loads() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(TEXTURES_DIR);
+        for texture in TextureId::ALL {
+            if source(texture).is_some() {
+                let pixels =
+                    load(&dir, texture, 16).unwrap_or_else(|| panic!("{texture:?} не загрузилась"));
+                assert_eq!(pixels.len(), 16 * 16 * 4);
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_keeps_opaque_pixels_and_fills_holes() {
+        let mut top = vec![10, 20, 30, 255, 0, 0, 0, 0];
+        let base = [200, 200, 200, 255, 50, 60, 70, 255];
+        blend_over(&mut top, &base);
+        assert_eq!(top, vec![10, 20, 30, 255, 50, 60, 70, 255]);
+    }
+}
