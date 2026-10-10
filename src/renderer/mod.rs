@@ -1,7 +1,9 @@
 mod camera;
 mod crosshair;
+mod font;
 mod gpu_timer;
 mod placeholder_textures;
+mod text;
 mod texture;
 
 pub use camera::Camera;
@@ -23,6 +25,7 @@ use crate::world::{
 };
 use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
+use text::TextOverlay;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 
 const SHADER: &str = include_str!("../../shaders/block.wgsl");
@@ -170,6 +173,7 @@ pub struct Renderer {
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
+    text_overlay: TextOverlay,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
@@ -261,6 +265,8 @@ impl Renderer {
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
         crosshair.resize(&queue, config.width, config.height, window.scale_factor());
+        let mut text_overlay = TextOverlay::new(&device, &queue, config.format);
+        text_overlay.resize(&queue, config.width, config.height, window.scale_factor());
 
         Self {
             window,
@@ -274,6 +280,7 @@ impl Renderer {
             block_textures,
             depth,
             crosshair,
+            text_overlay,
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             chunk_meshes: HashMap::new(),
@@ -291,6 +298,14 @@ impl Renderer {
         self.depth = DepthTexture::new(&self.device, width, height);
         self.crosshair
             .resize(&self.queue, width, height, self.window.scale_factor());
+        self.text_overlay
+            .resize(&self.queue, width, height, self.window.scale_factor());
+    }
+
+    /// Строки отладочного оверлея; пустой список — оверлей скрыт.
+    pub fn set_overlay_lines(&mut self, lines: &[String]) {
+        self.text_overlay
+            .set_lines(&self.device, &self.queue, lines);
     }
 
     pub fn set_fog_range(&mut self, start: f32, end: f32) {
@@ -451,6 +466,7 @@ impl Renderer {
             }
 
             self.crosshair.draw(&mut pass);
+            self.text_overlay.draw(&mut pass);
         }
 
         let resolved = self
@@ -615,8 +631,202 @@ mod tests {
         let _pipelines = WorldPipelines::new(&device, &block_textures, format);
         let crosshair = Crosshair::new(&device, format);
         crosshair.resize(&queue, 1280, 800, 2.0);
+        let mut text_overlay = TextOverlay::new(&device, &queue, format);
+        text_overlay.resize(&queue, 1280, 800, 2.0);
+        text_overlay.set_lines(&device, &queue, &["FPS 60 кадр 16.6 мс".to_string()]);
         let error = pollster::block_on(scope.pop());
 
         assert!(error.is_none(), "{error:?}");
+    }
+
+    /// Превью оверлея без запуска игры: рисует строки на GPU без окна и пишет
+    /// `target/hud-preview.png`. Запуск: `cargo test hud_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hud_preview() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — превью не построено");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        // Как на экране Retina: 2 физических пикселя на логический.
+        let (width, height) = (1408, 448);
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hud-preview"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = DepthTexture::new(&device, width, height);
+
+        let mut overlay = TextOverlay::new(&device, &queue, format);
+        overlay.resize(&queue, width, height, 2.0);
+        let lines = [
+            "Voxel Engine",
+            "60 FPS  кадр 16.67 мс (макс. 21.60)",
+            "CPU 1.29 мс (макс. 2.20)  GPU 0.43 мс  ожидание 14.80 мс",
+            "чанки 288/923  треуг. 69.8k  XYZ -12.5 64.0 3.2  полёт",
+            "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789",
+            ".,:/()-+=%|_? блок: Листва дуба",
+        ]
+        .map(String::from);
+        overlay.set_lines(&device, &queue, &lines);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hud-preview-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.35,
+                            g: 0.65,
+                            b: 0.90,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            overlay.draw(&mut pass);
+        }
+
+        // Ширина строки 1408 · 4 байта кратна 256, как требует копирование текстуры в буфер.
+        let bytes_per_row = width * 4;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hud-preview-readback"),
+            size: (bytes_per_row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU не завершил работу");
+        let pixels = readback.get_mapped_range(..).unwrap().to_vec();
+
+        // Текст должен быть: заметная доля пикселей — белая.
+        let white = pixels
+            .chunks(4)
+            .filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
+            .count();
+        assert!(white > 1000, "белых пикселей {white}");
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/hud-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+    }
+
+    /// Минимальный кодировщик PNG для превью в тестах: RGBA 8 бит, deflate без сжатия.
+    mod png {
+        pub fn encode_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+            // Каждая строка изображения начинается с байта фильтра (0 — без фильтра).
+            let mut raw = Vec::with_capacity(pixels.len() + height as usize);
+            for row in pixels.chunks(width as usize * 4) {
+                raw.push(0);
+                raw.extend_from_slice(row);
+            }
+
+            // zlib: заголовок, блоки deflate «без сжатия» по 65535 байт, Adler-32.
+            let mut zlib = vec![0x78, 0x01];
+            let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
+            for (index, block) in blocks.iter().enumerate() {
+                let last = index + 1 == blocks.len();
+                zlib.push(last as u8);
+                let length = block.len() as u16;
+                zlib.extend_from_slice(&length.to_le_bytes());
+                zlib.extend_from_slice(&(!length).to_le_bytes());
+                zlib.extend_from_slice(block);
+            }
+            zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+            let mut header = Vec::new();
+            header.extend_from_slice(&width.to_be_bytes());
+            header.extend_from_slice(&height.to_be_bytes());
+            // 8 бит на канал, RGBA, стандартные сжатие, фильтры и без чересстрочности.
+            header.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            chunk(&mut png, b"IHDR", &header);
+            chunk(&mut png, b"IDAT", &zlib);
+            chunk(&mut png, b"IEND", &[]);
+            png
+        }
+
+        fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = png.len();
+            png.extend_from_slice(kind);
+            png.extend_from_slice(data);
+            let crc = crc32(&png[start..]);
+            png.extend_from_slice(&crc.to_be_bytes());
+        }
+
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &byte in bytes {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+
+        fn adler32(bytes: &[u8]) -> u32 {
+            let (mut a, mut b) = (1u32, 0u32);
+            for &byte in bytes {
+                a = (a + byte as u32) % 65521;
+                b = (b + a) % 65521;
+            }
+            (b << 16) | a
+        }
     }
 }

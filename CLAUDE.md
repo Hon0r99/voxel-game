@@ -40,8 +40,9 @@
 - `app.rs` — `update_world`: заказ столбцов → встраивание результатов (бюджет) → отправка света → отправка мешинга (бюджет). Главный поток не генерирует и не мешит сам.
 - `renderer/mod.rs` — меш на чанк, смещение чанка через instance-буфер (location 2); frustum culling; два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
 - Цикл кадра (`app.rs`): с vsync — по `RedrawRequested` и `ControlFlow::Wait`; без vsync — из `about_to_wait`. При `Occluded` кадры не рисуются. Не возвращать `ControlFlow::Poll` с безусловным `request_redraw`: при закрытом окне это холостой цикл на 100 % ядра.
-- FPS на macOS в окне ограничен частотой монитора (у пользователя основной монитор 60 Гц) даже без vsync — производительность оценивать по CPU/GPU-времени в заголовке.
+- FPS на macOS в окне ограничен частотой монитора (у пользователя основной монитор 60 Гц) даже без vsync — производительность оценивать по CPU/GPU-времени в отладочном оверлее.
 - `renderer/gpu_timer.rs` — у каждого слота свой query set, разрешение только в следующем кадре: на Apple GPU отметка конца прохода записывается позже resolve того же кадра.
+- Отладочный оверлей (`F3`): строки собирает `App::overlay_lines`, рисует `renderer/text.rs` шрифтом из `renderer/font.rs`. Символ без глифа рисуется как `?` — новые символы добавлять в `GLYPHS`. Посмотреть результат без запуска игры: `cargo test hud_preview -- --ignored` → `target/hud-preview.png`. Заголовок окна статичный.
 - Шейдеры проверяются тестом `renderer::tests::shaders_and_pipelines_pass_validation` (реальный GPU без окна) — после правок шейдеров или раскладок обязательно `cargo test`.
 
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).

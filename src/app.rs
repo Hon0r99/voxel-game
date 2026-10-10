@@ -119,6 +119,8 @@ struct State {
     vsync: bool,
     /// Окно полностью закрыто другими окнами или свёрнуто — кадры не рисуются.
     occluded: bool,
+    /// Отладочный оверлей со статистикой (переключается клавишей F3).
+    overlay_visible: bool,
     /// Когда повторить кадр, если поверхность была недоступна.
     retry_at: Option<Instant>,
 
@@ -239,6 +241,7 @@ impl State {
             cursor_grabbed: false,
             vsync: options.vsync,
             occluded: false,
+            overlay_visible: true,
             retry_at: None,
             selected_block: PLACEABLE_BLOCKS[0],
             last_frame: Instant::now(),
@@ -351,7 +354,6 @@ impl State {
             _ => return false,
         };
         self.selected_block = PLACEABLE_BLOCKS[slot];
-        self.update_title();
         true
     }
 
@@ -444,6 +446,12 @@ impl State {
         self.camera.position = self.player.eye_position();
         self.update_world();
         self.autosave();
+        let overlay = if self.overlay_visible {
+            self.overlay_lines()
+        } else {
+            Vec::new()
+        };
+        self.renderer.set_overlay_lines(&overlay);
         self.render_stats = self.renderer.render(&self.camera);
 
         match self.render_stats.outcome {
@@ -468,7 +476,6 @@ impl State {
             )
         {
             self.frame_summary = Some(summary);
-            self.update_title();
         }
     }
 
@@ -486,49 +493,60 @@ impl State {
         }
     }
 
-    fn update_title(&self) {
-        let mut title = String::from(WINDOW_TITLE);
-        if let Some(FrameSummary {
-            fps,
-            frame_ms,
-            worst_frame_ms,
-            cpu_ms,
-            worst_cpu_ms,
-            wait_ms,
-            gpu_ms,
-        }) = self.frame_summary
-        {
-            let gpu = gpu_ms.map_or(String::from("—"), |gpu| format!("{gpu:.2} мс"));
-            title += &format!(
-                " | {fps:.0} FPS | кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2}) \
-                 | CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2}) | GPU {gpu} \
-                 | ожидание {wait_ms:.2} мс"
-            );
+    /// Строки отладочного оверлея. Статистика кадра обновляется раз в секунду,
+    /// остальное — каждый кадр.
+    fn overlay_lines(&self) -> Vec<String> {
+        let mut lines = vec![WINDOW_TITLE.to_string()];
+
+        match self.frame_summary {
+            Some(FrameSummary {
+                fps,
+                frame_ms,
+                worst_frame_ms,
+                cpu_ms,
+                worst_cpu_ms,
+                wait_ms,
+                gpu_ms,
+            }) => {
+                let gpu = gpu_ms.map_or(String::from("-"), |gpu| format!("{gpu:.2} мс"));
+                lines.push(format!(
+                    "{fps:.0} FPS  кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2})"
+                ));
+                lines.push(format!(
+                    "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс"
+                ));
+            }
+            None => lines.push(String::from("FPS -")),
         }
+
         let RenderStats {
             visible_chunks,
             total_chunks,
             triangles,
             ..
         } = self.render_stats;
-        let pending = self.streamer.pending_columns();
-        let loading = if pending > 0 {
-            format!(", в очереди {pending}")
-        } else {
-            String::new()
-        };
-        title += &format!(
-            " | чанков {visible_chunks}/{total_chunks}, треуг. {:.1}k | столбцов {}{loading} | {} | блок: {}",
-            triangles as f32 / 1000.0,
+        lines.push(format!(
+            "чанки {visible_chunks}/{total_chunks}  треуг. {:.1}k",
+            triangles as f32 / 1000.0
+        ));
+        lines.push(format!(
+            "столбцы {}  в очереди {}",
             self.streamer.loaded_columns(),
-            if self.player.flying {
-                "полёт"
-            } else {
-                "ходьба"
-            },
-            self.selected_block.def().name
-        );
-        self.window.set_title(&title);
+            self.streamer.pending_columns()
+        ));
+
+        let position = self.player.position;
+        let mode = if self.player.flying {
+            "полёт"
+        } else {
+            "ходьба"
+        };
+        lines.push(format!(
+            "XYZ {:.1} {:.1} {:.1}  {mode}",
+            position.x, position.y, position.z
+        ));
+        lines.push(format!("блок: {}", self.selected_block.def().name));
+        lines
     }
 }
 
@@ -623,9 +641,12 @@ impl ApplicationHandler for App {
                         state.set_cursor_grab(false);
                     }
                 } else if !(pressed && !repeat && state.select_block(code)) {
-                    if code == KeyCode::KeyF && pressed && !repeat {
-                        state.player.toggle_flying();
-                        state.update_title();
+                    if pressed && !repeat {
+                        match code {
+                            KeyCode::KeyF => state.player.toggle_flying(),
+                            KeyCode::F3 => state.overlay_visible = !state.overlay_visible,
+                            _ => {}
+                        }
                     }
                     state.input.process_key(code, pressed);
                 }
