@@ -50,7 +50,7 @@ use models::ModelRenderer;
 use occlusion::OcclusionCuller;
 use outline::BlockOutline;
 use post::{HDR_FORMAT, PostProcess};
-use shadows::{SHADOW_RADIUS, ShadowMap};
+use shadows::{CASCADES, ShadowMap};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
@@ -154,6 +154,10 @@ struct FrameUniform {
     tint_rect: [f32; 4],
     /// Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
     tint_layers: [u32; 4],
+    /// Вид-проекция дальнего каскада теней (`shadow_view_proj` — ближний).
+    shadow_far_view_proj: [[f32; 4]; 4],
+    /// Радиусы ближнего и дальнего каскадов теней.
+    shadow_radii: [f32; 4],
 }
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -252,6 +256,10 @@ pub struct Renderer {
     pipelines: WorldPipelines,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    /// Данные кадра для проходов каскадов теней: та же структура, но `shadow_view_proj` —
+    /// матрица своего каскада.
+    cascade_buffers: [wgpu::Buffer; 2],
+    cascade_bind_groups: [wgpu::BindGroup; 2],
     biome_tint: BiomeTint,
     block_textures: BlockTextures,
     depth: DepthTexture,
@@ -372,6 +380,22 @@ impl Renderer {
         let biome_tint = BiomeTint::new(&device);
         let frame_bind_group =
             frame_bind_group(&device, &pipelines.frame_layout, &frame_buffer, &biome_tint);
+        let cascade_buffers = [0, 1].map(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow-cascade-uniforms"),
+                size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let cascade_bind_groups = [0, 1].map(|index| {
+            self::frame_bind_group(
+                &device,
+                &pipelines.frame_layout,
+                &cascade_buffers[index],
+                &biome_tint,
+            )
+        });
 
         let gpu_timer = GpuTimer::new(&device, &queue);
         if gpu_timer.is_none() {
@@ -401,6 +425,8 @@ impl Renderer {
             pipelines,
             frame_buffer,
             frame_bind_group,
+            cascade_buffers,
+            cascade_bind_groups,
             biome_tint,
             block_textures,
             depth,
@@ -692,8 +718,9 @@ impl Renderer {
         };
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
-        let shadow_view_projection = shadows::light_view_projection(camera.position, toward_light);
-        let shadow_frustum = Frustum::from_view_projection(shadow_view_projection);
+        let cascade_matrices = CASCADES
+            .map(|cascade| shadows::light_view_projection(camera.position, toward_light, cascade));
+        let cascade_frustums = cascade_matrices.map(Frustum::from_view_projection);
         let uniform = FrameUniform {
             view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
@@ -703,12 +730,22 @@ impl Renderer {
             daylight: atmosphere.daylight,
             time: (atmosphere.time % ANIMATION_PERIOD) as f32,
             lod: self.lod_clip,
-            shadow_view_proj: shadow_view_projection.to_cols_array_2d(),
+            shadow_view_proj: cascade_matrices[0].to_cols_array_2d(),
             light_direction: toward_light.extend(light_strength).to_array(),
-            light_color: light_color.extend(SHADOW_RADIUS).to_array(),
+            light_color: light_color.extend(CASCADES[1].radius).to_array(),
             tint_rect: self.biome_tint.rect(),
             tint_layers: biome_tint::tint_layers(),
+            shadow_far_view_proj: cascade_matrices[1].to_cols_array_2d(),
+            shadow_radii: [CASCADES[0].radius, CASCADES[1].radius, 0.0, 0.0],
         };
+        for (buffer, matrix) in self.cascade_buffers.iter().zip(cascade_matrices) {
+            let cascade = FrameUniform {
+                shadow_view_proj: matrix.to_cols_array_2d(),
+                ..uniform
+            };
+            self.queue
+                .write_buffer(buffer, 0, bytemuck::bytes_of(&cascade));
+        }
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         self.sky
@@ -785,15 +822,19 @@ impl Renderer {
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения.
         let casts_shadows = light_strength > 0.0;
+        let mut shadow_draws = [draw_count..draw_count, draw_count..draw_count];
         if casts_shadows {
-            draws.extend(
-                self.chunk_meshes
-                    .iter()
-                    .filter(|chunk| chunk.is_visible(&shadow_frustum))
-                    .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
-            );
+            for (range, frustum) in shadow_draws.iter_mut().zip(&cascade_frustums) {
+                let start = draws.len();
+                draws.extend(
+                    self.chunk_meshes
+                        .iter()
+                        .filter(|chunk| chunk.is_visible(frustum))
+                        .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
+                );
+                *range = start..draws.len();
+            }
         }
-        let shadow_draws = draw_count..draws.len();
         stats.triangles += self.lod.prepare(&self.device, &self.queue, &frustum);
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
@@ -804,13 +845,13 @@ impl Renderer {
                 label: Some("frame-encoder"),
             });
 
-        // Карта теней: глубина из положения светила.
-        {
+        // Каскады теней: глубина из положения светила.
+        for (cascade, draws) in shadow_draws.into_iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: self.pipelines.shadows.view(),
+                    view: self.pipelines.shadows.view(cascade),
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -823,9 +864,9 @@ impl Renderer {
             });
             if casts_shadows {
                 pass.set_pipeline(self.pipelines.shadows.pipeline());
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(0, &self.cascade_bind_groups[cascade], &[]);
                 pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
-                self.chunk_pool.draw(&mut pass, shadow_draws);
+                self.chunk_pool.draw(&mut pass, draws);
             }
         }
 
@@ -1427,8 +1468,13 @@ mod tests {
         let tint_origin = target - glam::IVec2::splat(side / 2);
         let pixels = generator.foliage_tint_map(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
         renderer.set_biome_tint(tint_origin, &pixels);
+        // `LANDSCAPE_SUN` — угол солнца (0 — восход, π/2 — полдень).
+        let sun_angle = std::env::var("LANDSCAPE_SUN")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0.9);
         renderer.set_atmosphere(Atmosphere {
-            sun_angle: 0.9,
+            sun_angle,
             ..Atmosphere::default()
         });
 
