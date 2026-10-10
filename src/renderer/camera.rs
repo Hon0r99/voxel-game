@@ -1,5 +1,5 @@
 use glam::{
-    Mat4, Vec3,
+    Mat4, Vec3, Vec4,
     camera::rh::{proj::directx, view},
 };
 
@@ -39,5 +39,76 @@ impl Camera {
         // directx: глубина в NDC [0, 1], Y вверх — соглашение WebGPU.
         let projection = directx::perspective(self.fov_y, aspect, self.z_near, self.z_far);
         projection * view
+    }
+}
+
+/// Шесть плоскостей пирамиды видимости в мировых координатах. Нормали смотрят внутрь.
+pub struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    /// Плоскости из матрицы view-projection (метод Gribb–Hartmann) для клипа WebGPU,
+    /// где глубина лежит в `[0, w]`.
+    pub fn from_view_projection(m: Mat4) -> Self {
+        let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|plane| {
+            let length = plane.truncate().length();
+            plane / length
+        });
+        Self { planes }
+    }
+
+    /// Пересекает ли AABB пирамиду (консервативно: на углах возможны ложные «да»).
+    pub fn intersects_aabb(&self, min: Vec3, max: Vec3) -> bool {
+        self.planes.iter().all(|plane| {
+            let normal = plane.truncate();
+            // Вершина AABB, дальше всех продвинутая вдоль нормали.
+            let farthest = Vec3::select(normal.cmpge(Vec3::ZERO), max, min);
+            normal.dot(farthest) + plane.w >= 0.0
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frustum() -> Frustum {
+        let camera = Camera::looking_at(Vec3::ZERO, Vec3::NEG_Z);
+        Frustum::from_view_projection(camera.view_projection(16.0 / 9.0))
+    }
+
+    fn unit_box_at(center: Vec3) -> (Vec3, Vec3) {
+        (center - Vec3::splat(0.5), center + Vec3::splat(0.5))
+    }
+
+    #[test]
+    fn box_in_front_is_visible() {
+        let (min, max) = unit_box_at(Vec3::new(0.0, 0.0, -10.0));
+        assert!(frustum().intersects_aabb(min, max));
+    }
+
+    #[test]
+    fn box_behind_is_culled() {
+        let (min, max) = unit_box_at(Vec3::new(0.0, 0.0, 10.0));
+        assert!(!frustum().intersects_aabb(min, max));
+    }
+
+    #[test]
+    fn box_far_to_the_side_is_culled() {
+        let (min, max) = unit_box_at(Vec3::new(100.0, 0.0, -10.0));
+        assert!(!frustum().intersects_aabb(min, max));
+    }
+
+    #[test]
+    fn box_beyond_far_plane_is_culled() {
+        let (min, max) = unit_box_at(Vec3::new(0.0, 0.0, -2000.0));
+        assert!(!frustum().intersects_aabb(min, max));
+    }
+
+    #[test]
+    fn large_box_around_camera_is_visible() {
+        assert!(frustum().intersects_aabb(Vec3::splat(-8.0), Vec3::splat(8.0)));
     }
 }

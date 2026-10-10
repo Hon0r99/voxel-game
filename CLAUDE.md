@@ -25,17 +25,18 @@
 
 ## Текущее состояние
 
-Этапы 2–6 завершены. Ключевые точки:
+Этапы 2–7 завершены. Ключевые точки:
 
 - `world/mod.rs` — `World` (чанки + множество dirty). Блоки меняются только через `World::set_block` / `insert_chunk`, они сами помечают нужные чанки, включая соседей на границе.
 - `world/generation.rs` — `TerrainGenerator::generate_column`: чистая функция от seed и координат столбца. Не вводить зависимость от порядка генерации или от уже загруженных чанков — на этом держится streaming.
-- `world/meshing.rs` — мешинг по `ChunkNeighborhood` (копия 18³), без доступа к `World`; `ChunkMesh` делится на opaque и translucent.
+- `world/meshing.rs` — greedy meshing по `ChunkNeighborhood` (копия 18³), без доступа к `World`; `ChunkMesh` делится на opaque и translucent. Упаковка `BlockVertex` должна совпадать с распаковкой в `block.wgsl`.
 - `streaming/mod.rs` — `ChunkStreamer`: загрузка/выгрузка столбцов вокруг камеры; `is_renderable` — меш только при загруженных 8 соседях.
 - `tasks.rs` — `TaskPool`: потоки + приоритетная очередь, `reprioritize` для пересчёта и отмены.
 - `streaming/mesh_scheduler.rs` — единственное место, где грязные чанки уходят в мешинг; результат принимается только для последней ревизии.
 - `app.rs` — `update_world`: заказ столбцов → встраивание результатов (бюджет) → отправка мешинга (бюджет). Главный поток не генерирует и не мешит сам.
-- `renderer/mod.rs` — меш на чанк, смещение чанка через instance-буфер (location 4); два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
+- `renderer/mod.rs` — меш на чанк, смещение чанка через instance-буфер (location 2); frustum culling; два пайплайна (opaque, translucent с сортировкой чанков); `FrameUniform` должен совпадать со структурой `Frame` в `block.wgsl`.
+- Шейдеры проверяются тестом `renderer::tests::shaders_and_pipelines_pass_validation` (реальный GPU без окна) — после правок шейдеров или раскладок обязательно `cargo test`.
 
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).
 
-Следующий этап — оптимизация: frustum culling, greedy meshing, упаковка вершин (этап 7).
+Следующий этап — игрок с физикой и коллизиями (этап 8).

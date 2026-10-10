@@ -4,6 +4,7 @@ mod placeholder_textures;
 mod texture;
 
 pub use camera::Camera;
+use camera::Frustum;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -26,11 +27,11 @@ const SKY_COLOR: [f32; 3] = [0.35, 0.65, 0.90];
 /// Туман по умолчанию, пока приложение не задало дальность обзора.
 const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
 
-const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32];
+const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Uint32, 1 => Uint32];
 
 const CHUNK_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 1] =
-    wgpu::vertex_attr_array![4 => Float32x3];
+    wgpu::vertex_attr_array![2 => Float32x3];
 
 fn block_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
@@ -96,22 +97,34 @@ impl GpuMesh {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, origin_buffer: &wgpu::Buffer) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_vertex_buffer(1, origin_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
 }
 
 struct GpuChunkMesh {
     origin_buffer: wgpu::Buffer,
-    center: Vec3,
+    origin: Vec3,
     opaque: Option<GpuMesh>,
     translucent: Option<GpuMesh>,
+}
+
+impl GpuChunkMesh {
+    fn center(&self) -> Vec3 {
+        self.origin + Vec3::splat(CHUNK_SIZE as f32 / 2.0)
+    }
+
+    fn is_visible(&self, frustum: &Frustum) -> bool {
+        frustum.intersects_aabb(self.origin, self.origin + Vec3::splat(CHUNK_SIZE as f32))
+    }
 }
 
 /// Что было нарисовано за кадр.
 #[derive(Clone, Copy, Default)]
 pub struct RenderStats {
-    pub chunks: u32,
+    /// Чанки, прошедшие frustum culling, из всех загруженных на GPU.
+    pub visible_chunks: u32,
+    pub total_chunks: u32,
     pub triangles: u32,
 }
 
@@ -128,8 +141,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
 
-    opaque_pipeline: wgpu::RenderPipeline,
-    translucent_pipeline: wgpu::RenderPipeline,
+    pipelines: WorldPipelines,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     block_textures: BlockTextures,
@@ -183,56 +195,17 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
-        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("frame-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let block_textures = BlockTextures::new(&device, &queue);
+        let pipelines = WorldPipelines::new(&device, &block_textures, config.format);
 
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame-bind-group"),
-            layout: &frame_layout,
+            layout: &pipelines.frame_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: frame_buffer.as_entire_binding(),
             }],
         });
-
-        let block_textures = BlockTextures::new(&device, &queue);
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("block-shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("block-pipeline-layout"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let opaque_pipeline = create_block_pipeline(
-            &device,
-            &pipeline_layout,
-            &shader,
-            config.format,
-            BlockPass::Opaque,
-        );
-        let translucent_pipeline = create_block_pipeline(
-            &device,
-            &pipeline_layout,
-            &shader,
-            config.format,
-            BlockPass::Translucent,
-        );
 
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
@@ -244,8 +217,7 @@ impl Renderer {
             device,
             queue,
             config,
-            opaque_pipeline,
-            translucent_pipeline,
+            pipelines,
             frame_buffer,
             frame_bind_group,
             block_textures,
@@ -299,7 +271,7 @@ impl Renderer {
             pos,
             GpuChunkMesh {
                 origin_buffer,
-                center: origin + Vec3::splat(CHUNK_SIZE as f32 / 2.0),
+                origin,
                 opaque,
                 translucent,
             },
@@ -329,9 +301,11 @@ impl Renderer {
         };
 
         let aspect = self.config.width as f32 / self.config.height as f32;
+        let view_projection = camera.view_projection(aspect);
+        let frustum = Frustum::from_view_projection(view_projection);
         let [r, g, b] = SKY_COLOR;
         let uniform = FrameUniform {
-            view_proj: camera.view_projection(aspect).to_cols_array_2d(),
+            view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
             fog_color: [r, g, b, 1.0],
             fog_start: self.fog_range.0,
@@ -341,14 +315,21 @@ impl Renderer {
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
 
-        // Полупрозрачные чанки рисуются от дальних к ближним, чтобы смешивание было корректным.
-        let mut translucent: Vec<_> = self
+        stats.total_chunks = self.chunk_meshes.len() as u32;
+        let visible: Vec<&GpuChunkMesh> = self
             .chunk_meshes
             .values()
-            .filter_map(|chunk| Some((chunk, chunk.translucent.as_ref()?)))
+            .filter(|chunk| chunk.is_visible(&frustum))
+            .collect();
+        stats.visible_chunks = visible.len() as u32;
+
+        // Полупрозрачные чанки рисуются от дальних к ближним, чтобы смешивание было корректным.
+        let mut translucent: Vec<_> = visible
+            .iter()
+            .filter_map(|chunk| Some((*chunk, chunk.translucent.as_ref()?)))
             .collect();
         translucent.sort_by(|(a, _), (b, _)| {
-            let distance = |chunk: &GpuChunkMesh| chunk.center.distance_squared(camera.position);
+            let distance = |chunk: &GpuChunkMesh| chunk.center().distance_squared(camera.position);
             distance(b).total_cmp(&distance(a))
         });
 
@@ -395,16 +376,15 @@ impl Renderer {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
 
-            pass.set_pipeline(&self.opaque_pipeline);
-            for chunk in self.chunk_meshes.values() {
-                stats.chunks += 1;
+            pass.set_pipeline(&self.pipelines.opaque);
+            for chunk in &visible {
                 if let Some(mesh) = &chunk.opaque {
                     mesh.draw(&mut pass, &chunk.origin_buffer);
                     stats.record(mesh);
                 }
             }
 
-            pass.set_pipeline(&self.translucent_pipeline);
+            pass.set_pipeline(&self.pipelines.translucent);
             for (chunk, mesh) in translucent {
                 mesh.draw(&mut pass, &chunk.origin_buffer);
                 stats.record(mesh);
@@ -419,6 +399,56 @@ impl Renderer {
         self.queue.present(frame);
 
         stats
+    }
+}
+
+/// Раскладка данных кадра и пайплайны мира. Не зависят от окна, поэтому создаются и в тестах.
+struct WorldPipelines {
+    frame_layout: wgpu::BindGroupLayout,
+    opaque: wgpu::RenderPipeline,
+    translucent: wgpu::RenderPipeline,
+}
+
+impl WorldPipelines {
+    fn new(
+        device: &wgpu::Device,
+        block_textures: &BlockTextures,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    // Пайплайн проверит, что структура `Frame` в шейдере не больше `FrameUniform`.
+                    min_binding_size: wgpu::BufferSize::new(
+                        std::mem::size_of::<FrameUniform>() as u64
+                    ),
+                },
+                count: None,
+            }],
+        });
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("block-shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("block-pipeline-layout"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let pipeline = |pass| create_block_pipeline(device, &layout, &shader, color_format, pass);
+        Self {
+            opaque: pipeline(BlockPass::Opaque),
+            translucent: pipeline(BlockPass::Translucent),
+            frame_layout,
+        }
     }
 }
 
@@ -479,4 +509,42 @@ fn create_block_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
+    fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::default(),
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: true,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
+    /// uniform-структурой и привязками проверяется созданием всех пайплайнов на реальном устройстве.
+    #[test]
+    fn shaders_and_pipelines_pass_validation() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — проверка пайплайнов пропущена");
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let block_textures = BlockTextures::new(&device, &queue);
+        let _pipelines = WorldPipelines::new(&device, &block_textures, format);
+        let crosshair = Crosshair::new(&device, format);
+        crosshair.resize(&queue, 1280, 800, 2.0);
+        let error = pollster::block_on(scope.pop());
+
+        assert!(error.is_none(), "{error:?}");
+    }
 }

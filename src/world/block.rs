@@ -34,6 +34,15 @@ impl Face {
     pub const fn index(self) -> usize {
         self as usize
     }
+
+    /// Ось нормали: 0 — X, 1 — Y, 2 — Z.
+    pub const fn axis(self) -> usize {
+        match self {
+            Face::PosX | Face::NegX => 0,
+            Face::PosY | Face::NegY => 1,
+            Face::PosZ | Face::NegZ => 2,
+        }
+    }
 }
 
 /// Текстура блока. Значение варианта — номер слоя в GPU texture array.

@@ -300,7 +300,11 @@ impl State {
         {
             title += &format!(" | {fps:.0} FPS | кадр {average_ms:.2} мс, макс. {worst_ms:.2} мс");
         }
-        let RenderStats { chunks, triangles } = self.render_stats;
+        let RenderStats {
+            visible_chunks,
+            total_chunks,
+            triangles,
+        } = self.render_stats;
         let pending = self.streamer.pending_columns();
         let loading = if pending > 0 {
             format!(", в очереди {pending}")
@@ -308,7 +312,7 @@ impl State {
             String::new()
         };
         title += &format!(
-            " | чанков {chunks}, треуг. {:.1}k | столбцов {}{loading} | блок: {}",
+            " | чанков {visible_chunks}/{total_chunks}, треуг. {:.1}k | столбцов {}{loading} | блок: {}",
             triangles as f32 / 1000.0,
             self.streamer.loaded_columns(),
             self.selected_block.def().name
