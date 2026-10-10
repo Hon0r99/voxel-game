@@ -3,6 +3,7 @@ pub mod chunk;
 pub mod generation;
 pub mod lighting;
 pub mod lod;
+pub mod map;
 pub mod meshing;
 pub mod noise;
 pub mod raycast;

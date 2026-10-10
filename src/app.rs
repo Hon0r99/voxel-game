@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -26,7 +26,9 @@ use crate::{
     input::InputState,
     items::{ClickButton, Inventory, ItemKind, ItemStack},
     mob_models::mob_boxes,
-    renderer::{Atmosphere, Camera, FrameOutcome, ModelBox, RenderStats, Renderer, Sprite},
+    renderer::{
+        Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, RenderStats, Renderer, Sprite,
+    },
     settings::{SETTINGS_FILE, Settings},
     simulation::{
         entities::Entities,
@@ -46,6 +48,7 @@ use crate::{
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
         lighting,
+        map::{self, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
@@ -174,6 +177,10 @@ struct State {
     /// Время суток остановлено (творческий режим, G).
     time_frozen: bool,
     generator: Arc<TerrainGenerator>,
+    /// Карта мира: масштаб, картинка на экране и её пиксели (для PNG), строящаяся картинка.
+    map_scale: i32,
+    map_shown: Option<(MapView, Vec<u8>)>,
+    map_job: Option<(MapView, mpsc::Receiver<Vec<u8>>)>,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -360,6 +367,9 @@ impl State {
             last_jump_press: None,
             time_frozen: false,
             generator: generator.clone(),
+            map_scale: 4,
+            map_shown: None,
+            map_job: None,
             occluded: false,
             overlay_visible: false,
             retry_at: None,
@@ -682,6 +692,13 @@ impl State {
                     self.respawn();
                 }
             }
+            Screen::Map => {
+                if button == MouseButton::Left
+                    && let Some(point) = self.ui_cursor()
+                {
+                    self.teleport_on_map(point);
+                }
+            }
             Screen::Paused => {
                 if button != MouseButton::Left {
                     return Request::None;
@@ -799,6 +816,107 @@ impl State {
         }
     }
 
+    /// Карта мира вокруг игрока: строится в фоновом потоке, показывается, когда готова.
+    fn open_map(&mut self) {
+        self.set_screen(Screen::Map);
+        self.request_map();
+    }
+
+    fn request_map(&mut self) {
+        let feet = self.player.position.floor().as_ivec3();
+        let view = MapView {
+            center: IVec2::new(feet.x, feet.z),
+            scale: self.map_scale,
+            size: MAP_SIZE,
+        };
+        let generator = self.generator.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("map".into())
+            .spawn(move || {
+                let _ = sender.send(map::render(&generator, view));
+            })
+            .expect("Не удалось запустить поток карты");
+        self.map_job = Some((view, receiver));
+    }
+
+    /// Готовая картинка карты — на экран.
+    fn poll_map(&mut self) {
+        let Some((view, receiver)) = &self.map_job else {
+            return;
+        };
+        if let Ok(pixels) = receiver.try_recv() {
+            self.renderer.set_map_image(&pixels);
+            self.map_shown = Some((*view, pixels));
+            self.map_job = None;
+        }
+    }
+
+    fn zoom_map(&mut self, steps: i32) {
+        let scale = if steps > 0 {
+            self.map_scale * 2
+        } else {
+            self.map_scale / 2
+        };
+        self.map_scale = scale.clamp(1, 32);
+        self.request_map();
+    }
+
+    /// Клик по карте: телепорт в эту точку над рельефом, в полёте — чанки ещё грузятся.
+    fn teleport_on_map(&mut self, point: (f32, f32)) {
+        let size = self.renderer.ui_begin().size();
+        let (Some((view, _)), Some((px, py))) =
+            (&self.map_shown, hud::map_pixel(size, point, MAP_SIZE))
+        else {
+            return;
+        };
+        let block = view.block_at(px, py);
+        let ground = self
+            .generator
+            .height(block.x, block.y)
+            .max(generation::SEA_LEVEL);
+        self.player.teleport(Vec3::new(
+            block.x as f32 + 0.5,
+            ground as f32 + 3.0,
+            block.y as f32 + 0.5,
+        ));
+        if !self.player.flying {
+            self.player.toggle_flying();
+        }
+        self.set_screen(Screen::Playing);
+        self.notify(format!("Телепорт: {} {}", block.x, block.y));
+    }
+
+    /// Текущая картинка карты — PNG в папку мира.
+    fn save_map(&mut self) {
+        let Some((view, pixels)) = &self.map_shown else {
+            return;
+        };
+        let name = format!(
+            "map_{}_{}_x{}.png",
+            view.center.x, view.center.y, view.scale
+        );
+        let path = self.storage.root().join(&name);
+        match map::save_png(&path, view.size, pixels) {
+            Ok(()) => self.notify(format!("Карта сохранена: {name}")),
+            Err(err) => tracing::error!("Не удалось сохранить карту: {err}"),
+        }
+    }
+
+    /// Описание точки под курсором на карте.
+    fn map_hover(&self) -> Option<String> {
+        let size = self.renderer.ui_begin().size();
+        let (view, _) = self.map_shown.as_ref()?;
+        let (px, py) = hud::map_pixel(size, self.ui_cursor()?, MAP_SIZE)?;
+        let block = view.block_at(px, py);
+        Some(format!(
+            "{} {}  {}",
+            block.x,
+            block.y,
+            self.generator.describe(block.x, block.y)
+        ))
+    }
+
     /// На верх самого высокого твёрдого блока под (или над) игроком.
     fn teleport_to_surface(&mut self) {
         let column = self.player.position.floor().as_ivec3();
@@ -823,6 +941,11 @@ impl State {
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
                 (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
+                (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
+                (KeyCode::KeyP, Screen::Map) => return self.save_map(),
+                (KeyCode::KeyM, Screen::Playing) if self.gameplay.is_creative() => {
+                    return self.open_map();
+                }
                 _ => {}
             }
         }
@@ -1297,6 +1420,12 @@ impl State {
     }
 
     fn build_ui(&mut self) {
+        self.poll_map();
+        let on_map = self.screen == Screen::Map;
+        let map_rect = (on_map && self.map_shown.is_some())
+            .then(|| hud::map_rect(self.renderer.ui_begin().size()));
+        self.renderer.set_map_rect(map_rect);
+        let map_hover = on_map.then(|| self.map_hover()).flatten();
         let mut ui = self.renderer.ui_begin();
         let debug_lines = self.overlay_visible.then(|| self.overlay_lines());
         // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
@@ -1320,6 +1449,11 @@ impl State {
             settings: &self.settings,
             selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
             notice: notice.map(|(text, _)| text.as_str()),
+            map: on_map.then(|| hud::MapHud {
+                scale: self.map_scale,
+                building: self.map_job.is_some(),
+                hover: map_hover.as_deref(),
+            }),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,
                 self.vitals.food.ceil() as u8,
@@ -1519,6 +1653,16 @@ impl ApplicationHandler for App {
             } => {
                 state.attack_held = false;
                 state.mining = None;
+            }
+
+            WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Map => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
+                    MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
+                };
+                if steps != 0 {
+                    state.zoom_map(steps);
+                }
             }
 
             WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Playing => {

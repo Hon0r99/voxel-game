@@ -35,6 +35,8 @@ pub enum Screen {
     Inventory,
     Paused,
     Dead,
+    /// Карта мира (творческий режим).
+    Map,
 }
 
 /// Всё, что нужно интерфейсу на этот кадр.
@@ -51,6 +53,8 @@ pub struct HudView<'a> {
     pub settings: &'a Settings,
     /// Непрозрачность названия выбранного предмета над хотбаром (0 — скрыто).
     pub selection_label: f32,
+    /// Экран карты: масштаб, строится ли картинка, что под курсором.
+    pub map: Option<MapHud<'a>>,
     /// Подсказка вместо названия предмета (режим, скорость полёта, время суток).
     pub notice: Option<&'a str>,
     /// Здоровье и сытость в половинках (0–20); `None` — творческий режим, полосы скрыты.
@@ -94,6 +98,71 @@ impl StationView {
             Self::Chest(_) => Station::Chest,
             Self::Furnace { .. } => Station::Furnace,
         }
+    }
+}
+
+/// Подписи экрана карты.
+#[derive(Clone, Copy, Debug)]
+pub struct MapHud<'a> {
+    /// Блоков на пиксель картинки.
+    pub scale: i32,
+    /// Картинка ещё строится (показывается прежняя или ничего).
+    pub building: bool,
+    /// Описание точки под курсором.
+    pub hover: Option<&'a str>,
+}
+
+/// Квадрат картинки карты: по центру экрана, с местом под заголовок и подсказки.
+pub fn map_rect(size: (f32, f32)) -> [f32; 4] {
+    let side = (size.0.min(size.1 - 2.0 * (TITLE_HEIGHT + 16.0)) * 0.9).floor();
+    [
+        ((size.0 - side) / 2.0).floor(),
+        ((size.1 - side) / 2.0).floor(),
+        side,
+        side,
+    ]
+}
+
+/// Точка курсора в пикселях картинки карты (`0..map_size`), если она над картой.
+pub fn map_pixel(size: (f32, f32), point: (f32, f32), map_size: u32) -> Option<(f32, f32)> {
+    let [x, y, w, h] = map_rect(size);
+    let inside = point.0 >= x && point.0 < x + w && point.1 >= y && point.1 < y + h;
+    inside.then(|| {
+        (
+            (point.0 - x) / w * map_size as f32,
+            (point.1 - y) / h * map_size as f32,
+        )
+    })
+}
+
+/// Подписи и рамка карты; сама картинка рисуется под интерфейсом (renderer/map_view.rs),
+/// поэтому поверх неё здесь — только метка игрока.
+fn draw_map(ui: &mut UiBuilder, size: (f32, f32), map: MapHud) {
+    let [x, y, w, h] = map_rect(size);
+    // Тёмные поля вокруг карты — без затемнения самой картинки.
+    ui.rect(0.0, 0.0, size.0, y, DIM);
+    ui.rect(0.0, y + h, size.0, size.1 - y - h, DIM);
+    ui.rect(0.0, y, x, h, DIM);
+    ui.rect(x + w, y, size.0 - x - w, h, DIM);
+    ui.frame(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 1.0, GRAY);
+    let title = format!("Карта  {} блок/пикс.", map.scale);
+    ui.text(x, y - TITLE_HEIGHT, &title, WHITE);
+    if map.building {
+        ui.text(
+            x + w - UiBuilder::text_width("Строится..."),
+            y - TITLE_HEIGHT,
+            "Строится...",
+            YELLOW,
+        );
+    }
+    // Игрок — в центре карты.
+    let (cx, cy) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
+    ui.rect(cx - 2.0, cy - 2.0, 5.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
+    ui.rect(cx - 1.0, cy - 1.0, 3.0, 3.0, [1.0, 0.2, 0.2, 1.0]);
+    let hint = "Колесо - масштаб  Клик - телепорт  P - сохранить PNG  M - закрыть";
+    ui.text(x, y + h + 4.0, hint, GRAY);
+    if let Some(hover) = map.hover {
+        ui.text(x, y + h + 14.0, hover, WHITE);
     }
 }
 
@@ -163,7 +232,10 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
             draw_air(ui, size, air);
         }
     }
-    draw_hotbar(ui, size, view);
+    // На экране карты хотбар не нужен и мешал бы подписям.
+    if view.screen != Screen::Map {
+        draw_hotbar(ui, size, view);
+    }
     if let Some(progress) = view.break_progress {
         // Полоска под прицелом.
         let (x, y) = ((size.0 / 2.0 - 12.0).floor(), (size.1 / 2.0 + 8.0).floor());
@@ -176,6 +248,11 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
         Screen::Inventory => draw_inventory(ui, size, view),
         Screen::Paused => draw_pause(ui, size, view),
         Screen::Dead => draw_death(ui, size, view.mouse),
+        Screen::Map => {
+            if let Some(map) = view.map {
+                draw_map(ui, size, map);
+            }
+        }
     }
 }
 
@@ -858,6 +935,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         }),
         1 => (Screen::Inventory, true, (size.0 / 2.0, size.1 / 2.0)),
         4 => (Screen::Inventory, false, (0.0, 0.0)),
+        5 => (Screen::Map, true, (0.0, 0.0)),
         2 => (Screen::Paused, false, (size.0 / 2.0, size.1 / 2.0 - 2.0)),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
@@ -871,6 +949,11 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         settings: &settings,
         selection_label: 1.0,
         notice: None,
+        map: (variant == 5).then_some(MapHud {
+            scale: 4,
+            building: false,
+            hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),
+        }),
         vitals: (!creative).then_some((17, 12)),
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),

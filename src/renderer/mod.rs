@@ -4,6 +4,7 @@ mod clouds;
 mod crosshair;
 mod font;
 mod gpu_timer;
+mod map_view;
 mod models;
 mod outline;
 mod placeholder_textures;
@@ -37,6 +38,8 @@ use crate::world::{
 use clouds::CloudLayer;
 use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
+pub use map_view::MAP_SIZE;
+use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use outline::BlockOutline;
@@ -239,6 +242,7 @@ pub struct Renderer {
     outline: BlockOutline,
     sky: SkyRenderer,
     post: PostProcess,
+    map: MapOverlay,
     clouds: CloudLayer,
     sprites: SpriteRenderer,
     sprite_list: Vec<Sprite>,
@@ -367,6 +371,7 @@ impl Renderer {
         let sky = SkyRenderer::new(&device, HDR_FORMAT);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let post = PostProcess::new(&device, &queue, config.format, config.width, config.height);
+        let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let models = ModelRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
@@ -387,6 +392,7 @@ impl Renderer {
             outline,
             sky,
             post,
+            map,
             clouds,
             sprites,
             sprite_list: Vec::new(),
@@ -430,6 +436,23 @@ impl Renderer {
     /// Интерфейс, который будет нарисован в следующих кадрах поверх мира.
     pub fn set_ui(&mut self, ui: &UiBuilder) {
         self.ui.upload(&self.device, &self.queue, ui);
+    }
+
+    /// Новая картинка карты мира (RGBA8 `MAP_SIZE²`).
+    pub fn set_map_image(&self, pixels: &[u8]) {
+        self.map.set_image(&self.queue, pixels);
+    }
+
+    /// Где показать карту: `[x, y, ширина, высота]` в пикселях интерфейса; `None` — скрыть.
+    pub fn set_map_rect(&mut self, rect: Option<[f32; 4]>) {
+        let size = self.ui.begin().size();
+        let ndc = rect.map(|[x, y, w, h]| {
+            (
+                [x / size.0 * 2.0 - 1.0, 1.0 - (y + h) / size.1 * 2.0],
+                [(x + w) / size.0 * 2.0 - 1.0, 1.0 - y / size.1 * 2.0],
+            )
+        });
+        self.map.set_rect(&self.queue, ndc);
     }
 
     /// Блок под прицелом, вокруг которого рисуется контур.
@@ -831,6 +854,7 @@ impl Renderer {
             });
             self.post.draw(&mut pass);
             self.crosshair.draw(&mut pass);
+            self.map.draw(&mut pass);
             self.ui.draw(&mut pass);
         }
         encoder
@@ -1347,6 +1371,23 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-4.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
+
+        // Пятый кадр: открытый экран карты мира поверх игры.
+        let view = crate::world::map::MapView {
+            center: glam::IVec2::new(8, 8),
+            scale: 4,
+            size: MAP_SIZE,
+        };
+        renderer.set_map_image(&crate::world::map::render(&generator, view));
+        let mut ui = renderer.ui_begin();
+        renderer.set_map_rect(Some(crate::hud::map_rect(ui.size())));
+        crate::hud::draw_preview(&mut ui, 5);
+        renderer.set_ui(&ui);
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-5.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
@@ -1370,6 +1411,7 @@ mod tests {
         let _models = ModelRenderer::new(&device, &pipelines.layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, format);
         let _post = PostProcess::new(&device, &queue, format, 1280, 800);
+        let _map = MapOverlay::new(&device, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
