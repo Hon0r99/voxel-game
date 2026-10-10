@@ -15,13 +15,14 @@ use winit::{
 use crate::{
     fly_camera::FlyCamera,
     renderer::{Camera, RenderStats, Renderer},
-    streaming::{ChunkStreamer, column_of},
+    streaming::{
+        ChunkStreamer, MeshScheduler, WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
+    },
     world::{
         World,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
-        meshing::{self, ChunkNeighborhood},
         raycast::raycast,
     },
 };
@@ -32,12 +33,12 @@ const WINDOW_TITLE: &str = "Voxel Engine";
 /// камера не улетала на большое расстояние за один кадр.
 const MAX_FRAME_DT: f32 = 0.1;
 
-/// Время кадра на перестройку мешей. Остаток очереди переходит на следующие кадры,
-/// поэтому массовые изменения не вызывают фриз.
-const REMESH_BUDGET: Duration = Duration::from_millis(4);
+/// Время кадра главного потока на отправку чанков в мешинг (копирование окрестностей).
+/// Остаток очереди переходит на следующие кадры, поэтому массовые изменения не вызывают фриз.
+const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 
-/// Время кадра на генерацию новых столбцов чанков.
-const GENERATION_BUDGET: Duration = Duration::from_millis(3);
+/// Время кадра на встраивание готовых столбцов и загрузку мешей на GPU.
+const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 
 /// Радиус загрузки мира в столбцах чанков.
 const VIEW_DISTANCE_CHUNKS: i32 = 12;
@@ -74,6 +75,8 @@ struct State {
     renderer: Renderer,
     world: World,
     streamer: ChunkStreamer,
+    mesh_scheduler: MeshScheduler,
+    tasks: WorldTasks,
     camera: Camera,
     fly_camera: FlyCamera,
     cursor_grabbed: bool,
@@ -115,8 +118,14 @@ impl State {
         let fog_end = ((VIEW_DISTANCE_CHUNKS - 1) * CHUNK_SIZE as i32) as f32;
         renderer.set_fog_range(fog_end * 0.65, fog_end);
 
-        let generator = TerrainGenerator::new(seed);
-        tracing::info!(seed, view_distance = VIEW_DISTANCE_CHUNKS, "Мир создан");
+        let generator = Arc::new(TerrainGenerator::new(seed));
+        let tasks = spawn_world_tasks(generator.clone());
+        tracing::info!(
+            seed,
+            view_distance = VIEW_DISTANCE_CHUNKS,
+            worker_threads = tasks.thread_count(),
+            "Мир создан"
+        );
 
         // Старт над началом координат, взгляд по диагонали вниз.
         let spawn = Vec3::new(
@@ -130,7 +139,9 @@ impl State {
             window,
             renderer,
             world: World::default(),
-            streamer: ChunkStreamer::new(generator, VIEW_DISTANCE_CHUNKS),
+            streamer: ChunkStreamer::new(VIEW_DISTANCE_CHUNKS),
+            mesh_scheduler: MeshScheduler::default(),
+            tasks,
             camera,
             fly_camera: FlyCamera::default(),
             cursor_grabbed: false,
@@ -210,39 +221,56 @@ impl State {
         true
     }
 
-    /// Перестраивает меши изменённых чанков, начиная с ближайших к камере, в пределах бюджета.
-    fn remesh_dirty_chunks(&mut self) {
-        let started = Instant::now();
-        let camera_chunk = ChunkPos::split(self.camera.position.floor().as_ivec3()).0;
-        let dirty = self.world.dirty_chunks_by_distance(camera_chunk);
+    /// Шаг конвейера мира: заказать нужные столбцы, встроить готовые результаты рабочих потоков,
+    /// отправить изменённые чанки на мешинг.
+    fn update_world(&mut self) {
+        self.streamer
+            .update(&mut self.world, &self.tasks, self.camera.position);
+        self.apply_task_results();
 
-        if dirty.is_empty() {
-            if self.streamer.pending_columns() == 0
-                && let Some(start) = self.initial_loading.take()
-            {
-                tracing::info!(
-                    elapsed = ?start.elapsed(),
-                    columns = self.streamer.loaded_columns(),
-                    chunks = self.world.chunk_count(),
-                    "Начальная область загружена"
-                );
-            }
-            return;
+        let removed = self.mesh_scheduler.dispatch(
+            &mut self.world,
+            &self.streamer,
+            &self.tasks,
+            MESH_DISPATCH_BUDGET,
+        );
+        for pos in removed {
+            self.renderer.remove_chunk_mesh(pos);
         }
 
-        for pos in dirty {
-            if started.elapsed() >= REMESH_BUDGET {
-                break;
-            }
+        let idle = self.streamer.pending_columns() == 0
+            && self.mesh_scheduler.in_flight() == 0
+            && self.world.dirty_count() == 0;
+        if idle && let Some(start) = self.initial_loading.take() {
+            tracing::info!(
+                elapsed = ?start.elapsed(),
+                columns = self.streamer.loaded_columns(),
+                chunks = self.world.chunk_count(),
+                "Начальная область загружена"
+            );
+        }
+    }
 
-            let renderable = self.streamer.is_renderable(column_of(pos));
-            let mesh = if renderable && self.world.chunk(pos).is_some() {
-                meshing::build_chunk_mesh(&ChunkNeighborhood::gather(&self.world, pos))
-            } else {
-                meshing::ChunkMesh::default()
+    fn apply_task_results(&mut self) {
+        let started = Instant::now();
+        while started.elapsed() < RESULTS_BUDGET {
+            let Some(result) = self.tasks.try_recv() else {
+                break;
             };
-            self.renderer.upload_chunk_mesh(pos, &mesh);
-            self.world.mark_clean(pos);
+            match result {
+                WorldJobResult::Generated { column, chunks } => {
+                    self.streamer.on_generated(&mut self.world, column, chunks);
+                }
+                WorldJobResult::Meshed {
+                    pos,
+                    revision,
+                    mesh,
+                } => {
+                    if self.mesh_scheduler.accept(pos, revision) {
+                        self.renderer.upload_chunk_mesh(pos, &mesh);
+                    }
+                }
+            }
         }
     }
 
@@ -253,9 +281,7 @@ impl State {
 
         self.fly_camera
             .update(&mut self.camera, frame_time.as_secs_f32().min(MAX_FRAME_DT));
-        self.streamer
-            .update(&mut self.world, self.camera.position, GENERATION_BUDGET);
-        self.remesh_dirty_chunks();
+        self.update_world();
         self.render_stats = self.renderer.render(&self.camera);
 
         if let Some(summary) = self.frame_stats.record(frame_time) {

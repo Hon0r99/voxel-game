@@ -129,6 +129,10 @@ impl World {
         dirty
     }
 
+    pub fn dirty_count(&self) -> usize {
+        self.dirty.len()
+    }
+
     pub fn mark_clean(&mut self, pos: ChunkPos) {
         self.dirty.remove(&pos);
     }

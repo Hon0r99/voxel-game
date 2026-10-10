@@ -2,6 +2,7 @@ mod app;
 mod fly_camera;
 mod renderer;
 mod streaming;
+mod tasks;
 mod world;
 
 use winit::event_loop::{ControlFlow, EventLoop};

@@ -273,6 +273,10 @@ impl Renderer {
         self.fog_range = (start, end);
     }
 
+    pub fn remove_chunk_mesh(&mut self, pos: ChunkPos) {
+        self.chunk_meshes.remove(&pos);
+    }
+
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
     pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
         let opaque = GpuMesh::new(&self.device, &mesh.opaque);
