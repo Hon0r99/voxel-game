@@ -286,7 +286,8 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     let block = neighborhood.get(cell);
     let def = block.def();
     let textures = def.textures?;
-    if def.shape != BlockShape::Cube {
+    // Листва строится отдельно — пышными гранями (`push_leaf_face`).
+    if def.shape != BlockShape::Cube || is_foliage(def) {
         return None;
     }
 
@@ -427,6 +428,42 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    // Листва: наружные грани — увеличенные и вынесенные наружу пластины, силуэт кроны
+    // неровный и «лохматый»; на части верхних граней — наклонная пластинка для объёма.
+    for y in 0..SIZE as i32 {
+        for z in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                let cell = IVec3::new(x, y, z);
+                let block = neighborhood.get(cell);
+                let def = block.def();
+                if def.shape != BlockShape::Cube || !is_foliage(def) {
+                    continue;
+                }
+                let Some(textures) = def.textures else {
+                    continue;
+                };
+                let layer = textures[0].layer();
+                for face in Face::ALL {
+                    let front = cell + IVec3::from(face.normal());
+                    let neighbor = neighborhood.get(front);
+                    if neighbor.is_opaque()
+                        || neighbor == block
+                        || shape::covers(neighbor, face.opposite())
+                    {
+                        continue;
+                    }
+                    let corners = std::array::from_fn(|corner| {
+                        corner_light(neighborhood, front, face, corner)
+                    });
+                    mesh.opaque.push_leaf_face(cell, face, layer, corners);
+                    if face == Face::PosY {
+                        mesh.opaque.push_leaf_card(cell, layer, corners[0]);
+                    }
+                }
+            }
+        }
+    }
+
     // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно.
     for y in 0..SIZE as i32 {
         for z in 0..SIZE as i32 {
@@ -446,7 +483,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                         neighborhood,
                         cell,
                         cuboid,
-                        CuboidRole::of(def.shape, index, cuboid),
+                        CuboidRole::of(def.shape, index, connections),
                         connections,
                         &textures,
                     );
@@ -493,39 +530,34 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
 #[derive(Clone, Copy)]
 enum CuboidRole {
     Whole,
-    Center,
+    /// Центр бруса и его полутолщина.
+    Center(u8),
     Arm(Face),
 }
 
 impl CuboidRole {
-    fn of(block_shape: BlockShape, index: usize, cuboid: Cuboid) -> Self {
-        if !matches!(block_shape, BlockShape::Post { .. }) {
+    /// Роль части по её номеру в `shape::cuboids`: у бруса центр, затем отростки
+    /// в порядке `Face::ALL`.
+    fn of(block_shape: BlockShape, index: usize, arms: shape::Arms) -> Self {
+        let BlockShape::Post { radius } = block_shape else {
             return Self::Whole;
-        }
+        };
         if index == 0 {
-            return Self::Center;
+            return Self::Center(radius);
         }
-        // Отросток упирается в границу блока ровно с одной стороны.
         let face = Face::ALL
             .into_iter()
-            .find(|face| {
-                let axis = face.axis();
-                let at_border = if face.normal()[axis] > 0 {
-                    cuboid.max[axis] == shape::SUB
-                } else {
-                    cuboid.min[axis] == 0
-                };
-                let center_span = cuboid.min[axis] > 0 || cuboid.max[axis] < shape::SUB;
-                at_border && center_span
-            })
-            .unwrap_or(Face::PosY);
+            .filter(|face| arms[face.index()] > 0)
+            .nth(index - 1)
+            .expect("отросток есть в маске");
         Self::Arm(face)
     }
 
-    fn hides(self, face: Face, connections: u8) -> bool {
+    fn hides(self, face: Face, arms: shape::Arms) -> bool {
         match self {
             Self::Whole => false,
-            Self::Center => connections & (1 << face.index()) != 0,
+            // Грань центра закрыта, только если отросток той же толщины.
+            Self::Center(radius) => arms[face.index()] >= radius,
             Self::Arm(direction) => face == direction || face == direction.opposite(),
         }
     }
@@ -616,7 +648,114 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
     mesh
 }
 
+/// Листва: качающийся полупрозрачный куб (листья, хвоя).
+fn is_foliage(def: &super::block::BlockDef) -> bool {
+    def.waves && def.shape == BlockShape::Cube
+}
+
+/// Псевдослучайное число для клетки — разброс пышных граней листвы.
+fn cell_hash(cell: UVec3, salt: u32) -> u32 {
+    let mut h = cell.x.wrapping_mul(0x9e37_79b1)
+        ^ cell.y.wrapping_mul(0x85eb_ca77)
+        ^ cell.z.wrapping_mul(0xc2b2_ae3d)
+        ^ salt.wrapping_mul(0x27d4_eb2f);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^ (h >> 12)
+}
+
 impl MeshData {
+    /// Пышная грань листвы: квадрат грани, увеличенный примерно в 1.35 раза и вынесенный
+    /// наружу на 2–4 шестнадцатых (у каждой клетки по-своему — соседние не совпадают).
+    fn push_leaf_face(&mut self, cell: IVec3, face: Face, layer: u32, corners: [CornerLight; 4]) {
+        let local = cell.as_uvec3();
+        let jitter = cell_hash(local, face.index() as u32);
+        let grow = 5 + (jitter % 3) as i32; // полуприрост стороны в 1/16
+        let push = 2 + ((jitter >> 4) % 3) as i32;
+        let axis = face.axis();
+        let sign = face.normal()[axis];
+        let base = self.vertices.len() as u16;
+        for (corner, (uv, light)) in FACE_CORNERS[face.index()]
+            .iter()
+            .zip(CORNER_UVS.into_iter().zip(corners))
+        {
+            let mut position = IVec3::ZERO;
+            for i in 0..3 {
+                let at = corner[i] as i32 * SUB as i32;
+                position[i] = if i == axis {
+                    at + sign * push
+                } else if corner[i] == 1 {
+                    at + grow
+                } else {
+                    at - grow
+                };
+            }
+            // UV растут вместе с квадратом; сдвиг на повтор текстуры держит их положительными.
+            let uv = uv.map(|c| {
+                if c == 1 {
+                    2 * SUB + grow as u32
+                } else {
+                    SUB - grow as u32
+                }
+            });
+            self.vertices.push(BlockVertex::new(
+                cell * SUB as i32 + position,
+                uv,
+                face.index() as u32,
+                layer,
+                light,
+                true,
+            ));
+        }
+        let [a, b, c, d] = corners.map(CornerLight::brightness);
+        let indices = if b + d > a + c {
+            [1, 2, 3, 1, 3, 0]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
+        self.indices
+            .extend(indices.into_iter().map(|offset| base + offset));
+    }
+
+    /// Наклонная пластинка листвы над верхом кроны (на половине клеток): разбивает плоскую
+    /// крышку кроны. Освещается как растение, видна с обеих сторон.
+    fn push_leaf_card(&mut self, cell: IVec3, layer: u32, light: CornerLight) {
+        let jitter = cell_hash(cell.as_uvec3(), 9);
+        if jitter % 2 == 0 {
+            return;
+        }
+        let half = SUB as i32 * 6 / 10;
+        let lift = 4 + ((jitter >> 3) % 4) as i32;
+        let tilt = 5 + ((jitter >> 6) % 4) as i32;
+        // Ось наклона — вдоль X или Z, сторона — по хешу.
+        let along_x = (jitter >> 9) % 2 == 0;
+        let center = cell * SUB as i32 + IVec3::new(8, SUB as i32 + lift, 8);
+        let (side, rise) = if along_x {
+            (IVec3::new(half, 0, 0), IVec3::new(0, tilt, half))
+        } else {
+            (IVec3::new(0, 0, half), IVec3::new(half, tilt, 0))
+        };
+        let corners = [
+            center - side - rise,
+            center + side - rise,
+            center + side + rise,
+            center - side + rise,
+        ];
+        let base = self.vertices.len() as u16;
+        for (corner, uv) in corners.into_iter().zip(CORNER_UVS) {
+            self.vertices.push(BlockVertex::new(
+                corner,
+                uv.map(|c| c * SUB),
+                CROSS_FACE,
+                layer,
+                light,
+                true,
+            ));
+        }
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|offset| base + offset));
+    }
+
     /// Грани параллелепипеда блока неполной формы. Грань на границе блока скрыта, если её
     /// закрывает сосед; свет — из клетки перед гранью (на границе) или из своей (внутри).
     fn push_cuboid(
@@ -625,7 +764,7 @@ impl MeshData {
         cell: IVec3,
         cuboid: Cuboid,
         role: CuboidRole,
-        connections: u8,
+        connections: shape::Arms,
         textures: &[super::block::TextureId; 6],
     ) {
         let block = neighborhood.get(cell);

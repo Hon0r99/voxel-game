@@ -61,9 +61,12 @@ impl Cuboids {
     }
 }
 
-/// Части формы блока. `connections` — битовая маска сторон (`Face::index`), к которым
-/// брус тянет отростки; для других форм не важна.
-pub fn cuboids(shape: BlockShape, connections: u8) -> Cuboids {
+/// Отростки бруса по сторонам (`Face::index`): полутолщина в 1/16, 0 — нет отростка.
+pub type Arms = [u8; 6];
+
+/// Части формы блока: у бруса — центр, затем отростки в порядке `Face::ALL`.
+/// `arms` для других форм не важны.
+pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
     let mut parts = Cuboids::new();
     match shape {
         BlockShape::Cube => parts.push(Cuboid::FULL),
@@ -80,11 +83,17 @@ pub fn cuboids(shape: BlockShape, connections: u8) -> Cuboids {
             };
             parts.push(center);
             for face in Face::ALL {
-                if connections & (1 << face.index()) == 0 {
+                let thickness = arms[face.index()];
+                if thickness == 0 {
                     continue;
                 }
                 let axis = face.axis();
-                let mut arm = center;
+                // Отросток тоньше центра, если сосед тоньше: ствол сужается в ветвь у своей
+                // поверхности, без ступеньки на границе клеток.
+                let mut arm = Cuboid {
+                    min: [SUB / 2 - thickness; 3],
+                    max: [SUB / 2 + thickness; 3],
+                };
                 if face.normal()[axis] > 0 {
                     arm.min[axis] = high;
                     arm.max[axis] = SUB;
@@ -99,21 +108,24 @@ pub fn cuboids(shape: BlockShape, connections: u8) -> Cuboids {
     parts
 }
 
-/// Соединяется ли брус с соседом: древесина — всегда, твёрдая опора снизу — корнем в неё.
-fn connects_to(neighbor: BlockId, face: Face) -> bool {
+/// Толщина отростка к соседу: к брусу — по более тонкому из двух, к бревну и к твёрдой
+/// опоре снизу (корень в землю) — своя; к остальному отростка нет.
+fn arm_toward(radius: u8, neighbor: BlockId, face: Face) -> u8 {
     let def = neighbor.def();
-    def.wood || (face == Face::NegY && neighbor.is_opaque())
+    match def.shape {
+        BlockShape::Post { radius: other } => radius.min(other),
+        _ if def.wood => radius,
+        _ if face == Face::NegY && neighbor.is_opaque() => radius,
+        _ => 0,
+    }
 }
 
-/// Маска отростков бруса в `cell` по соседям (для других форм — 0).
-pub fn connections(block: BlockId, cell: IVec3, get: impl Fn(IVec3) -> BlockId) -> u8 {
-    if !matches!(block.def().shape, BlockShape::Post { .. }) {
-        return 0;
-    }
-    Face::ALL
-        .into_iter()
-        .filter(|face| connects_to(get(cell + IVec3::from(face.normal())), *face))
-        .fold(0, |mask, face| mask | 1 << face.index())
+/// Отростки бруса в `cell` по соседям (для других форм — нет).
+pub fn connections(block: BlockId, cell: IVec3, get: impl Fn(IVec3) -> BlockId) -> Arms {
+    let BlockShape::Post { radius } = block.def().shape else {
+        return [0; 6];
+    };
+    Face::ALL.map(|face| arm_toward(radius, get(cell + IVec3::from(face.normal())), face))
 }
 
 /// Полностью ли блок закрывает свою сторону `face` (сосед за ней её грань не рисует).
@@ -174,14 +186,17 @@ mod tests {
 
     #[test]
     fn post_grows_arms_toward_connections() {
-        let up_and_east = 1 << Face::PosY.index() | 1 << Face::PosX.index();
-        let parts: Vec<_> = cuboids(BlockShape::Post { radius: 4 }, up_and_east)
+        let mut arms = [0; 6];
+        arms[Face::PosY.index()] = 4;
+        arms[Face::PosX.index()] = 2;
+        let parts: Vec<_> = cuboids(BlockShape::Post { radius: 4 }, arms)
             .iter()
             .collect();
         assert_eq!(parts.len(), 3);
+        // К тонкой ветви — тонкий отросток.
         assert!(parts.contains(&Cuboid {
-            min: [12, 4, 4],
-            max: [16, 12, 12]
+            min: [12, 6, 6],
+            max: [16, 10, 10]
         }));
         assert!(parts.contains(&Cuboid {
             min: [4, 12, 4],

@@ -125,8 +125,14 @@ impl Grower {
         }
     }
 
+    /// Направление ветви: чаще по сторонам света — диагональ растёт «лесенкой» из колен.
     fn direction(&mut self) -> IVec2 {
-        DIRECTIONS[(self.rng.next() % 8) as usize]
+        let index = (self.rng.next() % 8) as usize;
+        if self.rng.next().is_multiple_of(4) {
+            DIRECTIONS[index]
+        } else {
+            DIRECTIONS[index & !1]
+        }
     }
 }
 
@@ -195,8 +201,9 @@ fn oak(grower: &mut Grower, base: IVec3) {
         let direction = grower.direction();
         let length = grower.range(2, 3);
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_BRANCH);
-        let (rx, ry) = (1.7 + 0.6 * grower.unit(), 1.4 + 0.3 * grower.unit());
-        grower.crown(end + IVec3::Y, rx, ry, BlockId::OAK_LEAVES);
+        // Крона прямо на конце ветви: конец прячется в листве.
+        let (rx, ry) = (1.9 + 0.6 * grower.unit(), 1.5 + 0.3 * grower.unit());
+        grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
     }
     let rx = 2.1 + 0.6 * grower.unit();
     grower.crown(top + IVec3::Y, rx, 1.9, BlockId::OAK_LEAVES);
@@ -222,7 +229,7 @@ fn old_oak(grower: &mut Grower, base: IVec3) {
         let length = grower.range(3, 4);
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_TRUNK);
         let (rx, ry) = (2.8 + 0.8 * grower.unit(), 2.0 + 0.5 * grower.unit());
-        grower.crown(end + IVec3::Y, rx, ry, BlockId::OAK_LEAVES);
+        grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
     }
     grower.crown(top + IVec3::Y * 2, 3.5, 2.6, BlockId::OAK_LEAVES);
 }
