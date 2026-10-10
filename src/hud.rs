@@ -4,6 +4,7 @@
 //! клик всегда приходится туда, где элемент нарисован. Координаты — в пикселях интерфейса.
 
 use crate::{
+    containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
     items::{HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
     renderer::{Color, UiBuilder},
     settings::Settings,
@@ -26,6 +27,7 @@ const DIM: Color = [0.0, 0.0, 0.0, 0.5];
 const HOVER: Color = [1.0, 1.0, 1.0, 0.25];
 const BUTTON: Color = [0.25, 0.25, 0.3, 0.95];
 const BUTTON_HOVER: Color = [0.4, 0.4, 0.5, 0.95];
+const FLAME: Color = [1.0, 0.6, 0.15, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -57,8 +59,40 @@ pub struct HudView<'a> {
     pub air: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
-    /// Сетка крафта в окне инвентаря (выживание).
-    pub crafting: Option<CraftingView>,
+    /// Верх окна инвентаря: сетка крафта, сундук или печь; `None` — палитра творческого режима.
+    pub station: Option<StationView>,
+}
+
+/// Что открыто в верхней части окна инвентаря.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    /// Сетка крафта 2×2 (инвентарь) или 3×3 (верстак).
+    Craft(usize),
+    Chest,
+    Furnace,
+}
+
+/// Содержимое верхней части окна для отрисовки.
+#[derive(Clone, Copy, Debug)]
+pub enum StationView {
+    Crafting(CraftingView),
+    Chest([Option<ItemStack>; CHEST_SLOTS]),
+    Furnace {
+        slots: [Option<ItemStack>; 3],
+        /// Сколько осталось гореть топливу и готовность предмета, 0..1.
+        burn: f32,
+        progress: f32,
+    },
+}
+
+impl StationView {
+    pub fn station(&self) -> Station {
+        match self {
+            Self::Crafting(crafting) => Station::Craft(crafting.size),
+            Self::Chest(_) => Station::Chest,
+            Self::Furnace { .. } => Station::Furnace,
+        }
+    }
 }
 
 /// Состояние сетки крафта для отрисовки.
@@ -80,6 +114,8 @@ pub enum InventoryTarget {
     CraftGrid(usize),
     /// Слот результата крафта.
     CraftOutput,
+    /// Слот сундука или печи.
+    Container(usize),
     /// Внутри окна, но не на слоте.
     Panel,
     Outside,
@@ -278,36 +314,42 @@ fn draw_stack(ui: &mut UiBuilder, x: f32, y: f32, stack: ItemStack, show_count: 
     }
 }
 
-/// Окно инвентаря: сверху сетка (рюкзак или палитра), внизу хотбар.
+/// Окно инвентаря: сверху станция (крафт, сундук, печь), под ней сетка (рюкзак или палитра),
+/// внизу хотбар.
 struct InventoryLayout {
     panel: Rect,
     grid: (f32, f32),
     top_rows: usize,
-    /// Левый верхний угол сетки крафта и её размер; `None` в творческом режиме.
-    craft: Option<(f32, f32, usize)>,
+    /// Левый верхний угол станции и что это; `None` — палитра творческого режима.
+    station: Option<(f32, f32, Station)>,
 }
 
-/// Зазор под сеткой крафта.
+/// Зазор под станцией.
 const CRAFT_GAP: f32 = 8.0;
 
 fn palette_rows() -> usize {
     ItemId::all().count().div_ceil(HOTBAR_SLOTS)
 }
 
-fn inventory_layout(size: (f32, f32), creative: bool, craft_size: usize) -> InventoryLayout {
-    let top_rows = if creative {
-        palette_rows()
-    } else {
-        (INVENTORY_SLOTS - HOTBAR_SLOTS) / HOTBAR_SLOTS
+/// Высота станции в рядах слотов.
+fn station_rows(station: Station) -> usize {
+    match station {
+        Station::Craft(side) => side,
+        Station::Chest | Station::Furnace => 3,
+    }
+}
+
+fn inventory_layout(size: (f32, f32), station: Option<Station>) -> InventoryLayout {
+    let top_rows = match station {
+        None => palette_rows(),
+        Some(_) => (INVENTORY_SLOTS - HOTBAR_SLOTS) / HOTBAR_SLOTS,
     };
-    let craft_height = if creative {
-        0.0
-    } else {
-        craft_size as f32 * SLOT + CRAFT_GAP
-    };
+    let station_height = station.map_or(0.0, |station| {
+        station_rows(station) as f32 * SLOT + CRAFT_GAP
+    });
     let width = HOTBAR_SLOTS as f32 * SLOT + 2.0 * PANEL_PADDING;
     let height = TITLE_HEIGHT
-        + craft_height
+        + station_height
         + (top_rows + 1) as f32 * SLOT
         + HOTBAR_GAP
         + 2.0 * PANEL_PADDING;
@@ -318,34 +360,82 @@ fn inventory_layout(size: (f32, f32), creative: bool, craft_size: usize) -> Inve
         h: height,
     };
     let top = panel.y + PANEL_PADDING + TITLE_HEIGHT;
+    let left = panel.x + PANEL_PADDING;
     InventoryLayout {
-        grid: (panel.x + PANEL_PADDING, top + craft_height),
-        craft: (!creative).then_some((panel.x + PANEL_PADDING + SLOT, top, craft_size)),
+        grid: (left, top + station_height),
+        station: station.map(|station| {
+            // Сетка крафта сдвинута на слот вправо, чтобы справа уместился результат.
+            let x = if matches!(station, Station::Craft(_)) {
+                left + SLOT
+            } else {
+                left
+            };
+            (x, top, station)
+        }),
         panel,
         top_rows,
     }
 }
 
+fn slot_at(x: f32, y: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        w: SLOT,
+        h: SLOT,
+    }
+}
+
 impl InventoryLayout {
     fn craft_cell(&self, index: usize) -> Option<Rect> {
-        let (x, y, side) = self.craft?;
-        (index < side * side).then(|| Rect {
-            x: x + (index % side) as f32 * SLOT,
-            y: y + (index / side) as f32 * SLOT,
-            w: SLOT,
-            h: SLOT,
+        let Some((x, y, Station::Craft(side))) = self.station else {
+            return None;
+        };
+        (index < side * side).then(|| {
+            slot_at(
+                x + (index % side) as f32 * SLOT,
+                y + (index / side) as f32 * SLOT,
+            )
         })
     }
 
     /// Слот результата — правее сетки, по её середине.
     fn craft_output(&self) -> Option<Rect> {
-        let (x, y, side) = self.craft?;
-        Some(Rect {
-            x: x + (side as f32 + 1.5) * SLOT,
-            y: y + ((side - 1) as f32 * SLOT / 2.0).floor(),
-            w: SLOT,
-            h: SLOT,
-        })
+        let Some((x, y, Station::Craft(side))) = self.station else {
+            return None;
+        };
+        Some(slot_at(
+            x + (side as f32 + 1.5) * SLOT,
+            y + ((side - 1) as f32 * SLOT / 2.0).floor(),
+        ))
+    }
+
+    /// Слот сундука (три ряда по девять) или печи: вход над топливом, результат справа.
+    fn container_cell(&self, index: usize) -> Option<Rect> {
+        let (x, y, station) = self.station?;
+        match station {
+            Station::Chest => (index < CHEST_SLOTS).then(|| {
+                slot_at(
+                    x + (index % HOTBAR_SLOTS) as f32 * SLOT,
+                    y + (index / HOTBAR_SLOTS) as f32 * SLOT,
+                )
+            }),
+            Station::Furnace => match index {
+                FURNACE_INPUT => Some(slot_at(x + 2.0 * SLOT, y)),
+                FURNACE_FUEL => Some(slot_at(x + 2.0 * SLOT, y + 2.0 * SLOT)),
+                FURNACE_OUTPUT => Some(slot_at(x + 6.0 * SLOT, y + SLOT)),
+                _ => None,
+            },
+            Station::Craft(_) => None,
+        }
+    }
+
+    fn container_slots(&self) -> usize {
+        match self.station {
+            Some((_, _, Station::Chest)) => CHEST_SLOTS,
+            Some((_, _, Station::Furnace)) => 3,
+            _ => 0,
+        }
     }
 
     /// Клетка сетки; строка `top_rows` — хотбар, отделённый зазором.
@@ -376,11 +466,10 @@ impl InventoryLayout {
 
 pub fn inventory_target(
     size: (f32, f32),
-    creative: bool,
-    craft_size: usize,
+    station: Option<Station>,
     point: (f32, f32),
 ) -> InventoryTarget {
-    let layout = inventory_layout(size, creative, craft_size);
+    let layout = inventory_layout(size, station);
     if !layout.panel.contains(point) {
         return InventoryTarget::Outside;
     }
@@ -390,7 +479,7 @@ pub fn inventory_target(
     {
         return InventoryTarget::CraftOutput;
     }
-    for index in 0..craft_size * craft_size {
+    for index in 0..9 {
         if layout
             .craft_cell(index)
             .is_some_and(|rect| rect.contains(point))
@@ -398,12 +487,20 @@ pub fn inventory_target(
             return InventoryTarget::CraftGrid(index);
         }
     }
+    for index in 0..layout.container_slots() {
+        if layout
+            .container_cell(index)
+            .is_some_and(|rect| rect.contains(point))
+        {
+            return InventoryTarget::Container(index);
+        }
+    }
     for index in 0..HOTBAR_SLOTS {
         if layout.slot(index).contains(point) {
             return InventoryTarget::Slot(index);
         }
     }
-    if creative {
+    if station.is_none() {
         for (index, item) in ItemId::all().enumerate() {
             if layout
                 .cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS)
@@ -424,19 +521,22 @@ pub fn inventory_target(
 
 fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     ui.rect(0.0, 0.0, size.0, size.1, DIM);
-    let craft_size = view.crafting.map_or(2, |crafting| crafting.size);
-    let layout = inventory_layout(size, view.creative, craft_size);
+    let station = view.station.map(|station| station.station());
+    let layout = inventory_layout(size, station);
     let panel = layout.panel;
     ui.rect(panel.x, panel.y, panel.w, panel.h, PANEL);
     ui.frame(panel.x, panel.y, panel.w, panel.h, 1.0, GRAY);
-    let title = match (view.creative, craft_size) {
-        (true, _) => "Предметы",
-        (false, 3) => "Верстак",
-        (false, _) => "Инвентарь",
+    let title = match station {
+        None => "Предметы",
+        Some(Station::Craft(3)) => "Верстак",
+        Some(Station::Craft(_)) => "Инвентарь",
+        Some(Station::Chest) => "Сундук",
+        Some(Station::Furnace) => "Печь",
     };
     ui.text(layout.grid.0, panel.y + PANEL_PADDING, title, GRAY);
 
-    if view.creative {
+    let palette = station.is_none();
+    if palette {
         for (index, item) in ItemId::all().enumerate() {
             let cell = layout.cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS);
             draw_slot(ui, cell, Some(ItemStack::new(item, 1)), false);
@@ -454,31 +554,78 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             !view.creative,
         );
     }
-    if let (Some(crafting), Some(output)) = (view.crafting, layout.craft_output()) {
-        for index in 0..crafting.size * crafting.size {
-            if let Some(cell) = layout.craft_cell(index) {
-                draw_slot(ui, cell, crafting.grid[index], true);
+    match view.station {
+        Some(StationView::Crafting(crafting)) => {
+            for index in 0..crafting.size * crafting.size {
+                if let Some(cell) = layout.craft_cell(index) {
+                    draw_slot(ui, cell, crafting.grid[index], true);
+                }
+            }
+            if let Some(output) = layout.craft_output() {
+                draw_arrow(ui, output.x - SLOT + 3.0, output.y + SLOT / 2.0 - 1.0, 10.0);
+                draw_slot(ui, output, crafting.output, true);
             }
         }
-        // Стрелка от сетки к результату.
-        let (ax, ay) = (output.x - SLOT + 3.0, output.y + SLOT / 2.0 - 1.0);
-        ui.rect(ax, ay, 10.0, 3.0, GRAY);
-        ui.rect(ax + 8.0, ay - 2.0, 2.0, 7.0, GRAY);
-        ui.rect(ax + 10.0, ay - 1.0, 2.0, 5.0, GRAY);
-        draw_slot(ui, output, crafting.output, true);
+        Some(StationView::Chest(slots)) => {
+            for (index, stack) in slots.iter().enumerate() {
+                if let Some(cell) = layout.container_cell(index) {
+                    draw_slot(ui, cell, *stack, true);
+                }
+            }
+        }
+        Some(StationView::Furnace {
+            slots,
+            burn,
+            progress,
+        }) => {
+            if let (Some(input), Some(output)) = (
+                layout.container_cell(FURNACE_INPUT),
+                layout.container_cell(FURNACE_OUTPUT),
+            ) {
+                // Огонь между входом и топливом убывает по мере сгорания.
+                let (fx, fy) = (input.x + 6.0, input.y + SLOT + 4.0);
+                ui.rect(fx, fy, 8.0, 12.0, SLOT_BACKGROUND);
+                let flame = (12.0 * burn).round();
+                ui.rect(fx, fy + 12.0 - flame, 8.0, flame, FLAME);
+                // Стрелка к результату заполняется по готовности предмета.
+                let (ax, ay) = (input.x + 1.5 * SLOT, output.y + SLOT / 2.0 - 1.0);
+                draw_arrow(ui, ax, ay, 2.0 * SLOT);
+                ui.rect(ax, ay, (progress * 2.0 * SLOT).round(), 3.0, WHITE);
+            }
+            for (index, stack) in slots.iter().enumerate() {
+                if let Some(cell) = layout.container_cell(index) {
+                    draw_slot(ui, cell, *stack, true);
+                }
+            }
+        }
+        None => {}
     }
 
     let Some(mouse) = view.mouse else {
         return;
     };
-    let hovered = match inventory_target(size, view.creative, craft_size, mouse) {
+    let hovered = match inventory_target(size, station, mouse) {
         InventoryTarget::Slot(index) => Some((layout.slot(index), view.inventory.slots[index])),
-        InventoryTarget::CraftGrid(index) => layout
-            .craft_cell(index)
-            .zip(view.crafting.map(|crafting| crafting.grid[index])),
-        InventoryTarget::CraftOutput => layout
-            .craft_output()
-            .zip(view.crafting.map(|crafting| crafting.output)),
+        InventoryTarget::CraftGrid(index) => match view.station {
+            Some(StationView::Crafting(crafting)) => layout
+                .craft_cell(index)
+                .map(|cell| (cell, crafting.grid[index])),
+            _ => None,
+        },
+        InventoryTarget::CraftOutput => match view.station {
+            Some(StationView::Crafting(crafting)) => {
+                layout.craft_output().map(|cell| (cell, crafting.output))
+            }
+            _ => None,
+        },
+        InventoryTarget::Container(index) => {
+            let stack = match view.station {
+                Some(StationView::Chest(slots)) => slots.get(index).copied().flatten(),
+                Some(StationView::Furnace { slots, .. }) => slots.get(index).copied().flatten(),
+                _ => None,
+            };
+            layout.container_cell(index).map(|cell| (cell, stack))
+        }
         InventoryTarget::Palette(item) => {
             let index = item.0 as usize;
             Some((
@@ -509,6 +656,13 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             !view.creative,
         );
     }
+}
+
+/// Стрелка вправо длиной `length`.
+fn draw_arrow(ui: &mut UiBuilder, x: f32, y: f32, length: f32) {
+    ui.rect(x, y, length, 3.0, GRAY);
+    ui.rect(x + length - 2.0, y - 2.0, 2.0, 7.0, GRAY);
+    ui.rect(x + length, y - 1.0, 2.0, 5.0, GRAY);
 }
 
 fn draw_tooltip(ui: &mut UiBuilder, (x, y): (f32, f32), text: &str) {
@@ -693,10 +847,11 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
     let size = ui.size();
     let (screen, creative, mouse) = match variant {
         0 => (Screen::Inventory, false, {
-            let slot = inventory_layout(size, false, 2).slot(12);
+            let slot = inventory_layout(size, Some(Station::Craft(2))).slot(12);
             (slot.x + 10.0, slot.y + 10.0)
         }),
         1 => (Screen::Inventory, true, (size.0 / 2.0, size.1 / 2.0)),
+        4 => (Screen::Inventory, false, (0.0, 0.0)),
         2 => (Screen::Paused, false, (size.0 / 2.0, size.1 / 2.0 - 2.0)),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
@@ -713,15 +868,27 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),
         damage_flash: 0.0,
-        crafting: (!creative).then(|| {
-            let mut grid = [None; 9];
-            grid[0] = Some(ItemStack::new(ItemId::OAK_LOG, 3));
-            CraftingView {
-                size: 2,
-                grid,
-                output: Some(ItemStack::new(ItemId::PLANKS, 4)),
-            }
-        }),
+        station: match (creative, variant) {
+            (true, _) => None,
+            (false, 4) => Some(StationView::Furnace {
+                slots: [
+                    Some(ItemStack::new(ItemId::IRON_ORE, 5)),
+                    Some(ItemStack::new(ItemId::COAL, 2)),
+                    Some(ItemStack::new(ItemId::IRON_INGOT, 3)),
+                ],
+                burn: 0.6,
+                progress: 0.4,
+            }),
+            (false, _) => Some(StationView::Crafting({
+                let mut grid = [None; 9];
+                grid[0] = Some(ItemStack::new(ItemId::OAK_LOG, 3));
+                CraftingView {
+                    size: 2,
+                    grid,
+                    output: Some(ItemStack::new(ItemId::PLANKS, 4)),
+                }
+            })),
+        },
     };
     draw(ui, &view);
 }
@@ -738,15 +905,15 @@ mod tests {
 
     #[test]
     fn every_inventory_slot_is_hit_at_its_center() {
-        let layout = inventory_layout(SIZE, false, 2);
+        let layout = inventory_layout(SIZE, Some(Station::Craft(2)));
         for index in 0..INVENTORY_SLOTS {
             assert_eq!(
-                inventory_target(SIZE, false, 2, center(layout.slot(index))),
+                inventory_target(SIZE, Some(Station::Craft(2)), center(layout.slot(index))),
                 InventoryTarget::Slot(index)
             );
         }
         assert_eq!(
-            inventory_target(SIZE, false, 2, (1.0, 1.0)),
+            inventory_target(SIZE, Some(Station::Craft(2)), (1.0, 1.0)),
             InventoryTarget::Outside
         );
     }
@@ -754,22 +921,22 @@ mod tests {
     #[test]
     fn crafting_cells_and_output_are_hit() {
         for side in [2, 3] {
-            let layout = inventory_layout(SIZE, false, side);
+            let layout = inventory_layout(SIZE, Some(Station::Craft(side)));
             for index in 0..side * side {
                 let cell = layout.craft_cell(index).unwrap();
                 assert_eq!(
-                    inventory_target(SIZE, false, side, center(cell)),
+                    inventory_target(SIZE, Some(Station::Craft(side)), center(cell)),
                     InventoryTarget::CraftGrid(index)
                 );
             }
             let output = layout.craft_output().unwrap();
             assert_eq!(
-                inventory_target(SIZE, false, side, center(output)),
+                inventory_target(SIZE, Some(Station::Craft(side)), center(output)),
                 InventoryTarget::CraftOutput
             );
             // Рюкзак остаётся кликабельным под сеткой.
             assert_eq!(
-                inventory_target(SIZE, false, side, center(layout.slot(20))),
+                inventory_target(SIZE, Some(Station::Craft(side)), center(layout.slot(20))),
                 InventoryTarget::Slot(20)
             );
         }
@@ -777,16 +944,34 @@ mod tests {
 
     #[test]
     fn creative_palette_cells_map_to_items() {
-        let layout = inventory_layout(SIZE, true, 2);
+        let layout = inventory_layout(SIZE, None);
         let cell = layout.cell(1, 2);
         assert_eq!(
-            inventory_target(SIZE, true, 2, center(cell)),
+            inventory_target(SIZE, None, center(cell)),
             InventoryTarget::Palette(ItemId(11))
         );
         assert_eq!(
-            inventory_target(SIZE, true, 2, center(layout.slot(4))),
+            inventory_target(SIZE, None, center(layout.slot(4))),
             InventoryTarget::Slot(4)
         );
+    }
+
+    #[test]
+    fn container_slots_are_hit() {
+        for (station, count) in [(Station::Chest, CHEST_SLOTS), (Station::Furnace, 3)] {
+            let layout = inventory_layout(SIZE, Some(station));
+            for index in 0..count {
+                let cell = layout.container_cell(index).unwrap();
+                assert_eq!(
+                    inventory_target(SIZE, Some(station), center(cell)),
+                    InventoryTarget::Container(index)
+                );
+            }
+            assert_eq!(
+                inventory_target(SIZE, Some(station), center(layout.slot(30))),
+                InventoryTarget::Slot(30)
+            );
+        }
     }
 
     #[test]

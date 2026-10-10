@@ -67,15 +67,11 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::TORCH,
                 4,
             ),
-            // Без печи: руда переплавляется углём прямо в сетке.
-            shapeless(
-                &[Item(ItemId::IRON_ORE), Item(ItemId::COAL)],
-                ItemId::IRON_INGOT,
-                1,
-            ),
-            shapeless(
-                &[Item(ItemId::GOLD_ORE), Item(ItemId::COAL)],
-                ItemId::GOLD_INGOT,
+            shaped(&["PPP", "P P", "PPP"], &[('P', planks)], ItemId::CHEST, 1),
+            shaped(
+                &["CCC", "C C", "CCC"],
+                &[('C', Item(ItemId::COBBLESTONE))],
+                ItemId::FURNACE,
                 1,
             ),
         ];
@@ -232,11 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn ore_smelts_with_coal() {
-        let cells = [Some(ItemId::COAL), None, None, Some(ItemId::IRON_ORE)];
-        assert_eq!(
-            craft(&cells, 2),
-            Some(ItemStack::new(ItemId::IRON_INGOT, 1))
-        );
+    fn ring_of_cobblestone_makes_furnace() {
+        let c = Some(ItemId::COBBLESTONE);
+        let cells = [c, c, c, c, None, c, c, c, c];
+        assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::FURNACE, 1)));
     }
 }

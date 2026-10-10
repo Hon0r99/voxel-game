@@ -30,7 +30,10 @@ impl Material {
             | BlockId::COAL_ORE
             | BlockId::IRON_ORE
             | BlockId::GOLD_ORE
-            | BlockId::DIAMOND_ORE => Self::Stone,
+            | BlockId::DIAMOND_ORE
+            | BlockId::FURNACE
+            | BlockId::FURNACE_LIT
+            | BlockId::GLASS => Self::Stone,
             BlockId::DIRT | BlockId::GRASS | BlockId::GRAVEL | BlockId::SNOW => Self::Earth,
             BlockId::SAND => Self::Sand,
             BlockId::OAK_LOG
@@ -38,6 +41,7 @@ impl Material {
             | BlockId::SPRUCE_LOG
             | BlockId::PLANKS
             | BlockId::CRAFTING_TABLE
+            | BlockId::CHEST
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES

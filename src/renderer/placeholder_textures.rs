@@ -144,7 +144,8 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::GoldIngot
         | TextureId::Diamond
         | TextureId::Apple
-        | TextureId::RawPorkchop => item_icon(texture, x, y),
+        | TextureId::RawPorkchop
+        | TextureId::CookedPorkchop => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -172,6 +173,52 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
                 opaque([250, 170, 40])
             } else if stick {
                 opaque(HANDLE)
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::ChestTop => {
+            let rim = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+            opaque(if rim {
+                tint(BARK, 0.7)
+            } else {
+                planks(x, y, n)
+            })
+        }
+        TextureId::ChestSide => {
+            // Доски в тёмной рамке, шов крышки и металлическая защёлка.
+            let rim = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+            let lid = y == 5;
+            let latch = (7..=8).contains(&x) && (4..=7).contains(&y);
+            opaque(if latch {
+                tint([200, 200, 205], 0.9 + 0.15 * n)
+            } else if rim || lid {
+                tint(BARK, 0.7)
+            } else {
+                planks(x, y, n)
+            })
+        }
+        TextureId::FurnaceFront | TextureId::FurnaceFrontLit => {
+            // Булыжник с тёмной топкой; у горящей печи в ней огонь.
+            let mouth = (4..=11).contains(&x) && (8..=13).contains(&y);
+            let lit = texture == TextureId::FurnaceFrontLit;
+            if mouth && lit {
+                let flame = 0.75 + 0.35 * noise(x, y, 2200) - (13 - y) as f32 * 0.04;
+                opaque(tint([250, 150, 40], flame))
+            } else if mouth {
+                opaque(tint([30, 30, 32], 1.0))
+            } else {
+                let seam = noise(x / 3, y / 3, 1700) > 0.5
+                    && (x.is_multiple_of(4) || (y + x / 4).is_multiple_of(4));
+                opaque(tint(STONE, if seam { 0.55 } else { 0.8 + 0.25 * n }))
+            }
+        }
+        TextureId::Glass => {
+            // Рамка и пара бликов; остальное прозрачно.
+            let rim = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+            let glint = (x + y == 6 || x + y == 7) && x > 1 && y > 1;
+            if rim || glint {
+                [220, 235, 240, 255]
             } else {
                 CLEAR
             }
@@ -310,7 +357,7 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
                 CLEAR
             }
         }
-        TextureId::RawPorkchop => {
+        TextureId::RawPorkchop | TextureId::CookedPorkchop => {
             // Кусок мяса: розовый овал с полосой жира и косточкой.
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);
             let meat = rx * rx / 40.0 + ry * ry / 18.0 < 1.0;
@@ -319,9 +366,19 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
             if bone {
                 opaque([235, 230, 215])
             } else if fat {
-                opaque(tint([250, 220, 215], 0.95 + 0.1 * noise(x, y, 2100)))
+                let fat = if texture == TextureId::CookedPorkchop {
+                    [225, 180, 120]
+                } else {
+                    [250, 220, 215]
+                };
+                opaque(tint(fat, 0.95 + 0.1 * noise(x, y, 2100)))
             } else if meat {
-                opaque(tint([230, 120, 125], 0.85 + 0.25 * noise(x, y, 2100)))
+                let meat = if texture == TextureId::CookedPorkchop {
+                    [150, 85, 45]
+                } else {
+                    [230, 120, 125]
+                };
+                opaque(tint(meat, 0.85 + 0.25 * noise(x, y, 2100)))
             } else {
                 CLEAR
             }

@@ -117,6 +117,10 @@ impl ItemId {
     pub const APPLE: Self = Self(30);
     pub const TORCH: Self = Self(47);
     pub const RAW_PORKCHOP: Self = Self(48);
+    pub const CHEST: Self = Self(49);
+    pub const FURNACE: Self = Self(50);
+    pub const GLASS: Self = Self(51);
+    pub const COOKED_PORKCHOP: Self = Self(52);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
 
@@ -164,7 +168,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 49] = [
+static ITEMS: [ItemDef; 53] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -294,6 +298,10 @@ static ITEMS: [ItemDef; 49] = [
     ),
     ItemDef::block("Факел", BlockId::TORCH),
     ItemDef::food("Сырая свинина", 3, TextureId::RawPorkchop),
+    ItemDef::block("Сундук", BlockId::CHEST),
+    ItemDef::block("Печь", BlockId::FURNACE),
+    ItemDef::block("Стекло", BlockId::GLASS),
+    ItemDef::food("Жареная свинина", 8, TextureId::CookedPorkchop),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -304,11 +312,13 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         BlockId::STONE => ItemId::COBBLESTONE,
         BlockId::COAL_ORE => ItemId::COAL,
         BlockId::DIAMOND_ORE => ItemId::DIAMOND,
+        BlockId::FURNACE_LIT => ItemId::FURNACE,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
         | BlockId::SPRUCE_LEAVES
         | BlockId::TALL_GRASS
+        | BlockId::GLASS
         | BlockId::BEDROCK => return None,
         other => ItemId::for_block(other)?,
     };
@@ -331,6 +341,39 @@ pub const HOTBAR_SLOTS: usize = 9;
 pub const INVENTORY_SLOTS: usize = 36;
 
 /// Кнопка мыши в экране инвентаря.
+/// Слоты через запятую: `id:количество` или `-` для пустого.
+pub fn serialize_slots(slots: &[Option<ItemStack>]) -> String {
+    slots
+        .iter()
+        .map(|slot| match slot {
+            Some(stack) => format!("{}:{}", stack.item.0, stack.count),
+            None => "-".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Обратное к `serialize_slots`; `None`, если строка повреждена или слотов не `len`.
+pub fn parse_slots(text: &str, len: usize) -> Option<Vec<Option<ItemStack>>> {
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.len() != len {
+        return None;
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            if part == "-" {
+                return Some(None);
+            }
+            let (id, count) = part.split_once(':')?;
+            let item = ItemId::from_raw(id.parse().ok()?)?;
+            let count: u8 = count.parse().ok()?;
+            (count > 0 && count <= item.def().max_stack)
+                .then_some(Some(ItemStack::new(item, count)))
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickButton {
     Primary,
@@ -455,38 +498,17 @@ impl Inventory {
 
     /// Текстовая форма для сохранения: `id:количество` через запятую, `-` — пустой слот.
     pub fn serialize(&self) -> String {
-        self.slots
-            .iter()
-            .map(|slot| match slot {
-                Some(stack) => format!("{}:{}", stack.item.0, stack.count),
-                None => "-".to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join(",")
+        serialize_slots(&self.slots)
     }
 
     /// Обратное к `serialize`; `None`, если строка повреждена.
     pub fn deserialize(text: &str, selected: usize) -> Option<Self> {
+        let slots = parse_slots(text, INVENTORY_SLOTS)?;
         let mut inventory = Self {
             selected: selected.min(HOTBAR_SLOTS - 1),
             ..Self::default()
         };
-        let parts: Vec<&str> = text.split(',').collect();
-        if parts.len() != INVENTORY_SLOTS {
-            return None;
-        }
-        for (slot, part) in inventory.slots.iter_mut().zip(parts) {
-            if part == "-" {
-                continue;
-            }
-            let (id, count) = part.split_once(':')?;
-            let item = ItemId::from_raw(id.parse().ok()?)?;
-            let count: u8 = count.parse().ok()?;
-            if count == 0 || count > item.def().max_stack {
-                return None;
-            }
-            *slot = Some(ItemStack::new(item, count));
-        }
+        inventory.slots.copy_from_slice(&slots);
         Some(inventory)
     }
 }

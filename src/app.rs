@@ -17,9 +17,12 @@ use winit::{
 
 use crate::{
     audio::{Audio, Material, Sound},
+    containers::{Container, Containers, has_container},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{self, GameMode, Gameplay},
-    hud::{self, CraftingView, HudView, InventoryTarget, PauseAction, Screen},
+    hud::{
+        self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
+    },
     input::InputState,
     items::{ClickButton, Inventory, ItemKind, ItemStack},
     mob_models::mob_boxes,
@@ -122,6 +125,10 @@ struct State {
     clock: WorldClock,
     vitals: Vitals,
     entities: Entities,
+    /// Сундуки и печи мира.
+    containers: Containers,
+    /// Сундук или печь, открытые в окне инвентаря.
+    open_container: Option<IVec3>,
     mobs: Mobs,
     /// Случайность для разлёта выпавших предметов.
     rng: SplitMix64,
@@ -204,6 +211,11 @@ impl State {
                 )
             }),
         );
+        let containers =
+            Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
+                tracing::error!("Не удалось прочитать сундуки и печи: {err}");
+                String::new()
+            }));
         let meta = storage.load_meta().unwrap_or_else(|err| {
             tracing::error!("Метаданные мира повреждены, мир начнётся заново: {err}");
             None
@@ -297,6 +309,8 @@ impl State {
             clock,
             vitals,
             entities: Entities::default(),
+            containers,
+            open_container: None,
             mobs: Mobs::new(seed),
             rng: SplitMix64(seed),
             spawn,
@@ -374,6 +388,9 @@ impl State {
             food: self.vitals.food,
             spawn: self.spawn,
         };
+        if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
+            tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
             Err(err) => {
@@ -410,6 +427,7 @@ impl State {
     fn set_screen(&mut self, screen: Screen) {
         if self.screen == Screen::Inventory && screen != Screen::Inventory {
             self.gameplay.close_inventory();
+            self.open_container = None;
         }
         self.screen = screen;
         self.input.reset();
@@ -431,15 +449,71 @@ impl State {
         if let Some(stack) = self.gameplay.on_block_broken(block, pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
+        for stack in self.containers.remove(pos) {
+            self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
+        }
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
         }
     }
 
-    /// Правая кнопка: верстак открывает крафт 3×3, еда съедается (если голоден),
-    /// иначе ставится блок.
+    /// Что открыто в верхней части окна инвентаря.
+    fn station(&self) -> Option<Station> {
+        self.station_view().map(|view| view.station())
+    }
+
+    fn station_view(&self) -> Option<StationView> {
+        if let Some(container) = self.open_container.and_then(|pos| self.containers.get(pos)) {
+            return Some(match container {
+                Container::Chest(slots) => StationView::Chest(**slots),
+                Container::Furnace(furnace) => StationView::Furnace {
+                    slots: furnace.slots,
+                    burn: if furnace.burn_total > 0.0 {
+                        furnace.burn_left / furnace.burn_total
+                    } else {
+                        0.0
+                    },
+                    progress: furnace.progress,
+                },
+            });
+        }
+        (!self.gameplay.is_creative()).then(|| {
+            StationView::Crafting(CraftingView {
+                size: self.gameplay.craft_size,
+                grid: self.gameplay.craft_grid,
+                output: self.gameplay.craft_result(),
+            })
+        })
+    }
+
+    /// Печи горят и в паузе инвентаря; при смене огня блок меняется на горящий или потухший.
+    fn update_containers(&mut self, dt: f32) {
+        for (pos, lit) in self.containers.tick(dt) {
+            let block = self.world.block(pos);
+            if block == BlockId::FURNACE || block == BlockId::FURNACE_LIT {
+                let next = if lit {
+                    BlockId::FURNACE_LIT
+                } else {
+                    BlockId::FURNACE
+                };
+                self.world.set_block(pos, next);
+            }
+        }
+    }
+
+    /// Правая кнопка: сундук и печь открываются, верстак открывает крафт 3×3,
+    /// еда съедается (если голоден), иначе ставится блок.
     fn use_item(&mut self) {
         let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
+        if let (Some(hit), Some(block)) = (&self.target, targeted)
+            && has_container(block)
+        {
+            let pos = hit.block;
+            self.containers.open(pos, block);
+            self.set_screen(Screen::Inventory);
+            self.open_container = Some(pos);
+            return;
+        }
         if targeted == Some(BlockId::CRAFTING_TABLE) && !self.gameplay.is_creative() {
             self.set_screen(Screen::Inventory);
             self.gameplay.open_crafting(3);
@@ -537,16 +611,16 @@ impl State {
                     _ => return Request::None,
                 };
                 let size = self.renderer.ui_begin().size();
-                let target = hud::inventory_target(
-                    size,
-                    self.gameplay.is_creative(),
-                    self.gameplay.craft_size,
-                    point,
-                );
-                if target == InventoryTarget::Outside && self.gameplay.cursor_stack.is_none() {
-                    self.set_screen(Screen::Playing);
-                } else {
-                    self.gameplay.inventory_click(target, button);
+                let target = hud::inventory_target(size, self.station(), point);
+                match (target, self.open_container) {
+                    (InventoryTarget::Outside, _) if self.gameplay.cursor_stack.is_none() => {
+                        self.set_screen(Screen::Playing);
+                    }
+                    (InventoryTarget::Container(slot), Some(pos)) => {
+                        self.containers
+                            .click(pos, slot, &mut self.gameplay.cursor_stack, button);
+                    }
+                    _ => self.gameplay.inventory_click(target, button),
                 }
             }
             Screen::Dead => {
@@ -743,6 +817,7 @@ impl State {
         let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
         if self.screen != Screen::Paused {
             self.clock.advance(dt);
+            self.update_containers(dt);
             if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
                 self.player
@@ -1043,11 +1118,7 @@ impl State {
             )),
             air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
             damage_flash: self.damage_flash,
-            crafting: (!self.gameplay.is_creative()).then(|| CraftingView {
-                size: self.gameplay.craft_size,
-                grid: self.gameplay.craft_grid,
-                output: self.gameplay.craft_result(),
-            }),
+            station: self.station_view(),
             break_progress: self.mining.map(|(_, progress)| progress),
         };
         hud::draw(&mut ui, &view);

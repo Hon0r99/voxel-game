@@ -1106,7 +1106,7 @@ mod tests {
             eprintln!("GPU недоступен — превью не построено");
             return;
         };
-        for variant in 0..4 {
+        for variant in 0..5 {
             render_hud_preview(&device, &queue, variant);
         }
     }

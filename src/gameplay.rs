@@ -47,7 +47,9 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::OAK_LOG | BlockId::BIRCH_LOG | BlockId::SPRUCE_LOG | BlockId::PLANKS => {
             (2.0, Some(Axe), None)
         }
-        BlockId::CRAFTING_TABLE => (2.5, Some(Axe), None),
+        BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
+        BlockId::FURNACE | BlockId::FURNACE_LIT => (3.5, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::GLASS => (0.3, None, None),
         BlockId::OAK_LEAVES | BlockId::BIRCH_LEAVES | BlockId::SPRUCE_LEAVES => (0.2, None, None),
         BlockId::CACTUS => (0.4, None, None),
         BlockId::TALL_GRASS | BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER | BlockId::TORCH => {
@@ -253,7 +255,8 @@ impl Gameplay {
                 click_slot(&mut self.craft_grid[cell], &mut self.cursor_stack, button);
             }
             InventoryTarget::CraftOutput => self.take_craft_result(),
-            InventoryTarget::Panel | InventoryTarget::Outside => {}
+            // Сундуки и печи хранит игра, клик по ним обрабатывает она.
+            InventoryTarget::Container(_) | InventoryTarget::Panel | InventoryTarget::Outside => {}
         }
     }
 

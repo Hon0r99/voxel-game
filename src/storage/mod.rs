@@ -24,6 +24,8 @@ use crate::{
 
 pub use format::{decode_column, encode_column};
 
+/// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
+const CONTAINERS_FILE: &str = "containers.txt";
 const META_FILE: &str = "world.meta";
 const COLUMNS_DIR: &str = "columns";
 
@@ -100,6 +102,18 @@ impl WorldStorage {
             Err(err) => return Err(err),
         };
         parse_meta(&text).map(Some)
+    }
+
+    /// Содержимое сундуков и печей (текст, см. `containers.rs`); пусто, если файла нет.
+    pub fn load_containers(&self) -> io::Result<String> {
+        match fs::read_to_string(self.root.join(CONTAINERS_FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        }
+    }
+
+    pub fn save_containers(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(CONTAINERS_FILE), text.as_bytes())
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {

@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod containers;
 mod crafting;
 mod frame_stats;
 mod gameplay;

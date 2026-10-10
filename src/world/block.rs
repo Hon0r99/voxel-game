@@ -106,11 +106,17 @@ pub enum TextureId {
     DiamondSword,
     Torch,
     RawPorkchop,
+    ChestTop,
+    ChestSide,
+    FurnaceFront,
+    FurnaceFrontLit,
+    Glass,
+    CookedPorkchop,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 56] = [
+    pub const ALL: [TextureId; 62] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -167,6 +173,12 @@ impl TextureId {
         TextureId::DiamondSword,
         TextureId::Torch,
         TextureId::RawPorkchop,
+        TextureId::ChestTop,
+        TextureId::ChestSide,
+        TextureId::FurnaceFront,
+        TextureId::FurnaceFrontLit,
+        TextureId::Glass,
+        TextureId::CookedPorkchop,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -209,6 +221,11 @@ impl BlockId {
     pub const PLANKS: Self = Self(26);
     pub const CRAFTING_TABLE: Self = Self(27);
     pub const TORCH: Self = Self(28);
+    pub const CHEST: Self = Self(29);
+    pub const FURNACE: Self = Self(30);
+    /// Горящая печь: тот же блок с огнём в топке, светится.
+    pub const FURNACE_LIT: Self = Self(31);
+    pub const GLASS: Self = Self(32);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -354,6 +371,25 @@ impl BlockDef {
         def
     }
 
+    const fn furnace_lit(name: &'static str) -> Self {
+        let mut def = Self::column(
+            name,
+            TextureId::Cobblestone,
+            TextureId::FurnaceFrontLit,
+            TextureId::Cobblestone,
+        );
+        def.light_emission = 13;
+        def
+    }
+
+    /// Стекло: прозрачные пиксели внутри рамки отбрасываются, как у листвы; свет проходит.
+    const fn glass(name: &'static str) -> Self {
+        let mut def = Self::uniform(name, TextureId::Glass);
+        def.opaque = false;
+        def.light_filter = 0;
+        def
+    }
+
     /// Полупрозрачная жидкость: не закрывает соседей и не ловит прицел.
     const fn liquid(name: &'static str, texture: TextureId) -> Self {
         Self {
@@ -371,7 +407,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 29] = [
+static BLOCKS: [BlockDef; 33] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -436,4 +472,18 @@ static BLOCKS: [BlockDef; 29] = [
         TextureId::Planks,
     ),
     BlockDef::torch("Факел"),
+    BlockDef::column(
+        "Сундук",
+        TextureId::ChestTop,
+        TextureId::ChestSide,
+        TextureId::ChestTop,
+    ),
+    BlockDef::column(
+        "Печь",
+        TextureId::Cobblestone,
+        TextureId::FurnaceFront,
+        TextureId::Cobblestone,
+    ),
+    BlockDef::furnace_lit("Горящая печь"),
+    BlockDef::glass("Стекло"),
 ];
