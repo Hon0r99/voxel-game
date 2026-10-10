@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +17,7 @@ use crate::{
     input::InputState,
     renderer::{Camera, RenderStats, Renderer},
     simulation::player::Player,
+    storage::{WorldMeta, WorldStorage},
     streaming::{
         ChunkStreamer, MeshScheduler, WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
     },
@@ -44,6 +46,9 @@ const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 /// Радиус загрузки мира в столбцах чанков.
 const VIEW_DISTANCE_CHUNKS: i32 = 12;
 
+/// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Дальность, на которой можно ломать и ставить блоки.
 const REACH: f32 = 8.0;
 
@@ -60,14 +65,26 @@ const PLACEABLE_BLOCKS: [BlockId; 9] = [
     BlockId::WATER,
 ];
 
+pub struct AppOptions {
+    /// Каталог сохранения мира.
+    pub world_dir: PathBuf,
+    /// Seed для нового мира. У существующего мира seed берётся из его сохранения.
+    pub seed: u64,
+    /// Seed указан явно в командной строке.
+    pub seed_explicit: bool,
+}
+
 pub struct App {
-    seed: u64,
+    options: AppOptions,
     state: Option<State>,
 }
 
 impl App {
-    pub fn new(seed: u64) -> Self {
-        Self { seed, state: None }
+    pub fn new(options: AppOptions) -> Self {
+        Self {
+            options,
+            state: None,
+        }
     }
 }
 
@@ -75,6 +92,8 @@ struct State {
     window: Arc<Window>,
     renderer: Renderer,
     world: World,
+    storage: Arc<WorldStorage>,
+    seed: u64,
     streamer: ChunkStreamer,
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
@@ -85,6 +104,7 @@ struct State {
     selected_block: BlockId,
 
     last_frame: Instant,
+    last_autosave: Instant,
     frame_stats: FrameStats,
     frame_summary: Option<FrameSummary>,
     render_stats: RenderStats,
@@ -99,7 +119,7 @@ enum BlockEdit {
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop, seed: u64) -> Self {
+    fn new(event_loop: &ActiveEventLoop, options: &AppOptions) -> Self {
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -120,30 +140,76 @@ impl State {
         let fog_end = ((VIEW_DISTANCE_CHUNKS - 1) * CHUNK_SIZE as i32) as f32;
         renderer.set_fog_range(fog_end * 0.65, fog_end);
 
+        let storage = Arc::new(
+            WorldStorage::open(&options.world_dir).unwrap_or_else(|err| {
+                panic!(
+                    "Не удалось открыть каталог мира {}: {err}",
+                    options.world_dir.display()
+                )
+            }),
+        );
+        let meta = storage.load_meta().unwrap_or_else(|err| {
+            tracing::error!("Метаданные мира повреждены, мир начнётся заново: {err}");
+            None
+        });
+
+        let seed = match &meta {
+            Some(meta) => {
+                if options.seed_explicit && options.seed != meta.seed {
+                    tracing::warn!(
+                        saved = meta.seed,
+                        requested = options.seed,
+                        "У сохранённого мира свой seed, --seed игнорируется"
+                    );
+                }
+                meta.seed
+            }
+            None => options.seed,
+        };
+
         let generator = Arc::new(TerrainGenerator::new(seed));
         let tasks = spawn_world_tasks(generator.clone());
         tracing::info!(
             seed,
+            world = %storage.root().display(),
+            restored = meta.is_some(),
             view_distance = VIEW_DISTANCE_CHUNKS,
             worker_threads = tasks.thread_count(),
-            "Мир создан"
+            "Мир открыт"
         );
 
-        // Игрок появляется на поверхности (или воды) над началом координат.
-        let spawn = Vec3::new(
-            0.5,
-            generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 1.0,
-            0.5,
-        );
-        let player = Player::new(spawn);
-        let eye = player.eye_position();
-        let camera = Camera::looking_at(eye, eye + Vec3::new(1.0, -0.2, 1.0));
+        let (player, camera) = match &meta {
+            Some(meta) => {
+                let mut player = Player::new(meta.player_position);
+                player.flying = meta.flying;
+                let mut camera = Camera::looking_at(player.eye_position(), Vec3::ZERO);
+                camera.yaw = meta.yaw;
+                camera.pitch = meta.pitch;
+                (player, camera)
+            }
+            None => {
+                // Новый мир: игрок на поверхности (или воды) над началом координат.
+                let spawn = Vec3::new(
+                    0.5,
+                    generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 1.0,
+                    0.5,
+                );
+                let player = Player::new(spawn);
+                let eye = player.eye_position();
+                (
+                    player,
+                    Camera::looking_at(eye, eye + Vec3::new(1.0, -0.2, 1.0)),
+                )
+            }
+        };
 
         Self {
             window,
             renderer,
             world: World::default(),
-            streamer: ChunkStreamer::new(VIEW_DISTANCE_CHUNKS),
+            streamer: ChunkStreamer::new(VIEW_DISTANCE_CHUNKS, storage.clone()),
+            storage,
+            seed,
             mesh_scheduler: MeshScheduler::default(),
             tasks,
             camera,
@@ -152,10 +218,47 @@ impl State {
             cursor_grabbed: false,
             selected_block: PLACEABLE_BLOCKS[0],
             last_frame: Instant::now(),
+            last_autosave: Instant::now(),
             frame_stats: FrameStats::new(),
             frame_summary: None,
             render_stats: RenderStats::default(),
             initial_loading: Some(Instant::now()),
+        }
+    }
+
+    /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.
+    fn save(&mut self) {
+        let started = Instant::now();
+        self.streamer.flush(&mut self.world);
+        if self.save_meta() {
+            tracing::info!(elapsed = ?started.elapsed(), "Мир сохранён");
+        }
+    }
+
+    /// Периодическое сохранение: чанки пишутся в потоке ввода-вывода, кадр не ждёт.
+    fn autosave(&mut self) {
+        if self.last_autosave.elapsed() < AUTOSAVE_INTERVAL {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        self.streamer.save_loaded(&self.world);
+        self.save_meta();
+    }
+
+    fn save_meta(&self) -> bool {
+        let meta = WorldMeta {
+            seed: self.seed,
+            player_position: self.player.position,
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            flying: self.player.flying,
+        };
+        match self.storage.save_meta(&meta) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::error!("Не удалось сохранить метаданные мира: {err}");
+                false
+            }
         }
     }
 
@@ -296,6 +399,7 @@ impl State {
         }
         self.camera.position = self.player.eye_position();
         self.update_world();
+        self.autosave();
         self.render_stats = self.renderer.render(&self.camera);
 
         if let Some(summary) = self.frame_stats.record(frame_time) {
@@ -346,7 +450,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let state = State::new(event_loop, self.seed);
+        let state = State::new(event_loop, &self.options);
         state.window.request_redraw();
         self.state = Some(state);
     }
@@ -414,6 +518,12 @@ impl ApplicationHandler for App {
             }
 
             _ => {}
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(state) = self.state.as_mut() {
+            state.save();
         }
     }
 

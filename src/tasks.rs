@@ -131,7 +131,7 @@ impl<J: Send + 'static, R: Send + 'static> TaskPool<J, R> {
         self.results.try_recv().ok()
     }
 
-    #[cfg(test)]
+    /// Ждёт результат не дольше `timeout`.
     pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<R> {
         self.results.recv_timeout(timeout).ok()
     }

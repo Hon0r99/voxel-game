@@ -2,37 +2,54 @@ mod app;
 mod input;
 mod renderer;
 mod simulation;
+mod storage;
 mod streaming;
 mod tasks;
 mod world;
+
+use std::path::PathBuf;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 
 /// Seed по умолчанию: один и тот же мир при каждом запуске, удобно сравнивать производительность.
 const DEFAULT_SEED: u64 = 42;
 
+/// Каталог сохранений относительно рабочего каталога.
+const SAVES_DIR: &str = "saves";
+
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let seed = parse_seed().unwrap_or(DEFAULT_SEED);
+    let seed = arg_value("--seed").map(|value| {
+        value
+            .parse()
+            .expect("Seed должен быть неотрицательным целым числом")
+    });
+    // Без явного имени у каждого seed свой мир.
+    let world_name =
+        arg_value("--world").unwrap_or_else(|| format!("seed-{}", seed.unwrap_or(DEFAULT_SEED)));
+
+    let options = app::AppOptions {
+        world_dir: PathBuf::from(SAVES_DIR).join(world_name),
+        seed: seed.unwrap_or(DEFAULT_SEED),
+        seed_explicit: seed.is_some(),
+    };
 
     let event_loop = EventLoop::new().expect("Не удалось создать event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = app::App::new(seed);
+    let mut app = app::App::new(options);
     event_loop.run_app(&mut app).expect("Ошибка event loop");
 }
 
-/// `--seed <число>` из аргументов командной строки.
-fn parse_seed() -> Option<u64> {
+/// Значение аргумента вида `--name <значение>`.
+fn arg_value(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--seed" {
-            let value = args.next().expect("После --seed нужно число");
+        if arg == name {
             return Some(
-                value
-                    .parse()
-                    .expect("Seed должен быть неотрицательным целым числом"),
+                args.next()
+                    .unwrap_or_else(|| panic!("После {name} нужно значение")),
             );
         }
     }

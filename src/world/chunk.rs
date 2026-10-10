@@ -4,7 +4,7 @@ use super::block::BlockId;
 
 pub const CHUNK_SIZE: usize = 16;
 const CHUNK_SIZE_I32: i32 = CHUNK_SIZE as i32;
-const CHUNK_VOLUME: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
+pub const CHUNK_VOLUME: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
 
 /// Координаты чанка в сетке чанков (не в блоках).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +28,7 @@ impl ChunkPos {
 }
 
 /// Секция мира `16×16×16`. Хранит только ID блоков; меш строится отдельно в `meshing`.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Chunk {
     blocks: Box<[BlockId]>,
 }
@@ -41,6 +42,17 @@ impl Default for Chunk {
 }
 
 impl Chunk {
+    /// Чанк из готового массива блоков во внутреннем порядке (как отдаёт `blocks`).
+    pub fn from_blocks(blocks: Box<[BlockId]>) -> Self {
+        assert_eq!(blocks.len(), CHUNK_VOLUME);
+        Self { blocks }
+    }
+
+    /// Все блоки во внутреннем порядке хранения — для сериализации.
+    pub fn blocks(&self) -> &[BlockId] {
+        &self.blocks
+    }
+
     #[inline]
     fn index(x: usize, y: usize, z: usize) -> usize {
         debug_assert!(x < CHUNK_SIZE && y < CHUNK_SIZE && z < CHUNK_SIZE);

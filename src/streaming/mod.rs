@@ -1,6 +1,6 @@
 //! Загрузка и выгрузка столбцов чанков вокруг камеры и поддержание их мешей в актуальном виде.
-//! Генерация и мешинг выполняются в рабочих потоках; главный поток только раздаёт задачи
-//! и встраивает готовые результаты.
+//! Генерация и мешинг выполняются в рабочих потоках, чтение и запись файлов — в отдельном
+//! потоке ввода-вывода; главный поток только раздаёт задачи и встраивает готовые результаты.
 
 mod jobs;
 mod mesh_scheduler;
@@ -8,19 +8,31 @@ mod mesh_scheduler;
 pub use jobs::{WorldJobResult, WorldTasks, spawn_world_tasks};
 pub use mesh_scheduler::MeshScheduler;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use glam::{IVec2, IVec3, Vec3};
 
-use crate::world::{
-    WORLD_HEIGHT_CHUNKS, World,
-    chunk::{Chunk, ChunkPos},
+use crate::{
+    storage::WorldStorage,
+    tasks::TaskPool,
+    world::{
+        WORLD_HEIGHT_CHUNKS, World,
+        chunk::{Chunk, ChunkPos},
+    },
 };
 use jobs::{WorldJob, job_priority};
 
 /// Столбцы выгружаются не сразу за радиусом обзора, а с запасом — чтобы при движении
 /// вдоль границы они не загружались и не выгружались каждый кадр.
 const UNLOAD_MARGIN: i32 = 2;
+
+/// Сколько ждать записи изменений при выходе.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Столбец чанков по координатам `(cx, cz)`.
 pub type ColumnPos = IVec2;
@@ -29,25 +41,70 @@ pub fn column_of(pos: ChunkPos) -> ColumnPos {
     IVec2::new(pos.0.x, pos.0.z)
 }
 
+enum IoJob {
+    Load(ColumnPos),
+    Save {
+        column: ColumnPos,
+        chunks: Vec<(ChunkPos, Chunk)>,
+    },
+}
+
+enum IoResult {
+    Loaded {
+        column: ColumnPos,
+        result: io::Result<Vec<(ChunkPos, Chunk)>>,
+    },
+    Saved {
+        column: ColumnPos,
+        result: io::Result<()>,
+    },
+}
+
 pub struct ChunkStreamer {
     /// Радиус загрузки в столбцах.
     view_distance: i32,
     loaded: HashSet<ColumnPos>,
-    /// Столбцы, отправленные на генерацию.
+    /// Столбцы, заказанные, но ещё не встроенные в мир (генерация или чтение с диска).
     requested: HashSet<ColumnPos>,
     center: Option<ColumnPos>,
-    /// Изменённые игроком чанки выгруженных столбцов. На этапе сохранений заменится файлами.
-    stored: HashMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
+
+    /// Один поток и одинаковый приоритет у всех задач — строгий FIFO: чтение столбца,
+    /// поставленное после его записи, всегда видит записанные данные.
+    io: TaskPool<IoJob, IoResult>,
+    /// Столбцы, у которых есть файл на диске или запись уже стоит в очереди.
+    saved_columns: HashSet<ColumnPos>,
+    /// Сгенерированные столбцы, ждущие чтения изменений игрока с диска.
+    awaiting_load: HashMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
+    pending_saves: usize,
 }
 
 impl ChunkStreamer {
-    pub fn new(view_distance: i32) -> Self {
+    pub fn new(view_distance: i32, storage: Arc<WorldStorage>) -> Self {
+        let saved_columns = storage.saved_columns().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать список сохранённых столбцов: {err}");
+            HashSet::new()
+        });
+
+        let io = TaskPool::new("io", 1, move |job| match job {
+            IoJob::Load(column) => IoResult::Loaded {
+                column,
+                result: storage.load_column(column),
+            },
+            IoJob::Save { column, chunks } => IoResult::Saved {
+                column,
+                result: storage.save_column(column, &chunks),
+            },
+        });
+
         Self {
             view_distance,
             loaded: HashSet::new(),
             requested: HashSet::new(),
             center: None,
-            stored: HashMap::new(),
+            io,
+            saved_columns,
+            awaiting_load: HashMap::new(),
+            pending_saves: 0,
         }
     }
 
@@ -74,9 +131,12 @@ impl ChunkStreamer {
         (-1..=1).all(|dz| (-1..=1).all(|dx| self.is_loaded(column + IVec2::new(dx, dz))))
     }
 
-    /// При переходе камеры в другой столбец выгружает дальние столбцы, пересчитывает
-    /// приоритеты задач, отменяет ставшие ненужными и заказывает недостающие столбцы.
+    /// Встраивает результаты ввода-вывода. При переходе камеры в другой столбец выгружает
+    /// дальние столбцы, пересчитывает приоритеты задач, отменяет ставшие ненужными
+    /// и заказывает недостающие столбцы.
     pub fn update(&mut self, world: &mut World, tasks: &WorldTasks, camera_position: Vec3) {
+        self.process_io(world);
+
         let center = column_of(ChunkPos::split(camera_position.floor().as_ivec3()).0);
         if self.center == Some(center) {
             return;
@@ -119,17 +179,93 @@ impl ChunkStreamer {
         }
     }
 
-    /// Встраивает сгенерированный столбец, если он всё ещё нужен.
+    /// Принимает сгенерированный столбец. Если у него есть сохранённые изменения,
+    /// сначала дочитывает их с диска.
     pub fn on_generated(
         &mut self,
         world: &mut World,
         column: ColumnPos,
-        mut chunks: Vec<(ChunkPos, Chunk)>,
+        chunks: Vec<(ChunkPos, Chunk)>,
     ) {
-        if !self.requested.remove(&column) {
+        if !self.requested.contains(&column) {
             return;
         }
-        // Камера могла уйти, пока столбец генерировался.
+        if self.saved_columns.contains(&column) {
+            self.awaiting_load.insert(column, chunks);
+            self.io.submit(IoJob::Load(column), 0);
+        } else {
+            self.finish_load(world, column, chunks, Vec::new());
+        }
+    }
+
+    /// Неблокирующий разбор готовых результатов чтения и записи.
+    pub fn process_io(&mut self, world: &mut World) {
+        while let Some(result) = self.io.try_recv() {
+            self.handle_io_result(world, result);
+        }
+    }
+
+    /// Ставит в очередь запись всех изменённых загруженных столбцов, не дожидаясь её.
+    pub fn save_loaded(&mut self, world: &World) {
+        for column in world.modified_columns() {
+            if self.loaded.contains(&column) {
+                let chunks = world.modified_chunks_in_column(column);
+                self.save_column(column, chunks);
+            }
+        }
+    }
+
+    /// Записывает все изменённые загруженные столбцы и ждёт окончания записи. Вызывается при выходе.
+    pub fn flush(&mut self, world: &mut World) {
+        self.save_loaded(world);
+
+        let started = Instant::now();
+        while self.pending_saves > 0 {
+            let remaining = FLUSH_TIMEOUT.saturating_sub(started.elapsed());
+            let Some(result) = self.io.recv_timeout(remaining) else {
+                tracing::error!(
+                    pending = self.pending_saves,
+                    "Не все изменения успели записаться на диск"
+                );
+                return;
+            };
+            self.handle_io_result(world, result);
+        }
+    }
+
+    fn handle_io_result(&mut self, world: &mut World, result: IoResult) {
+        match result {
+            IoResult::Loaded { column, result } => {
+                let Some(generated) = self.awaiting_load.remove(&column) else {
+                    return;
+                };
+                let stored = result.unwrap_or_else(|err| {
+                    tracing::warn!(
+                        ?column,
+                        "Сохранение столбца повреждено, используется генерация: {err}"
+                    );
+                    Vec::new()
+                });
+                self.finish_load(world, column, generated, stored);
+            }
+            IoResult::Saved { column, result } => {
+                self.pending_saves -= 1;
+                if let Err(err) = result {
+                    tracing::error!(?column, "Не удалось сохранить столбец: {err}");
+                }
+            }
+        }
+    }
+
+    fn finish_load(
+        &mut self,
+        world: &mut World,
+        column: ColumnPos,
+        mut generated: Vec<(ChunkPos, Chunk)>,
+        stored: Vec<(ChunkPos, Chunk)>,
+    ) {
+        self.requested.remove(&column);
+        // Камера могла уйти, пока столбец генерировался или читался.
         if let Some(center) = self.center
             && (column - center).length_squared() > self.unload_limit_sq()
         {
@@ -137,18 +273,22 @@ impl ChunkStreamer {
         }
 
         // Изменения игрока важнее процедурной основы.
-        if let Some(stored) = self.stored.remove(&column) {
-            for (pos, chunk) in stored {
-                chunks.retain(|(generated, _)| *generated != pos);
-                chunks.push((pos, chunk));
-            }
-        }
-
-        for (pos, chunk) in chunks {
+        generated.retain(|(pos, _)| stored.iter().all(|(saved, _)| saved != pos));
+        for (pos, chunk) in generated {
             world.insert_chunk(pos, chunk);
         }
+        for (pos, chunk) in stored {
+            world.insert_modified_chunk(pos, chunk);
+        }
+
         self.loaded.insert(column);
         mark_neighborhood_dirty(world, column);
+    }
+
+    fn save_column(&mut self, column: ColumnPos, chunks: Vec<(ChunkPos, Chunk)>) {
+        self.saved_columns.insert(column);
+        self.pending_saves += 1;
+        self.io.submit(IoJob::Save { column, chunks }, 0);
     }
 
     fn unload_limit_sq(&self) -> i32 {
@@ -179,7 +319,7 @@ impl ChunkStreamer {
             }
         }
         if !modified.is_empty() {
-            self.stored.insert(column, modified);
+            self.save_column(column, modified);
         }
 
         self.loaded.remove(&column);
@@ -198,10 +338,13 @@ fn mark_neighborhood_dirty(world: &mut World, column: ColumnPos) {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::path::Path;
 
     use super::*;
-    use crate::world::{block::BlockId, generation::TerrainGenerator};
+    use crate::{
+        storage::tests::TempDir,
+        world::{block::BlockId, generation::TerrainGenerator},
+    };
 
     struct Harness {
         world: World,
@@ -211,16 +354,17 @@ mod tests {
     }
 
     impl Harness {
-        fn new(view_distance: i32) -> Self {
+        fn new(view_distance: i32, save_dir: &Path) -> Self {
+            let storage = Arc::new(WorldStorage::open(save_dir).unwrap());
             Self {
                 world: World::default(),
-                streamer: ChunkStreamer::new(view_distance),
+                streamer: ChunkStreamer::new(view_distance, storage),
                 scheduler: MeshScheduler::default(),
                 tasks: spawn_world_tasks(Arc::new(TerrainGenerator::new(5))),
             }
         }
 
-        /// Переводит камеру в столбец и ждёт, пока все сгенерированные столбцы встроятся.
+        /// Переводит камеру в столбец и ждёт, пока все заказанные столбцы встроятся.
         fn move_to(&mut self, column: ColumnPos) {
             let camera = Vec3::new(
                 column.x as f32 * 16.0 + 8.0,
@@ -228,21 +372,27 @@ mod tests {
                 column.y as f32 * 16.0 + 8.0,
             );
             self.streamer.update(&mut self.world, &self.tasks, camera);
+
+            let started = Instant::now();
             while self.streamer.pending_columns() > 0 {
-                match self.tasks.recv_timeout(Duration::from_secs(10)) {
-                    Some(WorldJobResult::Generated { column, chunks }) => {
-                        self.streamer.on_generated(&mut self.world, column, chunks)
-                    }
-                    Some(WorldJobResult::Meshed { .. }) => {}
-                    None => panic!("генерация не завершилась"),
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "загрузка зависла"
+                );
+                if let Some(WorldJobResult::Generated { column, chunks }) =
+                    self.tasks.recv_timeout(Duration::from_millis(10))
+                {
+                    self.streamer.on_generated(&mut self.world, column, chunks);
                 }
+                self.streamer.process_io(&mut self.world);
             }
         }
     }
 
     #[test]
     fn loads_circle_around_camera() {
-        let mut harness = Harness::new(2);
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
         harness.move_to(IVec2::ZERO);
 
         // Круг радиуса 2: 13 столбцов.
@@ -253,7 +403,8 @@ mod tests {
 
     #[test]
     fn unloads_far_columns_and_their_chunks() {
-        let mut harness = Harness::new(2);
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
         harness.move_to(IVec2::ZERO);
         harness.move_to(IVec2::new(50, 0));
 
@@ -264,7 +415,8 @@ mod tests {
 
     #[test]
     fn player_edits_survive_unload_and_reload() {
-        let mut harness = Harness::new(2);
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
         harness.move_to(IVec2::ZERO);
 
         let pos = IVec3::new(3, 120, 5);
@@ -278,8 +430,36 @@ mod tests {
     }
 
     #[test]
+    fn edits_from_earlier_session_are_kept_with_new_edits() {
+        let dir = TempDir::new();
+        let first = IVec3::new(3, 120, 5);
+        let second = IVec3::new(4, 20, 6);
+        {
+            let mut harness = Harness::new(2, &dir.0);
+            harness.move_to(IVec2::ZERO);
+            harness.world.set_block(first, BlockId::OAK_LOG);
+            harness.streamer.flush(&mut harness.world);
+        }
+
+        // Вторая сессия: правка другого чанка того же столбца не должна стереть первую.
+        {
+            let mut harness = Harness::new(2, &dir.0);
+            harness.move_to(IVec2::ZERO);
+            assert_eq!(harness.world.block(first), BlockId::OAK_LOG);
+            harness.world.set_block(second, BlockId::GRAVEL);
+            harness.streamer.flush(&mut harness.world);
+        }
+
+        let mut harness = Harness::new(2, &dir.0);
+        harness.move_to(IVec2::ZERO);
+        assert_eq!(harness.world.block(first), BlockId::OAK_LOG);
+        assert_eq!(harness.world.block(second), BlockId::GRAVEL);
+    }
+
+    #[test]
     fn mesh_results_follow_latest_revision() {
-        let mut harness = Harness::new(2);
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
         harness.move_to(IVec2::ZERO);
 
         // Две отправки подряд: принимается только последняя ревизия.

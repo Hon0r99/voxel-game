@@ -100,6 +100,11 @@ impl BlockId {
     pub const SNOW: Self = Self(8);
     pub const WATER: Self = Self(9);
 
+    /// ID из сохранённых данных; `None`, если такого блока нет.
+    pub fn from_raw(raw: u16) -> Option<Self> {
+        ((raw as usize) < BLOCKS.len()).then_some(Self(raw))
+    }
+
     pub fn def(self) -> &'static BlockDef {
         &BLOCKS[self.0 as usize]
     }

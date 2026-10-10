@@ -63,6 +63,30 @@ impl World {
         }
     }
 
+    /// Добавляет чанк, который уже отличается от процедурной основы (например, прочитан с диска):
+    /// при следующем сохранении столбца он должен попасть в файл вместе с новыми изменениями.
+    pub fn insert_modified_chunk(&mut self, pos: ChunkPos, chunk: Chunk) {
+        self.insert_chunk(pos, chunk);
+        self.modified.insert(pos);
+    }
+
+    /// Изменённые чанки столбца — то, что нужно записать на диск.
+    pub fn modified_chunks_in_column(&self, column: IVec2) -> Vec<(ChunkPos, Chunk)> {
+        (0..WORLD_HEIGHT_CHUNKS)
+            .map(|cy| ChunkPos(IVec3::new(column.x, cy, column.y)))
+            .filter(|pos| self.modified.contains(pos))
+            .filter_map(|pos| Some((pos, self.chunks.get(&pos)?.clone())))
+            .collect()
+    }
+
+    /// Столбцы, в которых есть изменённые чанки.
+    pub fn modified_columns(&self) -> HashSet<IVec2> {
+        self.modified
+            .iter()
+            .map(|pos| IVec2::new(pos.0.x, pos.0.z))
+            .collect()
+    }
+
     /// Убирает чанк из мира. Возвращает его и признак изменения игроком.
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<(Chunk, bool)> {
         let chunk = self.chunks.remove(&pos)?;
