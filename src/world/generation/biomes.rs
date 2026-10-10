@@ -13,7 +13,7 @@ use glam::IVec3;
 
 use super::{
     ALPINE_CLIFF_GRADIENT, CLIFF_GRADIENT, MOUNTAIN_LEVEL, SEA_LEVEL, SNOW_LEVEL, STONE_LEVEL,
-    TerrainGenerator, terrain::Climate,
+    TerrainGenerator, smoothstep, terrain::Climate,
 };
 use crate::world::{block::BlockId, noise::hash2};
 
@@ -79,6 +79,27 @@ impl Biome {
             Biome::StonyPeaks => "каменные пики",
             Biome::SnowySlopes => "снежные склоны",
             Biome::FrozenPeaks => "ледяные пики",
+        }
+    }
+
+    /// Дымка биома: множитель цвета тумана и неба у горизонта и плотность тумана
+    /// (1 — обычная, меньше — туман ближе): болото — сырая зелёная мгла, пустыня — тёплое
+    /// марево, снега — холодная белёсая дымка.
+    pub fn haze(self) -> ([f32; 3], f32) {
+        match self {
+            Biome::Swamp => ([0.78, 0.86, 0.72], 0.4),
+            Biome::Jungle => ([0.86, 1.0, 0.86], 0.6),
+            Biome::DarkForest => ([0.82, 0.9, 0.82], 0.55),
+            Biome::Desert | Biome::Badlands => ([1.12, 1.02, 0.85], 0.8),
+            Biome::Savanna => ([1.08, 1.02, 0.9], 0.9),
+            Biome::Volcanic => ([0.9, 0.86, 0.84], 0.55),
+            Biome::SnowyPlains
+            | Biome::SnowyTaiga
+            | Biome::SnowySlopes
+            | Biome::FrozenPeaks
+            | Biome::FrozenOcean
+            | Biome::SnowyBeach => ([0.95, 1.0, 1.08], 0.75),
+            _ => ([1.0; 3], 1.0),
         }
     }
 
@@ -401,6 +422,58 @@ impl TerrainGenerator {
             }
             _ => self.stone(pos),
         }
+    }
+
+    /// Множитель цвета травы и листвы по климату (как цветовая карта травы): сухо и
+    /// жарко — желтее, влажно и тепло — сочнее, влажно и прохладно — болотный, холодно —
+    /// сизый. Плавный, без границ биомов.
+    pub fn foliage_tint(&self, x: i32, z: i32) -> [f32; 3] {
+        let (fx, fz) = (x as f32, z as f32);
+        let temperature = self.temperature.fbm2(fx / 800.0, fz / 800.0, 3);
+        let humidity = self.humidity.fbm2(fx / 600.0, fz / 600.0, 3);
+        let mut tint = [1.0f32; 3];
+        let mut blend = |weight: f32, color: [f32; 3]| {
+            for (channel, target) in tint.iter_mut().zip(color) {
+                *channel *= 1.0 + (target - 1.0) * weight;
+            }
+        };
+        // Пороги — как у биомов (`biome`): саванна, джунгли, болото, холодные земли.
+        blend(
+            smoothstep(0.15, 0.25, temperature) * smoothstep(0.2, 0.05, humidity),
+            [1.35, 1.05, 0.5],
+        );
+        blend(
+            smoothstep(0.1, 0.2, temperature) * smoothstep(0.15, 0.25, humidity),
+            [0.82, 1.15, 0.75],
+        );
+        blend(
+            smoothstep(0.15, 0.3, humidity) * (1.0 - smoothstep(0.1, 0.2, temperature)),
+            [0.75, 0.85, 0.6],
+        );
+        blend(smoothstep(-0.1, -0.3, temperature), [0.82, 0.95, 0.98]);
+        tint
+    }
+
+    /// Карта оттенков `size × size` текселей по `texel` блоков с углом в `origin` —
+    /// RGBA8, множитель хранится делённым на `scale`.
+    pub fn foliage_tint_map(
+        &self,
+        origin: glam::IVec2,
+        size: u32,
+        texel: i32,
+        scale: f32,
+    ) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+        for row in 0..size as i32 {
+            for column in 0..size as i32 {
+                let x = origin.x + column * texel + texel / 2;
+                let z = origin.y + row * texel + texel / 2;
+                let tint = self.foliage_tint(x, z);
+                pixels.extend(tint.map(|c| (c / scale * 255.0).round().clamp(0.0, 255.0) as u8));
+                pixels.push(255);
+            }
+        }
+        pixels
     }
 
     /// Порода в толще: ниже нуля (с разбросом) — глубинный сланец.

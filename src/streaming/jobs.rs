@@ -4,6 +4,7 @@ use glam::IVec2;
 
 use super::{ColumnPos, column_of};
 use crate::{
+    renderer::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL},
     tasks::TaskPool,
     world::{
         chunk::{Chunk, ChunkPos},
@@ -32,6 +33,8 @@ pub enum WorldJob {
     },
     /// Плитка дальнего рельефа.
     Lod(IVec2),
+    /// Карта оттенков травы и листвы с углом в этой точке (блоки x, z).
+    FoliageTint(IVec2),
 }
 
 pub enum WorldJobResult {
@@ -54,6 +57,10 @@ pub enum WorldJobResult {
     Lod {
         tile: IVec2,
         mesh: LodMesh,
+    },
+    FoliageTint {
+        origin: IVec2,
+        pixels: Vec<u8>,
     },
 }
 
@@ -106,6 +113,10 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
             tile,
             mesh: lod::build_tile(&generator, tile),
         },
+        WorldJob::FoliageTint(origin) => WorldJobResult::FoliageTint {
+            origin,
+            pixels: generator.foliage_tint_map(origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE),
+        },
     })
 }
 
@@ -121,6 +132,8 @@ pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
             *tile * lod::TILE_COLUMNS + IVec2::splat(lod::TILE_COLUMNS / 2),
             2,
         ),
+        // Оттенки нужны сразу: без них трава нейтральная.
+        WorldJob::FoliageTint(_) => (center, 0),
     };
     (column - center).length_squared() as u32 * 3 + rank
 }

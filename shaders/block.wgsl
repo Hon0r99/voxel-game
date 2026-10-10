@@ -17,10 +17,20 @@ struct Frame {
     light_direction: vec4<f32>,
     // rgb — цвет прямого света, a — радиус области теней.
     light_color: vec4<f32>,
+    // Карта оттенков травы и листвы: xy — угол (x, z), z — сторона в блоках (0 — карты нет).
+    tint_rect: vec4<f32>,
+    // Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
+    tint_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
 var<uniform> frame: Frame;
+
+@group(0) @binding(1)
+var tint_map: texture_2d<f32>;
+
+@group(0) @binding(2)
+var tint_sampler: sampler;
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -166,6 +176,17 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return output;
 }
 
+// Множитель цвета по климату для травы и листвы (`renderer/biome_tint.rs`; оттенок хранится
+// делённым на `TINT_SCALE` = 2).
+fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
+    let tinted = ((frame.tint_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    if !tinted || frame.tint_rect.z <= 0.0 {
+        return vec3<f32>(1.0);
+    }
+    let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
+    return textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+}
+
 // Доля прямого света (1 — освещено): PCF 3×3 по карте теней, к краю области — плавно 1.
 fn shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
     // Сдвиг по нормали убирает самозатенение освещённых граней.
@@ -226,7 +247,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Каналы не складываются: берётся более яркий, как в Minecraft.
     let light = max(max(sky, input.light.z * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
 
-    var rgb = color.rgb * light;
+    var rgb = color.rgb * biome_tint(input.layer, input.world_position) * light;
     var alpha = color.a;
     if input.layer == WATER_LAYER && input.face == 2u {
         let surface = water_surface(input.world_position, rgb, color.a, sunlit);

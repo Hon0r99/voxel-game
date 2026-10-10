@@ -28,6 +28,7 @@ use crate::{
     mob_models::mob_boxes,
     renderer::{
         Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, RenderStats, Renderer, Sprite,
+        TINT_MAP_SIZE, TINT_TEXEL,
     },
     settings::{SETTINGS_FILE, Settings},
     simulation::{
@@ -39,8 +40,8 @@ use crate::{
     },
     storage::{WorldMeta, WorldStorage},
     streaming::{
-        ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJobResult, WorldTasks,
-        column_of, spawn_world_tasks,
+        ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJob, WorldJobResult,
+        WorldTasks, column_of, spawn_world_tasks,
     },
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
@@ -60,6 +61,8 @@ const WINDOW_TITLE: &str = "Voxel Engine";
 /// Ограничение шага симуляции, чтобы после долгой паузы (перетаскивание окна, отладчик)
 /// игрок не улетал на большое расстояние за один кадр.
 const MAX_FRAME_DT: f32 = 0.1;
+/// Как часто берётся биом под камерой для дымки.
+const HAZE_SAMPLE_PERIOD: Duration = Duration::from_millis(500);
 
 /// Время кадра главного потока на отправку чанков в мешинг (копирование окрестностей).
 /// Остаток очереди переходит на следующие кадры, поэтому массовые изменения не вызывают фриз.
@@ -201,6 +204,12 @@ struct State {
     world_memory: WorldMemory,
     /// Время последнего обхода отсечения пещер.
     occlusion_time: Duration,
+    /// Угол заказанной карты оттенков травы и листвы.
+    foliage_tint: Option<IVec2>,
+    /// Дымка биома: текущая (плавно догоняет цель), цель и когда брался биом.
+    haze: ([f32; 3], f32),
+    haze_target: ([f32; 3], f32),
+    haze_sampled: Instant,
     log_frames: bool,
     /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
     phases: [Duration; 4],
@@ -379,6 +388,10 @@ impl State {
             frame_summary: None,
             world_memory: WorldMemory::default(),
             occlusion_time: Duration::ZERO,
+            foliage_tint: None,
+            haze: ([1.0; 3], 1.0),
+            haze_target: ([1.0; 3], 1.0),
+            haze_sampled: Instant::now(),
             log_frames: options.log_frames,
             phases: [Duration::ZERO; 4],
             phase_frames: 0,
@@ -978,6 +991,7 @@ impl State {
         self.streamer
             .update(&mut self.world, &self.tasks, self.camera.position);
         self.request_decor();
+        self.request_foliage_tint();
         for tile in self.lod.update(self.streamer.center(), &self.tasks) {
             self.renderer.remove_lod_tile(tile);
         }
@@ -1018,6 +1032,42 @@ impl State {
                 "Начальная область загружена"
             );
         }
+    }
+
+    /// Дымка биома под камерой: раз в полсекунды берётся биом, к его дымке текущая плавно
+    /// подтягивается за несколько секунд — на границе биомов без скачка.
+    fn update_haze(&mut self, dt: f32) {
+        if self.haze_sampled.elapsed() >= HAZE_SAMPLE_PERIOD {
+            self.haze_sampled = Instant::now();
+            let camera = self.camera.position.floor().as_ivec3();
+            self.haze_target = self.generator.biome_at(camera.x, camera.z).haze();
+        }
+        let blend = 1.0 - (-dt * 0.7).exp();
+        let ((color, density), (target_color, target_density)) = (&mut self.haze, self.haze_target);
+        for (channel, target) in color.iter_mut().zip(target_color) {
+            *channel += (target - *channel) * blend;
+        }
+        *density += (target_density - *density) * blend;
+    }
+
+    /// Карта оттенков травы и листвы центрируется на игроке и заказывается заново, когда
+    /// он отходит от её центра на четверть стороны.
+    fn request_foliage_tint(&mut self) {
+        let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
+        let camera = self.camera.position.floor().as_ivec3();
+        let camera = IVec2::new(camera.x, camera.z);
+        if let Some(origin) = self.foliage_tint
+            && (camera - (origin + IVec2::splat(side / 2)))
+                .abs()
+                .max_element()
+                < side / 4
+        {
+            return;
+        }
+        // Угол по сетке в 64 блока: при движении туда-обратно карта не пересчитывается.
+        let origin = (camera - IVec2::splat(side / 2)).div_euclid(IVec2::splat(64)) * 64;
+        self.foliage_tint = Some(origin);
+        self.tasks.submit(WorldJob::FoliageTint(origin), 0);
     }
 
     /// Игрок перешёл в другой столбец: чанки, вошедшие в радиус декора без травы,
@@ -1082,6 +1132,11 @@ impl State {
                         self.renderer.upload_lod_tile(tile, &mesh);
                     }
                 }
+                WorldJobResult::FoliageTint { origin, pixels } => {
+                    if self.foliage_tint == Some(origin) {
+                        self.renderer.set_biome_tint(origin, &pixels);
+                    }
+                }
             }
         }
     }
@@ -1121,12 +1176,16 @@ impl State {
             self.audio.play(Sound::Splash);
         }
         self.was_underwater = underwater;
+        self.update_haze(frame_time.as_secs_f32().min(MAX_FRAME_DT));
+        let (haze, haze_density) = self.haze;
+        let sky = self.clock.sky_color();
         self.renderer.set_atmosphere(Atmosphere {
-            sky_color: self.clock.sky_color(),
+            sky_color: std::array::from_fn(|i| sky[i] * haze[i]),
             daylight: self.clock.daylight(),
             time: self.clock.seconds,
             sun_angle: self.clock.sun_angle(),
             underwater,
+            haze_density,
         });
         self.update_world();
         self.autosave();

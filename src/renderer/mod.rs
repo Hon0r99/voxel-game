@@ -1,3 +1,4 @@
+mod biome_tint;
 mod camera;
 mod chunk_pool;
 mod clouds;
@@ -18,6 +19,8 @@ mod texture;
 mod texture_pack;
 mod ui;
 
+use biome_tint::BiomeTint;
+pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
 use camera::Frustum;
 use chunk_pool::{ChunkPool, MeshRange};
@@ -76,6 +79,8 @@ pub struct Atmosphere {
     pub sun_angle: f32,
     /// Камера под водой: короткий синий туман.
     pub underwater: bool,
+    /// Плотность тумана биома: 1 — обычная, меньше — туман ближе (см. `Biome::haze`).
+    pub haze_density: f32,
 }
 
 impl Default for Atmosphere {
@@ -86,6 +91,7 @@ impl Default for Atmosphere {
             time: 0.0,
             sun_angle: std::f32::consts::FRAC_PI_2,
             underwater: false,
+            haze_density: 1.0,
         }
     }
 }
@@ -144,6 +150,10 @@ struct FrameUniform {
     light_direction: [f32; 4],
     /// rgb — цвет прямого света, a — радиус области теней.
     light_color: [f32; 4],
+    /// Карта оттенков травы и листвы: угол (x, z) и сторона в блоках (0 — карты нет).
+    tint_rect: [f32; 4],
+    /// Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
+    tint_layers: [u32; 4],
 }
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -242,6 +252,7 @@ pub struct Renderer {
     pipelines: WorldPipelines,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    biome_tint: BiomeTint,
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
@@ -358,15 +369,9 @@ impl Renderer {
 
         let block_textures = BlockTextures::new(&device, &queue);
         let pipelines = WorldPipelines::new(&device, &block_textures, HDR_FORMAT);
-
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame-bind-group"),
-            layout: &pipelines.frame_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_buffer.as_entire_binding(),
-            }],
-        });
+        let biome_tint = BiomeTint::new(&device);
+        let frame_bind_group =
+            frame_bind_group(&device, &pipelines.frame_layout, &frame_buffer, &biome_tint);
 
         let gpu_timer = GpuTimer::new(&device, &queue);
         if gpu_timer.is_none() {
@@ -396,6 +401,7 @@ impl Renderer {
             pipelines,
             frame_buffer,
             frame_bind_group,
+            biome_tint,
             block_textures,
             depth,
             crosshair,
@@ -514,6 +520,11 @@ impl Renderer {
     /// Круг, внутри которого мир нарисован чанками, а не дальним рельефом.
     pub fn set_lod_clip(&mut self, center: glam::Vec2, radius: f32) {
         self.lod_clip = [center.x, center.y, radius, 0.0];
+    }
+
+    /// Карта оттенков травы и листвы с углом в `origin` (см. `biome_tint`).
+    pub fn set_biome_tint(&mut self, origin: glam::IVec2, pixels: &[u8]) {
+        self.biome_tint.upload(&self.queue, origin, pixels);
     }
 
     /// Радиус загрузки мира в столбцах — дальше чанков нет, обход отсечения туда не идёт.
@@ -671,7 +682,13 @@ impl Renderer {
         let (fog_color, fog_range) = if atmosphere.underwater {
             (UNDERWATER_FOG_COLOR, UNDERWATER_FOG_RANGE)
         } else {
-            (atmosphere.sky_color, self.fog_range)
+            // Густая дымка биома приближает туман, но не к самой камере.
+            let density = atmosphere.haze_density;
+            let (start, end) = self.fog_range;
+            (
+                atmosphere.sky_color,
+                (start * density, end * (0.5 + 0.5 * density)),
+            )
         };
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
@@ -689,6 +706,8 @@ impl Renderer {
             shadow_view_proj: shadow_view_projection.to_cols_array_2d(),
             light_direction: toward_light.extend(light_strength).to_array(),
             light_color: light_color.extend(SHADOW_RADIUS).to_array(),
+            tint_rect: self.biome_tint.rect(),
+            tint_layers: biome_tint::tint_layers(),
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -903,6 +922,33 @@ impl Renderer {
 }
 
 /// Раскладка данных кадра и пайплайны мира. Не зависят от окна, поэтому создаются и в тестах.
+/// Группа 0 мира: данные кадра и карта оттенков.
+fn frame_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    frame_buffer: &wgpu::Buffer,
+    tint: &BiomeTint,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("frame-bind-group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&tint.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&tint.sampler),
+            },
+        ],
+    })
+}
+
 struct WorldPipelines {
     frame_layout: wgpu::BindGroupLayout,
     shadows: ShadowMap,
@@ -920,19 +966,39 @@ impl WorldPipelines {
     ) -> Self {
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    // Пайплайн проверит, что структура `Frame` в шейдере не больше `FrameUniform`.
-                    min_binding_size: wgpu::BufferSize::new(
-                        std::mem::size_of::<FrameUniform>() as u64
-                    ),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        // Пайплайн проверит, что структура `Frame` в шейдере не больше
+                        // `FrameUniform`.
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<FrameUniform>() as u64,
+                        ),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                // Карта оттенков травы и листвы и её сэмплер (`biome_tint`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1088,14 +1154,12 @@ mod tests {
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
-        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipelines.frame_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_buffer.as_entire_binding(),
-            }],
-        });
+        let frame_bind_group = frame_bind_group(
+            &device,
+            &pipelines.frame_layout,
+            &frame_buffer,
+            &BiomeTint::new(&device),
+        );
 
         let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
         let mut pool = ChunkPool::with_capacity(&device, vertex_size, false, [8, 12, 1]);
@@ -1359,6 +1423,10 @@ mod tests {
         let middle = (center * CHUNK_SIZE as i32).as_vec2() + glam::Vec2::splat(8.0);
         renderer.set_lod_clip(middle, (radius as f32 - 1.5) * 16.0);
         renderer.set_fog_range(500.0, 900.0);
+        let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
+        let tint_origin = target - glam::IVec2::splat(side / 2);
+        let pixels = generator.foliage_tint_map(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
+        renderer.set_biome_tint(tint_origin, &pixels);
         renderer.set_atmosphere(Atmosphere {
             sun_angle: 0.9,
             ..Atmosphere::default()

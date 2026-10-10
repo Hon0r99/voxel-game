@@ -139,6 +139,11 @@ impl TerrainGenerator {
         self.terrain(x, z).0
     }
 
+    /// Биом в точке.
+    pub fn biome_at(&self, x: i32, z: i32) -> Biome {
+        self.column_info(x, z).biome
+    }
+
     /// Верх рельефа или воды над ним — куда ставить игрока при телепорте.
     pub fn surface_level(&self, x: i32, z: i32) -> i32 {
         let (height, _, water) = self.terrain(x, z);

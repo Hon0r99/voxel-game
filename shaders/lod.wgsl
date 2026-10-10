@@ -15,10 +15,19 @@ struct Frame {
     light_direction: vec4<f32>,
     // rgb — цвет прямого света.
     light_color: vec4<f32>,
+    // Карта оттенков травы и листвы (как в block.wgsl).
+    tint_rect: vec4<f32>,
+    tint_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
 var<uniform> frame: Frame;
+
+@group(0) @binding(1)
+var tint_map: texture_2d<f32>;
+
+@group(0) @binding(2)
+var tint_sampler: sampler;
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -72,7 +81,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let color = textureSampleLevel(block_textures, block_sampler, vec2<f32>(0.5), input.layer, AVERAGE_MIP);
-    var rgb = color.rgb * input.brightness;
+    // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
+    var tint = vec3<f32>(1.0);
+    let tinted = ((frame.tint_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    if tinted && frame.tint_rect.z > 0.0 {
+        let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
+        tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+    }
+    var rgb = color.rgb * tint * input.brightness;
     // Вода вдали, как и вблизи (block.wgsl), отражает небо по Френелю: под скользящим
     // углом — почти целиком.
     if input.layer == WATER_LAYER {

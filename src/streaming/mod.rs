@@ -7,7 +7,7 @@ mod light_scheduler;
 mod lod;
 mod mesh_scheduler;
 
-pub use jobs::{WorldJobResult, WorldTasks, spawn_world_tasks};
+pub use jobs::{WorldJob, WorldJobResult, WorldTasks, spawn_world_tasks};
 pub use light_scheduler::LightScheduler;
 pub use lod::LodStreamer;
 pub use mesh_scheduler::MeshScheduler;
@@ -29,7 +29,7 @@ use crate::{
         chunk::{Chunk, ChunkPos},
     },
 };
-use jobs::{WorldJob, job_priority};
+use jobs::job_priority;
 
 /// Столбцы выгружаются не сразу за радиусом обзора, а с запасом — чтобы при движении
 /// вдоль границы они не загружались и не выгружались каждый кадр.
@@ -171,7 +171,7 @@ impl ChunkStreamer {
                 WorldJob::Light { column, .. } => loaded.contains(column),
                 WorldJob::Mesh { pos, .. } => loaded.contains(&column_of(*pos)),
                 // Ненужные плитки отбрасывает `LodStreamer` при приёме.
-                WorldJob::Lod(_) => true,
+                WorldJob::Lod(_) | WorldJob::FoliageTint(_) => true,
             };
             keep.then(|| job_priority(job, center))
         });
@@ -479,7 +479,7 @@ mod tests {
                     WorldJobResult::Generated { .. } => 0,
                     WorldJobResult::Lit { .. } => 1,
                     WorldJobResult::Meshed { .. } => 2,
-                    WorldJobResult::Lod { .. } => continue,
+                    WorldJobResult::Lod { .. } | WorldJobResult::FoliageTint { .. } => continue,
                 };
                 if moved_at.is_none() {
                     last[kind] = started.elapsed();
@@ -507,7 +507,7 @@ mod tests {
                             meshes += 1;
                         }
                     }
-                    WorldJobResult::Lod { .. } => {}
+                    WorldJobResult::Lod { .. } | WorldJobResult::FoliageTint { .. } => {}
                 }
             }
             mark(1, &mut lap);
