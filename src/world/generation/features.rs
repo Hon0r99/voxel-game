@@ -4,7 +4,7 @@ use glam::IVec3;
 
 use super::{
     Biome, ColumnBuilder, ColumnInfo, STONE_LEVEL, Surface, TerrainGenerator, smoothstep,
-    trees::{MAX_REACH, Tree, TreeKind},
+    trees::{Blueprint, MAX_REACH, Tree, TreeKind},
 };
 use crate::world::{
     WORLD_MIN_Y,
@@ -18,6 +18,33 @@ pub(super) const LAVA_LEVEL: i32 = WORLD_MIN_Y + 10;
 
 /// Деревья ставятся не чаще одного на клетку `TREE_CELL × TREE_CELL`.
 const TREE_CELL: i32 = 6;
+/// Кусты, валуны и поваленные стволы — не чаще одного на клетку `DECOR_CELL × DECOR_CELL`;
+/// они не выступают от места дальше `MAX_REACH`, как и деревья.
+const DECOR_CELL: i32 = 10;
+
+/// Ком (листвы или камня) с неровным краем: эллипсоид с радиусами `rx`, `ry`.
+fn push_blob(
+    out: &mut Vec<(IVec3, BlockId)>,
+    center: IVec3,
+    rx: f32,
+    ry: f32,
+    block: BlockId,
+    seed: u64,
+) {
+    let (reach_x, reach_y) = (rx.ceil() as i32, ry.ceil() as i32);
+    for dy in -reach_y..=reach_y {
+        for dz in -reach_x..=reach_x {
+            for dx in -reach_x..=reach_x {
+                let (fx, fy, fz) = (dx as f32 / rx, dy as f32 / ry, dz as f32 / rx);
+                let pos = center + IVec3::new(dx, dy, dz);
+                let jitter = (hash2(seed ^ pos.y as u64, pos.x, pos.z) % 1000) as f32 / 1000.0;
+                if fx * fx + fy * fy + fz * fz < 1.0 - 0.45 * jitter {
+                    out.push((pos, block));
+                }
+            }
+        }
+    }
+}
 
 struct OreKind {
     block: BlockId,
@@ -367,7 +394,16 @@ impl TerrainGenerator {
         let min = column.origin - IVec3::splat(MAX_REACH);
         let max = column.origin + IVec3::splat(CHUNK_SIZE as i32 - 1 + MAX_REACH);
 
+        // Сначала мелкий декор (кусты, валуны, поваленные стволы), потом деревья: древесина
+        // деревьев ставится последней и перекрывает декор.
         let mut blueprints = Vec::new();
+        for cell_z in min.z.div_euclid(DECOR_CELL)..=max.z.div_euclid(DECOR_CELL) {
+            for cell_x in min.x.div_euclid(DECOR_CELL)..=max.x.div_euclid(DECOR_CELL) {
+                if let Some(decor) = self.decor_in_cell(cell_x, cell_z) {
+                    blueprints.push(decor);
+                }
+            }
+        }
         for cell_z in min.z.div_euclid(TREE_CELL)..=max.z.div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=max.x.div_euclid(TREE_CELL) {
                 if let Some(tree) = self.tree_in_cell(cell_x, cell_z) {
@@ -390,6 +426,140 @@ impl TerrainGenerator {
                 column.set(pos, wood);
             }
         }
+    }
+
+    /// Декор в клетке своей сетки: куст, валун или поваленный ствол — по биому.
+    fn decor_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<Blueprint> {
+        let hash = hash2(derive_seed(self.seed, 404), cell_x, cell_z);
+        let x = cell_x * DECOR_CELL + (hash % DECOR_CELL as u64) as i32;
+        let z = cell_z * DECOR_CELL + ((hash >> 8) % DECOR_CELL as u64) as i32;
+        let roll = ((hash >> 16) & 0xffff) as f32 / 65535.0;
+        let relief = self.relief(x, z);
+        if relief.overhang > 0.0 {
+            return None;
+        }
+        // Доли куста, валуна и ствола; листва куста и древесина ствола — по биому.
+        let biome = self.info_from(x, z, relief, 0.0).biome;
+        let (bush, boulder, log, leaves, wood) = match biome {
+            Biome::Forest => (0.15, 0.04, 0.08, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            Biome::BirchForest => (
+                0.12,
+                0.04,
+                0.08,
+                BlockId::BIRCH_LEAVES,
+                BlockId::BIRCH_TRUNK,
+            ),
+            Biome::DarkForest => (
+                0.2,
+                0.04,
+                0.12,
+                BlockId::DARK_OAK_LEAVES,
+                BlockId::DARK_OAK_TRUNK,
+            ),
+            Biome::Jungle => (
+                0.5,
+                0.0,
+                0.06,
+                BlockId::JUNGLE_LEAVES,
+                BlockId::JUNGLE_TRUNK,
+            ),
+            Biome::Taiga | Biome::SnowyTaiga => (
+                0.05,
+                0.1,
+                0.1,
+                BlockId::SPRUCE_LEAVES,
+                BlockId::SPRUCE_TRUNK,
+            ),
+            Biome::Plains | Biome::FlowerMeadow => {
+                (0.06, 0.03, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
+            Biome::Savanna => (
+                0.08,
+                0.03,
+                0.0,
+                BlockId::ACACIA_LEAVES,
+                BlockId::ACACIA_TRUNK,
+            ),
+            Biome::Swamp => (0.05, 0.0, 0.1, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            Biome::AlpineMeadow | Biome::Crags | Biome::StonyShore => {
+                (0.0, 0.15, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
+            Biome::SnowyPlains => (0.0, 0.05, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            _ => return None,
+        };
+        if roll >= bush + boulder + log {
+            return None;
+        }
+        let info = self.column_info_with(x, z, relief);
+        let rocky = matches!(
+            info.surface,
+            Surface::Rock | Surface::Gravel | Surface::Snow
+        );
+        if !(info.surface.is_soil() || rocky) || info.height < info.water {
+            return None;
+        }
+        let ground = IVec3::new(x, info.height, z);
+        let mut rng = SplitMix64(hash);
+        let mut blueprint = Blueprint::default();
+        if roll < bush {
+            // Куст: брус-основание и ком листвы.
+            if !info.surface.is_soil() {
+                return None;
+            }
+            blueprint.wood.push((ground + IVec3::Y, wood));
+            let radius = 1.2 + (rng.next() % 100) as f32 / 150.0;
+            push_blob(
+                &mut blueprint.leaves,
+                ground + IVec3::Y,
+                radius,
+                1.0,
+                leaves,
+                hash,
+            );
+        } else if roll < bush + boulder {
+            // Валун наполовину в земле; в сырых лесах — замшелый.
+            let mossy = matches!(
+                biome,
+                Biome::Taiga | Biome::SnowyTaiga | Biome::DarkForest | Biome::Forest
+            );
+            let block = match rng.next() % 3 {
+                0 if mossy => BlockId::MOSSY_COBBLESTONE,
+                0 => BlockId::COBBLESTONE,
+                1 => BlockId::ANDESITE,
+                _ => BlockId::STONE,
+            };
+            let radius = 1.2 + (rng.next() % 100) as f32 / 80.0;
+            push_blob(
+                &mut blueprint.wood,
+                ground,
+                radius,
+                radius * 0.8,
+                block,
+                hash,
+            );
+        } else {
+            // Поваленный ствол вдоль X или Z — пока земля под ним на одной высоте.
+            if !info.surface.is_soil() {
+                return None;
+            }
+            let step = if hash & (1 << 40) == 0 {
+                IVec3::X
+            } else {
+                IVec3::Z
+            };
+            let length = 3 + (rng.next() % 4) as i32;
+            for i in 0..length {
+                let cell = ground + step * i;
+                if self.terrain(cell.x, cell.z).0 != info.height {
+                    break;
+                }
+                blueprint.wood.push((cell + IVec3::Y, wood));
+            }
+            if blueprint.wood.len() < 3 {
+                return None;
+            }
+        }
+        Some(blueprint)
     }
 
     /// Дерево в клетке сетки: место, порода и высота зависят от биома и seed.

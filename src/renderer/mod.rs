@@ -1320,7 +1320,8 @@ mod tests {
         }
     }
 
-    /// Пейзаж вокруг точки `LANDSCAPE=x,z` (по умолчанию — горы у начала мира): вид сверху
+    /// Пейзаж вокруг точки `LANDSCAPE=x,z` (по умолчанию — горы у начала мира; камера ближе
+    /// или дальше — `LANDSCAPE_DISTANCE`, например `0.15`): вид сверху
     /// наискосок на рельеф с дальностью 16 столбцов и дальним рельефом за ней →
     /// `target/landscape-preview.png`. `cargo test --release landscape_preview -- --ignored`.
     #[test]
@@ -1363,11 +1364,21 @@ mod tests {
             ..Atmosphere::default()
         });
 
+        // `LANDSCAPE_DISTANCE` — во сколько раз ближе или дальше обычного стоит камера.
+        let distance: f32 = std::env::var("LANDSCAPE_DISTANCE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1.0);
         let ground = generator.height(target.x, target.y) as f32;
-        let (eye_x, eye_z) = (target.x + 200, target.y + 260);
+        let (eye_x, eye_z) = (
+            target.x + (200.0 * distance) as i32,
+            target.y + (260.0 * distance) as i32,
+        );
         let eye_ground = generator.height(eye_x, eye_z).max(ground as i32) as f32;
         // Под облаками (192), если рельеф позволяет.
-        let eye_height = (eye_ground + 70.0).min(185.0).max(eye_ground + 15.0);
+        let eye_height = (eye_ground + 70.0 * distance)
+            .min(185.0)
+            .max(eye_ground + 6.0);
         let eye = Vec3::new(eye_x as f32, eye_height, eye_z as f32);
         let mut camera =
             Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
