@@ -3,7 +3,7 @@
 
 use glam::{Mat4, Vec3};
 
-use super::texture::DEPTH_FORMAT;
+use super::{shadows, texture::DEPTH_FORMAT};
 
 const SHADER: &str = include_str!("../../shaders/models.wgsl");
 
@@ -31,15 +31,18 @@ struct ModelVertex {
 
 pub struct ModelRenderer {
     pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
     vertex_capacity: usize,
     vertex_count: u32,
 }
 
 impl ModelRenderer {
+    /// `shadow_layout` — привязки проходов теней (кадр каскада + текстуры блоков).
     pub fn new(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
+        shadow_layout: &wgpu::PipelineLayout,
         color_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -53,11 +56,7 @@ impl ModelRenderer {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<ModelVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
+                buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -83,9 +82,27 @@ impl ModelRenderer {
             cache: None,
         });
 
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("models-shadow-pipeline"),
+            layout: Some(shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: None,
+            primitive: Default::default(),
+            depth_stencil: Some(shadows::depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let vertex_capacity = 36 * 128;
         Self {
             pipeline,
+            shadow_pipeline,
             vertex_buffer: create_vertex_buffer(device, vertex_capacity),
             vertex_capacity,
             vertex_count: 0,
@@ -112,6 +129,26 @@ impl ModelRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..self.vertex_count, 0..1);
+    }
+
+    /// Рисует модели в проходе теней (привязки кадра каскада уже стоят).
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.vertex_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.draw(0..self.vertex_count, 0..1);
+    }
+}
+
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+
+fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ModelVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &VERTEX_ATTRIBUTES,
     }
 }
 

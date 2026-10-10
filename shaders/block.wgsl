@@ -21,9 +21,9 @@ struct Frame {
     tint_rect: vec4<f32>,
     // Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
     tint_layers: vec4<u32>,
-    // Дальний каскад теней (`shadow_view_proj` — ближний) и радиусы каскадов (x — ближний,
-    // y — дальний).
-    shadow_far_view_proj: mat4x4<f32>,
+    // Каскады теней (`shadows::CASCADE_RADII`): матрицы, с которыми нарисованы карты,
+    // и полуширины их областей в блоках.
+    shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
 };
 
@@ -42,20 +42,10 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
-@group(2) @binding(0)
-var shadow_map: texture_depth_2d;
-
-@group(2) @binding(1)
-var shadow_sampler: sampler_comparison;
-
-@group(2) @binding(2)
-var shadow_far_map: texture_depth_2d;
+// Карты теней (группа 2) и `shadow()` — в shadow.wgsl, он дописывается к этому шейдеру.
 
 // Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
 const TEXTURE_SIZE: f32 = 16.0;
-// Стороны карт каскадов теней (`CASCADES` в renderer/shadows.rs).
-const NEAR_SHADOW_SIZE: f32 = 4096.0;
-const FAR_SHADOW_SIZE: f32 = 2048.0;
 
 // Выборка «чётких пикселей» при линейном анизотропном сэмплере: вблизи текстура остаётся
 // пиксельной (сглажен только шов между текселями шириной в пиксель экрана), вдали работают
@@ -193,68 +183,6 @@ fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
     }
     let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
     return textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
-}
-
-// PCF 3×3 по карте каскада: x — доля света, y — 1, если точка внутри карты.
-// `offset` — сдвиг по нормали против самозатенения (у крупных текселей больше).
-fn cascade_light(
-    map: texture_depth_2d,
-    matrix: mat4x4<f32>,
-    world_position: vec3<f32>,
-    normal: vec3<f32>,
-    offset: f32,
-    size: f32,
-) -> vec2<f32> {
-    let clip = matrix * vec4<f32>(world_position + normal * offset, 1.0);
-    let ndc = clip.xyz / clip.w;
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0 {
-        return vec2<f32>(1.0, 0.0);
-    }
-    let texel = 1.0 / size;
-    var lit = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            let shift = vec2<f32>(f32(dx), f32(dy)) * texel;
-            lit += textureSampleCompareLevel(map, shadow_sampler, uv + shift, ndc.z);
-        }
-    }
-    return vec2<f32>(lit / 9.0, 1.0);
-}
-
-// Доля прямого света (1 — освещено): вблизи — ближний каскад, дальше — дальний, между
-// ними плавный переход; к краю дальнего каскада тени гаснут.
-fn shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let near_radius = frame.shadow_radii.x;
-    let far_radius = frame.shadow_radii.y;
-    let distance = length(world_position.xz - frame.camera_position.xz);
-    // Доля ближнего каскада: 1 вблизи, 0 за его краем.
-    let near_weight = 1.0 - smoothstep(near_radius * 0.7, near_radius * 0.92, distance);
-    var lit = 1.0;
-    if near_weight < 1.0 {
-        let far = cascade_light(
-            shadow_far_map,
-            frame.shadow_far_view_proj,
-            world_position,
-            normal,
-            0.25,
-            FAR_SHADOW_SIZE,
-        );
-        lit = mix(1.0, far.x, far.y);
-        lit = mix(lit, 1.0, smoothstep(far_radius * 0.75, far_radius * 0.95, distance));
-    }
-    if near_weight > 0.0 {
-        let near = cascade_light(
-            shadow_map,
-            frame.shadow_view_proj,
-            world_position,
-            normal,
-            0.06,
-            NEAR_SHADOW_SIZE,
-        );
-        lit = mix(lit, mix(1.0, near.x, near.y), near_weight);
-    }
-    return lit;
 }
 
 @fragment

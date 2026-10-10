@@ -2,13 +2,14 @@
 //! видимости и один multi-draw на все видимые плитки — сотни отдельных вызовов дорого
 //! обходились CPU при завершении записи команд.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use glam::{IVec2, Vec3};
 
 use super::{
     camera::Frustum,
     chunk_pool::{ChunkPool, MeshRange},
+    shadows::{self, CASCADE_COUNT},
     texture::DEPTH_FORMAT,
 };
 use crate::world::{
@@ -16,7 +17,10 @@ use crate::world::{
     lod::{LodMesh, LodVertex, TILE_BLOCKS},
 };
 
-const SHADER: &str = include_str!("../../shaders/lod.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/lod.wgsl"),
+    include_str!("../../shaders/shadow.wgsl")
+);
 
 struct GpuTile {
     range: MeshRange,
@@ -26,16 +30,21 @@ struct GpuTile {
 
 pub struct LodRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// Глубина плиток в дальние каскады теней: горы затеняют долины.
+    shadow_pipeline: wgpu::RenderPipeline,
     pool: ChunkPool,
     tiles: HashMap<IVec2, GpuTile>,
-    /// Сколько плиток подготовлено к отрисовке в этом кадре.
-    draw_count: usize,
+    /// Подготовленные в этом кадре отрисовки: видимые плитки и плитки каждого каскада.
+    draws: Range<usize>,
+    shadow_draws: [Range<usize>; CASCADE_COUNT],
 }
 
 impl LodRenderer {
+    /// `shadow_layout` — привязки проходов теней (кадр каскада + текстуры блоков).
     pub fn new(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
+        shadow_layout: &wgpu::PipelineLayout,
         color_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -49,13 +58,7 @@ impl LodRenderer {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<LodVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Uint32, 2 => Float32
-                    ],
-                })],
+                buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -80,11 +83,29 @@ impl LodRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lod-shadow-pipeline"),
+            layout: Some(shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: None,
+            primitive: Default::default(),
+            depth_stencil: Some(shadows::depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             pipeline,
+            shadow_pipeline,
             pool: ChunkPool::absolute(device, std::mem::size_of::<LodVertex>() as u64),
             tiles: HashMap::new(),
-            draw_count: 0,
+            draws: 0..0,
+            shadow_draws: std::array::from_fn(|_| 0..0),
         }
     }
 
@@ -120,32 +141,65 @@ impl LodRenderer {
         }
     }
 
-    /// Отбирает видимые плитки и пишет их аргументы отрисовки (до начала прохода).
-    /// Возвращает число треугольников.
+    /// Отбирает видимые плитки и плитки в коробках обновляемых каскадов теней (`cascades`,
+    /// `None` — каскад в этом кадре не рисуется) и пишет аргументы отрисовки (до начала
+    /// проходов). Возвращает число треугольников видимых плиток.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &Frustum,
+        cascades: &[Option<Frustum>; CASCADE_COUNT],
     ) -> u32 {
-        let draws: Vec<_> = self
-            .tiles
-            .values()
-            .filter(|tile| frustum.intersects_aabb(tile.min, tile.max))
-            .map(|tile| tile.range.draw_args(0))
-            .collect();
+        let tiles_in = |frustum: &Frustum| {
+            self.tiles
+                .values()
+                .filter(|tile| frustum.intersects_aabb(tile.min, tile.max))
+                .map(|tile| tile.range.draw_args(0))
+                .collect::<Vec<_>>()
+        };
+        let mut draws = tiles_in(frustum);
         let triangles = draws.iter().map(|args| args.index_count / 3).sum();
-        self.draw_count = draws.len();
+        self.draws = 0..draws.len();
+        for (index, cascade) in cascades.iter().enumerate() {
+            let start = draws.len();
+            if let Some(cascade) = cascade
+                && index >= shadows::FIRST_LOD_CASCADE
+            {
+                draws.extend(tiles_in(cascade));
+            }
+            self.shadow_draws[index] = start..draws.len();
+        }
         self.pool.prepare_draws(device, queue, draws);
         triangles
     }
 
     /// Рисует подготовленные плитки при уже установленных группах привязок мира.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.draw_count == 0 {
+        if self.draws.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
-        self.pool.draw(pass, 0..self.draw_count);
+        self.pool.draw(pass, self.draws.clone());
+    }
+
+    /// Рисует плитки каскада `cascade` в его проходе теней (привязки кадра каскада уже стоят).
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize) {
+        let draws = self.shadow_draws[cascade].clone();
+        if draws.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        self.pool.draw(pass, draws);
+    }
+}
+
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32];
+
+fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<LodVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &VERTEX_ATTRIBUTES,
     }
 }

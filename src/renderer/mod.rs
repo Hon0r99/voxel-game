@@ -50,7 +50,7 @@ use models::ModelRenderer;
 use occlusion::OcclusionCuller;
 use outline::BlockOutline;
 use post::{HDR_FORMAT, PostProcess};
-use shadows::{CASCADES, ShadowMap};
+use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
@@ -59,7 +59,10 @@ use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
 
-const SHADER: &str = include_str!("../../shaders/block.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/block.wgsl"),
+    include_str!("../../shaders/shadow.wgsl")
+);
 
 /// Цвет и дальность тумана под водой.
 const UNDERWATER_FOG_COLOR: [f32; 3] = [0.03, 0.09, 0.2];
@@ -154,10 +157,11 @@ struct FrameUniform {
     tint_rect: [f32; 4],
     /// Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
     tint_layers: [u32; 4],
-    /// Вид-проекция дальнего каскада теней (`shadow_view_proj` — ближний).
-    shadow_far_view_proj: [[f32; 4]; 4],
-    /// Радиусы ближнего и дальнего каскадов теней.
-    shadow_radii: [f32; 4],
+    /// Матрицы каскадов теней, с которыми нарисованы их карты (`shadow_view_proj` — матрица
+    /// прохода теней: в кадре это ближний каскад, в буферах каскадов — свой).
+    shadow_cascades: [[[f32; 4]; 4]; CASCADE_COUNT],
+    /// Полуширины областей каскадов (`CASCADE_RADII`).
+    shadow_radii: [f32; CASCADE_COUNT],
 }
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -258,8 +262,8 @@ pub struct Renderer {
     frame_bind_group: wgpu::BindGroup,
     /// Данные кадра для проходов каскадов теней: та же структура, но `shadow_view_proj` —
     /// матрица своего каскада.
-    cascade_buffers: [wgpu::Buffer; 2],
-    cascade_bind_groups: [wgpu::BindGroup; 2],
+    cascade_buffers: [wgpu::Buffer; CASCADE_COUNT],
+    cascade_bind_groups: [wgpu::BindGroup; CASCADE_COUNT],
     biome_tint: BiomeTint,
     block_textures: BlockTextures,
     depth: DepthTexture,
@@ -380,7 +384,7 @@ impl Renderer {
         let biome_tint = BiomeTint::new(&device);
         let frame_bind_group =
             frame_bind_group(&device, &pipelines.frame_layout, &frame_buffer, &biome_tint);
-        let cascade_buffers = [0, 1].map(|_| {
+        let cascade_buffers: [_; CASCADE_COUNT] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow-cascade-uniforms"),
                 size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
@@ -388,7 +392,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        let cascade_bind_groups = [0, 1].map(|index| {
+        let cascade_bind_groups = std::array::from_fn(|index| {
             self::frame_bind_group(
                 &device,
                 &pipelines.frame_layout,
@@ -414,8 +418,18 @@ impl Renderer {
         let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
-        let models = ModelRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
-        let lod = LodRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
+        let models = ModelRenderer::new(
+            &device,
+            &pipelines.layout,
+            &pipelines.shadow_layout,
+            HDR_FORMAT,
+        );
+        let lod = LodRenderer::new(
+            &device,
+            &pipelines.layout,
+            &pipelines.shadow_layout,
+            HDR_FORMAT,
+        );
 
         Self {
             presentation,
@@ -718,9 +732,19 @@ impl Renderer {
         };
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
-        let cascade_matrices = CASCADES
-            .map(|cascade| shadows::light_view_projection(camera.position, toward_light, cascade));
-        let cascade_frustums = cascade_matrices.map(Frustum::from_view_projection);
+        // Какие каскады теней перерисовать в этом кадре (дальние — через кадр).
+        let cascade_updates = self.pipelines.shadows.plan(
+            camera.position,
+            camera.forward(),
+            toward_light,
+            light_strength > 0.0,
+        );
+        let cascade_matrices = *self.pipelines.shadows.matrices();
+        let cascade_frustums: [Option<Frustum>; CASCADE_COUNT] = std::array::from_fn(|index| {
+            cascade_updates
+                .is_some_and(|updates| updates[index])
+                .then(|| Frustum::from_view_projection(cascade_matrices[index]))
+        });
         let uniform = FrameUniform {
             view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
@@ -732,13 +756,23 @@ impl Renderer {
             lod: self.lod_clip,
             shadow_view_proj: cascade_matrices[0].to_cols_array_2d(),
             light_direction: toward_light.extend(light_strength).to_array(),
-            light_color: light_color.extend(CASCADES[1].radius).to_array(),
+            light_color: light_color
+                .extend(CASCADE_RADII[CASCADE_COUNT - 1])
+                .to_array(),
             tint_rect: self.biome_tint.rect(),
             tint_layers: biome_tint::tint_layers(),
-            shadow_far_view_proj: cascade_matrices[1].to_cols_array_2d(),
-            shadow_radii: [CASCADES[0].radius, CASCADES[1].radius, 0.0, 0.0],
+            shadow_cascades: cascade_matrices.map(|matrix| matrix.to_cols_array_2d()),
+            shadow_radii: CASCADE_RADII,
         };
-        for (buffer, matrix) in self.cascade_buffers.iter().zip(cascade_matrices) {
+        for ((buffer, matrix), frustum) in self
+            .cascade_buffers
+            .iter()
+            .zip(cascade_matrices)
+            .zip(&cascade_frustums)
+        {
+            if frustum.is_none() {
+                continue;
+            }
             let cascade = FrameUniform {
                 shadow_view_proj: matrix.to_cols_array_2d(),
                 ..uniform
@@ -821,21 +855,20 @@ impl Renderer {
         stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения.
-        let casts_shadows = light_strength > 0.0;
-        let mut shadow_draws = [draw_count..draw_count, draw_count..draw_count];
-        if casts_shadows {
-            for (range, frustum) in shadow_draws.iter_mut().zip(&cascade_frustums) {
-                let start = draws.len();
-                draws.extend(
-                    self.chunk_meshes
-                        .iter()
-                        .filter(|chunk| chunk.is_visible(frustum))
-                        .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
-                );
-                *range = start..draws.len();
-            }
-        }
-        stats.triangles += self.lod.prepare(&self.device, &self.queue, &frustum);
+        let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
+            let frustum = frustum.as_ref()?;
+            let start = draws.len();
+            draws.extend(
+                self.chunk_meshes
+                    .iter()
+                    .filter(|chunk| chunk.is_visible(frustum))
+                    .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
+            );
+            Some(start..draws.len())
+        });
+        stats.triangles +=
+            self.lod
+                .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
 
@@ -845,8 +878,12 @@ impl Renderer {
                 label: Some("frame-encoder"),
             });
 
-        // Каскады теней: глубина из положения светила.
+        // Каскады теней: глубина из положения светила. Каскад без перерисовки хранит карту
+        // прошлого кадра (его матрица — в `ShadowMap`).
         for (cascade, draws) in shadow_draws.into_iter().enumerate() {
+            let Some(draws) = draws else {
+                continue;
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-pass"),
                 color_attachments: &[],
@@ -862,11 +899,15 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if casts_shadows {
-                pass.set_pipeline(self.pipelines.shadows.pipeline());
-                pass.set_bind_group(0, &self.cascade_bind_groups[cascade], &[]);
-                pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
-                self.chunk_pool.draw(&mut pass, draws);
+            pass.set_pipeline(self.pipelines.shadows.pipeline());
+            pass.set_bind_group(0, &self.cascade_bind_groups[cascade], &[]);
+            pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            self.chunk_pool.draw(&mut pass, draws);
+            if cascade >= shadows::FIRST_LOD_CASCADE {
+                self.lod.draw_shadow(&mut pass, cascade);
+            }
+            if cascade < shadows::MODEL_CASCADES {
+                self.models.draw_shadow(&mut pass);
             }
         }
 
@@ -993,6 +1034,8 @@ fn frame_bind_group(
 struct WorldPipelines {
     frame_layout: wgpu::BindGroupLayout,
     shadows: ShadowMap,
+    /// Привязки проходов теней: кадр каскада + текстуры блоков (для альфа-выреза).
+    shadow_layout: wgpu::PipelineLayout,
     /// Привязки мира (кадр + текстуры блоков) — общие и для спрайтов.
     layout: wgpu::PipelineLayout,
     opaque: wgpu::RenderPipeline,
@@ -1070,6 +1113,7 @@ impl WorldPipelines {
             translucent: pipeline(BlockPass::Translucent),
             frame_layout,
             shadows,
+            shadow_layout,
             layout,
         }
     }
@@ -1156,6 +1200,15 @@ mod tests {
         let distance = format!("const DECOR_DISTANCE: f32 = {:.1};", DECOR_DISTANCE);
         assert!(SHADER.contains(&distance), "{distance}");
         assert!(SHADER.contains("const DECOR_FACE: u32 = 7u;"));
+    }
+
+    #[test]
+    fn shadow_constants_in_shader_match_cascades() {
+        let count = format!("const CASCADE_COUNT: i32 = {CASCADE_COUNT};");
+        let size = format!("const SHADOW_SIZE: f32 = {:.1};", shadows::SHADOW_SIZE as f32);
+        assert!(SHADER.contains(&count), "{count}");
+        assert!(SHADER.contains(&size), "{size}");
+        assert!(SHADER.contains(&format!("array<mat4x4<f32>, {CASCADE_COUNT}>")));
     }
 
     /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
@@ -1736,8 +1789,9 @@ mod tests {
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
-        let _models = ModelRenderer::new(&device, &pipelines.layout, format);
-        let _lod = LodRenderer::new(&device, &pipelines.layout, format);
+        let _models =
+            ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
+        let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _post = PostProcess::new(&device, &queue, format, 1280, 800);
         let _map = MapOverlay::new(&device, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);

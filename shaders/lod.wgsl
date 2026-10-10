@@ -18,6 +18,9 @@ struct Frame {
     // Карта оттенков травы и листвы (как в block.wgsl).
     tint_rect: vec4<f32>,
     tint_layers: vec4<u32>,
+    // Каскады теней (как в block.wgsl, функции — в shadow.wgsl).
+    shadow_cascades: array<mat4x4<f32>, 4>,
+    shadow_radii: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -44,8 +47,10 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) layer: u32,
-    @location(1) brightness: vec3<f32>,
-    @location(2) world_position: vec3<f32>,
+    // Рассеянный свет неба и прямой свет светила (до теней).
+    @location(1) ambient: vec3<f32>,
+    @location(2) direct: vec3<f32>,
+    @location(3) world_position: vec3<f32>,
 };
 
 // Самый мелкий мип текстуры 16×16 — 1×1, то есть её средний цвет.
@@ -64,14 +69,20 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);
     output.layer = input.layer;
-    // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила (без теней,
-    // как у чанков вдали). Сторону стенки знак не хранит: берётся модуль проекции света.
+    // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила (тени —
+    // во фрагментном шейдере). Сторону стенки знак не хранит: берётся модуль проекции света.
     let toward = frame.light_direction.xyz;
     let facing = select(select(abs(toward.z), abs(toward.x), input.shade < 0.7), max(toward.y, 0.0), input.shade > 0.9);
-    let direct = frame.light_color.rgb * frame.light_direction.w * facing;
-    output.brightness = max(vec3<f32>(input.shade * frame.daylight * SKY_AMBIENT) + direct, vec3<f32>(MIN_BRIGHTNESS));
+    output.direct = frame.light_color.rgb * frame.light_direction.w * facing;
+    output.ambient = vec3<f32>(input.shade * frame.daylight * SKY_AMBIENT);
     output.world_position = world_position;
     return output;
+}
+
+// Проход теней: только глубина из положения светила.
+@vertex
+fn vs_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
+    return frame.shadow_view_proj * vec4<f32>(input.position - vec3<f32>(0.0, SINK, 0.0), 1.0);
 }
 
 @fragment
@@ -88,7 +99,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
         tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
     }
-    var rgb = color.rgb * tint * input.brightness;
+    // Нормаль стенки неизвестна (знак не хранится): сдвиг против самозатенения — к светилу.
+    var direct = input.direct;
+    if frame.light_direction.w > 0.0 && any(direct > vec3<f32>(0.0)) {
+        direct *= shadow(input.world_position, frame.light_direction.xyz);
+    }
+    let brightness = max(input.ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
+    var rgb = color.rgb * tint * brightness;
     // Вода вдали, как и вблизи (block.wgsl), отражает небо по Френелю: под скользящим
     // углом — почти целиком.
     if input.layer == WATER_LAYER {

@@ -1,9 +1,10 @@
-//! Тени от солнца (ночью — от луны): два каскада карт глубины вокруг игрока из положения
-//! светила. Ближний — чёткий (тексель ≈ 0.03 блока), дальний — крупнее, зато горы и деревья
-//! отбрасывают тени на сотни блоков. Каждый кадр в каскады рисуются чанки в их коробках
-//! (листва с альфа-вырезом — тени ажурные), основной проход сравнивает глубину (PCF 3×3):
-//! вблизи по ближнему каскаду, дальше — по дальнему, между ними — плавный переход.
-//! За дальним радиусом тени гаснут, остаётся рассеянный свет неба.
+//! Тени от солнца (ночью — от луны): четыре каскада карт глубины вокруг игрока из положения
+//! светила, каждый следующий втрое шире (тексель от ≈ 0.03 блока вблизи до блока вдали),
+//! последний накрывает весь загруженный мир и ближний дальний рельеф — горы отбрасывают
+//! тени на километр. Каскад выбирается по положению точки в картах (первый, в который она
+//! попала), у края — плавный переход к следующему. Ближние каскады рисуются каждый кадр,
+//! два дальних — по очереди через кадр: их матрицы хранятся, пока карта не перерисована.
+//! Листва с альфа-вырезом даёт ажурные тени; мобы отбрасывают тень в ближние каскады.
 
 use glam::{
     Mat4, Vec3,
@@ -12,36 +13,56 @@ use glam::{
 
 use super::{block_vertex_layout, chunk_instance_layout};
 
-/// Каскад теней: полуширина области вокруг игрока (блоки) и сторона карты (тексели).
-#[derive(Clone, Copy)]
-pub struct Cascade {
-    pub radius: f32,
-    pub size: u32,
-}
-
-/// Ближний и дальний каскады (порядок совпадает с `NEAR_SHADOW_SIZE`/`FAR_SHADOW_SIZE`
-/// в block.wgsl).
-pub const CASCADES: [Cascade; 2] = [
-    Cascade {
-        radius: 64.0,
-        size: 4096,
-    },
-    Cascade {
-        radius: 256.0,
-        size: 2048,
-    },
-];
-/// Глубина области вдоль луча света: от светила до земли и ниже (горы до 320).
-const SHADOW_DEPTH: f32 = 768.0;
+/// Число каскадов (`CASCADE_COUNT` в block.wgsl).
+pub const CASCADE_COUNT: usize = 4;
+/// Полуширина области каскада вокруг игрока, блоки.
+pub const CASCADE_RADII: [f32; CASCADE_COUNT] = [32.0, 96.0, 288.0, 1024.0];
+/// Сторона карты каждого каскада (`SHADOW_SIZE` в block.wgsl).
+pub const SHADOW_SIZE: u32 = 2048;
+/// Каскады, в которые рисуются модели мобов: дальше их тень меньше текселя.
+pub const MODEL_CASCADES: usize = 2;
+/// Первый каскад, в который рисуется дальний рельеф (ближе него — только чанки).
+pub const FIRST_LOD_CASCADE: usize = 2;
+/// Запас глубины вдоль луча света сверх ширины каскада: высота мира.
+const DEPTH_MARGIN: f32 = 384.0;
+/// Центр каскада сдвинут вперёд по взгляду на эту долю радиуса: позади камеры видно меньше.
+const FORWARD_SHIFT: f32 = 0.4;
+/// Поворот светила за кадр больше ≈ 0.5° — скачок, а не ход времени.
+const LIGHT_JUMP_COS: f32 = 0.99996;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Глубина для проходов теней — общая у чанков, дальнего рельефа и моделей.
+pub fn depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: SHADOW_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: Default::default(),
+        // Смещение против «теневых прыщей» на освещённых гранях.
+        bias: wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        },
+    }
+}
+
 pub struct ShadowMap {
-    /// Карты каскадов (`CASCADES`).
-    views: [wgpu::TextureView; 2],
+    /// Слои карты — по каскаду (`CASCADE_RADII`).
+    views: [wgpu::TextureView; CASCADE_COUNT],
     pipeline: wgpu::RenderPipeline,
-    /// Группа 2 основного прохода: карта теней и сэмплер сравнения.
+    /// Группа 2 основного прохода: карты каскадов и сэмплер сравнения.
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
+    /// Матрицы, с которыми каскады нарисованы в последний раз.
+    matrices: [Mat4; CASCADE_COUNT],
+    /// Номер кадра теней: от него зависит, какой дальний каскад обновляется.
+    frame: u64,
+    /// Карты нарисованы и соответствуют `matrices` (сбрасывается, когда светила нет).
+    valid: bool,
+    /// Направление на светило в прошлом кадре: при скачке (смена времени, солнце ↔ луна)
+    /// перерисовываются все каскады.
+    light: Vec3,
 }
 
 impl ShadowMap {
@@ -51,24 +72,33 @@ impl ShadowMap {
         layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
     ) -> Self {
-        let views = CASCADES.map(|cascade| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("shadow-map"),
-                    size: wgpu::Extent3d {
-                        width: cascade.size,
-                        height: cascade.size,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: SHADOW_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow-map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: CASCADE_COUNT as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let views = std::array::from_fn(|layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("shadow-cascade"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let array_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("shadow-cascades"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow-sampler"),
@@ -87,7 +117,7 @@ impl ShadowMap {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -98,17 +128,6 @@ impl ShadowMap {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
-                // Дальний каскад.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -117,15 +136,11 @@ impl ShadowMap {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[0]),
+                    resource: wgpu::BindingResource::TextureView(&array_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&views[1]),
                 },
             ],
         });
@@ -147,18 +162,7 @@ impl ShadowMap {
             }),
             // Без отсечения: у растений и тонких стенок нет «задней» стороны.
             primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: SHADOW_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                // Смещение против «теневых прыщей» на освещённых гранях.
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
-            }),
+            depth_stencil: Some(depth_state()),
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
@@ -169,6 +173,10 @@ impl ShadowMap {
             pipeline,
             bind_group_layout,
             bind_group,
+            matrices: [Mat4::IDENTITY; CASCADE_COUNT],
+            frame: 0,
+            valid: false,
+            light: Vec3::ZERO,
         }
     }
 
@@ -176,31 +184,72 @@ impl ShadowMap {
         &self.pipeline
     }
 
-    /// Карта каскада `index` (`CASCADES`).
+    /// Слой карты каскада `index`.
     pub fn view(&self, index: usize) -> &wgpu::TextureView {
         &self.views[index]
     }
+
+    /// Какие каскады перерисовать в этом кадре: ближние — всегда, дальние — по очереди
+    /// (после паузы в тенях — все сразу). Обновляет хранимые матрицы; `None` — светила нет,
+    /// каскады не рисуются.
+    pub fn plan(
+        &mut self,
+        camera: Vec3,
+        forward: Vec3,
+        toward_light: Vec3,
+        casts_shadows: bool,
+    ) -> Option<[bool; CASCADE_COUNT]> {
+        if !casts_shadows {
+            self.valid = false;
+            return None;
+        }
+        let jumped = self.light.dot(toward_light) < LIGHT_JUMP_COS;
+        let update = cascade_updates(self.frame, !self.valid || jumped);
+        self.frame += 1;
+        self.valid = true;
+        self.light = toward_light;
+        let ahead = forward.with_y(0.0).normalize_or_zero();
+        for (index, radius) in CASCADE_RADII.into_iter().enumerate() {
+            if update[index] {
+                let center = camera + ahead * radius * FORWARD_SHIFT;
+                self.matrices[index] = light_view_projection(center, toward_light, radius);
+            }
+        }
+        Some(update)
+    }
+
+    /// Матрицы, с которыми нарисованы каскады.
+    pub fn matrices(&self) -> &[Mat4; CASCADE_COUNT] {
+        &self.matrices
+    }
+}
+
+/// Расписание каскадов: ближние — каждый кадр, дальние — по очереди; `restart` — все.
+fn cascade_updates(frame: u64, restart: bool) -> [bool; CASCADE_COUNT] {
+    let odd = frame % 2 == 1;
+    [true, true, restart || !odd, restart || odd]
 }
 
 /// Матрица вида-проекции света для каскада: ортогональная коробка вокруг `center`, смотрящая
 /// против `toward_light`. Центр привязан к сетке текселей — при движении игрока тени не дрожат.
-pub fn light_view_projection(center: Vec3, toward_light: Vec3, cascade: Cascade) -> Mat4 {
-    let radius = cascade.radius;
+/// Вдоль луча коробка вмещает весь каскад и высоту мира: горы вдали тоже отбрасывают тень.
+pub fn light_view_projection(center: Vec3, toward_light: Vec3, radius: f32) -> Mat4 {
     let up = if toward_light.y.abs() > 0.99 {
         Vec3::Z
     } else {
         Vec3::Y
     };
     let rotation = view::look_to_mat4(Vec3::ZERO, -toward_light, up);
-    let texel = 2.0 * radius / cascade.size as f32;
+    let texel = 2.0 * radius / SHADOW_SIZE as f32;
     let mut snapped = rotation.transform_point3(center);
     snapped.x = (snapped.x / texel).round() * texel;
     snapped.y = (snapped.y / texel).round() * texel;
     let center = rotation.inverse().transform_point3(snapped);
 
-    let eye = center + toward_light * SHADOW_DEPTH * 0.5;
+    let depth = 2.0 * (radius + DEPTH_MARGIN);
+    let eye = center + toward_light * depth * 0.5;
     let view = view::look_to_mat4(eye, -toward_light, up);
-    let projection = directx::orthographic(-radius, radius, -radius, radius, 0.0, SHADOW_DEPTH);
+    let projection = directx::orthographic(-radius, radius, -radius, radius, 0.0, depth);
     projection * view
 }
 
@@ -212,12 +261,34 @@ mod tests {
     fn center_lands_in_the_middle_of_the_map() {
         let toward_light = Vec3::new(0.5, 0.8, 0.3).normalize();
         let center = Vec3::new(100.0, 64.0, -40.0);
-        let clip = light_view_projection(center, toward_light, CASCADES[0]).project_point3(center);
+        let clip = light_view_projection(center, toward_light, CASCADE_RADII[0])
+            .project_point3(center);
         assert!(clip.x.abs() < 0.01 && clip.y.abs() < 0.01, "{clip}");
         assert!((clip.z - 0.5).abs() < 0.01, "{clip}");
         // Точка выше по лучу света — ближе к светилу, глубина меньше.
-        let above = light_view_projection(center, toward_light, CASCADES[1])
+        let above = light_view_projection(center, toward_light, CASCADE_RADII[1])
             .project_point3(center + toward_light * 20.0);
         assert!(above.z < clip.z);
+    }
+
+    #[test]
+    fn far_cascade_holds_mountains_toward_a_low_sun() {
+        // Солнце у горизонта: гора в километре в его сторону всё ещё внутри коробки света.
+        let toward_light = Vec3::new(1.0, 0.1, 0.35).normalize();
+        let camera = Vec3::new(0.0, 70.0, 0.0);
+        let radius = CASCADE_RADII[CASCADE_COUNT - 1];
+        let matrix = light_view_projection(camera, toward_light, radius);
+        let peak = matrix.project_point3(Vec3::new(900.0, 300.0, 0.0));
+        assert!((0.0..=1.0).contains(&peak.z), "{peak}");
+        assert!(peak.x.abs() < 1.0 && peak.y.abs() < 1.0, "{peak}");
+    }
+
+    #[test]
+    fn far_cascades_alternate_and_restart_together() {
+        assert_eq!(cascade_updates(0, true), [true; CASCADE_COUNT]);
+        assert_eq!(cascade_updates(5, true), [true; CASCADE_COUNT]);
+        let (even, odd) = (cascade_updates(2, false), cascade_updates(3, false));
+        assert_eq!(even, [true, true, true, false]);
+        assert_eq!(odd, [true, true, false, true]);
     }
 }
