@@ -36,11 +36,30 @@ impl Material {
             | BlockId::DIAMOND_ORE
             | BlockId::FURNACE
             | BlockId::FURNACE_LIT
-            | BlockId::GLASS => Self::Stone,
-            BlockId::DIRT | BlockId::GRASS | BlockId::GRAVEL | BlockId::SNOW | BlockId::WOOL => {
-                Self::Earth
-            }
-            BlockId::SAND => Self::Sand,
+            | BlockId::GLASS
+            | BlockId::GRANITE
+            | BlockId::DIORITE
+            | BlockId::ANDESITE
+            | BlockId::DEEPSLATE
+            | BlockId::TERRACOTTA
+            | BlockId::WHITE_TERRACOTTA
+            | BlockId::ORANGE_TERRACOTTA
+            | BlockId::YELLOW_TERRACOTTA
+            | BlockId::RED_TERRACOTTA
+            | BlockId::BROWN_TERRACOTTA
+            | BlockId::BASALT
+            | BlockId::ICE
+            | BlockId::PACKED_ICE => Self::Stone,
+            BlockId::DIRT
+            | BlockId::GRASS
+            | BlockId::GRAVEL
+            | BlockId::SNOW
+            | BlockId::WOOL
+            | BlockId::CLAY
+            | BlockId::MUD
+            | BlockId::PODZOL
+            | BlockId::DRY_GRASS => Self::Earth,
+            BlockId::SAND | BlockId::RED_SAND => Self::Sand,
             BlockId::OAK_LOG
             | BlockId::BIRCH_LOG
             | BlockId::SPRUCE_LOG

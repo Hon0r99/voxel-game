@@ -128,11 +128,32 @@ pub enum TextureId {
     BedSide,
     RawBeef,
     CookedBeef,
+    // Породы и поверхности биомов (фаза D).
+    Granite,
+    Diorite,
+    Andesite,
+    Deepslate,
+    Clay,
+    Terracotta,
+    WhiteTerracotta,
+    OrangeTerracotta,
+    YellowTerracotta,
+    RedTerracotta,
+    BrownTerracotta,
+    RedSand,
+    BasaltTop,
+    BasaltSide,
+    Ice,
+    PackedIce,
+    PodzolTop,
+    Mud,
+    DryGrassTop,
+    DryGrassSide,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 67] = [
+    pub const ALL: [TextureId; 87] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -200,6 +221,26 @@ impl TextureId {
         TextureId::BedSide,
         TextureId::RawBeef,
         TextureId::CookedBeef,
+        TextureId::Granite,
+        TextureId::Diorite,
+        TextureId::Andesite,
+        TextureId::Deepslate,
+        TextureId::Clay,
+        TextureId::Terracotta,
+        TextureId::WhiteTerracotta,
+        TextureId::OrangeTerracotta,
+        TextureId::YellowTerracotta,
+        TextureId::RedTerracotta,
+        TextureId::BrownTerracotta,
+        TextureId::RedSand,
+        TextureId::BasaltTop,
+        TextureId::BasaltSide,
+        TextureId::Ice,
+        TextureId::PackedIce,
+        TextureId::PodzolTop,
+        TextureId::Mud,
+        TextureId::DryGrassTop,
+        TextureId::DryGrassSide,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -264,6 +305,27 @@ impl BlockId {
     pub const OAK_BRANCH: Self = Self(47);
     pub const BIRCH_BRANCH: Self = Self(48);
     pub const SPRUCE_BRANCH: Self = Self(49);
+    pub const GRANITE: Self = Self(50);
+    pub const DIORITE: Self = Self(51);
+    pub const ANDESITE: Self = Self(52);
+    /// Глубинный сланец — камень ниже нуля.
+    pub const DEEPSLATE: Self = Self(53);
+    pub const CLAY: Self = Self(54);
+    pub const TERRACOTTA: Self = Self(55);
+    pub const WHITE_TERRACOTTA: Self = Self(56);
+    pub const ORANGE_TERRACOTTA: Self = Self(57);
+    pub const YELLOW_TERRACOTTA: Self = Self(58);
+    pub const RED_TERRACOTTA: Self = Self(59);
+    pub const BROWN_TERRACOTTA: Self = Self(60);
+    pub const RED_SAND: Self = Self(61);
+    pub const BASALT: Self = Self(62);
+    /// Лёд на воде: полупрозрачный, твёрдый.
+    pub const ICE: Self = Self(63);
+    pub const PACKED_ICE: Self = Self(64);
+    pub const PODZOL: Self = Self(65);
+    pub const MUD: Self = Self(66);
+    /// Трава саванны — выгоревшая.
+    pub const DRY_GRASS: Self = Self(67);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -491,6 +553,15 @@ impl BlockDef {
         def
     }
 
+    /// Лёд: твёрдый и полупрозрачный — рисуется вместе с водой, свет слегка гасит.
+    const fn ice(name: &'static str) -> Self {
+        let mut def = Self::uniform(name, TextureId::Ice);
+        def.opaque = false;
+        def.light_filter = 1;
+        def.layer = RenderLayer::Translucent;
+        def
+    }
+
     /// Полупрозрачная жидкость: не закрывает соседей и не ловит прицел.
     const fn liquid(name: &'static str, texture: TextureId) -> Self {
         Self {
@@ -510,7 +581,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 50] = [
+static BLOCKS: [BlockDef; 68] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -641,6 +712,39 @@ static BLOCKS: [BlockDef; 50] = [
     BlockDef::post("Ветвь дуба", TextureId::LogSide, BRANCH_RADIUS),
     BlockDef::post("Ветвь берёзы", TextureId::BirchLogSide, BRANCH_RADIUS),
     BlockDef::post("Ветвь ели", TextureId::SpruceLogSide, BRANCH_RADIUS),
+    BlockDef::uniform("Гранит", TextureId::Granite),
+    BlockDef::uniform("Диорит", TextureId::Diorite),
+    BlockDef::uniform("Андезит", TextureId::Andesite),
+    BlockDef::uniform("Глубинный сланец", TextureId::Deepslate),
+    BlockDef::uniform("Глина", TextureId::Clay),
+    BlockDef::uniform("Терракота", TextureId::Terracotta),
+    BlockDef::uniform("Белая терракота", TextureId::WhiteTerracotta),
+    BlockDef::uniform("Оранжевая терракота", TextureId::OrangeTerracotta),
+    BlockDef::uniform("Жёлтая терракота", TextureId::YellowTerracotta),
+    BlockDef::uniform("Красная терракота", TextureId::RedTerracotta),
+    BlockDef::uniform("Коричневая терракота", TextureId::BrownTerracotta),
+    BlockDef::uniform("Красный песок", TextureId::RedSand),
+    BlockDef::column(
+        "Базальт",
+        TextureId::BasaltTop,
+        TextureId::BasaltSide,
+        TextureId::BasaltTop,
+    ),
+    BlockDef::ice("Лёд"),
+    BlockDef::uniform("Плотный лёд", TextureId::PackedIce),
+    BlockDef::column(
+        "Подзол",
+        TextureId::PodzolTop,
+        TextureId::Dirt,
+        TextureId::Dirt,
+    ),
+    BlockDef::uniform("Ил", TextureId::Mud),
+    BlockDef::column(
+        "Сухая трава",
+        TextureId::DryGrassTop,
+        TextureId::DryGrassSide,
+        TextureId::Dirt,
+    ),
 ];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.

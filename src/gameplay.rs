@@ -42,7 +42,22 @@ fn mining(block: BlockId) -> Option<Mining> {
         });
     }
     let (hardness, tool, required) = match block {
-        BlockId::DIRT | BlockId::SAND => (0.5, Some(Shovel), None),
+        BlockId::DIRT | BlockId::SAND | BlockId::RED_SAND => (0.5, Some(Shovel), None),
+        BlockId::CLAY | BlockId::MUD | BlockId::PODZOL | BlockId::DRY_GRASS => {
+            (0.6, Some(Shovel), None)
+        }
+        BlockId::GRANITE | BlockId::DIORITE | BlockId::ANDESITE => {
+            (1.5, Some(Pickaxe), Some(ToolTier::Wood))
+        }
+        BlockId::DEEPSLATE => (3.0, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::TERRACOTTA
+        | BlockId::WHITE_TERRACOTTA
+        | BlockId::ORANGE_TERRACOTTA
+        | BlockId::YELLOW_TERRACOTTA
+        | BlockId::RED_TERRACOTTA
+        | BlockId::BROWN_TERRACOTTA
+        | BlockId::BASALT => (1.25, Some(Pickaxe), Some(ToolTier::Wood)),
+        BlockId::ICE | BlockId::PACKED_ICE => (0.5, Some(Pickaxe), None),
         BlockId::GRASS | BlockId::GRAVEL => (0.6, Some(Shovel), None),
         BlockId::SNOW => (0.2, Some(Shovel), None),
         BlockId::STONE => (1.5, Some(Pickaxe), Some(ToolTier::Wood)),

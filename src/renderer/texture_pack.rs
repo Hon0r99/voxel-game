@@ -46,6 +46,25 @@ const fn tinted(file: &'static str, tint: [f32; 3]) -> Option<Source> {
     })
 }
 
+/// Накладка с прозрачностью поверх `under`, сама накладка тонирована.
+const fn tinted_over(file: &'static str, under: &'static str, tint: [f32; 3]) -> Option<Source> {
+    Some(Source {
+        file,
+        under: Some(under),
+        tint,
+        min_alpha: 0,
+    })
+}
+
+const fn tinted_at_least(file: &'static str, tint: [f32; 3], min_alpha: u8) -> Option<Source> {
+    Some(Source {
+        file,
+        under: None,
+        tint,
+        min_alpha,
+    })
+}
+
 const fn opaque_at_least(file: &'static str, min_alpha: u8) -> Option<Source> {
     Some(Source {
         file,
@@ -124,6 +143,29 @@ fn source(texture: TextureId) -> Option<Source> {
         RawPorkchop | CookedPorkchop | RawBeef | CookedBeef => None,
         // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
         Glass => None,
+        // Пород и поверхностей биомов в паке нет — они получены тонированием близких
+        // текстур пака (гладкий снег — основа для глины и терракоты, кора ели — для
+        // столбчатого базальта).
+        Granite => tinted("stone.png", [1.25, 0.92, 0.82]),
+        Diorite => tinted("stone.png", [1.45, 1.45, 1.42]),
+        Andesite => tinted("stone.png", [0.86, 0.89, 0.95]),
+        Deepslate => tinted("stone.png", [0.48, 0.5, 0.56]),
+        Clay => tinted("snow.png", [0.62, 0.66, 0.74]),
+        Terracotta => tinted("snow.png", [0.63, 0.39, 0.27]),
+        WhiteTerracotta => tinted("snow.png", [0.87, 0.73, 0.65]),
+        OrangeTerracotta => tinted("snow.png", [0.67, 0.35, 0.15]),
+        YellowTerracotta => tinted("snow.png", [0.77, 0.55, 0.14]),
+        RedTerracotta => tinted("snow.png", [0.59, 0.25, 0.19]),
+        BrownTerracotta => tinted("snow.png", [0.32, 0.21, 0.15]),
+        RedSand => tinted("sand.png", [1.1, 0.65, 0.4]),
+        BasaltTop => tinted("stone.png", [0.42, 0.42, 0.46]),
+        BasaltSide => tinted("spruce_log.png", [0.75, 1.1, 1.55]),
+        Ice => tinted_at_least("water.png", [3.0, 1.9, 1.6], 170),
+        PackedIce => tinted("snow.png", [0.72, 0.85, 1.0]),
+        PodzolTop => tinted("dirt.png", [0.85, 0.62, 0.45]),
+        Mud => tinted("dirt.png", [0.55, 0.5, 0.52]),
+        DryGrassTop => tinted("grass_top.png", [2.2, 1.15, 1.3]),
+        DryGrassSide => tinted_over("grass_side.png", "dirt.png", [2.2, 1.15, 1.3]),
     }
 }
 
@@ -139,19 +181,20 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
         }
     };
     let mut pixels = read(source.file)?;
-    if let Some(under) = source.under {
-        let base = read(under)?;
-        blend_over(&mut pixels, &base);
-    }
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel[3] = pixel[3].max(source.min_alpha);
-    }
+    // Тонируется сам файл, а не основа под ним (бок сухой травы — на обычной земле).
     if source.tint != [1.0; 3] {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             for (channel, factor) in pixel.iter_mut().zip(source.tint) {
                 *channel = (*channel as f32 * factor).round().min(255.0) as u8;
             }
         }
+    }
+    if let Some(under) = source.under {
+        let base = read(under)?;
+        blend_over(&mut pixels, &base);
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = pixel[3].max(source.min_alpha);
     }
     Some(pixels)
 }

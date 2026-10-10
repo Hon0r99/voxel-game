@@ -38,7 +38,17 @@ fn base_color(sample: &SurfaceSample) -> [f32; 3] {
         BlockId::GRASS => [92.0, 145.0, 62.0],
         BlockId::SAND => [222.0, 206.0, 150.0],
         BlockId::SNOW => [238.0, 244.0, 250.0],
-        BlockId::STONE => [128.0, 128.0, 128.0],
+        BlockId::STONE | BlockId::ANDESITE => [128.0, 128.0, 128.0],
+        BlockId::SANDSTONE => [214.0, 196.0, 140.0],
+        BlockId::DRY_GRASS => [160.0, 150.0, 80.0],
+        BlockId::PODZOL => [110.0, 80.0, 45.0],
+        BlockId::RED_SAND => [190.0, 103.0, 33.0],
+        BlockId::TERRACOTTA | BlockId::ORANGE_TERRACOTTA => [160.0, 90.0, 55.0],
+        BlockId::GRAVEL => [130.0, 122.0, 118.0],
+        BlockId::PACKED_ICE | BlockId::ICE => [170.0, 200.0, 245.0],
+        BlockId::BASALT => [70.0, 70.0, 76.0],
+        BlockId::MUD => [80.0, 72.0, 64.0],
+        BlockId::CLAY => [160.0, 166.0, 180.0],
         _ => [120.0, 110.0, 90.0],
     }
 }

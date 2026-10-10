@@ -252,6 +252,36 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
                 tint(BARK, 0.5)
             })
         }
+        TextureId::Granite => opaque(tint_rgb(stone(x, y), [1.25, 0.92, 0.82])),
+        TextureId::Diorite => opaque(tint_rgb(stone(x, y), [1.45, 1.45, 1.42])),
+        TextureId::Andesite => opaque(tint_rgb(stone(x, y), [0.86, 0.89, 0.95])),
+        TextureId::Deepslate | TextureId::BasaltTop => {
+            opaque(tint_rgb(stone(x, y), [0.48, 0.5, 0.56]))
+        }
+        TextureId::BasaltSide => {
+            let column = 0.8 + 0.25 * noise(x, 0, 700) + 0.08 * n;
+            opaque(tint([70, 70, 76], column))
+        }
+        TextureId::Clay => opaque(tint([160, 166, 180], 0.94 + 0.08 * n)),
+        TextureId::Terracotta => opaque(tint([152, 94, 67], 0.94 + 0.08 * n)),
+        TextureId::WhiteTerracotta => opaque(tint([210, 178, 161], 0.94 + 0.08 * n)),
+        TextureId::OrangeTerracotta => opaque(tint([162, 84, 38], 0.94 + 0.08 * n)),
+        TextureId::YellowTerracotta => opaque(tint([186, 133, 35], 0.94 + 0.08 * n)),
+        TextureId::RedTerracotta => opaque(tint([143, 61, 47], 0.94 + 0.08 * n)),
+        TextureId::BrownTerracotta => opaque(tint([77, 51, 36], 0.94 + 0.08 * n)),
+        TextureId::RedSand => opaque(tint([190, 103, 33], 0.9 + 0.15 * n)),
+        TextureId::Ice => [150, 190, 245, 180],
+        TextureId::PackedIce => opaque(tint([160, 190, 240], 0.95 + 0.06 * n)),
+        TextureId::PodzolTop => opaque(tint([106, 70, 30], 0.85 + 0.25 * n)),
+        TextureId::Mud => opaque(tint_rgb(dirt(x, y), [0.55, 0.5, 0.52])),
+        TextureId::DryGrassTop => opaque(tint_rgb(grass(x, y), [1.35, 1.1, 0.6])),
+        TextureId::DryGrassSide => {
+            if y < size / 4 {
+                opaque(tint_rgb(grass(x, y), [1.35, 1.1, 0.6]))
+            } else {
+                opaque(dirt(x, y))
+            }
+        }
         TextureId::Lava => {
             let heat = noise(x / 2, y / 2, 1000);
             opaque(tint(LAVA, 0.8 + 0.4 * heat))
@@ -478,6 +508,11 @@ fn dirt(x: u32, y: u32) -> [u8; 3] {
 
 fn grass(x: u32, y: u32) -> [u8; 3] {
     tint(GRASS, 0.78 + 0.4 * noise(x, y, 2))
+}
+
+/// Покомпонентный множитель цвета.
+fn tint_rgb(color: [u8; 3], factors: [f32; 3]) -> [u8; 3] {
+    std::array::from_fn(|i| (color[i] as f32 * factors[i]).round().min(255.0) as u8)
 }
 
 fn tint(color: [u8; 3], factor: f32) -> [u8; 3] {

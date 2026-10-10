@@ -180,7 +180,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 65] = [
+static ITEMS: [ItemDef; 83] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -326,13 +326,31 @@ static ITEMS: [ItemDef; 65] = [
     ItemDef::block("Полублок булыжника", BlockId::COBBLESTONE_SLAB),
     ItemDef::block("Полублок досок", BlockId::PLANKS_SLAB),
     ItemDef::block("Полублок песчаника", BlockId::SANDSTONE_SLAB),
+    ItemDef::block("Гранит", BlockId::GRANITE),
+    ItemDef::block("Диорит", BlockId::DIORITE),
+    ItemDef::block("Андезит", BlockId::ANDESITE),
+    ItemDef::block("Глубинный сланец", BlockId::DEEPSLATE),
+    ItemDef::block("Глина", BlockId::CLAY),
+    ItemDef::block("Терракота", BlockId::TERRACOTTA),
+    ItemDef::block("Белая терракота", BlockId::WHITE_TERRACOTTA),
+    ItemDef::block("Оранжевая терракота", BlockId::ORANGE_TERRACOTTA),
+    ItemDef::block("Жёлтая терракота", BlockId::YELLOW_TERRACOTTA),
+    ItemDef::block("Красная терракота", BlockId::RED_TERRACOTTA),
+    ItemDef::block("Коричневая терракота", BlockId::BROWN_TERRACOTTA),
+    ItemDef::block("Красный песок", BlockId::RED_SAND),
+    ItemDef::block("Базальт", BlockId::BASALT),
+    ItemDef::block("Лёд", BlockId::ICE),
+    ItemDef::block("Плотный лёд", BlockId::PACKED_ICE),
+    ItemDef::block("Подзол", BlockId::PODZOL),
+    ItemDef::block("Ил", BlockId::MUD),
+    ItemDef::block("Сухой дёрн", BlockId::DRY_GRASS),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
 /// для редких находок (яблоко из листвы).
 pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
     let item = match block {
-        BlockId::GRASS => ItemId::DIRT,
+        BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL => ItemId::DIRT,
         BlockId::STONE => ItemId::COBBLESTONE,
         BlockId::COAL_ORE => ItemId::COAL,
         BlockId::DIAMOND_ORE => ItemId::DIAMOND,
@@ -351,6 +369,7 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         | BlockId::SPRUCE_LEAVES
         | BlockId::TALL_GRASS
         | BlockId::GLASS
+        | BlockId::ICE
         | BlockId::BEDROCK => return None,
         other => ItemId::for_block(other)?,
     };
