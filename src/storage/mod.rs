@@ -37,6 +37,8 @@ pub struct WorldMeta {
     pub flying: bool,
     pub creative: bool,
     pub inventory: Inventory,
+    /// Секунды с создания мира (время суток).
+    pub world_time: f64,
 }
 
 /// Каталог одного мира. Сам по себе не хранит состояния, поэтому безопасно делится между потоками.
@@ -99,7 +101,7 @@ impl WorldStorage {
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
         let p = meta.player_position;
         let text = format!(
-            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\n",
+            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\ntime={}\n",
             meta.seed,
             p.x,
             p.y,
@@ -114,6 +116,7 @@ impl WorldStorage {
             },
             meta.inventory.selected,
             meta.inventory.serialize(),
+            meta.world_time,
         );
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
@@ -140,6 +143,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     let mut creative = false;
     let mut selected = 0;
     let mut inventory_text = None;
+    let mut world_time = None;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
@@ -163,6 +167,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
             "mode" => creative = value.trim() == "creative",
             "selected" => selected = value.trim().parse().map_err(|_| invalid(line))?,
             "inventory" => inventory_text = Some(value.trim().to_string()),
+            "time" => world_time = Some(value.trim().parse().map_err(|_| invalid(line))?),
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
         }
@@ -181,6 +186,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
             }
             None => Inventory::default(),
         },
+        world_time: world_time.unwrap_or_default(),
     })
 }
 
@@ -252,6 +258,7 @@ pub(crate) mod tests {
                 inventory.selected = 3;
                 inventory
             },
+            world_time: 1234.5,
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta));

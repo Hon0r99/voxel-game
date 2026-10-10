@@ -21,9 +21,9 @@ use crate::{
     hud::{self, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
     items::{ClickButton, Inventory},
-    renderer::{Camera, FrameOutcome, RenderStats, Renderer},
+    renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer},
     settings::{SETTINGS_FILE, Settings},
-    simulation::player::Player,
+    simulation::{player::Player, time::WorldClock},
     storage::{WorldMeta, WorldStorage},
     streaming::{
         ChunkStreamer, LightScheduler, MeshScheduler, WorldJobResult, WorldTasks, column_of,
@@ -105,6 +105,7 @@ struct State {
     player: Player,
     input: InputState,
     gameplay: Gameplay,
+    clock: WorldClock,
     settings: Settings,
     screen: Screen,
     cursor_grabbed: bool,
@@ -201,6 +202,11 @@ impl State {
             "Мир открыт"
         );
 
+        let clock = meta
+            .as_ref()
+            .map_or_else(WorldClock::default, |meta| WorldClock {
+                seconds: meta.world_time,
+            });
         let (player, mut camera, gameplay) = match meta {
             Some(meta) => {
                 let mut player = Player::new(meta.player_position);
@@ -250,6 +256,7 @@ impl State {
             player,
             input,
             gameplay,
+            clock,
             vsync: settings.vsync,
             settings,
             screen: Screen::Playing,
@@ -308,6 +315,7 @@ impl State {
             flying: self.player.flying,
             creative: self.gameplay.is_creative(),
             inventory: self.gameplay.inventory.clone(),
+            world_time: self.clock.seconds,
         };
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
@@ -611,12 +619,23 @@ impl State {
         }
         // Пауза останавливает игрока; пока столбец под ним не загружен, мир под ним пуст.
         let ground_column = column_of(ChunkPos::split(self.player.position.floor().as_ivec3()).0);
-        if self.screen != Screen::Paused && self.streamer.is_loaded(ground_column) {
-            let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
-            self.player
-                .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
+        let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
+        if self.screen != Screen::Paused {
+            self.clock.advance(dt);
+            if self.streamer.is_loaded(ground_column) {
+                self.player
+                    .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
+            }
         }
         self.camera.position = self.player.eye_position();
+        let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
+        self.renderer.set_atmosphere(Atmosphere {
+            sky_color: self.clock.sky_color(),
+            daylight: self.clock.daylight(),
+            time: self.clock.seconds as f32,
+            sun_angle: self.clock.sun_angle(),
+            underwater: eye_block == BlockId::WATER,
+        });
         self.update_world();
         self.autosave();
 

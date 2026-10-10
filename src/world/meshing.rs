@@ -4,7 +4,7 @@ use super::{
     World,
     block::{BlockId, BlockShape, Face, RenderLayer},
     chunk::{CHUNK_SIZE, ChunkPos},
-    lighting::ColumnLight,
+    lighting::{self, ColumnLight},
 };
 
 /// Упакованная вершина меша блоков, 8 байт.
@@ -26,7 +26,7 @@ impl BlockVertex {
     fn new(position: UVec3, uv: [u32; 2], face: u32, layer: u32, corner: CornerLight) -> Self {
         debug_assert!(position.max_element() <= CHUNK_SIZE as u32);
         debug_assert!(uv[0] <= CHUNK_SIZE as u32 && uv[1] <= CHUNK_SIZE as u32);
-        debug_assert!(layer <= 0xffff);
+        debug_assert!(layer <= 0xff);
         Self {
             packed: position.x
                 | position.y << 5
@@ -34,7 +34,10 @@ impl BlockVertex {
                 | uv[0] << 15
                 | uv[1] << 20
                 | face << 25,
-            lighting: layer | (corner.light as u32) << 16 | (corner.occlusion as u32) << 20,
+            lighting: layer
+                | (corner.sky as u32) << 8
+                | (corner.block as u32) << 12
+                | (corner.occlusion as u32) << 16,
         }
     }
 
@@ -59,14 +62,15 @@ impl BlockVertex {
 
     #[cfg(test)]
     fn layer(self) -> u32 {
-        self.lighting & 0xffff
+        self.lighting & 0xff
     }
 
     #[cfg(test)]
     fn corner(self) -> CornerLight {
         CornerLight {
-            light: ((self.lighting >> 16) & 15) as u8,
-            occlusion: ((self.lighting >> 20) & 3) as u8,
+            sky: ((self.lighting >> 8) & 15) as u8,
+            block: ((self.lighting >> 12) & 15) as u8,
+            occlusion: ((self.lighting >> 16) & 3) as u8,
         }
     }
 }
@@ -115,7 +119,7 @@ impl ChunkNeighborhood {
                 for px in 0..PADDED_SIZE {
                     let local = IVec3::new(px as i32, py as i32, pz as i32) - IVec3::ONE;
                     let index = (py * PADDED_SIZE + pz) * PADDED_SIZE + px;
-                    lights[index] = light.get(local.x, base_y + local.y, local.z);
+                    lights[index] = light.packed(local.x, base_y + local.y, local.z);
 
                     let chunk_offset = local.div_euclid(size) + IVec3::ONE;
                     let neighbor = neighbors
@@ -188,17 +192,18 @@ const CROSS_QUADS: [[[u32; 3]; 4]; 2] = [
 /// Они же — оси двумерной маски при жадном объединении граней.
 const FACE_UV_AXES: [(usize, usize); 6] = [(2, 1), (2, 1), (0, 2), (0, 2), (0, 1), (0, 1)];
 
-/// Освещение угла грани: сглаженный небесный свет и ambient occlusion.
+/// Освещение угла грани: сглаженный небесный свет, свет от блоков и ambient occlusion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CornerLight {
-    light: u8,
+    sky: u8,
+    block: u8,
     occlusion: u8,
 }
 
 impl CornerLight {
     /// Яркость для выбора диагонали квада: больше — светлее.
     fn brightness(self) -> u32 {
-        self.light as u32 * 4 + (3 - self.occlusion as u32)
+        self.sky.max(self.block) as u32 * 4 + (3 - self.occlusion as u32)
     }
 }
 
@@ -264,7 +269,9 @@ fn corner_light(
     };
 
     // Среднее по прозрачным клеткам; клетка перед видимой гранью прозрачна всегда.
-    let mut sum = neighborhood.light(front) as u32;
+    let front_light = neighborhood.light(front);
+    let mut sky = lighting::sky_of(front_light) as u32;
+    let mut block = lighting::block_of(front_light) as u32;
     let mut count = 1;
     let diagonal_visible = !(opaque_u && opaque_v);
     for (pos, opaque) in [
@@ -273,13 +280,17 @@ fn corner_light(
         (diagonal, opaque_diagonal || !diagonal_visible),
     ] {
         if !opaque {
-            sum += neighborhood.light(pos) as u32;
+            let light = neighborhood.light(pos);
+            sky += lighting::sky_of(light) as u32;
+            block += lighting::block_of(light) as u32;
             count += 1;
         }
     }
 
+    let average = |sum: u32| ((sum * 2 + count) / (count * 2)) as u8;
     CornerLight {
-        light: ((sum * 2 + count) / (count * 2)) as u8,
+        sky: average(sky),
+        block: average(block),
         occlusion,
     }
 }
@@ -363,8 +374,10 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                 let Some(textures) = def.textures else {
                     continue;
                 };
+                let packed = neighborhood.light(cell);
                 let light = CornerLight {
-                    light: neighborhood.light(cell),
+                    sky: lighting::sky_of(packed),
+                    block: lighting::block_of(packed),
                     occlusion: 0,
                 };
                 mesh.opaque
@@ -589,7 +602,7 @@ mod tests {
             .find(|vertex| vertex.position() == UVec3::new(0, 5, 0))
             .unwrap();
         assert_eq!(far.corner().occlusion, 0);
-        assert_eq!(far.corner().light, 15);
+        assert_eq!(far.corner().sky, 15);
     }
 
     #[test]
@@ -644,7 +657,7 @@ mod tests {
             .into_iter()
             .flatten()
             .filter(|vertex| vertex.position().y == 5)
-            .map(|vertex| vertex.corner().light)
+            .map(|vertex| vertex.corner().sky)
             .collect();
         assert!(!floor_light.is_empty());
         assert!(floor_light.iter().all(|&light| light < 15));
@@ -671,7 +684,8 @@ mod tests {
     #[test]
     fn vertex_packing_round_trips() {
         let corner = CornerLight {
-            light: 13,
+            sky: 13,
+            block: 9,
             occlusion: 2,
         };
         let vertex = BlockVertex::new(

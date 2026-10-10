@@ -5,6 +5,8 @@ struct Frame {
     fog_color: vec4<f32>,
     fog_start: f32,
     fog_end: f32,
+    daylight: f32,
+    time: f32,
 };
 
 @group(0) @binding(0)

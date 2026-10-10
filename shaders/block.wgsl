@@ -4,6 +4,10 @@ struct Frame {
     fog_color: vec4<f32>,
     fog_start: f32,
     fog_end: f32,
+    // Яркость неба: 1 днём, около 0.2 ночью.
+    daylight: f32,
+    // Секунды с начала мира — для анимации воды.
+    time: f32,
 };
 
 @group(0) @binding(0)
@@ -17,7 +21,8 @@ var block_sampler: sampler;
 
 // Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs):
 // `packed`: биты 0–14 — x, y, z; 15–24 — u, v; 25–27 — сторона.
-// `lighting`: биты 0–15 — слой текстуры; 16–19 — небесный свет; 20–21 — затенение AO.
+// `lighting`: биты 0–7 — слой текстуры; 8–11 — небесный свет; 12–15 — свет от блоков;
+// 16–17 — затенение AO.
 struct VertexInput {
     @location(0) packed: u32,
     @location(1) lighting: u32,
@@ -29,7 +34,7 @@ struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layer: u32,
-    @location(2) brightness: f32,
+    @location(2) brightness: vec3<f32>,
     @location(3) world_position: vec3<f32>,
 };
 
@@ -44,6 +49,10 @@ var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
 // чтобы пещеры без источников света не были чёрными провалами.
 const LIGHT_FALLOFF: f32 = 0.8;
 const MIN_BRIGHTNESS: f32 = 0.06;
+// Свет факелов и лавы тёплый.
+const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.85, 0.65);
+// Слой текстуры воды (`TextureId::Water`): её поверхность колышется.
+const WATER_LAYER: u32 = 10u;
 
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
@@ -52,10 +61,15 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     let uv = vec2<f32>(f32((p >> 15u) & 31u), f32((p >> 20u) & 31u));
     let face = (p >> 25u) & 7u;
 
-    let layer = input.lighting & 0xffffu;
-    let sky_light = f32((input.lighting >> 16u) & 15u);
-    let occlusion = (input.lighting >> 20u) & 3u;
-    let light = max(pow(LIGHT_FALLOFF, 15.0 - sky_light), MIN_BRIGHTNESS);
+    let layer = input.lighting & 0xffu;
+    let sky_light = f32((input.lighting >> 8u) & 15u);
+    let block_light = f32((input.lighting >> 12u) & 15u);
+    let occlusion = (input.lighting >> 16u) & 3u;
+
+    // Каналы не складываются: берётся более яркий, как в Minecraft.
+    let sky = pow(LIGHT_FALLOFF, 15.0 - sky_light) * frame.daylight;
+    let block = select(0.0, pow(LIGHT_FALLOFF, 15.0 - block_light), block_light > 0.0);
+    let light = max(max(vec3<f32>(sky), block * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
 
     let world_position = input.chunk_origin + local;
 
@@ -70,7 +84,9 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureSample(block_textures, block_sampler, input.uv, input.layer);
+    // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
+    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
+    let color = textureSample(block_textures, block_sampler, input.uv + flow, input.layer);
     // Просветы в листве и фон у растений: прозрачные пиксели отбрасываются.
     if color.a < 0.5 {
         discard;

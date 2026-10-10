@@ -40,6 +40,13 @@ impl Camera {
         let projection = directx::perspective(self.fov_y, aspect, self.z_near, self.z_far);
         projection * view
     }
+
+    /// Матрица только с поворотом камеры — для неба, которое не приближается при движении.
+    pub fn sky_view_projection(&self, aspect: f32) -> Mat4 {
+        let view = view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y);
+        let projection = directx::perspective(self.fov_y, aspect, self.z_near, self.z_far);
+        projection * view
+    }
 }
 
 /// Шесть плоскостей пирамиды видимости в мировых координатах. Нормали смотрят внутрь.

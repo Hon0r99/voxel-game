@@ -1,0 +1,96 @@
+//! Время суток: сутки длятся 20 минут, как в Minecraft.
+
+use std::f32::consts::TAU;
+
+/// Длительность суток в секундах.
+pub const DAY_LENGTH: f64 = 1200.0;
+/// Новый мир начинается ранним утром.
+const START_OF_NEW_WORLD: f64 = DAY_LENGTH * 0.04;
+
+const DAY_SKY: [f32; 3] = [0.35, 0.65, 0.9];
+const NIGHT_SKY: [f32; 3] = [0.005, 0.008, 0.025];
+const SUNSET_SKY: [f32; 3] = [0.85, 0.42, 0.18];
+/// Ночью небесный свет не гаснет полностью — лунный свет.
+const NIGHT_DAYLIGHT: f32 = 0.2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldClock {
+    /// Секунды с создания мира.
+    pub seconds: f64,
+}
+
+impl Default for WorldClock {
+    fn default() -> Self {
+        Self {
+            seconds: START_OF_NEW_WORLD,
+        }
+    }
+}
+
+impl WorldClock {
+    pub fn advance(&mut self, dt: f32) {
+        self.seconds += dt as f64;
+    }
+
+    /// Доля суток: 0 — восход, 0.25 — полдень, 0.5 — закат, 0.75 — полночь.
+    pub fn time_of_day(&self) -> f32 {
+        (self.seconds / DAY_LENGTH).fract() as f32
+    }
+
+    /// Угол солнца над восточным горизонтом.
+    pub fn sun_angle(&self) -> f32 {
+        self.time_of_day() * TAU
+    }
+
+    /// Синус высоты солнца: 1 в полдень, −1 в полночь.
+    fn sun_elevation(&self) -> f32 {
+        self.sun_angle().sin()
+    }
+
+    /// Множитель небесного света.
+    pub fn daylight(&self) -> f32 {
+        let day = smoothstep(-0.1, 0.2, self.sun_elevation());
+        NIGHT_DAYLIGHT + (1.0 - NIGHT_DAYLIGHT) * day
+    }
+
+    /// Линейный цвет неба (и тумана) с оранжевым оттенком на восходе и закате.
+    pub fn sky_color(&self) -> [f32; 3] {
+        let elevation = self.sun_elevation();
+        let day = smoothstep(-0.12, 0.25, elevation);
+        let sunset = (-(elevation / 0.15).powi(2)).exp() * 0.55;
+        std::array::from_fn(|i| {
+            let base = NIGHT_SKY[i] + (DAY_SKY[i] - NIGHT_SKY[i]) * day;
+            base + (SUNSET_SKY[i] - base) * sunset
+        })
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(fraction: f64) -> WorldClock {
+        WorldClock {
+            seconds: DAY_LENGTH * (3.0 + fraction),
+        }
+    }
+
+    #[test]
+    fn noon_is_bright_and_midnight_is_dark() {
+        assert!((at(0.25).daylight() - 1.0).abs() < 1e-4);
+        assert!((at(0.75).daylight() - NIGHT_DAYLIGHT).abs() < 1e-4);
+        assert!(at(0.75).sky_color()[2] < 0.05);
+        assert!(at(0.25).sky_color()[2] > 0.8);
+    }
+
+    #[test]
+    fn sunset_tints_sky_orange() {
+        let [r, _, b] = at(0.5).sky_color();
+        assert!(r > b, "закат должен быть тёплым");
+    }
+}

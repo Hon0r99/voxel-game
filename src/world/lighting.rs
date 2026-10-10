@@ -1,9 +1,11 @@
-//! Небесный свет: уровни 0–15, как в Minecraft.
+//! Освещение: два канала по 0–15, как в Minecraft.
 //!
-//! Свет падает сверху вниз без ослабления в воздухе, затем растекается во все стороны,
-//! теряя 1 за шаг (и ещё `light_filter` блока, через который проходит). Раз свет уходит
-//! не дальше 15 блоков, свет столбца зависит только от блоков его самого и соседних
-//! столбцов — расчёт по региону 3×3 столбца точен и выполняется в рабочем потоке.
+//! Небесный свет падает сверху вниз без ослабления в воздухе, затем растекается во все
+//! стороны, теряя 1 за шаг (и ещё `light_filter` блока, через который проходит). Свет
+//! от блоков (факелы, лава) растекается по тем же правилам от светящихся блоков.
+//! Раз свет уходит не дальше 15 блоков, свет столбца зависит только от блоков его самого
+//! и соседних столбцов — расчёт по региону 3×3 столбца точен и выполняется в рабочем потоке.
+//! Насколько небесный свет ярок сейчас (день или ночь), решает шейдер.
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -21,22 +23,46 @@ pub const MAX_LIGHT: u8 = 15;
 const PADDED: usize = CHUNK_SIZE + 2;
 const HEIGHT: usize = WORLD_HEIGHT as usize;
 
-/// Небесный свет одного столбца вместе с рамкой в один блок из соседних столбцов.
+/// Свет одного столбца вместе с рамкой в один блок из соседних столбцов.
+/// Каждый байт — оба канала: младшие 4 бита — небо, старшие — свет от блоков.
 pub struct ColumnLight {
     values: Box<[u8]>,
 }
 
+/// Упаковка двух каналов в байт.
+pub fn pack(sky: u8, block: u8) -> u8 {
+    sky | block << 4
+}
+
+pub fn sky_of(packed: u8) -> u8 {
+    packed & 15
+}
+
+pub fn block_of(packed: u8) -> u8 {
+    packed >> 4
+}
+
 impl ColumnLight {
-    /// Свет по координатам внутри столбца: `x`, `z` от `-1` до `CHUNK_SIZE` включительно,
+    /// Оба канала по координатам внутри столбца: `x`, `z` от `-1` до `CHUNK_SIZE` включительно,
     /// `y` — любой (выше мира — полный свет неба, ниже — темнота).
-    pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
+    pub fn packed(&self, x: i32, y: i32, z: i32) -> u8 {
         if y >= WORLD_HEIGHT {
-            return MAX_LIGHT;
+            return pack(MAX_LIGHT, 0);
         }
         if y < 0 {
             return 0;
         }
         self.values[(y as usize * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize]
+    }
+
+    #[cfg(test)]
+    pub fn sky(&self, x: i32, y: i32, z: i32) -> u8 {
+        sky_of(self.packed(x, y, z))
+    }
+
+    #[cfg(test)]
+    pub fn block(&self, x: i32, y: i32, z: i32) -> u8 {
+        block_of(self.packed(x, y, z))
     }
 
     /// Совпадает ли свет, который видит меш секции `cy`: её слои и по слою сверху и снизу.
@@ -100,10 +126,18 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
     let volume = width * width * HEIGHT;
 
     let mut filter = vec![0u8; volume];
+    let mut glow = vec![0u8; volume];
+    let mut emitters = VecDeque::new();
     for y in 0..HEIGHT {
         for z in 0..width {
             for x in 0..width {
-                filter[index(x, y, z)] = region.block(x, y, z).def().light_filter;
+                let def = region.block(x, y, z).def();
+                let i = index(x, y, z);
+                filter[i] = def.light_filter;
+                if def.light_emission > 0 {
+                    glow[i] = def.light_emission;
+                    emitters.push_back((x, y, z));
+                }
             }
         }
     }
@@ -144,6 +178,36 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
         }
     }
 
+    propagate(&mut light, &filter, queue, width);
+    // Свет от блоков растекается от светящихся блоков по тем же правилам.
+    propagate(&mut glow, &filter, emitters, width);
+
+    // Центральный столбец с рамкой в один блок.
+    let offset = region.radius as usize * CHUNK_SIZE - 1;
+    let mut values = vec![0u8; PADDED * PADDED * HEIGHT];
+    for y in 0..HEIGHT {
+        for z in 0..PADDED {
+            for x in 0..PADDED {
+                let i = index(offset + x, y, offset + z);
+                values[(y * PADDED + z) * PADDED + x] = pack(light[i], glow[i]);
+            }
+        }
+    }
+
+    ColumnLight {
+        values: values.into_boxed_slice(),
+    }
+}
+
+/// Заливка в ширину: каждый шаг теряет 1 и `light_filter` клетки, куда приходит свет;
+/// непрозрачные клетки свет не пропускают (но светящийся непрозрачный блок сам светит).
+fn propagate(
+    light: &mut [u8],
+    filter: &[u8],
+    mut queue: VecDeque<(usize, usize, usize)>,
+    width: usize,
+) {
+    let index = |x: usize, y: usize, z: usize| (y * width + z) * width + x;
     while let Some((x, y, z)) = queue.pop_front() {
         let level = light[index(x, y, z)];
         for (nx, ny, nz) in neighbors(x, y, z, width) {
@@ -157,21 +221,6 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
                 queue.push_back((nx, ny, nz));
             }
         }
-    }
-
-    // Центральный столбец с рамкой в один блок.
-    let offset = region.radius as usize * CHUNK_SIZE - 1;
-    let mut values = vec![0u8; PADDED * PADDED * HEIGHT];
-    for y in 0..HEIGHT {
-        for z in 0..PADDED {
-            for x in 0..PADDED {
-                values[(y * PADDED + z) * PADDED + x] = light[index(offset + x, y, offset + z)];
-            }
-        }
-    }
-
-    ColumnLight {
-        values: values.into_boxed_slice(),
     }
 }
 
@@ -216,8 +265,8 @@ mod tests {
     #[test]
     fn open_sky_is_fully_lit() {
         let light = light_of(&World::default(), IVec2::ZERO);
-        assert_eq!(light.get(0, 0, 0), MAX_LIGHT);
-        assert_eq!(light.get(15, 100, -1), MAX_LIGHT);
+        assert_eq!(light.sky(0, 0, 0), MAX_LIGHT);
+        assert_eq!(light.sky(15, 100, -1), MAX_LIGHT);
     }
 
     #[test]
@@ -232,9 +281,9 @@ mod tests {
         );
         let light = light_of(&world, IVec2::ZERO);
 
-        assert_eq!(light.get(2, 21, 2), MAX_LIGHT);
-        assert_eq!(light.get(0, 19, 2), MAX_LIGHT - 1);
-        assert_eq!(light.get(2, 19, 2), MAX_LIGHT - 3);
+        assert_eq!(light.sky(2, 21, 2), MAX_LIGHT);
+        assert_eq!(light.sky(0, 19, 2), MAX_LIGHT - 1);
+        assert_eq!(light.sky(2, 19, 2), MAX_LIGHT - 3);
     }
 
     #[test]
@@ -253,7 +302,7 @@ mod tests {
             BlockId::AIR,
         );
         let light = light_of(&world, IVec2::ZERO);
-        assert_eq!(light.get(6, 11, 6), 0);
+        assert_eq!(light.sky(6, 11, 6), 0);
     }
 
     #[test]
@@ -273,9 +322,34 @@ mod tests {
         );
         let light = light_of(&world, IVec2::ZERO);
 
-        assert_eq!(light.get(8, 29, 8), MAX_LIGHT - 1);
+        assert_eq!(light.sky(8, 29, 8), MAX_LIGHT - 1);
         // Под тремя слоями воды и одним листвы.
-        assert_eq!(light.get(8, 9, 8), MAX_LIGHT - 4);
+        assert_eq!(light.sky(8, 9, 8), MAX_LIGHT - 4);
+    }
+
+    #[test]
+    fn torch_lights_closed_cave() {
+        let mut world = World::default();
+        fill(
+            &mut world,
+            IVec3::new(0, 0, 0),
+            IVec3::new(15, 40, 15),
+            BlockId::STONE,
+        );
+        fill(
+            &mut world,
+            IVec3::new(2, 10, 2),
+            IVec3::new(12, 12, 12),
+            BlockId::AIR,
+        );
+        world.set_block(IVec3::new(7, 10, 7), BlockId::TORCH);
+        let light = light_of(&world, IVec2::ZERO);
+
+        assert_eq!(light.sky(7, 11, 7), 0);
+        assert_eq!(light.block(7, 10, 7), 14);
+        assert_eq!(light.block(10, 10, 7), 11);
+        // За стеной пещеры света нет.
+        assert_eq!(light.block(7, 10, 14), 0);
     }
 
     #[test]

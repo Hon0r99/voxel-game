@@ -1,9 +1,11 @@
 mod camera;
+mod clouds;
 mod crosshair;
 mod font;
 mod gpu_timer;
 mod outline;
 mod placeholder_textures;
+mod sky;
 mod texture;
 mod ui;
 
@@ -24,17 +26,47 @@ use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
     meshing::{BlockVertex, ChunkMesh, MeshData},
 };
+use clouds::CloudLayer;
 use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
 use outline::BlockOutline;
+use sky::SkyRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
 
 const SHADER: &str = include_str!("../../shaders/block.wgsl");
 
-/// Цвет неба; им же окрашивается туман, чтобы дальние блоки растворялись в небе.
-const SKY_COLOR: [f32; 3] = [0.35, 0.65, 0.90];
+/// Цвет и дальность тумана под водой.
+const UNDERWATER_FOG_COLOR: [f32; 3] = [0.03, 0.09, 0.2];
+const UNDERWATER_FOG_RANGE: (f32, f32) = (0.5, 22.0);
+
+/// Состояние неба на кадр — задаётся игрой по времени суток.
+#[derive(Clone, Copy, Debug)]
+pub struct Atmosphere {
+    /// Линейный цвет неба; им же окрашивается туман, чтобы дальние блоки растворялись в небе.
+    pub sky_color: [f32; 3],
+    /// Множитель небесного света: 1 днём, ~0.2 ночью.
+    pub daylight: f32,
+    /// Секунды с начала мира — для анимаций.
+    pub time: f32,
+    /// Угол солнца: 0 — восход на востоке (+X), π/2 — полдень, π — закат.
+    pub sun_angle: f32,
+    /// Камера под водой: короткий синий туман.
+    pub underwater: bool,
+}
+
+impl Default for Atmosphere {
+    fn default() -> Self {
+        Self {
+            sky_color: [0.35, 0.65, 0.9],
+            daylight: 1.0,
+            time: 0.0,
+            sun_angle: std::f32::consts::FRAC_PI_2,
+            underwater: false,
+        }
+    }
+}
 
 /// Туман по умолчанию, пока приложение не задало дальность обзора.
 const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
@@ -72,7 +104,8 @@ struct FrameUniform {
     fog_color: [f32; 4],
     fog_start: f32,
     fog_end: f32,
-    _padding: [f32; 2],
+    daylight: f32,
+    time: f32,
 }
 
 struct GpuMesh {
@@ -178,9 +211,12 @@ pub struct Renderer {
     crosshair: Crosshair,
     ui: UiRenderer,
     outline: BlockOutline,
+    sky: SkyRenderer,
+    clouds: CloudLayer,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
+    atmosphere: Atmosphere,
 
     chunk_meshes: HashMap<ChunkPos, GpuChunkMesh>,
 }
@@ -272,6 +308,8 @@ impl Renderer {
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
         ui.resize(&queue, config.width, config.height, window.scale_factor());
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
+        let sky = SkyRenderer::new(&device, config.format);
+        let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
 
         Self {
             window,
@@ -287,8 +325,11 @@ impl Renderer {
             crosshair,
             ui,
             outline,
+            sky,
+            clouds,
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
+            atmosphere: Atmosphere::default(),
             chunk_meshes: HashMap::new(),
         }
     }
@@ -331,6 +372,10 @@ impl Renderer {
             wgpu::PresentMode::AutoNoVsync
         };
         self.surface.configure(&self.device, &self.config);
+    }
+
+    pub fn set_atmosphere(&mut self, atmosphere: Atmosphere) {
+        self.atmosphere = atmosphere;
     }
 
     pub fn set_fog_range(&mut self, start: f32, end: f32) {
@@ -400,17 +445,33 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_projection = camera.view_projection(aspect);
         let frustum = Frustum::from_view_projection(view_projection);
-        let [r, g, b] = SKY_COLOR;
+        let atmosphere = self.atmosphere;
+        let (fog_color, fog_range) = if atmosphere.underwater {
+            (UNDERWATER_FOG_COLOR, UNDERWATER_FOG_RANGE)
+        } else {
+            (atmosphere.sky_color, self.fog_range)
+        };
+        let [r, g, b] = fog_color;
         let uniform = FrameUniform {
             view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
             fog_color: [r, g, b, 1.0],
-            fog_start: self.fog_range.0,
-            fog_end: self.fog_range.1,
-            _padding: [0.0; 2],
+            fog_start: fog_range.0,
+            fog_end: fog_range.1,
+            daylight: atmosphere.daylight,
+            time: atmosphere.time,
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        self.sky
+            .prepare(&self.queue, camera.sky_view_projection(aspect), &atmosphere);
+        self.clouds.prepare(
+            &self.device,
+            &self.queue,
+            camera.position,
+            self.fog_range.1,
+            &atmosphere,
+        );
 
         stats.total_chunks = self.chunk_meshes.len() as u32;
         let visible: Vec<&GpuChunkMesh> = self
@@ -473,6 +534,11 @@ impl Renderer {
                 multiview_mask: None,
             });
 
+            // Небо первым и без глубины: всё остальное рисуется поверх.
+            if !atmosphere.underwater {
+                self.sky.draw(&mut pass);
+            }
+
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
 
@@ -484,7 +550,14 @@ impl Renderer {
                 }
             }
 
+            // Облака — после непрозрачного мира (горы их закрывают), до воды.
+            if !atmosphere.underwater {
+                self.clouds.draw(&mut pass, &self.frame_bind_group);
+            }
+
             pass.set_pipeline(&self.pipelines.translucent);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             for (chunk, mesh) in translucent {
                 mesh.draw(&mut pass, &chunk.origin_buffer);
                 stats.record(mesh);
@@ -629,6 +702,15 @@ fn create_block_pipeline(
 mod tests {
     use super::*;
 
+    #[test]
+    fn water_layer_in_shader_matches_texture_table() {
+        let expected = format!(
+            "const WATER_LAYER: u32 = {}u;",
+            crate::world::block::TextureId::Water.layer()
+        );
+        assert!(SHADER.contains(&expected), "{expected}");
+    }
+
     /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
     fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -657,6 +739,8 @@ mod tests {
         let pipelines = WorldPipelines::new(&device, &block_textures, format);
         let crosshair = Crosshair::new(&device, format);
         crosshair.resize(&queue, 1280, 800, 2.0);
+        let _sky = SkyRenderer::new(&device, format);
+        let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
