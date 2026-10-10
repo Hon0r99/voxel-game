@@ -25,7 +25,7 @@ use crate::{
     storage::WorldStorage,
     tasks::TaskPool,
     world::{
-        WORLD_HEIGHT_CHUNKS, World,
+        MAX_CHUNK_Y, MIN_CHUNK_Y, World,
         chunk::{Chunk, ChunkPos},
     },
 };
@@ -326,7 +326,7 @@ impl ChunkStreamer {
 
     fn unload_column(&mut self, world: &mut World, column: ColumnPos) {
         let mut modified = Vec::new();
-        for cy in 0..WORLD_HEIGHT_CHUNKS {
+        for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
             let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
             if let Some((chunk, true)) = world.remove_chunk(pos) {
                 modified.push((pos, chunk));

@@ -481,8 +481,8 @@ fn pathable(world: &World, cell: IVec3) -> bool {
 fn surface(world: &World, column: IVec2) -> Option<IVec3> {
     let chunk = ChunkPos::split(IVec3::new(column.x, 0, column.y)).0;
     world.chunk(chunk)?;
-    let top = crate::world::WORLD_HEIGHT - 2;
-    (1..top)
+    let top = crate::world::WORLD_MAX_Y - 2;
+    (crate::world::WORLD_MIN_Y + 1..top)
         .rev()
         .map(|y| IVec3::new(column.x, y, column.y))
         .find(|cell| world.block(*cell - IVec3::Y).is_solid())

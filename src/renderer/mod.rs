@@ -1253,7 +1253,7 @@ mod tests {
             for cx in 1 - radius..radius {
                 let column = glam::IVec2::new(cx, cz);
                 let light = world.column_light(column).unwrap().clone();
-                for cy in 0..crate::world::WORLD_HEIGHT_CHUNKS {
+                for cy in crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y {
                     let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
                     if world.chunk(pos).is_some() {
                         let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());

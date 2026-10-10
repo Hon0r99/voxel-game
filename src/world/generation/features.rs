@@ -8,13 +8,14 @@ use super::{
     trees::{MAX_REACH, Tree, TreeKind},
 };
 use crate::world::{
+    WORLD_MIN_Y,
     block::BlockId,
     chunk::CHUNK_SIZE,
     noise::{SplitMix64, derive_seed, hash2},
 };
 
 /// Пещеры ниже этого уровня залиты лавой.
-pub(super) const LAVA_LEVEL: i32 = 10;
+pub(super) const LAVA_LEVEL: i32 = WORLD_MIN_Y + 10;
 
 /// Деревья ставятся не чаще одного на клетку `TREE_CELL × TREE_CELL`.
 const TREE_CELL: i32 = 6;
@@ -29,33 +30,35 @@ struct OreKind {
     vein_size: u32,
 }
 
+/// Число попыток пропорционально высоте слоя: плотность руд в камне — как была
+/// при мире от 0 до 128; редкие руды — глубже.
 const ORES: [OreKind; 4] = [
     OreKind {
         block: BlockId::COAL_ORE,
-        attempts: 18,
-        min_y: 5,
-        max_y: 110,
+        attempts: 20,
+        min_y: 0,
+        max_y: 120,
         vein_size: 12,
     },
     OreKind {
         block: BlockId::IRON_ORE,
-        attempts: 12,
-        min_y: 5,
+        attempts: 23,
+        min_y: WORLD_MIN_Y + 16,
         max_y: 64,
         vein_size: 8,
     },
     OreKind {
         block: BlockId::GOLD_ORE,
-        attempts: 3,
-        min_y: 5,
-        max_y: 32,
+        attempts: 8,
+        min_y: WORLD_MIN_Y + 5,
+        max_y: 16,
         vein_size: 7,
     },
     OreKind {
         block: BlockId::DIAMOND_ORE,
-        attempts: 1,
-        min_y: 5,
-        max_y: 16,
+        attempts: 5,
+        min_y: WORLD_MIN_Y + 5,
+        max_y: 0,
         vein_size: 6,
     },
 ];
@@ -73,7 +76,7 @@ impl TerrainGenerator {
     /// Вырезана ли в этой клетке пещера. Чистая функция координат: деревья соседних столбцов
     /// по ней проверяют, есть ли под ними земля.
     pub(super) fn is_cave(&self, x: i32, y: i32, z: i32, info: ColumnInfo) -> bool {
-        if y <= 4 {
+        if y <= WORLD_MIN_Y + 4 {
             return false;
         }
         // Не вскрывать дно океанов и пляжи: вода не течёт и повисла бы стеной.

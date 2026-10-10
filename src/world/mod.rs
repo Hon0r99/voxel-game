@@ -20,9 +20,16 @@ use block::BlockId;
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 use lighting::ColumnLight;
 
-/// Высота мира в чанках; блоки вне `0..WORLD_HEIGHT` не хранятся.
-pub const WORLD_HEIGHT_CHUNKS: i32 = 8;
-pub const WORLD_HEIGHT: i32 = WORLD_HEIGHT_CHUNKS * CHUNK_SIZE as i32;
+/// Мир по высоте — блоки с `WORLD_MIN_Y` до `WORLD_MAX_Y` (не включая), 384 блока;
+/// блоки вне этого диапазона не хранятся.
+pub const WORLD_MIN_Y: i32 = -64;
+pub const WORLD_MAX_Y: i32 = 320;
+pub const WORLD_HEIGHT: i32 = WORLD_MAX_Y - WORLD_MIN_Y;
+/// Те же границы в чанках: секции столбца — `MIN_CHUNK_Y..MAX_CHUNK_Y`.
+pub const MIN_CHUNK_Y: i32 = WORLD_MIN_Y / CHUNK_SIZE as i32;
+pub const MAX_CHUNK_Y: i32 = WORLD_MAX_Y / CHUNK_SIZE as i32;
+pub const WORLD_HEIGHT_CHUNKS: i32 = MAX_CHUNK_Y - MIN_CHUNK_Y;
+const _: () = assert!(WORLD_MIN_Y % CHUNK_SIZE as i32 == 0 && WORLD_MAX_Y % CHUNK_SIZE as i32 == 0);
 
 /// Загруженные чанки мира. Данные блоков — источник истины: любое изменение только
 /// помечает производные данные устаревшими — меши чанков и свет столбцов, —
@@ -106,7 +113,7 @@ impl World {
 
     /// Изменённые чанки столбца — то, что нужно записать на диск.
     pub fn modified_chunks_in_column(&self, column: IVec2) -> Vec<(ChunkPos, Chunk)> {
-        (0..WORLD_HEIGHT_CHUNKS)
+        (MIN_CHUNK_Y..MAX_CHUNK_Y)
             .map(|cy| ChunkPos(IVec3::new(column.x, cy, column.y)))
             .filter(|pos| self.modified.contains(pos))
             .filter_map(|pos| Some((pos, Chunk::clone(self.chunks.get(&pos)?))))
@@ -127,14 +134,14 @@ impl World {
 
     /// Помечает все загруженные чанки столбца, например когда меняется загруженность соседей.
     pub fn mark_column_dirty(&mut self, column: IVec2) {
-        for cy in 0..WORLD_HEIGHT_CHUNKS {
+        for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
             self.mark_dirty_if_loaded(ChunkPos(IVec3::new(column.x, cy, column.y)));
         }
     }
 
     /// Изменение блока игроком. Блоки за пределами высоты мира игнорируются.
     pub fn set_block(&mut self, pos: IVec3, block: BlockId) {
-        if !(0..WORLD_HEIGHT).contains(&pos.y) {
+        if !(WORLD_MIN_Y..WORLD_MAX_Y).contains(&pos.y) {
             return;
         }
         let (chunk_pos, local) = ChunkPos::split(pos);
@@ -237,7 +244,7 @@ impl World {
     /// Принимает пересчитанный свет столбца и помечает на перестройку только те чанки,
     /// для которых видимый мешу свет действительно изменился.
     pub fn set_column_light(&mut self, column: IVec2, light: ColumnLight) {
-        let changed: Vec<i32> = (0..WORLD_HEIGHT_CHUNKS)
+        let changed: Vec<i32> = (MIN_CHUNK_Y..MAX_CHUNK_Y)
             .filter(|&cy| {
                 self.light
                     .get(&column)
@@ -325,8 +332,8 @@ mod tests {
     #[test]
     fn blocks_outside_world_height_are_ignored() {
         let mut world = World::default();
-        world.set_block(IVec3::new(0, -1, 0), BlockId::STONE);
-        world.set_block(IVec3::new(0, WORLD_HEIGHT, 0), BlockId::STONE);
+        world.set_block(IVec3::new(0, WORLD_MIN_Y - 1, 0), BlockId::STONE);
+        world.set_block(IVec3::new(0, WORLD_MAX_Y, 0), BlockId::STONE);
         assert_eq!(world.chunk_count(), 0);
     }
 

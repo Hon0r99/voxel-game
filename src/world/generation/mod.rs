@@ -11,7 +11,7 @@ mod trees;
 use glam::IVec3;
 
 use super::{
-    WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS,
+    MIN_CHUNK_Y, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, WORLD_MAX_Y, WORLD_MIN_Y,
     block::BlockId,
     chunk::{CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkPos},
     noise::{Perlin, derive_seed, hash2},
@@ -117,7 +117,7 @@ impl TerrainGenerator {
     fn terrain(&self, x: i32, z: i32) -> (i32, bool) {
         let level = self.continuous_height(x, z);
         let height = level.floor() as i32;
-        let clamped = height.clamp(1, WORLD_HEIGHT - 10);
+        let clamped = height.clamp(WORLD_MIN_Y + 1, WORLD_MAX_Y - 10);
         (clamped, clamped == height && level - level.floor() >= 0.5)
     }
 
@@ -310,20 +310,21 @@ impl TerrainGenerator {
         }
     }
 
-    /// Дно мира: сплошной бедрок на y = 0 и редеющие выступы до y = 3.
+    /// Дно мира: сплошной бедрок на `WORLD_MIN_Y` и редеющие выступы на 3 блока выше.
     /// Возвращает `y`, если блок на этой высоте — бедрок, иначе меньшее значение.
     fn bedrock_top(&self, x: i32, z: i32, y: i32) -> i32 {
-        if y == 0 {
-            return 0;
+        let above = y - WORLD_MIN_Y;
+        if above == 0 {
+            return y;
         }
-        if y > 3 {
-            return -1;
+        if above > 3 {
+            return y - 1;
         }
-        let roll = hash2(derive_seed(self.seed, 50 + y as u64), x, z);
-        if roll.is_multiple_of(y as u64 + 1) {
+        let roll = hash2(derive_seed(self.seed, 50 + above as u64), x, z);
+        if roll.is_multiple_of(above as u64 + 1) {
             y
         } else {
-            -1
+            y - 1
         }
     }
 
@@ -338,7 +339,7 @@ impl TerrainGenerator {
                 let (x, z) = (origin.x + lx, origin.z + lz);
                 let info = self.column_info(x, z);
 
-                for y in 0..=info.height.max(SEA_LEVEL) {
+                for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
                     let mut block = self.column_block(x, y, z, info);
                     if y <= info.height && block != BlockId::BEDROCK && self.is_cave(x, y, z, info)
                     {
@@ -373,12 +374,12 @@ struct ColumnBuilder {
 impl ColumnBuilder {
     fn new(cx: i32, cz: i32) -> Self {
         Self {
-            origin: ChunkPos(IVec3::new(cx, 0, cz)).origin(),
+            origin: ChunkPos(IVec3::new(cx, MIN_CHUNK_Y, cz)).origin(),
             sections: (0..WORLD_HEIGHT_CHUNKS).map(|_| None).collect(),
         }
     }
 
-    /// Номер секции и индекс блока в ней (порядок `Chunk::iter`).
+    /// Номер секции (от низа мира) и индекс блока в ней (порядок `Chunk::iter`).
     fn locate(&self, pos: IVec3) -> Option<(usize, usize)> {
         let local = pos - self.origin;
         let size = CHUNK_SIZE as i32;
@@ -496,7 +497,7 @@ mod tests {
         let generator = TerrainGenerator::new(7);
         for i in -100..100 {
             let height = generator.height(i * 53, i * -29);
-            assert!((1..WORLD_HEIGHT - 9).contains(&height), "{height}");
+            assert!((WORLD_MIN_Y + 1..WORLD_MAX_Y - 9).contains(&height), "{height}");
         }
     }
 
@@ -522,9 +523,9 @@ mod tests {
                 for lz in 0..16 {
                     for lx in 0..16 {
                         let (x, z) = (cx * 16 + lx, cz * 16 + lz);
-                        assert_eq!(block_at(x, 0, z), BlockId::BEDROCK);
+                        assert_eq!(block_at(x, WORLD_MIN_Y, z), BlockId::BEDROCK);
                         let height = generator.height(x, z);
-                        for y in 5..height - 6 {
+                        for y in WORLD_MIN_Y + 5..height - 6 {
                             let block = block_at(x, y, z);
                             *counts.entry(block).or_default() += 1;
                             underground += 1;
@@ -578,7 +579,7 @@ mod bench {
             lap = Instant::now();
             for (i, info) in infos.iter().enumerate() {
                 let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
-                for y in 0..=info.height.max(SEA_LEVEL) {
+                for y in WORLD_MIN_Y..=info.height.max(SEA_LEVEL) {
                     let mut block = generator.column_block(x, y, z, *info);
                     if y <= info.height
                         && block != BlockId::BEDROCK

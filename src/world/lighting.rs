@@ -12,7 +12,7 @@ use std::{collections::VecDeque, sync::Arc};
 use glam::{IVec2, IVec3};
 
 use super::{
-    WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World,
+    MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, WORLD_MIN_Y, World,
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
 };
 
@@ -71,7 +71,8 @@ pub fn block_of(packed: u8) -> u8 {
 }
 
 impl ColumnLight {
-    /// Из слоёв `PADDED × PADDED` (порядок `y, z, x`) от низа мира; длина кратна секции.
+    /// Из слоёв `PADDED × PADDED` (порядок `y, z, x`) от низа мира (`WORLD_MIN_Y`);
+    /// длина кратна секции.
     /// Выше переданных слоёв — открытое небо.
     fn from_layers(values: &[u8]) -> Self {
         debug_assert!(values.len().is_multiple_of(SECTION_LEN));
@@ -86,9 +87,10 @@ impl ColumnLight {
     }
 
     /// Оба канала по координатам внутри столбца: `x`, `z` от `-1` до `CHUNK_SIZE` включительно,
-    /// `y` — любой (выше мира — полный свет неба, ниже — темнота).
+    /// `y` — мировой, любой (выше мира — полный свет неба, ниже — темнота).
     #[inline]
     pub fn packed(&self, x: i32, y: i32, z: i32) -> u8 {
+        let y = y - WORLD_MIN_Y;
         if y >= WORLD_HEIGHT {
             return pack(MAX_LIGHT, 0);
         }
@@ -139,6 +141,7 @@ impl ColumnLight {
 
     /// Совпадает ли свет, который видит меш секции `cy`: её слои и по слою сверху и снизу.
     pub fn section_equals(&self, other: &ColumnLight, cy: i32) -> bool {
+        let cy = cy - MIN_CHUNK_Y;
         let first = (cy * CHUNK_SIZE as i32 - 1).max(0) as usize;
         let last = ((cy + 1) * CHUNK_SIZE as i32 + 1).min(WORLD_HEIGHT) as usize;
         (first..last).all(|y| self.layer(y).equals(&other.layer(y)))
@@ -162,7 +165,7 @@ impl LightRegion {
         let mut chunks = Vec::new();
         for dz in -radius..=radius {
             for dx in -radius..=radius {
-                for cy in 0..WORLD_HEIGHT_CHUNKS {
+                for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
                     let pos = ChunkPos(IVec3::new(column.x + dx, cy, column.y + dz));
                     chunks.push(world.chunk_arc(pos));
                 }
@@ -189,7 +192,8 @@ impl LightRegion {
         self.side() * CHUNK_SIZE
     }
 
-    /// Блок по координатам региона (от его минимального угла) — для эталонного расчёта.
+    /// Блок по координатам региона (от его минимального угла, `y` — от `WORLD_MIN_Y`)
+    /// — для эталонного расчёта.
     #[cfg(test)]
     fn block(&self, x: usize, y: usize, z: usize) -> super::block::BlockId {
         let section = ((z / CHUNK_SIZE) * self.side() + x / CHUNK_SIZE)

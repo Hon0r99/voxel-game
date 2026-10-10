@@ -5,7 +5,7 @@
 //! version  u16      FORMAT_VERSION
 //! count    u16      число чанков
 //! чанк × count:
-//!   cy     i32      высота чанка в столбце
+//!   cy     i32      высота чанка в столбце (`MIN_CHUNK_Y..MAX_CHUNK_Y`)
 //!   runs   u32      число серий
 //!   серия × runs:
 //!     length u16    сколько блоков подряд (1..=4096)
@@ -20,6 +20,7 @@ use std::io;
 use glam::{IVec2, IVec3};
 
 use crate::world::{
+    MAX_CHUNK_Y, MIN_CHUNK_Y,
     block::BlockId,
     chunk::{CHUNK_VOLUME, Chunk, ChunkPos},
 };
@@ -69,6 +70,9 @@ pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, C
     let mut chunks = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let cy = reader.i32()?;
+        if !(MIN_CHUNK_Y..MAX_CHUNK_Y).contains(&cy) {
+            return Err(invalid("чанк за пределами высоты мира"));
+        }
         let runs = reader.u32()?;
 
         let mut blocks = Vec::with_capacity(CHUNK_VOLUME);
@@ -195,6 +199,9 @@ mod tests {
         let mut trailing = bytes.clone();
         trailing.push(0);
         assert!(decode_column(column, &trailing).is_err());
+
+        let outside = encode_column(&[(ChunkPos(IVec3::Y * MAX_CHUNK_Y), Chunk::default())]);
+        assert!(decode_column(column, &outside).is_err());
 
         let mut unknown_block = encode_column(&[(ChunkPos(IVec3::ZERO), Chunk::default())]);
         let last = unknown_block.len();

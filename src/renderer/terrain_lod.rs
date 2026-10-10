@@ -12,7 +12,7 @@ use super::{
     texture::DEPTH_FORMAT,
 };
 use crate::world::{
-    WORLD_HEIGHT,
+    WORLD_HEIGHT, WORLD_MIN_Y,
     lod::{LodMesh, LodVertex, TILE_BLOCKS},
 };
 
@@ -103,7 +103,7 @@ impl LodRenderer {
             return;
         };
         let origin = tile * TILE_BLOCKS;
-        let min = Vec3::new(origin.x as f32, 0.0, origin.y as f32);
+        let min = Vec3::new(origin.x as f32, WORLD_MIN_Y as f32, origin.y as f32);
         self.tiles.insert(
             tile,
             GpuTile {

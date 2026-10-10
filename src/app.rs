@@ -43,7 +43,7 @@ use crate::{
         column_of, spawn_world_tasks,
     },
     world::{
-        WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World, WorldMemory,
+        MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
@@ -923,7 +923,7 @@ impl State {
     /// На верх самого высокого твёрдого блока под (или над) игроком.
     fn teleport_to_surface(&mut self) {
         let column = self.player.position.floor().as_ivec3();
-        let top = (0..WORLD_HEIGHT)
+        let top = (WORLD_MIN_Y..WORLD_MAX_Y)
             .rev()
             .map(|y| IVec3::new(column.x, y, column.z))
             .find(|cell| self.world.block(*cell).is_solid());
@@ -1038,7 +1038,7 @@ impl State {
                 if dx * dx + dz * dz > DECOR_RADIUS * DECOR_RADIUS {
                     continue;
                 }
-                for cy in 0..WORLD_HEIGHT_CHUNKS {
+                for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
                     let pos = ChunkPos(IVec3::new(center.x + dx, cy, center.y + dz));
                     if self.renderer.needs_decor(pos) {
                         self.world.mark_dirty_if_loaded(pos);
