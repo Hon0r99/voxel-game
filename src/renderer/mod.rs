@@ -932,6 +932,10 @@ mod tests {
             crate::world::block::TextureId::Water.layer()
         );
         assert!(SHADER.contains(&expected), "{expected}");
+        assert!(
+            include_str!("../../shaders/lod.wgsl").contains(&expected),
+            "lod.wgsl: {expected}"
+        );
     }
 
     /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).

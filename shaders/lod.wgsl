@@ -46,6 +46,8 @@ const MIN_BRIGHTNESS: f32 = 0.06;
 const SKY_AMBIENT: f32 = 0.45;
 // Плитки чуть ниже настоящего рельефа: там, где они заходят под чанки, побеждают чанки.
 const SINK: f32 = 0.75;
+// Слой текстуры воды (`TextureId::Water`, как в block.wgsl).
+const WATER_LAYER: u32 = 10u;
 
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
@@ -70,7 +72,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let color = textureSampleLevel(block_textures, block_sampler, vec2<f32>(0.5), input.layer, AVERAGE_MIP);
+    var rgb = color.rgb * input.brightness;
+    // Вода вдали, как и вблизи (block.wgsl), отражает небо по Френелю: под скользящим
+    // углом — почти целиком.
+    if input.layer == WATER_LAYER {
+        let to_eye = normalize(frame.camera_position.xyz - input.world_position);
+        let fresnel = 0.03 + 0.97 * pow(1.0 - abs(to_eye.y), 5.0);
+        rgb = mix(rgb * vec3<f32>(0.75, 0.92, 1.0), frame.fog_color.rgb * 1.15, fresnel);
+    }
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    return vec4<f32>(mix(color.rgb * input.brightness, frame.fog_color.rgb, fog), 1.0);
+    return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), 1.0);
 }
