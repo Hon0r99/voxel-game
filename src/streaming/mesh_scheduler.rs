@@ -9,7 +9,11 @@ use super::{
     ChunkStreamer, column_of,
     jobs::{WorldJob, WorldTasks, job_priority},
 };
-use crate::world::{World, chunk::ChunkPos, meshing::NeighborhoodSnapshot};
+use crate::world::{
+    World,
+    chunk::ChunkPos,
+    meshing::{DECOR_RADIUS, NeighborhoodSnapshot},
+};
 
 /// Отправляет изменённые чанки на мешинг в рабочие потоки и отбрасывает устаревшие результаты.
 #[derive(Default)]
@@ -63,6 +67,7 @@ impl MeshScheduler {
                 pos,
                 revision,
                 neighborhood: Box::new(NeighborhoodSnapshot::gather(world, pos, light)),
+                decor: (column_of(pos) - center).length_squared() <= DECOR_RADIUS * DECOR_RADIUS,
             };
             let priority = job_priority(&job, center);
             tasks.submit(job, priority);

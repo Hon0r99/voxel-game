@@ -76,9 +76,9 @@ struct VertexOutput {
 };
 
 // Рассеянный свет неба на сторонах, как в классическом Minecraft; порядок как в `Face`,
-// последний элемент — растения-«крестики» (`CROSS_FACE` в meshing.rs).
-var<private> FACE_SHADE: array<f32, 7> = array<f32, 7>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8, 0.9);
-var<private> FACE_NORMAL: array<vec3<f32>, 7> = array<vec3<f32>, 7>(
+// затем растения-«крестики» (`CROSS_FACE`) и пучки травы декора (`DECOR_FACE` в meshing.rs).
+var<private> FACE_SHADE: array<f32, 8> = array<f32, 8>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8, 0.9, 0.9);
+var<private> FACE_NORMAL: array<vec3<f32>, 8> = array<vec3<f32>, 8>(
     vec3<f32>(1.0, 0.0, 0.0),
     vec3<f32>(-1.0, 0.0, 0.0),
     vec3<f32>(0.0, 1.0, 0.0),
@@ -86,7 +86,13 @@ var<private> FACE_NORMAL: array<vec3<f32>, 7> = array<vec3<f32>, 7>(
     vec3<f32>(0.0, 0.0, 1.0),
     vec3<f32>(0.0, 0.0, -1.0),
     vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, 1.0, 0.0),
 );
+
+// Сторона пучков травы декора и радиус, к краю которого они растворяются
+// (`DECOR_FACE` и `DECOR_DISTANCE` в meshing.rs).
+const DECOR_FACE: u32 = 7u;
+const DECOR_DISTANCE: f32 = 64.0;
 
 // Яркость за каждую ступень затенения AO (0 — нет, 3 — угол между двумя стенами).
 var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
@@ -134,7 +140,7 @@ fn decode(input: VertexInput) -> Decoded {
     out.layer = input.lighting & 0xffu;
     out.world_position = input.chunk_origin + local;
     if ((input.lighting >> 18u) & 1u) == 1u {
-        out.world_position += sway(out.world_position, out.face == 6u);
+        out.world_position += sway(out.world_position, out.face >= 6u);
     }
     return out;
 }
@@ -191,6 +197,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if color.a < 0.5 {
         discard;
     }
+    // Декор к краю своего радиуса растворяется пятнами, без резкой границы.
+    if input.face == DECOR_FACE {
+        let distance = length(input.world_position.xz - frame.camera_position.xz);
+        let fade = smoothstep(DECOR_DISTANCE * 0.65, DECOR_DISTANCE, distance);
+        let dither = fract(sin(dot(floor(input.world_position.xz * 4.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        if dither < fade {
+            discard;
+        }
+    }
 
     let openness = input.light.x;
     let ao = input.light.y;
@@ -200,7 +215,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face];
     // Прямой свет светила — только под открытым небом и не в тени.
     let toward_light = frame.light_direction.xyz;
-    let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face == 6u);
+    let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face >= 6u);
     // Сколько прямого света доходит до точки: открытость небу и тень.
     var sunlit = smoothstep(0.55, 1.0, openness);
     if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {

@@ -4,7 +4,7 @@ use glam::{IVec3, UVec3};
 
 use super::{
     World,
-    block::{BlockId, BlockShape, Face, RenderLayer},
+    block::{BlockId, BlockShape, Face, RenderLayer, TextureId},
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
     shape::{self, Cuboid},
@@ -117,7 +117,14 @@ pub struct MeshData {
 pub struct ChunkMesh {
     pub opaque: MeshData,
     pub translucent: MeshData,
+    /// Пучки травы на травяных блоках — только у чанков рядом с игроком (`DECOR_RADIUS`).
+    pub decor: MeshData,
 }
+
+/// Радиус травяного декора в чанках по горизонтали от центра загрузки; рендерер рисует
+/// его до `DECOR_DISTANCE` блоков, растворяя к краю.
+pub const DECOR_RADIUS: i32 = 4;
+pub const DECOR_DISTANCE: f32 = (DECOR_RADIUS * CHUNK_SIZE as i32) as f32;
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
 
@@ -232,6 +239,9 @@ const CORNER_UVS: [[u32; 2]; 4] = [[0, 1], [1, 1], [1, 0], [0, 0]];
 
 /// Значение поля «сторона» для растений: в шейдере у него своё затенение.
 const CROSS_FACE: u32 = 6;
+/// Пучок травы декора: как растение, но растворяется к краю радиуса декора
+/// (то же значение — в `block.wgsl`, его сверяет тест рендерера).
+const DECOR_FACE: u32 = 7;
 
 /// Две диагональные плоскости «крестика»: углы в порядке нижний-левый, нижний-правый,
 /// верхний-правый, верхний-левый.
@@ -519,6 +529,91 @@ impl CuboidRole {
             Self::Arm(direction) => face == direction || face == direction.opposite(),
         }
     }
+}
+
+/// Пучки травы на открытых сверху травяных блоках и полублоках: 2–4 на блок, разной высоты,
+/// под случайным углом, изредка цветок. Каждый пучок — две скрещённые плоскости, верх качается.
+/// Случайность — от мировых координат, поэтому при перестройке меша пучки не прыгают.
+pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData {
+    use super::noise::{SplitMix64, hash2};
+
+    let mut mesh = MeshData::default();
+    for y in 0..CHUNK_SIZE as i32 {
+        for z in 0..CHUNK_SIZE as i32 {
+            for x in 0..CHUNK_SIZE as i32 {
+                let cell = IVec3::new(x, y, z);
+                let above = neighborhood.get(cell + IVec3::Y);
+                if above != BlockId::AIR {
+                    continue;
+                }
+                // Основание пучков в 1/16 и клетка, чей свет на них падает.
+                let (base_y, light_cell) = match neighborhood.get(cell) {
+                    BlockId::GRASS => ((y + 1) * SUB as i32, cell + IVec3::Y),
+                    BlockId::GRASS_SLAB => (y * SUB as i32 + SUB as i32 / 2, cell),
+                    _ => continue,
+                };
+                let packed = neighborhood.light(light_cell);
+                let light = CornerLight {
+                    sky: lighting::sky_of(packed),
+                    block: lighting::block_of(packed),
+                    occlusion: 0,
+                };
+                let world = origin + cell;
+                let mut rng = SplitMix64(hash2(0x6772_6173, world.x, world.z) ^ world.y as u64);
+                let tufts = 2 + rng.next() % 3;
+                for _ in 0..tufts {
+                    let roll = |rng: &mut SplitMix64, low: i32, high: i32| {
+                        low + (rng.next() % (high - low + 1) as u64) as i32
+                    };
+                    let center = IVec3::new(
+                        x * SUB as i32 + roll(&mut rng, 2, 14),
+                        base_y,
+                        z * SUB as i32 + roll(&mut rng, 2, 14),
+                    );
+                    let angle = roll(&mut rng, 0, 15) as f32 * std::f32::consts::PI / 16.0;
+                    let half_width = roll(&mut rng, 4, 6) as f32;
+                    let height = roll(&mut rng, 6, 13);
+                    let layer = match rng.next() % 40 {
+                        0 => TextureId::YellowFlower,
+                        1 => TextureId::RedFlower,
+                        _ => TextureId::TallGrass,
+                    }
+                    .layer();
+                    for turn in [0.0, std::f32::consts::FRAC_PI_2] {
+                        let (sin, cos) = (angle + turn).sin_cos();
+                        let side = IVec3::new(
+                            (cos * half_width).round() as i32,
+                            0,
+                            (sin * half_width).round() as i32,
+                        );
+                        let up = IVec3::new(0, height, 0);
+                        let corners = [
+                            center - side,
+                            center + side,
+                            center + side + up,
+                            center - side + up,
+                        ];
+                        let base = mesh.vertices.len() as u16;
+                        for (index, (corner, uv)) in corners.into_iter().zip(CORNER_UVS).enumerate()
+                        {
+                            mesh.vertices.push(BlockVertex::new(
+                                corner,
+                                uv.map(|c| c * SUB),
+                                DECOR_FACE,
+                                layer,
+                                light,
+                                index >= 2,
+                            ));
+                        }
+                        mesh.indices.extend(
+                            [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|offset| base + offset),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    mesh
 }
 
 impl MeshData {

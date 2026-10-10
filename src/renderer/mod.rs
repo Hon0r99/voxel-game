@@ -32,7 +32,7 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
     lod::LodMesh,
-    meshing::{BlockVertex, ChunkMesh},
+    meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
 };
 use clouds::CloudLayer;
 use crosshair::Crosshair;
@@ -176,6 +176,9 @@ struct GpuChunkMesh {
     origin: Vec3,
     opaque: Option<MeshRange>,
     translucent: Option<MeshRange>,
+    decor: Option<MeshRange>,
+    /// Меш строился с декором (даже если травы в чанке нет).
+    decor_built: bool,
 }
 
 impl GpuChunkMesh {
@@ -489,14 +492,24 @@ impl Renderer {
     }
 
     fn release(&mut self, chunk: GpuChunkMesh) {
-        for range in [chunk.opaque, chunk.translucent].into_iter().flatten() {
+        for range in [chunk.opaque, chunk.translucent, chunk.decor]
+            .into_iter()
+            .flatten()
+        {
             self.chunk_pool.release(range);
         }
         self.chunk_pool.release_slot(chunk.slot);
     }
 
+    /// Нужно ли перестроить меш чанка с травяным декором: он есть на GPU, но без декора.
+    pub fn needs_decor(&self, pos: ChunkPos) -> bool {
+        self.chunk_index
+            .get(&pos)
+            .is_some_and(|&index| !self.chunk_meshes[index].decor_built)
+    }
+
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
-    pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
+    pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh, with_decor: bool) {
         self.remove_chunk_mesh(pos);
         let pool = &mut self.chunk_pool;
         let opaque = pool.upload(
@@ -511,7 +524,13 @@ impl Renderer {
             &mesh.translucent.vertices,
             &mesh.translucent.indices,
         );
-        if opaque.is_none() && translucent.is_none() {
+        let decor = pool.upload(
+            &self.device,
+            &self.queue,
+            &mesh.decor.vertices,
+            &mesh.decor.indices,
+        );
+        if opaque.is_none() && translucent.is_none() && decor.is_none() {
             return;
         }
         let origin = pos.origin().as_vec3();
@@ -523,6 +542,8 @@ impl Renderer {
             origin,
             opaque,
             translucent,
+            decor,
+            decor_built: with_decor,
         });
     }
 
@@ -650,6 +671,19 @@ impl Renderer {
             .iter()
             .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot)))
             .collect();
+        // Травяной декор — тем же непрозрачным пайплайном, только у ближних чанков.
+        let decor_reach = (DECOR_DISTANCE + CHUNK_SIZE as f32).powi(2);
+        draws.extend(
+            visible
+                .iter()
+                .filter(|chunk| {
+                    (chunk.center() - camera.position)
+                        .with_y(0.0)
+                        .length_squared()
+                        < decor_reach
+                })
+                .filter_map(|chunk| Some(chunk.decor?.draw_args(chunk.slot))),
+        );
         let opaque_draws = draws.len();
         let mut translucent: Vec<_> = visible
             .iter()
@@ -945,6 +979,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn decor_constants_in_shader_match_mesher() {
+        let distance = format!("const DECOR_DISTANCE: f32 = {:.1};", DECOR_DISTANCE);
+        assert!(SHADER.contains(&distance), "{distance}");
+        assert!(SHADER.contains("const DECOR_FACE: u32 = 7u;"));
+    }
+
     /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
     fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -1192,7 +1233,11 @@ mod tests {
                     let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
                     if world.chunk(pos).is_some() {
                         let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
-                        renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build()));
+                        let neighborhood = snapshot.build();
+                        let mut mesh = build_chunk_mesh(&neighborhood);
+                        mesh.decor =
+                            crate::world::meshing::build_decor(&neighborhood, pos.origin());
+                        renderer.upload_chunk_mesh(pos, &mesh, true);
                     }
                 }
             }

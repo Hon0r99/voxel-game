@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 use winit::{
     application::ApplicationHandler,
     event::{
@@ -41,11 +41,12 @@ use crate::{
         column_of, spawn_world_tasks,
     },
     world::{
-        World,
+        WORLD_HEIGHT_CHUNKS, World,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
         lighting,
+        meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
     },
@@ -122,6 +123,8 @@ struct State {
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
     lod: LodStreamer,
+    /// Центр, для которого чанкам рядом уже заказан травяной декор.
+    decor_center: Option<IVec2>,
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
     camera: Camera,
@@ -310,6 +313,7 @@ impl State {
             seed,
             light_scheduler: LightScheduler::default(),
             lod: LodStreamer::new(0, FAR_TERRAIN_RADIUS),
+            decor_center: None,
             mesh_scheduler: MeshScheduler::default(),
             tasks,
             camera,
@@ -750,6 +754,7 @@ impl State {
     fn update_world(&mut self) {
         self.streamer
             .update(&mut self.world, &self.tasks, self.camera.position);
+        self.request_decor();
         for tile in self.lod.update(self.streamer.center(), &self.tasks) {
             self.renderer.remove_lod_tile(tile);
         }
@@ -791,6 +796,32 @@ impl State {
         }
     }
 
+    /// Игрок перешёл в другой столбец: чанки, вошедшие в радиус декора без травы,
+    /// перестраиваются с ней.
+    fn request_decor(&mut self) {
+        let center = self.streamer.center();
+        if center == self.decor_center {
+            return;
+        }
+        self.decor_center = center;
+        let Some(center) = center else {
+            return;
+        };
+        for dz in -DECOR_RADIUS..=DECOR_RADIUS {
+            for dx in -DECOR_RADIUS..=DECOR_RADIUS {
+                if dx * dx + dz * dz > DECOR_RADIUS * DECOR_RADIUS {
+                    continue;
+                }
+                for cy in 0..WORLD_HEIGHT_CHUNKS {
+                    let pos = ChunkPos(IVec3::new(center.x + dx, cy, center.y + dz));
+                    if self.renderer.needs_decor(pos) {
+                        self.world.mark_dirty_if_loaded(pos);
+                    }
+                }
+            }
+        }
+    }
+
     fn apply_task_results(&mut self) {
         let started = Instant::now();
         while started.elapsed() < RESULTS_BUDGET {
@@ -816,9 +847,10 @@ impl State {
                     pos,
                     revision,
                     mesh,
+                    decor,
                 } => {
                     if self.mesh_scheduler.accept(pos, revision) {
-                        self.renderer.upload_chunk_mesh(pos, &mesh);
+                        self.renderer.upload_chunk_mesh(pos, &mesh, decor);
                     }
                 }
                 WorldJobResult::Lod { tile, mesh } => {

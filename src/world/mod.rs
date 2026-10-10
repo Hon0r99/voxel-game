@@ -155,7 +155,8 @@ impl World {
         }
     }
 
-    fn mark_dirty_if_loaded(&mut self, pos: ChunkPos) {
+    /// Перестроить меш чанка (если он загружен) — например, чтобы добавить декор.
+    pub fn mark_dirty_if_loaded(&mut self, pos: ChunkPos) {
         if self.chunks.contains_key(&pos) {
             self.dirty.insert(pos);
         }

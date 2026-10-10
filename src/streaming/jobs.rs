@@ -26,6 +26,8 @@ pub enum WorldJob {
         pos: ChunkPos,
         revision: u64,
         neighborhood: Box<NeighborhoodSnapshot>,
+        /// Строить ли травяной декор (чанк рядом с игроком).
+        decor: bool,
     },
     /// Плитка дальнего рельефа.
     Lod(IVec2),
@@ -45,6 +47,8 @@ pub enum WorldJobResult {
         pos: ChunkPos,
         revision: u64,
         mesh: ChunkMesh,
+        /// Меш построен с травяным декором.
+        decor: bool,
     },
     Lod {
         tile: IVec2,
@@ -79,11 +83,20 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
             pos,
             revision,
             neighborhood,
-        } => WorldJobResult::Meshed {
-            pos,
-            revision,
-            mesh: meshing::build_chunk_mesh(&neighborhood.build()),
-        },
+            decor,
+        } => {
+            let neighborhood = neighborhood.build();
+            let mut mesh = meshing::build_chunk_mesh(&neighborhood);
+            if decor {
+                mesh.decor = meshing::build_decor(&neighborhood, pos.origin());
+            }
+            WorldJobResult::Meshed {
+                pos,
+                revision,
+                mesh,
+                decor,
+            }
+        }
         WorldJob::Lod(tile) => WorldJobResult::Lod {
             tile,
             mesh: lod::build_tile(&generator, tile),
