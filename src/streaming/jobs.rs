@@ -7,7 +7,7 @@ use crate::{
         chunk::{Chunk, ChunkPos},
         generation::TerrainGenerator,
         lighting::{self, ColumnLight, LightRegion},
-        meshing::{self, ChunkMesh, ChunkNeighborhood},
+        meshing::{self, ChunkMesh, NeighborhoodSnapshot},
     },
 };
 
@@ -22,7 +22,7 @@ pub enum WorldJob {
     Mesh {
         pos: ChunkPos,
         revision: u64,
-        neighborhood: Box<ChunkNeighborhood>,
+        neighborhood: Box<NeighborhoodSnapshot>,
     },
 }
 
@@ -73,7 +73,7 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
         } => WorldJobResult::Meshed {
             pos,
             revision,
-            mesh: meshing::build_chunk_mesh(&neighborhood),
+            mesh: meshing::build_chunk_mesh(&neighborhood.build()),
         },
     })
 }

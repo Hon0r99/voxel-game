@@ -441,3 +441,68 @@ mod tests {
         assert_eq!(piecewise_linear(9.0, &points), 0.0);
     }
 }
+
+#[cfg(test)]
+mod bench {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Время генерации столбца по фазам: `cargo test --release bench_generation -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_generation() {
+        let generator = TerrainGenerator::new(42);
+        let columns: Vec<(i32, i32)> = (0..64).map(|i| (i % 8 * 5, i / 8 * 5)).collect();
+        let mut phases = [Duration::ZERO; 5];
+        let started = Instant::now();
+        for &(cx, cz) in &columns {
+            let mut column = ColumnBuilder::new(cx, cz);
+            let origin = column.origin;
+            let mut lap = Instant::now();
+            let infos: Vec<_> = (0..CHUNK_SIZE as i32 * CHUNK_SIZE as i32)
+                .map(|i| generator.column_info(origin.x + i % 16, origin.z + i / 16))
+                .collect();
+            phases[0] += lap.elapsed();
+            lap = Instant::now();
+            for (i, info) in infos.iter().enumerate() {
+                let (x, z) = (origin.x + i as i32 % 16, origin.z + i as i32 / 16);
+                for y in 0..=info.height.max(SEA_LEVEL) {
+                    let mut block = generator.column_block(x, y, z, *info);
+                    if y <= info.height
+                        && block != BlockId::BEDROCK
+                        && generator.is_cave(x, y, z, *info)
+                    {
+                        block = BlockId::AIR;
+                    }
+                    column.set(IVec3::new(x, y, z), block);
+                }
+            }
+            phases[1] += lap.elapsed();
+            lap = Instant::now();
+            generator.place_ores(&mut column);
+            phases[2] += lap.elapsed();
+            lap = Instant::now();
+            generator.place_ground_cover(&mut column, &infos);
+            generator.plant_trees(&mut column);
+            phases[3] += lap.elapsed();
+            lap = Instant::now();
+            std::hint::black_box(column.finish());
+            phases[4] += lap.elapsed();
+        }
+        let n = columns.len() as u32;
+        eprintln!("столбец в среднем {:?}", started.elapsed() / n);
+        for (name, phase) in [
+            "рельеф и биомы",
+            "блоки и пещеры",
+            "руды",
+            "трава и деревья",
+            "сборка",
+        ]
+        .iter()
+        .zip(phases)
+        {
+            eprintln!("  {name}: {:?}", phase / n);
+        }
+    }
+}

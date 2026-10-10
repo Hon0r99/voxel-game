@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use glam::{IVec3, UVec3};
 
 use super::{
     World,
     block::{BlockId, BlockShape, Face, RenderLayer},
-    chunk::{CHUNK_SIZE, ChunkPos},
+    chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
 };
 
@@ -92,6 +94,37 @@ pub struct ChunkMesh {
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
 
+/// Смещение соседа с индексом `(z + 1) * 9 + (y + 1) * 3 + (x + 1)`, координаты -1..=1.
+fn neighbor_offset(index: usize) -> IVec3 {
+    let i = index as i32;
+    IVec3::new(i % 3, i / 3 % 3, i / 9) - IVec3::ONE
+}
+
+/// Ссылки на чанк, его 26 соседей и свет столбца. Главный поток собирает их за 27 поисков
+/// в таблице чанков; копию 18³ (`ChunkNeighborhood`) строит уже рабочий поток.
+/// Чанки неизменяемы под `Arc` (запись — через `Arc::make_mut`), поэтому снимок согласован.
+pub struct NeighborhoodSnapshot {
+    pos: ChunkPos,
+    neighbors: [Option<Arc<Chunk>>; 27],
+    light: Arc<ColumnLight>,
+}
+
+impl NeighborhoodSnapshot {
+    /// `light` — свет столбца, в котором лежит чанк (он уже включает рамку по X и Z).
+    pub fn gather(world: &World, pos: ChunkPos, light: Arc<ColumnLight>) -> Self {
+        Self {
+            pos,
+            neighbors: std::array::from_fn(|i| world.chunk_arc(pos.offset(neighbor_offset(i)))),
+            light,
+        }
+    }
+
+    pub fn build(&self) -> ChunkNeighborhood {
+        let neighbors = std::array::from_fn(|i| self.neighbors[i].as_deref());
+        ChunkNeighborhood::from_neighbors(self.pos, neighbors, &self.light)
+    }
+}
+
 /// Блоки и небесный свет чанка с рамкой в один блок из всех 26 соседей.
 /// Самодостаточная копия данных: мешинг не обращается к `World` и идёт в рабочем потоке.
 pub struct ChunkNeighborhood {
@@ -100,15 +133,7 @@ pub struct ChunkNeighborhood {
 }
 
 impl ChunkNeighborhood {
-    /// `light` — свет столбца, в котором лежит чанк (он уже включает рамку по X и Z).
-    pub fn gather(world: &World, pos: ChunkPos, light: &ColumnLight) -> Self {
-        // Индекс соседа: (z + 1) * 9 + (y + 1) * 3 + (x + 1) для смещений -1..=1.
-        let neighbors: [_; 27] = std::array::from_fn(|i| {
-            let i = i as i32;
-            let offset = IVec3::new(i % 3, i / 3 % 3, i / 9) - IVec3::ONE;
-            world.chunk(pos.offset(offset))
-        });
-
+    fn from_neighbors(pos: ChunkPos, neighbors: [Option<&Chunk>; 27], light: &ColumnLight) -> Self {
         let mut blocks = vec![BlockId::AIR; PADDED_SIZE.pow(3)];
         let mut lights = vec![0u8; PADDED_SIZE.pow(3)];
         let size = IVec3::splat(CHUNK_SIZE as i32);
@@ -451,7 +476,7 @@ mod tests {
     fn neighborhood(world: &World, chunk: IVec3) -> ChunkNeighborhood {
         let pos = ChunkPos(chunk);
         let light = compute_column_light(&LightRegion::gather(world, pos.column()));
-        ChunkNeighborhood::gather(world, pos, &light)
+        NeighborhoodSnapshot::gather(world, pos, Arc::new(light)).build()
     }
 
     fn mesh_of(world: &World, chunk: IVec3) -> ChunkMesh {

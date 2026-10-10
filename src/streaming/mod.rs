@@ -429,6 +429,165 @@ mod tests {
         }
     }
 
+    /// Замер главного потока при загрузке мира: кадры как в `App::update_world`
+    /// (те же бюджеты), время каждой фазы и всей загрузки. Запуск:
+    /// `cargo test --release bench_streaming_frames -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_streaming_frames() {
+        let view_distance = std::env::var("VIEW_DISTANCE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(32);
+        let dir = TempDir::new();
+        let mut harness = Harness::new(view_distance, &dir.0);
+        let frame = Duration::from_micros(8333);
+        let mut phases = [Duration::ZERO; 4];
+        let mut worst = [Duration::ZERO; 4];
+        let mut frames = Vec::new();
+        let mut meshes = 0usize;
+        let started = Instant::now();
+        let mut camera = Vec3::new(8.0, 64.0, 8.0);
+        let mut moved_at = None;
+        // Когда пришёл последний результат каждого вида и сколько их было.
+        let mut last = [Duration::ZERO; 3];
+        let mut counts = [0usize; 3];
+
+        loop {
+            let frame_start = Instant::now();
+            let mut timings = [Duration::ZERO; 4];
+            let mut lap = Instant::now();
+            let mut mark = |slot: usize, lap: &mut Instant| {
+                timings[slot] = lap.elapsed();
+                *lap = Instant::now();
+            };
+
+            harness
+                .streamer
+                .update(&mut harness.world, &harness.tasks, camera);
+            mark(0, &mut lap);
+            let results_started = Instant::now();
+            while results_started.elapsed() < Duration::from_millis(3) {
+                let Some(result) = harness.tasks.try_recv() else {
+                    break;
+                };
+                let kind = match &result {
+                    WorldJobResult::Generated { .. } => 0,
+                    WorldJobResult::Lit { .. } => 1,
+                    WorldJobResult::Meshed { .. } => 2,
+                };
+                if moved_at.is_none() {
+                    last[kind] = started.elapsed();
+                    counts[kind] += 1;
+                }
+                match result {
+                    WorldJobResult::Generated { column, chunks } => {
+                        harness
+                            .streamer
+                            .on_generated(&mut harness.world, column, chunks);
+                    }
+                    WorldJobResult::Lit {
+                        column,
+                        revision,
+                        light,
+                    } => {
+                        if harness.light_scheduler.accept(column, revision)
+                            && harness.streamer.is_loaded(column)
+                        {
+                            harness.world.set_column_light(column, light);
+                        }
+                    }
+                    WorldJobResult::Meshed { pos, revision, .. } => {
+                        if harness.scheduler.accept(pos, revision) {
+                            meshes += 1;
+                        }
+                    }
+                }
+            }
+            mark(1, &mut lap);
+            harness.light_scheduler.dispatch(
+                &mut harness.world,
+                &harness.streamer,
+                &harness.tasks,
+                Duration::from_millis(1),
+            );
+            mark(2, &mut lap);
+            harness.scheduler.dispatch(
+                &mut harness.world,
+                &harness.streamer,
+                &harness.tasks,
+                Duration::from_millis(2),
+            );
+            mark(3, &mut lap);
+
+            for slot in 0..4 {
+                phases[slot] += timings[slot];
+                worst[slot] = worst[slot].max(timings[slot]);
+            }
+            let spent = frame_start.elapsed();
+            frames.push(spent);
+
+            let idle = harness.streamer.pending_columns() == 0
+                && harness.light_scheduler.in_flight() == 0
+                && harness.scheduler.in_flight() == 0
+                && harness.world.light_dirty_count() == 0
+                && harness.world.dirty_count() == 0;
+            if idle {
+                match moved_at {
+                    None => {
+                        eprintln!(
+                            "загрузка дальности {view_distance}: {:?}, столбцов {}, чанков {}, мешей {meshes}",
+                            started.elapsed(),
+                            harness.streamer.loaded_columns(),
+                            harness.world.chunk_count(),
+                        );
+                        eprintln!(
+                            "последние результаты: генерация {:?} ({}), свет {:?} ({}), меши {:?} ({})",
+                            last[0], counts[0], last[1], counts[1], last[2], counts[2]
+                        );
+                        // Перелёт на 8 столбцов: догрузка полосы.
+                        camera.x += 8.0 * 16.0;
+                        moved_at = Some(Instant::now());
+                    }
+                    Some(moved) => {
+                        eprintln!("догрузка после сдвига на 8 столбцов: {:?}", moved.elapsed());
+                        break;
+                    }
+                }
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(300),
+                "загрузка зависла"
+            );
+            // `sleep` при загруженных рабочими потоками ядрах просыпается с опозданием
+            // в десятки миллисекунд, а настоящий кадр задаёт vsync.
+            while frame_start.elapsed() < frame {
+                std::thread::yield_now();
+            }
+        }
+
+        frames.sort();
+        let percentile = |p: f32| frames[((frames.len() - 1) as f32 * p) as usize];
+        eprintln!(
+            "кадров {}, главный поток: медиана {:?}, p99 {:?}, максимум {:?}",
+            frames.len(),
+            percentile(0.5),
+            percentile(0.99),
+            frames.last().unwrap(),
+        );
+        for (name, slot) in [
+            ("streamer", 0),
+            ("результаты", 1),
+            ("свет", 2),
+            ("мешинг", 3),
+        ] {
+            eprintln!(
+                "  {name}: всего {:?}, максимум за кадр {:?}",
+                phases[slot], worst[slot]
+            );
+        }
+    }
+
     #[test]
     fn light_is_computed_only_for_columns_with_loaded_neighbors() {
         let dir = TempDir::new();

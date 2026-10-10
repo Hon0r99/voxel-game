@@ -13,7 +13,6 @@ use glam::{IVec2, IVec3};
 
 use super::{
     WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, World,
-    block::BlockId,
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
 };
 
@@ -108,71 +107,108 @@ impl LightRegion {
         self.side() * CHUNK_SIZE
     }
 
-    /// Блок по координатам региона (от его минимального угла).
-    fn block(&self, x: usize, y: usize, z: usize) -> BlockId {
+    /// Блок по координатам региона (от его минимального угла) — для эталонного расчёта.
+    #[cfg(test)]
+    fn block(&self, x: usize, y: usize, z: usize) -> super::block::BlockId {
         let section = ((z / CHUNK_SIZE) * self.side() + x / CHUNK_SIZE)
             * WORLD_HEIGHT_CHUNKS as usize
             + y / CHUNK_SIZE;
-        self.chunks[section].as_ref().map_or(BlockId::AIR, |chunk| {
-            chunk.get(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE)
-        })
+        self.chunks[section]
+            .as_ref()
+            .map_or(super::block::BlockId::AIR, |chunk| {
+                chunk.get(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE)
+            })
     }
 }
 
 /// Считает небесный свет центрального столбца региона.
 pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
     let width = region.width();
-    let index = |x: usize, y: usize, z: usize| (y * width + z) * width + x;
-    let volume = width * width * HEIGHT;
+    let layer = width * width;
+    let volume = layer * HEIGHT;
+    let index = |x: usize, y: usize, z: usize| y * layer + z * width + x;
 
+    // Фильтры и свечение — посекционно в порядке хранения блоков; пустая секция — воздух.
     let mut filter = vec![0u8; volume];
     let mut glow = vec![0u8; volume];
     let mut emitters = VecDeque::new();
-    for y in 0..HEIGHT {
-        for z in 0..width {
-            for x in 0..width {
-                let def = region.block(x, y, z).def();
-                let i = index(x, y, z);
-                filter[i] = def.light_filter;
-                if def.light_emission > 0 {
-                    glow[i] = def.light_emission;
-                    emitters.push_back((x, y, z));
-                }
+    let side = region.side();
+    for (section, chunk) in region.chunks.iter().enumerate() {
+        let Some(chunk) = chunk else {
+            continue;
+        };
+        let column = section / WORLD_HEIGHT_CHUNKS as usize;
+        let base_x = column % side * CHUNK_SIZE;
+        let base_z = column / side * CHUNK_SIZE;
+        let base_y = section % WORLD_HEIGHT_CHUNKS as usize * CHUNK_SIZE;
+        for (local, block) in chunk.blocks().iter().enumerate() {
+            let def = block.def();
+            if def.light_filter == 0 && def.light_emission == 0 {
+                continue;
+            }
+            let (lx, rest) = (local % CHUNK_SIZE, local / CHUNK_SIZE);
+            let (lz, ly) = (rest % CHUNK_SIZE, rest / CHUNK_SIZE);
+            let i = index(base_x + lx, base_y + ly, base_z + lz);
+            filter[i] = def.light_filter;
+            if def.light_emission > 0 {
+                glow[i] = def.light_emission;
+                emitters.push_back(i as u32);
             }
         }
     }
 
-    // Прямой свет неба: сверху вниз, в воздухе без потерь.
+    // Прямой свет неба: сверху вниз, в воздухе без потерь. `top` — нижняя клетка столбца,
+    // до которой небо светит в полную силу: выше неё растекаться нечему.
     let mut light = vec![0u8; volume];
+    let mut top = vec![0usize; layer];
     for z in 0..width {
         for x in 0..width {
             let mut level = MAX_LIGHT;
+            let mut full = HEIGHT;
             for y in (0..HEIGHT).rev() {
                 let i = index(x, y, z);
                 level = level.saturating_sub(filter[i]);
+                if level == MAX_LIGHT {
+                    full = y;
+                } else if level == 0 {
+                    // Ниже свет неба уже не пройдёт; массив и так нулевой.
+                    break;
+                }
                 light[i] = level;
             }
+            top[z * width + x] = full;
         }
     }
 
     // Источники растекания — освещённые клетки с более тёмным проницаемым соседом сбоку
-    // или снизу (сверху свет прямого неба никогда не темнее).
+    // или снизу (сверху свет прямого неба никогда не темнее). Над `top` своего столбца и
+    // соседних клеток все соседи светлые — там источников нет.
     let mut queue = VecDeque::new();
-    for y in 0..HEIGHT {
-        for z in 0..width {
-            for x in 0..width {
-                let level = light[index(x, y, z)];
+    for z in 0..width {
+        for x in 0..width {
+            let mut highest = top[z * width + x];
+            for (nx, nz) in [
+                (x.wrapping_sub(1), z),
+                (x + 1, z),
+                (x, z.wrapping_sub(1)),
+                (x, z + 1),
+            ] {
+                if nx < width && nz < width {
+                    highest = highest.max(top[nz * width + nx]);
+                }
+            }
+            for y in 0..=highest.min(HEIGHT - 1) {
+                let i = index(x, y, z);
+                let level = light[i];
                 if level <= 1 {
                     continue;
                 }
-                let darker_neighbor = neighbors(x, y, z, width)
-                    .filter(|&(nx, ny, _)| ny <= y || nx != x)
-                    .any(|(nx, ny, nz)| {
-                        let n = index(nx, ny, nz);
-                        filter[n] < MAX_LIGHT && light[n] + 1 < level
-                    });
+                let darker_neighbor = neighbors(i, width).any(|n| {
+                    // Сосед сверху (`n > i` на целый слой) не темнее прямого света.
+                    n < i + layer && filter[n] < MAX_LIGHT && light[n] + 1 < level
+                });
                 if darker_neighbor {
-                    queue.push_back((x, y, z));
+                    queue.push_back(i as u32);
                 }
             }
         }
@@ -201,52 +237,170 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
 
 /// Заливка в ширину: каждый шаг теряет 1 и `light_filter` клетки, куда приходит свет;
 /// непрозрачные клетки свет не пропускают (но светящийся непрозрачный блок сам светит).
-fn propagate(
-    light: &mut [u8],
-    filter: &[u8],
-    mut queue: VecDeque<(usize, usize, usize)>,
-    width: usize,
-) {
-    let index = |x: usize, y: usize, z: usize| (y * width + z) * width + x;
-    while let Some((x, y, z)) = queue.pop_front() {
-        let level = light[index(x, y, z)];
-        for (nx, ny, nz) in neighbors(x, y, z, width) {
-            let n = index(nx, ny, nz);
+fn propagate(light: &mut [u8], filter: &[u8], mut queue: VecDeque<u32>, width: usize) {
+    while let Some(i) = queue.pop_front() {
+        let level = light[i as usize];
+        if level <= 1 {
+            continue;
+        }
+        for n in neighbors(i as usize, width) {
             if filter[n] >= MAX_LIGHT {
                 continue;
             }
             let spread = level.saturating_sub(1 + filter[n]);
             if spread > light[n] {
                 light[n] = spread;
-                queue.push_back((nx, ny, nz));
+                queue.push_back(n as u32);
             }
         }
     }
 }
 
-/// Шесть соседей клетки в пределах региона.
-fn neighbors(
-    x: usize,
-    y: usize,
-    z: usize,
-    width: usize,
-) -> impl Iterator<Item = (usize, usize, usize)> {
-    let candidates = [
-        (x.wrapping_sub(1), y, z),
-        (x + 1, y, z),
-        (x, y.wrapping_sub(1), z),
-        (x, y + 1, z),
-        (x, y, z.wrapping_sub(1)),
-        (x, y, z + 1),
-    ];
-    candidates
-        .into_iter()
-        .filter(move |&(nx, ny, nz)| nx < width && ny < HEIGHT && nz < width)
+/// Индексы шести соседей клетки `i` в пределах региона (раскладка `y, z, x`).
+fn neighbors(i: usize, width: usize) -> impl Iterator<Item = usize> {
+    let layer = width * width;
+    let (x, z, y) = (i % width, i / width % width, i / layer);
+    [
+        (x > 0).then(|| i - 1),
+        (x + 1 < width).then_some(i + 1),
+        (z > 0).then(|| i - width),
+        (z + 1 < width).then_some(i + width),
+        (y > 0).then(|| i - layer),
+        (y + 1 < HEIGHT).then_some(i + layer),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::BlockId;
+
+    /// Прежний прямолинейный расчёт — эталон для сравнения с оптимизированным.
+    fn reference_light(region: &LightRegion) -> ColumnLight {
+        let width = region.width();
+        let index = |x: usize, y: usize, z: usize| (y * width + z) * width + x;
+        let volume = width * width * HEIGHT;
+
+        let mut filter = vec![0u8; volume];
+        let mut glow = vec![0u8; volume];
+        let mut emitters = VecDeque::new();
+        for y in 0..HEIGHT {
+            for z in 0..width {
+                for x in 0..width {
+                    let def = region.block(x, y, z).def();
+                    let i = index(x, y, z);
+                    filter[i] = def.light_filter;
+                    if def.light_emission > 0 {
+                        glow[i] = def.light_emission;
+                        emitters.push_back((x, y, z));
+                    }
+                }
+            }
+        }
+
+        // Прямой свет неба: сверху вниз, в воздухе без потерь.
+        let mut light = vec![0u8; volume];
+        for z in 0..width {
+            for x in 0..width {
+                let mut level = MAX_LIGHT;
+                for y in (0..HEIGHT).rev() {
+                    let i = index(x, y, z);
+                    level = level.saturating_sub(filter[i]);
+                    light[i] = level;
+                }
+            }
+        }
+
+        // Источники растекания — освещённые клетки с более тёмным проницаемым соседом сбоку
+        // или снизу (сверху свет прямого неба никогда не темнее).
+        let mut queue = VecDeque::new();
+        for y in 0..HEIGHT {
+            for z in 0..width {
+                for x in 0..width {
+                    let level = light[index(x, y, z)];
+                    if level <= 1 {
+                        continue;
+                    }
+                    let darker_neighbor = reference_neighbors(x, y, z, width)
+                        .filter(|&(nx, ny, _)| ny <= y || nx != x)
+                        .any(|(nx, ny, nz)| {
+                            let n = index(nx, ny, nz);
+                            filter[n] < MAX_LIGHT && light[n] + 1 < level
+                        });
+                    if darker_neighbor {
+                        queue.push_back((x, y, z));
+                    }
+                }
+            }
+        }
+
+        reference_propagate(&mut light, &filter, queue, width);
+        // Свет от блоков растекается от светящихся блоков по тем же правилам.
+        reference_propagate(&mut glow, &filter, emitters, width);
+
+        // Центральный столбец с рамкой в один блок.
+        let offset = region.radius as usize * CHUNK_SIZE - 1;
+        let mut values = vec![0u8; PADDED * PADDED * HEIGHT];
+        for y in 0..HEIGHT {
+            for z in 0..PADDED {
+                for x in 0..PADDED {
+                    let i = index(offset + x, y, offset + z);
+                    values[(y * PADDED + z) * PADDED + x] = pack(light[i], glow[i]);
+                }
+            }
+        }
+
+        ColumnLight {
+            values: values.into_boxed_slice(),
+        }
+    }
+
+    /// Заливка в ширину: каждый шаг теряет 1 и `light_filter` клетки, куда приходит свет;
+    /// непрозрачные клетки свет не пропускают (но светящийся непрозрачный блок сам светит).
+    fn reference_propagate(
+        light: &mut [u8],
+        filter: &[u8],
+        mut queue: VecDeque<(usize, usize, usize)>,
+        width: usize,
+    ) {
+        let index = |x: usize, y: usize, z: usize| (y * width + z) * width + x;
+        while let Some((x, y, z)) = queue.pop_front() {
+            let level = light[index(x, y, z)];
+            for (nx, ny, nz) in reference_neighbors(x, y, z, width) {
+                let n = index(nx, ny, nz);
+                if filter[n] >= MAX_LIGHT {
+                    continue;
+                }
+                let spread = level.saturating_sub(1 + filter[n]);
+                if spread > light[n] {
+                    light[n] = spread;
+                    queue.push_back((nx, ny, nz));
+                }
+            }
+        }
+    }
+
+    /// Шесть соседей клетки в пределах региона.
+    fn reference_neighbors(
+        x: usize,
+        y: usize,
+        z: usize,
+        width: usize,
+    ) -> impl Iterator<Item = (usize, usize, usize)> {
+        let candidates = [
+            (x.wrapping_sub(1), y, z),
+            (x + 1, y, z),
+            (x, y.wrapping_sub(1), z),
+            (x, y + 1, z),
+            (x, y, z.wrapping_sub(1)),
+            (x, y, z + 1),
+        ];
+        candidates
+            .into_iter()
+            .filter(move |&(nx, ny, nz)| nx < width && ny < HEIGHT && nz < width)
+    }
 
     fn light_of(world: &World, column: IVec2) -> ColumnLight {
         compute_column_light(&LightRegion::gather(world, column))
@@ -259,6 +413,28 @@ mod tests {
                     world.set_block(IVec3::new(x, y, z), block);
                 }
             }
+        }
+    }
+
+    /// Оптимизации расчёта не меняют результат на настоящем рельефе с пещерами и лавой.
+    #[test]
+    fn matches_reference_on_generated_terrain() {
+        use crate::world::generation::TerrainGenerator;
+
+        let generator = TerrainGenerator::new(7);
+        for (cx, cz) in [(0, 0), (13, -4), (-20, 31)] {
+            let mut world = World::default();
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    for (pos, chunk) in generator.generate_column(cx + dx, cz + dz) {
+                        world.insert_chunk(pos, chunk);
+                    }
+                }
+            }
+            // Факел в воздухе над поверхностью — проверка второго канала.
+            world.set_block(IVec3::new(cx * 16 + 5, 120, cz * 16 + 5), BlockId::TORCH);
+            let region = LightRegion::gather(&world, IVec2::new(cx, cz));
+            assert!(compute_column_light(&region).values == reference_light(&region).values);
         }
     }
 
