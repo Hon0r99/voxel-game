@@ -162,7 +162,7 @@ fn source(texture: TextureId) -> Option<Source> {
         BasaltSide => tinted("spruce_log.png", [0.75, 1.1, 1.55]),
         Ice => tinted_at_least("water.png", [3.0, 1.9, 1.6], 170),
         PackedIce => tinted("snow.png", [0.72, 0.85, 1.0]),
-        PodzolTop => tinted("dirt.png", [0.85, 0.62, 0.45]),
+        PodzolTop => tinted("dirt.png", [0.72, 0.56, 0.42]),
         Mud => tinted("dirt.png", [0.55, 0.5, 0.52]),
         DryGrassTop => tinted("grass_top.png", [2.2, 1.15, 1.3]),
         DryGrassSide => tinted_over("grass_side.png", "dirt.png", [2.2, 1.15, 1.3]),

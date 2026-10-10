@@ -30,6 +30,8 @@ pub struct Climate {
     pub river: f32,
     pub temperature: f32,
     pub humidity: f32,
+    /// Искривлённые координаты точки (`warped`) — считаются один раз на точку.
+    pub(super) warped: (f32, f32),
 }
 
 impl Climate {
@@ -86,6 +88,7 @@ impl TerrainGenerator {
             river,
             temperature: self.temperature.fbm2(fx / 800.0, fz / 800.0, 3),
             humidity: self.humidity.fbm2(fx / 600.0, fz / 600.0, 3),
+            warped: (wx, wz),
         }
     }
 
@@ -157,7 +160,7 @@ impl TerrainGenerator {
             * (0.3 + 0.7 * inland);
         // Горные цепи — вдоль длинных извилистых нулевых линий своего шума, высота цепи
         // меняется по длине; внутри — острые гребни. Изрезанные районы вне цепей — нагорья.
-        let (wx, wz) = self.warped(x, z);
+        let (wx, wz) = climate.warped;
         let chain = 1.0
             - smoothstep(
                 0.0,
@@ -183,11 +186,23 @@ impl TerrainGenerator {
     }
 
     /// Насколько точка — в зоне плато-мес (жарко, сухо, глубь суши): 0..1.
-    fn mesa_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+    pub(super) fn mesa_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
         let patches = self.plateaus.fbm2(x as f32 / 900.0, z as f32 / 900.0, 2);
         climate.aridity()
             * smoothstep(0.0, 0.2, climate.continentalness)
             * smoothstep(-0.3, 0.0, patches)
+    }
+
+    /// Вулканическое нагорье: тёплые изрезанные районы, редкими пятнами; 0..1.
+    pub(super) fn volcanic_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+        let rugged = 1.0 - smoothstep(-0.45, 0.3, climate.erosion);
+        let patches = self
+            .plateaus
+            .fbm2(x as f32 / 1100.0 + 300.0, z as f32 / 1100.0, 2);
+        rugged
+            * smoothstep(-0.05, 0.1, climate.temperature)
+            * smoothstep(0.05, 0.25, climate.continentalness)
+            * smoothstep(0.0, 0.2, patches)
     }
 
     /// Плато-месы: рельеф поднят до плато, нарезан террасами, прорезан сухими каньонами,
@@ -206,7 +221,7 @@ impl TerrainGenerator {
             lifted += ((spire - 0.5) / 0.5).sqrt() * 40.0;
         }
         // Сухой каньон по нулевой линии своего шума — с отвесными стенами.
-        let (wx, wz) = self.warped(x, z);
+        let (wx, wz) = climate.warped;
         let canyon = self.canyons.fbm2(wx / 500.0, wz / 500.0, 3).abs();
         if canyon < 0.035 {
             let floor = (SEA_LEVEL + 5) as f32;
@@ -588,12 +603,6 @@ mod zones {
             }
         }
         let share = |count: u32| count as f32 * 100.0 / total as f32;
-        println!(
-            "сухо {:.1}%, месы {:.1}%, навесы {:.1}%",
-            share(arid),
-            share(mesa),
-            share(overhang)
-        );
         let nearest = |found: &dyn Fn(i32, i32) -> bool| {
             (0..200).find_map(|ring: i32| {
                 (-ring..=ring)
@@ -602,6 +611,33 @@ mod zones {
                     .find(|&(x, z)| found(x, z))
             })
         };
+        // Доли биомов по сетке с шагом 64 блока.
+        let mut biomes: std::collections::HashMap<&str, u32> = Default::default();
+        for z in (-8192..8192).step_by(64) {
+            for x in (-8192..8192).step_by(64) {
+                *biomes
+                    .entry(generator.column_info(x, z).biome.name())
+                    .or_default() += 1;
+            }
+        }
+        let mut biomes: Vec<_> = biomes.into_iter().collect();
+        biomes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        for (name, count) in &biomes {
+            println!("  {name}: {:.1}%", share(*count));
+        }
+        println!("биомов: {}", biomes.len());
+        if std::env::var("BIOME_SPOTS").is_ok() {
+            for (name, _) in &biomes {
+                let spot = nearest(&|x, z| generator.column_info(x, z).biome.name() == *name);
+                println!("  ближайшее «{name}»: {spot:?}");
+            }
+        }
+        println!(
+            "сухо {:.1}%, месы {:.1}%, навесы {:.1}%",
+            share(arid),
+            share(mesa),
+            share(overhang)
+        );
         println!(
             "ближайшая меса {:?}",
             nearest(&|x, z| generator.mesa_zone(x, z, &generator.climate(x, z)) > 0.9)

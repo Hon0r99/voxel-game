@@ -27,6 +27,8 @@ struct OreKind {
     max_y: i32,
     /// Шагов случайного блуждания, из которых складывается жила.
     vein_size: u32,
+    /// Ставить на каждом шаге куб 2×2×2, а не один блок: крупные линзы пород.
+    thick: bool,
 }
 
 /// Число попыток пропорционально высоте слоя: плотность руд в камне — как была
@@ -38,6 +40,7 @@ const ORES: [OreKind; 4] = [
         min_y: 0,
         max_y: 120,
         vein_size: 12,
+        thick: false,
     },
     OreKind {
         block: BlockId::IRON_ORE,
@@ -45,6 +48,7 @@ const ORES: [OreKind; 4] = [
         min_y: WORLD_MIN_Y + 16,
         max_y: 64,
         vein_size: 8,
+        thick: false,
     },
     OreKind {
         block: BlockId::GOLD_ORE,
@@ -52,6 +56,7 @@ const ORES: [OreKind; 4] = [
         min_y: WORLD_MIN_Y + 5,
         max_y: 16,
         vein_size: 7,
+        thick: false,
     },
     OreKind {
         block: BlockId::DIAMOND_ORE,
@@ -59,7 +64,48 @@ const ORES: [OreKind; 4] = [
         min_y: WORLD_MIN_Y + 5,
         max_y: 0,
         vein_size: 6,
+        thick: false,
     },
+];
+
+/// Линзы гранита, диорита и андезита в камне выше глубинного сланца.
+const STONE_LENSES: [OreKind; 3] = [
+    OreKind {
+        block: BlockId::GRANITE,
+        attempts: 4,
+        min_y: 0,
+        max_y: 150,
+        vein_size: 16,
+        thick: true,
+    },
+    OreKind {
+        block: BlockId::DIORITE,
+        attempts: 4,
+        min_y: 0,
+        max_y: 150,
+        vein_size: 16,
+        thick: true,
+    },
+    OreKind {
+        block: BlockId::ANDESITE,
+        attempts: 4,
+        min_y: 0,
+        max_y: 150,
+        vein_size: 16,
+        thick: true,
+    },
+];
+
+/// Куб 2×2×2 от точки.
+const CUBE: [IVec3; 8] = [
+    IVec3::new(0, 0, 0),
+    IVec3::new(1, 0, 0),
+    IVec3::new(0, 1, 0),
+    IVec3::new(1, 1, 0),
+    IVec3::new(0, 0, 1),
+    IVec3::new(1, 0, 1),
+    IVec3::new(0, 1, 1),
+    IVec3::new(1, 1, 1),
 ];
 
 const DIRECTIONS: [IVec3; 6] = [
@@ -225,7 +271,8 @@ impl TerrainGenerator {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let (cx, cz) = (center.x + dx, center.z + dz);
-                for (kind, ore) in ORES.iter().enumerate() {
+                // Сначала линзы пород, потом руды: руда не заменяет гранит.
+                for (kind, ore) in STONE_LENSES.iter().chain(&ORES).enumerate() {
                     for attempt in 0..ore.attempts {
                         let salt = 1000 + kind as u64 * 100 + attempt as u64;
                         let mut rng = SplitMix64(hash2(derive_seed(self.seed, salt), cx, cz));
@@ -234,9 +281,18 @@ impl TerrainGenerator {
                             ore.min_y + (rng.next() % (ore.max_y - ore.min_y + 1) as u64) as i32,
                             cz * CHUNK_SIZE as i32 + (rng.next() % CHUNK_SIZE as u64) as i32,
                         );
+                        let cells: &[IVec3] = if ore.thick { &CUBE } else { &[IVec3::ZERO] };
                         for _ in 0..ore.vein_size {
-                            if column.get(pos) == Some(BlockId::STONE) {
-                                column.set(pos, ore.block);
+                            for &cell in cells {
+                                let at = pos + cell;
+                                // Руды — и в глубинном сланце, линзы пород — только в камне.
+                                match column.get(at) {
+                                    Some(BlockId::STONE) => column.set(at, ore.block),
+                                    Some(BlockId::DEEPSLATE) if !ore.thick => {
+                                        column.set(at, ore.block)
+                                    }
+                                    _ => {}
+                                }
                             }
                             pos += DIRECTIONS[(rng.next() % 6) as usize];
                         }
@@ -252,8 +308,14 @@ impl TerrainGenerator {
         for (index, info) in infos.iter().enumerate() {
             let (grass, flowers) = match info.biome {
                 Biome::Plains => (0.25, 0.04),
-                Biome::Forest => (0.12, 0.02),
-                Biome::Mountains => (0.05, 0.0),
+                Biome::FlowerMeadow => (0.2, 0.3),
+                Biome::Forest | Biome::BirchForest => (0.12, 0.02),
+                Biome::DarkForest => (0.08, 0.0),
+                Biome::Swamp => (0.3, 0.0),
+                Biome::Savanna => (0.45, 0.0),
+                Biome::Taiga => (0.1, 0.0),
+                Biome::AlpineMeadow => (0.25, 0.12),
+                Biome::Crags => (0.05, 0.0),
                 _ => continue,
             };
             let x = column.origin.x + (index % CHUNK_SIZE) as i32;
@@ -262,7 +324,10 @@ impl TerrainGenerator {
             let mut ground = IVec3::new(x, info.height, z);
             if column.get(ground + IVec3::Y) == Some(BlockId::GRASS_SLAB) {
                 ground += IVec3::Y;
-            } else if column.get(ground) != Some(BlockId::GRASS) {
+            } else if !matches!(
+                column.get(ground),
+                Some(BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL)
+            ) {
                 continue;
             }
             if column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
@@ -321,42 +386,29 @@ impl TerrainGenerator {
         let hash = hash2(self.seed, cell_x, cell_z);
         let x = cell_x * TREE_CELL + (hash % TREE_CELL as u64) as i32;
         let z = cell_z * TREE_CELL + ((hash >> 8) % TREE_CELL as u64) as i32;
-        let info = self.column_info(x, z);
+        let relief = self.relief(x, z);
         // У навесов верх столбца не на `height` — дерево повисло бы или ушло в камень.
-        if info.overhang > 0.0 {
+        if relief.overhang > 0.0 {
             return None;
         }
-
-        let birch = (hash >> 40) & 1 == 1;
-        // Один дуб из шестнадцати — старый, с полным стволом.
-        let oak = if (hash >> 44).is_multiple_of(16) {
-            TreeKind::OldOak
-        } else {
-            TreeKind::Oak
-        };
-        // Равнина и лес различаются влажностью: густота деревьев растёт с ней плавно,
-        // без скачка на границе биомов.
-        let humidity = self.climate(x, z).humidity;
-        let leafy = 0.05 + 0.5 * smoothstep(-0.02, 0.2, humidity);
-        let (density, kind, ground) = match info.biome {
-            Biome::Plains => (leafy, oak, Surface::Grass),
-            Biome::Forest => (
-                leafy,
-                if birch { TreeKind::Birch } else { oak },
-                Surface::Grass,
-            ),
-            Biome::Taiga => (0.55, TreeKind::Spruce, Surface::SnowyGround),
-            Biome::Mountains if info.height < STONE_LEVEL => {
-                (0.15, TreeKind::Spruce, Surface::Grass)
-            }
-            Biome::Desert => (0.07, TreeKind::Cactus, Surface::Desert),
-            _ => return None,
-        };
         // Леса растут массивами: плотность меняется плавно по шуму.
         let forest = self.forests.fbm2(x as f32 / 250.0, z as f32 / 250.0, 2);
-        let density = density * (0.4 + 0.9 * smoothstep(-0.2, 0.35, forest));
+        let massing = 0.4 + 0.9 * smoothstep(-0.2, 0.35, forest);
         let roll = ((hash >> 16) & 0xffff) as f32 / 65535.0;
-        if roll >= density || info.surface != ground {
+        // Сначала — биом без уклона: уклон только отнимает деревья (каменные пики,
+        // скалы), поэтому это верхняя граница густоты, а уклон стоит четырёх рельефов.
+        let (density, _) = Self::tree_choice(&self.info_from(x, z, relief, 0.0), hash)?;
+        if roll >= density * massing {
+            return None;
+        }
+        let info = self.column_info_with(x, z, relief);
+        let (density, kind) = Self::tree_choice(&info, hash)?;
+        // Деревья — на почве, кактусы — на песке.
+        let ground = match kind {
+            TreeKind::Cactus => matches!(info.surface, Surface::Desert | Surface::RedSand),
+            _ => info.surface.is_soil(),
+        };
+        if roll >= density * massing || !ground {
             return None;
         }
         // Под деревом должна быть земля, а не вход в пещеру.
@@ -368,6 +420,43 @@ impl TerrainGenerator {
             base: IVec3::new(x, info.height + 1, z),
             kind,
             seed: hash,
+        })
+    }
+
+    /// Густота деревьев в биоме и порода дерева клетки (`hash` — её случайность).
+    fn tree_choice(info: &ColumnInfo, hash: u64) -> Option<(f32, TreeKind)> {
+        let birch = (hash >> 40) & 1 == 1;
+        // Один дуб из шестнадцати — старый, с полным стволом.
+        let oak = if (hash >> 44).is_multiple_of(16) {
+            TreeKind::OldOak
+        } else {
+            TreeKind::Oak
+        };
+        // Равнина и лес различаются влажностью: густота деревьев растёт с ней плавно,
+        // без скачка на границе биомов.
+        let leafy = 0.05 + 0.5 * smoothstep(-0.02, 0.2, info.humidity);
+        Some(match info.biome {
+            Biome::Plains => (leafy, oak),
+            Biome::FlowerMeadow => (0.03, if birch { TreeKind::Birch } else { oak }),
+            Biome::Forest => (leafy, if birch { TreeKind::Birch } else { oak }),
+            Biome::BirchForest => (0.5, TreeKind::Birch),
+            // Тёмный лес — густой, каждый третий дуб старый.
+            Biome::DarkForest => (
+                0.7,
+                if (hash >> 44).is_multiple_of(3) {
+                    TreeKind::OldOak
+                } else {
+                    TreeKind::Oak
+                },
+            ),
+            Biome::Swamp => (0.08, oak),
+            Biome::Savanna => (0.04, TreeKind::OldOak),
+            Biome::Taiga | Biome::SnowyTaiga => (0.55, TreeKind::Spruce),
+            Biome::SnowyPlains => (0.02, TreeKind::Spruce),
+            Biome::AlpineMeadow if info.height < STONE_LEVEL => (0.06, TreeKind::Spruce),
+            Biome::Desert => (0.07, TreeKind::Cactus),
+            Biome::Badlands => (0.02, TreeKind::Cactus),
+            _ => return None,
         })
     }
 }
