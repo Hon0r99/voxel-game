@@ -5,9 +5,8 @@
 use std::{collections::BTreeMap, ops::Range};
 
 use glam::Vec3;
-use wgpu::util::DrawIndexedIndirectArgs;
 
-use crate::world::meshing::{BlockVertex, MeshData};
+use crate::world::meshing::BlockVertex;
 
 /// Начальная ёмкость: примерно мир с дальностью 12, дальше буферы растут удвоением.
 const INITIAL_VERTICES: u32 = 4 << 20;
@@ -132,6 +131,23 @@ fn create_buffer(
     })
 }
 
+/// Аргументы одной непрямой отрисовки — та же раскладка, что у
+/// `wgpu::util::DrawIndexedIndirectArgs`, но `Pod`: массив пишется в буфер одним куском.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DrawIndexedIndirectArgs {
+    pub index_count: u32,
+    pub instance_count: u32,
+    pub first_index: u32,
+    pub base_vertex: i32,
+    pub first_instance: u32,
+}
+
+const _: () = assert!(
+    std::mem::size_of::<DrawIndexedIndirectArgs>()
+        == std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()
+);
+
 /// Место меша в общих буферах.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshRange {
@@ -167,36 +183,54 @@ pub struct ChunkPool {
     draws: Vec<DrawIndexedIndirectArgs>,
     /// GPU умеет `first_instance` в непрямой отрисовке; иначе чанки рисуются по одному.
     multi_draw: bool,
+    /// Меши в мировых координатах (дальний рельеф): буфер смещений не привязывается.
+    absolute: bool,
 }
 
 impl ChunkPool {
     /// Фичи устройства, при которых работает multi-draw.
     pub const FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
 
+    /// Пул мешей чанков: вершины `BlockVertex`, смещение чанка — из слота.
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_capacity(device, INITIAL_VERTICES, INITIAL_INDICES, INITIAL_SLOTS)
+        Self::with_capacity(
+            device,
+            std::mem::size_of::<BlockVertex>() as u64,
+            false,
+            [INITIAL_VERTICES, INITIAL_INDICES, INITIAL_SLOTS],
+        )
     }
 
+    /// Пул мешей в мировых координатах с вершинами размера `vertex_size` (дальний рельеф).
+    pub fn absolute(device: &wgpu::Device, vertex_size: u64) -> Self {
+        Self::with_capacity(
+            device,
+            vertex_size,
+            true,
+            [INITIAL_VERTICES / 4, INITIAL_INDICES / 4, 1024],
+        )
+    }
+
+    /// `capacity` — начальное число вершин, индексов и слотов.
     pub(super) fn with_capacity(
         device: &wgpu::Device,
-        vertices: u32,
-        indices: u32,
-        slots: u32,
+        vertex_size: u64,
+        absolute: bool,
+        [vertices, indices, slots]: [u32; 3],
     ) -> Self {
         let multi_draw = device.features().contains(Self::FEATURES);
-        tracing::info!(multi_draw, "Пул мешей чанков");
         Self {
             vertices: GrowableBuffer::new(
                 device,
-                "chunk-vertices",
+                "mesh-vertices",
                 wgpu::BufferUsages::VERTEX,
-                std::mem::size_of::<BlockVertex>() as u64,
+                vertex_size,
                 vertices,
             ),
             vertex_space: RangeAllocator::new(vertices),
             indices: GrowableBuffer::new(
                 device,
-                "chunk-indices",
+                "mesh-indices",
                 wgpu::BufferUsages::INDEX,
                 2,
                 indices,
@@ -213,29 +247,32 @@ impl ChunkPool {
             next_slot: 0,
             indirect: GrowableBuffer::new(
                 device,
-                "chunk-draws",
+                "mesh-draws",
                 wgpu::BufferUsages::INDIRECT,
                 std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
                 slots,
             ),
             draws: Vec::new(),
             multi_draw,
+            absolute,
         }
     }
 
     /// Кладёт меш в общие буферы. `None` — меш пуст или для него нет места.
-    pub fn upload(
+    pub fn upload<V: bytemuck::Pod>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        mesh: &MeshData,
+        vertices: &[V],
+        indices: &[u16],
     ) -> Option<MeshRange> {
-        if mesh.indices.is_empty() {
+        if indices.is_empty() {
             return None;
         }
-        let vertex_count = mesh.vertices.len() as u32;
+        debug_assert_eq!(std::mem::size_of::<V>() as u64, self.vertices.element_size);
+        let vertex_count = vertices.len() as u32;
         // Число индексов кратно 6, поэтому смещения в байтах выровнены на 4, как требует запись.
-        let index_count = mesh.indices.len() as u32;
+        let index_count = indices.len() as u32;
 
         let vertex = allocate(
             &mut self.vertex_space,
@@ -258,12 +295,12 @@ impl ChunkPool {
         queue.write_buffer(
             &self.vertices.buffer,
             vertex as u64 * self.vertices.element_size,
-            bytemuck::cast_slice(&mesh.vertices),
+            bytemuck::cast_slice(vertices),
         );
         queue.write_buffer(
             &self.indices.buffer,
             index as u64 * 2,
-            bytemuck::cast_slice(&mesh.indices),
+            bytemuck::cast_slice(indices),
         );
         Some(MeshRange {
             vertex,
@@ -319,11 +356,7 @@ impl ChunkPool {
                 .expect("буфер аргументов отрисовки слишком велик");
         }
         if self.multi_draw && !draws.is_empty() {
-            let bytes: Vec<u8> = draws
-                .iter()
-                .flat_map(|args| args.as_bytes().iter().copied())
-                .collect();
-            queue.write_buffer(&self.indirect.buffer, 0, &bytes);
+            queue.write_buffer(&self.indirect.buffer, 0, bytemuck::cast_slice(&draws));
         }
         self.draws = draws;
     }
@@ -334,7 +367,9 @@ impl ChunkPool {
             return;
         }
         pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
-        pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
+        if !self.absolute {
+            pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
+        }
         pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
         if self.multi_draw {
             pass.multi_draw_indexed_indirect(

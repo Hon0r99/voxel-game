@@ -91,11 +91,16 @@ pub struct AppOptions {
     pub seed_explicit: bool,
     /// `--vsync`, если указан: важнее значения из настроек.
     pub vsync: Option<bool>,
+    /// `--log-frames`: раз в секунду писать в лог сводку кадров и разбивку CPU по фазам.
+    pub log_frames: bool,
+    /// `--exit-after`: выйти (с сохранением) через столько времени — для автоматических замеров.
+    pub exit_after: Option<Duration>,
 }
 
 pub struct App {
     options: AppOptions,
     state: Option<State>,
+    started: Instant,
 }
 
 impl App {
@@ -103,6 +108,7 @@ impl App {
         Self {
             options,
             state: None,
+            started: Instant::now(),
         }
     }
 }
@@ -169,6 +175,10 @@ struct State {
     last_autosave: Instant,
     frame_stats: FrameStats,
     frame_summary: Option<FrameSummary>,
+    log_frames: bool,
+    /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
+    phases: [Duration; 4],
+    phase_frames: u32,
     render_stats: RenderStats,
     /// Момент запуска, пока не загружена и не отрисована начальная область.
     initial_loading: Option<Instant>,
@@ -334,6 +344,9 @@ impl State {
             last_autosave: Instant::now(),
             frame_stats: FrameStats::new(),
             frame_summary: None,
+            log_frames: options.log_frames,
+            phases: [Duration::ZERO; 4],
+            phase_frames: 0,
             render_stats: RenderStats::default(),
             initial_loading: Some(Instant::now()),
         };
@@ -836,6 +849,7 @@ impl State {
             self.update_entities(dt);
             self.update_mobs(dt);
         }
+        let simulated = Instant::now();
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
         let underwater = eye_block == BlockId::WATER;
@@ -852,6 +866,7 @@ impl State {
         });
         self.update_world();
         self.autosave();
+        let world_done = Instant::now();
 
         self.target = (self.screen == Screen::Playing)
             .then(|| {
@@ -869,7 +884,21 @@ impl State {
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         self.build_ui();
+        let ui_done = Instant::now();
         self.render_stats = self.renderer.render(&self.camera);
+        // Отрисовка без ожидания свободного кадра поверхности.
+        let render_time = ui_done
+            .elapsed()
+            .saturating_sub(self.render_stats.surface_wait);
+        for (phase, time) in self.phases.iter_mut().zip([
+            simulated - now,
+            world_done - simulated,
+            ui_done - world_done,
+            render_time,
+        ]) {
+            *phase += time;
+        }
+        self.phase_frames += 1;
 
         match self.render_stats.outcome {
             FrameOutcome::Presented | FrameOutcome::Retry => {
@@ -892,6 +921,28 @@ impl State {
                 self.render_stats.gpu_time,
             )
         {
+            if self.log_frames {
+                let frames = self.phase_frames.max(1);
+                let [simulation, world, ui, render] = self
+                    .phases
+                    .map(|phase| phase.as_secs_f64() * 1000.0 / frames as f64);
+                tracing::info!(
+                    "{:.0} FPS кадр {:.2} мс (макс. {:.2}) CPU {:.2} мс (макс. {:.2}) GPU {} | симуляция {simulation:.2} мир {world:.2} интерфейс {ui:.2} отрисовка {render:.2} | чанки {}/{} треуг. {}k",
+                    summary.fps,
+                    summary.frame_ms,
+                    summary.worst_frame_ms,
+                    summary.cpu_ms,
+                    summary.worst_cpu_ms,
+                    summary
+                        .gpu_ms
+                        .map_or("-".to_string(), |gpu| format!("{gpu:.2} мс")),
+                    self.render_stats.visible_chunks,
+                    self.render_stats.total_chunks,
+                    self.render_stats.triangles / 1000,
+                );
+                self.phases = [Duration::ZERO; 4];
+                self.phase_frames = 0;
+            }
             self.frame_summary = Some(summary);
         }
     }
@@ -1237,6 +1288,14 @@ impl ApplicationHandler for App {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        if self
+            .options
+            .exit_after
+            .is_some_and(|limit| self.started.elapsed() >= limit)
+        {
+            event_loop.exit();
+            return;
+        }
         if state.occluded {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;

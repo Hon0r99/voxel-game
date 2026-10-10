@@ -1,12 +1,16 @@
-//! Плитки дальнего рельефа на GPU: свой буфер на плитку, отсечение по пирамиде видимости.
-//! Плиток сотни, а не десятки тысяч, как чанков, поэтому общий пул им не нужен.
+//! Плитки дальнего рельефа на GPU: общий пул буферов, как у чанков, отсечение по пирамиде
+//! видимости и один multi-draw на все видимые плитки — сотни отдельных вызовов дорого
+//! обходились CPU при завершении записи команд.
 
 use std::collections::HashMap;
 
 use glam::{IVec2, Vec3};
-use wgpu::util::DeviceExt;
 
-use super::{camera::Frustum, texture::DEPTH_FORMAT};
+use super::{
+    camera::Frustum,
+    chunk_pool::{ChunkPool, MeshRange},
+    texture::DEPTH_FORMAT,
+};
 use crate::world::{
     WORLD_HEIGHT,
     lod::{LodMesh, LodVertex, TILE_BLOCKS},
@@ -15,16 +19,17 @@ use crate::world::{
 const SHADER: &str = include_str!("../../shaders/lod.wgsl");
 
 struct GpuTile {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    index_count: u32,
+    range: MeshRange,
     min: Vec3,
     max: Vec3,
 }
 
 pub struct LodRenderer {
     pipeline: wgpu::RenderPipeline,
+    pool: ChunkPool,
     tiles: HashMap<IVec2, GpuTile>,
+    /// Сколько плиток подготовлено к отрисовке в этом кадре.
+    draw_count: usize,
 }
 
 impl LodRenderer {
@@ -77,33 +82,32 @@ impl LodRenderer {
         });
         Self {
             pipeline,
+            pool: ChunkPool::absolute(device, std::mem::size_of::<LodVertex>() as u64),
             tiles: HashMap::new(),
+            draw_count: 0,
         }
     }
 
-    pub fn upload(&mut self, device: &wgpu::Device, tile: IVec2, mesh: &LodMesh) {
-        if mesh.indices.is_empty() {
-            self.tiles.remove(&tile);
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tile: IVec2,
+        mesh: &LodMesh,
+    ) {
+        self.remove(tile);
+        let Some(range) = self
+            .pool
+            .upload(device, queue, &mesh.vertices, &mesh.indices)
+        else {
             return;
-        }
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("lod-vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("lod-indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        };
         let origin = tile * TILE_BLOCKS;
         let min = Vec3::new(origin.x as f32, 0.0, origin.y as f32);
         self.tiles.insert(
             tile,
             GpuTile {
-                vertex_buffer,
-                index_buffer,
-                index_count: mesh.indices.len() as u32,
+                range,
                 min,
                 max: min + Vec3::new(TILE_BLOCKS as f32, WORLD_HEIGHT as f32, TILE_BLOCKS as f32),
             },
@@ -111,23 +115,37 @@ impl LodRenderer {
     }
 
     pub fn remove(&mut self, tile: IVec2) {
-        self.tiles.remove(&tile);
+        if let Some(gpu) = self.tiles.remove(&tile) {
+            self.pool.release(gpu.range);
+        }
     }
 
-    /// Рисует видимые плитки при уже установленных группах привязок мира.
-    /// Возвращает число нарисованных треугольников.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum) -> u32 {
-        pass.set_pipeline(&self.pipeline);
-        let mut triangles = 0;
-        for tile in self.tiles.values() {
-            if !frustum.intersects_aabb(tile.min, tile.max) {
-                continue;
-            }
-            pass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
-            pass.set_index_buffer(tile.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..tile.index_count, 0, 0..1);
-            triangles += tile.index_count / 3;
-        }
+    /// Отбирает видимые плитки и пишет их аргументы отрисовки (до начала прохода).
+    /// Возвращает число треугольников.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frustum: &Frustum,
+    ) -> u32 {
+        let draws: Vec<_> = self
+            .tiles
+            .values()
+            .filter(|tile| frustum.intersects_aabb(tile.min, tile.max))
+            .map(|tile| tile.range.draw_args(0))
+            .collect();
+        let triangles = draws.iter().map(|args| args.index_count / 3).sum();
+        self.draw_count = draws.len();
+        self.pool.prepare_draws(device, queue, draws);
         triangles
+    }
+
+    /// Рисует подготовленные плитки при уже установленных группах привязок мира.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.draw_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        self.pool.draw(pass, 0..self.draw_count);
     }
 }

@@ -48,6 +48,12 @@ fn main() {
             Some("off") => Some(false),
             Some(other) => panic!("--vsync принимает on или off, а не {other}"),
         },
+        log_frames: std::env::args().any(|arg| arg == "--log-frames"),
+        exit_after: arg_value("--exit-after").map(|value| {
+            std::time::Duration::from_secs_f64(
+                value.parse().expect("--exit-after принимает число секунд"),
+            )
+        }),
     };
 
     // Кадры запрашиваются через request_redraw; между ними цикл событий спит.

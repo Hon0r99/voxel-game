@@ -19,11 +19,16 @@ struct VertexOutput {
     @location(0) world_position: vec3<f32>,
 };
 
+// x — дробный сдвиг слоя по ветру в блоках (целые клетки уже в геометрии).
+@group(1) @binding(0)
+var<uniform> drift: vec4<f32>;
+
 @vertex
 fn vs_main(@location(0) position: vec3<f32>) -> VertexOutput {
+    let world_position = position - vec3<f32>(drift.x, 0.0, 0.0);
     var output: VertexOutput;
-    output.clip_position = frame.view_proj * vec4<f32>(position, 1.0);
-    output.world_position = position;
+    output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);
+    output.world_position = world_position;
     return output;
 }
 

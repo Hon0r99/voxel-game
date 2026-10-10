@@ -125,6 +125,7 @@ struct FrameUniform {
 }
 
 struct GpuChunkMesh {
+    pos: ChunkPos,
     /// Слот смещения чанка в общем буфере.
     slot: u32,
     origin: Vec3,
@@ -200,7 +201,9 @@ pub struct Renderer {
     atmosphere: Atmosphere,
 
     chunk_pool: ChunkPool,
-    chunk_meshes: HashMap<ChunkPos, GpuChunkMesh>,
+    /// Меши чанков плотным массивом (обход каждый кадр) и индекс в нём по позиции.
+    chunk_meshes: Vec<GpuChunkMesh>,
+    chunk_index: HashMap<ChunkPos, usize>,
     lod: LodRenderer,
     lod_clip: [f32; 4],
 }
@@ -342,7 +345,8 @@ impl Renderer {
             fog_range: DEFAULT_FOG_RANGE,
             atmosphere: Atmosphere::default(),
             chunk_pool,
-            chunk_meshes: HashMap::new(),
+            chunk_meshes: Vec::new(),
+            chunk_index: HashMap::new(),
             lod,
             lod_clip: [0.0; 4],
         }
@@ -412,7 +416,7 @@ impl Renderer {
     }
 
     pub fn upload_lod_tile(&mut self, tile: glam::IVec2, mesh: &LodMesh) {
-        self.lod.upload(&self.device, tile, mesh);
+        self.lod.upload(&self.device, &self.queue, tile, mesh);
     }
 
     pub fn remove_lod_tile(&mut self, tile: glam::IVec2) {
@@ -425,9 +429,14 @@ impl Renderer {
     }
 
     pub fn remove_chunk_mesh(&mut self, pos: ChunkPos) {
-        if let Some(chunk) = self.chunk_meshes.remove(&pos) {
-            self.release(chunk);
+        let Some(index) = self.chunk_index.remove(&pos) else {
+            return;
+        };
+        let chunk = self.chunk_meshes.swap_remove(index);
+        if let Some(moved) = self.chunk_meshes.get(index) {
+            self.chunk_index.insert(moved.pos, index);
         }
+        self.release(chunk);
     }
 
     fn release(&mut self, chunk: GpuChunkMesh) {
@@ -441,22 +450,31 @@ impl Renderer {
     pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
         self.remove_chunk_mesh(pos);
         let pool = &mut self.chunk_pool;
-        let opaque = pool.upload(&self.device, &self.queue, &mesh.opaque);
-        let translucent = pool.upload(&self.device, &self.queue, &mesh.translucent);
+        let opaque = pool.upload(
+            &self.device,
+            &self.queue,
+            &mesh.opaque.vertices,
+            &mesh.opaque.indices,
+        );
+        let translucent = pool.upload(
+            &self.device,
+            &self.queue,
+            &mesh.translucent.vertices,
+            &mesh.translucent.indices,
+        );
         if opaque.is_none() && translucent.is_none() {
             return;
         }
         let origin = pos.origin().as_vec3();
         let slot = pool.allocate_slot(&self.device, &self.queue, origin);
-        self.chunk_meshes.insert(
+        self.chunk_index.insert(pos, self.chunk_meshes.len());
+        self.chunk_meshes.push(GpuChunkMesh {
             pos,
-            GpuChunkMesh {
-                slot,
-                origin,
-                opaque,
-                translucent,
-            },
-        );
+            slot,
+            origin,
+            opaque,
+            translucent,
+        });
     }
 
     pub fn render(&mut self, camera: &Camera) -> RenderStats {
@@ -566,7 +584,7 @@ impl Renderer {
         stats.total_chunks = self.chunk_meshes.len() as u32;
         let visible: Vec<&GpuChunkMesh> = self
             .chunk_meshes
-            .values()
+            .iter()
             .filter(|chunk| chunk.is_visible(&frustum))
             .collect();
         stats.visible_chunks = visible.len() as u32;
@@ -593,6 +611,7 @@ impl Renderer {
         );
         stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
         let draw_count = draws.len();
+        stats.triangles += self.lod.prepare(&self.device, &self.queue, &frustum);
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
 
@@ -645,7 +664,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.opaque);
             self.chunk_pool.draw(&mut pass, 0..opaque_draws);
             // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
-            stats.triangles += self.lod.draw(&mut pass, &frustum);
+            self.lod.draw(&mut pass);
 
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
@@ -839,7 +858,7 @@ mod tests {
             }],
         });
 
-        let mut pool = ChunkPool::with_capacity(&device, 8, 12, 1);
+        let mut pool = ChunkPool::with_capacity(&device, 8, false, [8, 12, 1]);
         let quad = MeshData {
             vertices: vec![
                 BlockVertex {
@@ -853,14 +872,18 @@ mod tests {
         let mut draws = Vec::new();
         let mut ranges = Vec::new();
         for i in 0..10 {
-            let range = pool.upload(&device, &queue, &quad).unwrap();
+            let range = pool
+                .upload(&device, &queue, &quad.vertices, &quad.indices)
+                .unwrap();
             let slot = pool.allocate_slot(&device, &queue, Vec3::splat(i as f32));
             draws.push(range.draw_args(slot));
             ranges.push(range);
         }
         // Освобождённое место переиспользуется.
         pool.release(ranges[3]);
-        let reused = pool.upload(&device, &queue, &quad).unwrap();
+        let reused = pool
+            .upload(&device, &queue, &quad.vertices, &quad.indices)
+            .unwrap();
         assert_eq!(reused.draw_args(0).base_vertex, draws[3].base_vertex);
         pool.prepare_draws(&device, &queue, draws);
 
