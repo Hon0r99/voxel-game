@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use glam::IVec2;
+
 use super::{ColumnPos, column_of};
 use crate::{
     tasks::TaskPool,
@@ -7,6 +9,7 @@ use crate::{
         chunk::{Chunk, ChunkPos},
         generation::TerrainGenerator,
         lighting::{self, ColumnLight, LightRegion},
+        lod::{self, LodMesh},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},
     },
 };
@@ -24,6 +27,8 @@ pub enum WorldJob {
         revision: u64,
         neighborhood: Box<NeighborhoodSnapshot>,
     },
+    /// Плитка дальнего рельефа.
+    Lod(IVec2),
 }
 
 pub enum WorldJobResult {
@@ -40,6 +45,10 @@ pub enum WorldJobResult {
         pos: ChunkPos,
         revision: u64,
         mesh: ChunkMesh,
+    },
+    Lod {
+        tile: IVec2,
+        mesh: LodMesh,
     },
 }
 
@@ -75,6 +84,10 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
             revision,
             mesh: meshing::build_chunk_mesh(&neighborhood.build()),
         },
+        WorldJob::Lod(tile) => WorldJobResult::Lod {
+            tile,
+            mesh: lod::build_tile(&generator, tile),
+        },
     })
 }
 
@@ -86,6 +99,10 @@ pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
         WorldJob::Light { column, .. } => (*column, 0),
         WorldJob::Mesh { pos, .. } => (column_of(*pos), 1),
         WorldJob::Generate(column) => (*column, 2),
+        WorldJob::Lod(tile) => (
+            *tile * lod::TILE_COLUMNS + IVec2::splat(lod::TILE_COLUMNS / 2),
+            2,
+        ),
     };
     (column - center).length_squared() as u32 * 3 + rank
 }

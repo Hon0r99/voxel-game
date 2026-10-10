@@ -1,0 +1,133 @@
+//! Плитки дальнего рельефа на GPU: свой буфер на плитку, отсечение по пирамиде видимости.
+//! Плиток сотни, а не десятки тысяч, как чанков, поэтому общий пул им не нужен.
+
+use std::collections::HashMap;
+
+use glam::{IVec2, Vec3};
+use wgpu::util::DeviceExt;
+
+use super::{camera::Frustum, texture::DEPTH_FORMAT};
+use crate::world::{
+    WORLD_HEIGHT,
+    lod::{LodMesh, LodVertex, TILE_BLOCKS},
+};
+
+const SHADER: &str = include_str!("../../shaders/lod.wgsl");
+
+struct GpuTile {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    min: Vec3,
+    max: Vec3,
+}
+
+pub struct LodRenderer {
+    pipeline: wgpu::RenderPipeline,
+    tiles: HashMap<IVec2, GpuTile>,
+}
+
+impl LodRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lod-shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lod-pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LodVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Uint32, 2 => Float32
+                    ],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            // Обход граней в мешере не согласован, а стенки видны только с одной стороны.
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            pipeline,
+            tiles: HashMap::new(),
+        }
+    }
+
+    pub fn upload(&mut self, device: &wgpu::Device, tile: IVec2, mesh: &LodMesh) {
+        if mesh.indices.is_empty() {
+            self.tiles.remove(&tile);
+            return;
+        }
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lod-vertices"),
+            contents: bytemuck::cast_slice(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lod-indices"),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let origin = tile * TILE_BLOCKS;
+        let min = Vec3::new(origin.x as f32, 0.0, origin.y as f32);
+        self.tiles.insert(
+            tile,
+            GpuTile {
+                vertex_buffer,
+                index_buffer,
+                index_count: mesh.indices.len() as u32,
+                min,
+                max: min + Vec3::new(TILE_BLOCKS as f32, WORLD_HEIGHT as f32, TILE_BLOCKS as f32),
+            },
+        );
+    }
+
+    pub fn remove(&mut self, tile: IVec2) {
+        self.tiles.remove(&tile);
+    }
+
+    /// Рисует видимые плитки при уже установленных группах привязок мира.
+    /// Возвращает число нарисованных треугольников.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum) -> u32 {
+        pass.set_pipeline(&self.pipeline);
+        let mut triangles = 0;
+        for tile in self.tiles.values() {
+            if !frustum.intersects_aabb(tile.min, tile.max) {
+                continue;
+            }
+            pass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
+            pass.set_index_buffer(tile.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..tile.index_count, 0, 0..1);
+            triangles += tile.index_count / 3;
+        }
+        triangles
+    }
+}

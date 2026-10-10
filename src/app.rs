@@ -34,8 +34,8 @@ use crate::{
     },
     storage::{WorldMeta, WorldStorage},
     streaming::{
-        ChunkStreamer, LightScheduler, MeshScheduler, WorldJobResult, WorldTasks, column_of,
-        spawn_world_tasks,
+        ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJobResult, WorldTasks,
+        column_of, spawn_world_tasks,
     },
     world::{
         World,
@@ -62,6 +62,9 @@ const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
 /// Время кадра на встраивание готовых столбцов и загрузку мешей на GPU.
+/// Радиус дальнего рельефа в столбцах (1 км): за чанками до него видна грубая поверхность.
+const FAR_TERRAIN_RADIUS: i32 = 64;
+
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 
 /// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
@@ -109,6 +112,7 @@ struct State {
     seed: u64,
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
+    lod: LodStreamer,
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
     camera: Camera,
@@ -283,6 +287,7 @@ impl State {
             storage,
             seed,
             light_scheduler: LightScheduler::default(),
+            lod: LodStreamer::new(0, FAR_TERRAIN_RADIUS),
             mesh_scheduler: MeshScheduler::default(),
             tasks,
             camera,
@@ -325,9 +330,14 @@ impl State {
     /// Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
     /// пока не загружены его соседи.
     fn apply_view_distance(&mut self) {
-        let fog_end = ((self.settings.view_distance - 1) * CHUNK_SIZE as i32) as f32;
-        self.renderer.set_fog_range(fog_end * 0.65, fog_end);
-        self.streamer.set_view_distance(self.settings.view_distance);
+        let view_distance = self.settings.view_distance;
+        // Туман прячет край дальнего рельефа, а не чанков: за ними виден LOD.
+        let fog_end = (FAR_TERRAIN_RADIUS * CHUNK_SIZE as i32) as f32 * 0.95;
+        self.renderer.set_fog_range(fog_end * 0.5, fog_end);
+        self.camera.z_far = fog_end * 1.5;
+        self.streamer.set_view_distance(view_distance);
+        // Плитки нужны там, где чанков уже нет; полоса перекрытия прячет ступенчатый край.
+        self.lod.set_radii(view_distance - 2, FAR_TERRAIN_RADIUS);
     }
 
     /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.
@@ -639,6 +649,14 @@ impl State {
     fn update_world(&mut self) {
         self.streamer
             .update(&mut self.world, &self.tasks, self.camera.position);
+        for tile in self.lod.update(self.streamer.center(), &self.tasks) {
+            self.renderer.remove_lod_tile(tile);
+        }
+        if let Some(center) = self.streamer.center() {
+            let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
+            let radius = (self.settings.view_distance as f32 - 1.5) * CHUNK_SIZE as f32;
+            self.renderer.set_lod_clip(middle, radius);
+        }
         self.apply_task_results();
 
         self.light_scheduler.dispatch(
@@ -700,6 +718,11 @@ impl State {
                 } => {
                     if self.mesh_scheduler.accept(pos, revision) {
                         self.renderer.upload_chunk_mesh(pos, &mesh);
+                    }
+                }
+                WorldJobResult::Lod { tile, mesh } => {
+                    if self.lod.accept(tile) {
+                        self.renderer.upload_lod_tile(tile, &mesh);
                     }
                 }
             }
@@ -1082,9 +1105,10 @@ impl State {
             triangles as f32 / 1000.0
         ));
         lines.push(format!(
-            "столбцы {}  в очереди {}",
+            "столбцы {}  в очереди {}  дальний рельеф {}",
             self.streamer.loaded_columns(),
-            self.streamer.pending_columns()
+            self.streamer.pending_columns(),
+            self.lod.loaded_tiles()
         ));
 
         let position = self.player.position;

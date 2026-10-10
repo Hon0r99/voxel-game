@@ -34,17 +34,25 @@ impl Camera {
         Vec3::new(cos_pitch * sin_yaw, sin_pitch, -cos_pitch * cos_yaw)
     }
 
+    /// Обратная глубина (reversed-Z): ближняя плоскость — 1, дальняя — 0. Вместе с float-буфером
+    /// глубины даёт почти равномерную точность до дальнего рельефа; все пайплайны сравнивают
+    /// глубину через `Greater`, буфер очищается нулём.
+    fn projection(&self, aspect: f32) -> Mat4 {
+        // directx: глубина в NDC [0, 1], Y вверх — соглашение WebGPU. Перестановка плоскостей
+        // переворачивает глубину.
+        directx::perspective(self.fov_y, aspect, self.z_far, self.z_near)
+    }
+
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let view = view::look_to_mat4(self.position, self.forward(), Vec3::Y);
-        // directx: глубина в NDC [0, 1], Y вверх — соглашение WebGPU.
-        let projection = directx::perspective(self.fov_y, aspect, self.z_near, self.z_far);
+        let projection = self.projection(aspect);
         projection * view
     }
 
     /// Матрица только с поворотом камеры — для неба, которое не приближается при движении.
     pub fn sky_view_projection(&self, aspect: f32) -> Mat4 {
         let view = view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y);
-        let projection = directx::perspective(self.fov_y, aspect, self.z_near, self.z_far);
+        let projection = self.projection(aspect);
         projection * view
     }
 }

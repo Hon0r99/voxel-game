@@ -9,6 +9,7 @@ mod outline;
 mod placeholder_textures;
 mod sky;
 mod sprites;
+mod terrain_lod;
 mod texture;
 mod ui;
 
@@ -27,6 +28,7 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
+    lod::LodMesh,
     meshing::{BlockVertex, ChunkMesh},
 };
 use clouds::CloudLayer;
@@ -38,6 +40,7 @@ use outline::BlockOutline;
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
+use terrain_lod::LodRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
@@ -74,6 +77,9 @@ impl Default for Atmosphere {
         }
     }
 }
+
+/// Дальше этого расстояния облака не строятся.
+const MAX_CLOUD_RADIUS: f32 = 512.0;
 
 /// Туман по умолчанию, пока приложение не задало дальность обзора.
 const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
@@ -113,6 +119,9 @@ struct FrameUniform {
     fog_end: f32,
     daylight: f32,
     time: f32,
+    /// Центр загруженного мира (x, z) и радиус, внутри которого дальний рельеф не рисуется.
+    /// Объявлено только в `lod.wgsl`; остальным шейдерам хватает начала структуры.
+    lod: [f32; 4],
 }
 
 struct GpuChunkMesh {
@@ -159,9 +168,14 @@ pub struct RenderStats {
     pub gpu_time: Option<Duration>,
 }
 
-pub struct Renderer {
+/// Окно и его поверхность. Без них (в тестах) рендерер рисует в текстуру.
+struct Presentation {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
+}
+
+pub struct Renderer {
+    presentation: Option<Presentation>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -187,6 +201,8 @@ pub struct Renderer {
 
     chunk_pool: ChunkPool,
     chunk_meshes: HashMap<ChunkPos, GpuChunkMesh>,
+    lod: LodRenderer,
+    lod_clip: [f32; 4],
 }
 
 impl Renderer {
@@ -248,6 +264,24 @@ impl Renderer {
             "Surface настроен"
         );
 
+        let scale_factor = window.scale_factor();
+        Self::build(
+            device,
+            queue,
+            config,
+            scale_factor,
+            Some(Presentation { window, surface }),
+        )
+    }
+
+    /// Всё, что не зависит от окна: пайплайны, буферы, текстуры.
+    fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        config: wgpu::SurfaceConfiguration,
+        scale_factor: f64,
+        presentation: Option<Presentation>,
+    ) -> Self {
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame-uniforms"),
             size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
@@ -274,19 +308,19 @@ impl Renderer {
 
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
-        crosshair.resize(&queue, config.width, config.height, window.scale_factor());
+        crosshair.resize(&queue, config.width, config.height, scale_factor);
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
-        ui.resize(&queue, config.width, config.height, window.scale_factor());
+        ui.resize(&queue, config.width, config.height, scale_factor);
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
         let sky = SkyRenderer::new(&device, config.format);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, config.format);
         let models = ModelRenderer::new(&device, &pipelines.layout, config.format);
+        let lod = LodRenderer::new(&device, &pipelines.layout, config.format);
 
         Self {
-            window,
-            surface,
+            presentation,
             device,
             queue,
             config,
@@ -309,6 +343,8 @@ impl Renderer {
             atmosphere: Atmosphere::default(),
             chunk_pool,
             chunk_meshes: HashMap::new(),
+            lod,
+            lod_clip: [0.0; 4],
         }
     }
 
@@ -319,12 +355,15 @@ impl Renderer {
 
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        let mut scale_factor = 1.0;
+        if let Some(presentation) = &self.presentation {
+            presentation.surface.configure(&self.device, &self.config);
+            scale_factor = presentation.window.scale_factor();
+        }
         self.depth = DepthTexture::new(&self.device, width, height);
         self.crosshair
-            .resize(&self.queue, width, height, self.window.scale_factor());
-        self.ui
-            .resize(&self.queue, width, height, self.window.scale_factor());
+            .resize(&self.queue, width, height, scale_factor);
+        self.ui.resize(&self.queue, width, height, scale_factor);
     }
 
     /// Пустой кадр интерфейса под текущий размер окна.
@@ -349,7 +388,9 @@ impl Renderer {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
-        self.surface.configure(&self.device, &self.config);
+        if let Some(presentation) = &self.presentation {
+            presentation.surface.configure(&self.device, &self.config);
+        }
     }
 
     /// Спрайты (выпавшие предметы), которые будут нарисованы в следующих кадрах.
@@ -368,6 +409,19 @@ impl Renderer {
 
     pub fn set_fog_range(&mut self, start: f32, end: f32) {
         self.fog_range = (start, end);
+    }
+
+    pub fn upload_lod_tile(&mut self, tile: glam::IVec2, mesh: &LodMesh) {
+        self.lod.upload(&self.device, tile, mesh);
+    }
+
+    pub fn remove_lod_tile(&mut self, tile: glam::IVec2) {
+        self.lod.remove(tile);
+    }
+
+    /// Круг, внутри которого мир нарисован чанками, а не дальним рельефом.
+    pub fn set_lod_clip(&mut self, center: glam::Vec2, radius: f32) {
+        self.lod_clip = [center.x, center.y, radius, 0.0];
     }
 
     pub fn remove_chunk_mesh(&mut self, pos: ChunkPos) {
@@ -407,9 +461,12 @@ impl Renderer {
 
     pub fn render(&mut self, camera: &Camera) -> RenderStats {
         let mut stats = RenderStats::default();
+        let Some(presentation) = &self.presentation else {
+            return stats;
+        };
 
         let acquire_started = Instant::now();
-        let acquired = self.surface.get_current_texture();
+        let acquired = presentation.surface.get_current_texture();
         stats.surface_wait = acquire_started.elapsed();
 
         let frame = match acquired {
@@ -417,7 +474,7 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
 
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                presentation.surface.configure(&self.device, &self.config);
                 stats.outcome = FrameOutcome::Retry;
                 return stats;
             }
@@ -432,6 +489,40 @@ impl Renderer {
             }
         };
 
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let timer_slot = self.gpu_timer.as_ref().and_then(GpuTimer::begin_frame);
+        let mut encoder = self.encode_frame(camera, &view, timer_slot, &mut stats);
+        let resolved = self
+            .gpu_timer
+            .as_ref()
+            .map(|timer| timer.resolve_previous(&mut encoder, timer_slot))
+            .unwrap_or_default();
+        self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &self.gpu_timer {
+            timer.map(&resolved);
+        }
+        stats.gpu_time = self
+            .gpu_timer
+            .as_ref()
+            .and_then(|timer| timer.collect(&self.device));
+
+        if let Some(presentation) = &self.presentation {
+            presentation.window.pre_present_notify();
+        }
+        self.queue.present(frame);
+        stats
+    }
+
+    /// Записывает кадр мира и интерфейса в `view`; отправку и показ делает вызывающий.
+    fn encode_frame(
+        &mut self,
+        camera: &Camera,
+        view: &wgpu::TextureView,
+        timer_slot: Option<usize>,
+        stats: &mut RenderStats,
+    ) -> wgpu::CommandEncoder {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_projection = camera.view_projection(aspect);
         let frustum = Frustum::from_view_projection(view_projection);
@@ -450,6 +541,7 @@ impl Renderer {
             fog_end: fog_range.1,
             daylight: atmosphere.daylight,
             time: atmosphere.time,
+            lod: self.lod_clip,
         };
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -462,11 +554,12 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
         self.models
             .prepare(&self.device, &self.queue, &self.model_list);
+        // Облака пересчитываются каждый кадр на CPU: радиус слоя ограничен, дальше их скрывает туман.
         self.clouds.prepare(
             &self.device,
             &self.queue,
             camera.position,
-            self.fog_range.1,
+            self.fog_range.1.min(MAX_CLOUD_RADIUS),
             &atmosphere,
         );
 
@@ -503,11 +596,6 @@ impl Renderer {
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        let timer_slot = self.gpu_timer.as_ref().and_then(GpuTimer::begin_frame);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -518,7 +606,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -534,7 +622,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -556,6 +644,8 @@ impl Renderer {
 
             pass.set_pipeline(&self.pipelines.opaque);
             self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+            // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
+            stats.triangles += self.lod.draw(&mut pass, &frustum);
 
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
@@ -574,25 +664,7 @@ impl Renderer {
             self.crosshair.draw(&mut pass);
             self.ui.draw(&mut pass);
         }
-
-        let resolved = self
-            .gpu_timer
-            .as_ref()
-            .map(|timer| timer.resolve_previous(&mut encoder, timer_slot))
-            .unwrap_or_default();
-        self.queue.submit([encoder.finish()]);
-        if let Some(timer) = &self.gpu_timer {
-            timer.map(&resolved);
-        }
-        stats.gpu_time = self
-            .gpu_timer
-            .as_ref()
-            .and_then(|timer| timer.collect(&self.device));
-
-        self.window.pre_present_notify();
-        self.queue.present(frame);
-
-        stats
+        encoder
     }
 }
 
@@ -698,7 +770,7 @@ fn create_block_pipeline(
             format: DEPTH_FORMAT,
             // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга.
             depth_write_enabled: Some(!translucent),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -824,7 +896,7 @@ mod tests {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth.view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -843,6 +915,152 @@ mod tests {
         queue.submit([encoder.finish()]);
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
+    }
+
+    impl Renderer {
+        /// Рендерер без окна: кадр рисуется в текстуру `width × height`.
+        fn headless(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
+            let config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+            };
+            Self::build(device, queue, config, 1.0, None)
+        }
+
+        /// Кадр в текстуру и её RGBA-пиксели.
+        fn render_to_pixels(&mut self, camera: &Camera) -> Vec<u8> {
+            let (width, height) = (self.config.width, self.config.height);
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("preview-target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let mut stats = RenderStats::default();
+            let mut encoder = self.encode_frame(camera, &view, None, &mut stats);
+
+            // Ширина строки должна быть кратна 256 байтам.
+            let bytes_per_row = width * 4;
+            assert_eq!(bytes_per_row % 256, 0);
+            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("preview-readback"),
+                size: (bytes_per_row * height) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU не завершил работу");
+            readback.get_mapped_range(..).unwrap().to_vec()
+        }
+    }
+
+    /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
+    /// рендерером в `target/world-preview.png`. Запуск: `cargo test world_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn world_preview() {
+        use crate::world::{
+            World,
+            generation::TerrainGenerator,
+            lighting::{LightRegion, compute_column_light},
+            meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+        };
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — превью не построено");
+            return;
+        };
+        let (width, height) = (1280, 720);
+        let mut renderer = Renderer::headless(device, queue, width, height);
+
+        let radius = 8;
+        let generator = TerrainGenerator::new(42);
+        let mut world = World::default();
+        for cz in -radius..=radius {
+            for cx in -radius..=radius {
+                for (pos, chunk) in generator.generate_column(cx, cz) {
+                    world.insert_chunk(pos, chunk);
+                }
+            }
+        }
+        for cz in 1 - radius..radius {
+            for cx in 1 - radius..radius {
+                let column = glam::IVec2::new(cx, cz);
+                let light = compute_column_light(&LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        for cz in 1 - radius..radius {
+            for cx in 1 - radius..radius {
+                let column = glam::IVec2::new(cx, cz);
+                let light = world.column_light(column).unwrap().clone();
+                for cy in 0..crate::world::WORLD_HEIGHT_CHUNKS {
+                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                    if world.chunk(pos).is_some() {
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build()));
+                    }
+                }
+            }
+        }
+
+        // Дальний рельеф до 40 столбцов вокруг загруженного квадрата.
+        for z in -10..10 {
+            for x in -10..10 {
+                let tile = glam::IVec2::new(x, z);
+                renderer.upload_lod_tile(tile, &crate::world::lod::build_tile(&generator, tile));
+            }
+        }
+        renderer.set_lod_clip(glam::Vec2::splat(8.0), (radius as f32 - 1.5) * 16.0);
+
+        let ground = generator.height(8, 8) as f32;
+        let mut camera = Camera::looking_at(
+            Vec3::new(8.0, ground + 30.0, 8.0),
+            Vec3::new(60.0, ground, -60.0),
+        );
+        camera.z_far = 1500.0;
+        renderer.set_fog_range(300.0, 620.0);
+        let pixels = renderer.render_to_pixels(&camera);
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
@@ -864,6 +1082,7 @@ mod tests {
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let _models = ModelRenderer::new(&device, &pipelines.layout, format);
+        let _lod = LodRenderer::new(&device, &pipelines.layout, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
@@ -944,7 +1163,7 @@ mod tests {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth.view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,

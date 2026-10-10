@@ -9,6 +9,8 @@ struct Frame {
     time: f32,
 };
 
+const MAX_CLOUD_RADIUS: f32 = 512.0;
+
 @group(0) @binding(0)
 var<uniform> frame: Frame;
 
@@ -30,6 +32,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Белые днём, серые ночью; вдали растворяются в тумане, а не обрываются краем.
     let color = vec3<f32>(1.0) * (0.15 + 0.85 * frame.daylight);
     let distance = length(input.world_position.xz - frame.camera_position.xz);
-    let fade = 1.0 - smoothstep(frame.fog_end * 0.6, frame.fog_end * 1.4, distance);
+    // Слой строится не дальше MAX_CLOUD_RADIUS (renderer/mod.rs) — к его краю облака тают.
+    let reach = min(frame.fog_end * 1.4, MAX_CLOUD_RADIUS);
+    let fade = 1.0 - smoothstep(reach * 0.45, reach, distance);
     return vec4<f32>(color, 0.8 * fade);
 }

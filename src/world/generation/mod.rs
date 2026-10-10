@@ -65,6 +65,16 @@ enum Surface {
     SnowyGround,
 }
 
+/// Поверхность столбца, см. `TerrainGenerator::surface_sample`.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceSample {
+    /// Высота верхнего твёрдого блока.
+    pub height: i32,
+    pub top: BlockId,
+    /// Листва крон, если это лес.
+    pub canopy: Option<BlockId>,
+}
+
 /// Всё, что нужно знать о вертикальном столбце блоков.
 #[derive(Clone, Copy, Debug)]
 struct ColumnInfo {
@@ -146,6 +156,28 @@ impl TerrainGenerator {
             Biome::Forest
         } else {
             Biome::Plains
+        }
+    }
+
+    /// Поверхность столбца для дальнего рельефа: высота, верхний блок и лес поверх него.
+    /// Чистая функция, как и вся генерация, — без пещер, руд и отдельных деревьев.
+    pub fn surface_sample(&self, x: i32, z: i32) -> SurfaceSample {
+        let info = self.column_info(x, z);
+        let top = match info.surface {
+            Surface::Grass => BlockId::GRASS,
+            Surface::Sand | Surface::Desert | Surface::Seabed => BlockId::SAND,
+            Surface::Rock => BlockId::STONE,
+            Surface::Snow | Surface::SnowyGround => BlockId::SNOW,
+        };
+        let canopy = match info.biome {
+            Biome::Forest => Some(BlockId::OAK_LEAVES),
+            Biome::Taiga => Some(BlockId::SPRUCE_LEAVES),
+            _ => None,
+        };
+        SurfaceSample {
+            height: info.height,
+            top,
+            canopy,
         }
     }
 

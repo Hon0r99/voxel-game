@@ -4,10 +4,12 @@
 
 mod jobs;
 mod light_scheduler;
+mod lod;
 mod mesh_scheduler;
 
 pub use jobs::{WorldJobResult, WorldTasks, spawn_world_tasks};
 pub use light_scheduler::LightScheduler;
+pub use lod::LodStreamer;
 pub use mesh_scheduler::MeshScheduler;
 
 use std::{
@@ -168,6 +170,8 @@ impl ChunkStreamer {
                 // Свет и мешинг выгруженного столбца уже не нужны.
                 WorldJob::Light { column, .. } => loaded.contains(column),
                 WorldJob::Mesh { pos, .. } => loaded.contains(&column_of(*pos)),
+                // Ненужные плитки отбрасывает `LodStreamer` при приёме.
+                WorldJob::Lod(_) => true,
             };
             keep.then(|| job_priority(job, center))
         });
@@ -475,6 +479,7 @@ mod tests {
                     WorldJobResult::Generated { .. } => 0,
                     WorldJobResult::Lit { .. } => 1,
                     WorldJobResult::Meshed { .. } => 2,
+                    WorldJobResult::Lod { .. } => continue,
                 };
                 if moved_at.is_none() {
                     last[kind] = started.elapsed();
@@ -502,6 +507,7 @@ mod tests {
                             meshes += 1;
                         }
                     }
+                    WorldJobResult::Lod { .. } => {}
                 }
             }
             mark(1, &mut lap);
