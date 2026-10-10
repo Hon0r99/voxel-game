@@ -112,6 +112,54 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::TallGrass => plant_stalks(x, y, size, None),
         TextureId::YellowFlower => plant_stalks(x, y, size, Some([250, 220, 40])),
         TextureId::RedFlower => plant_stalks(x, y, size, Some([220, 40, 30])),
+        TextureId::Cobblestone => {
+            // Неровные камни с тёмными швами.
+            let seam = noise(x / 3, y / 3, 1700) > 0.5
+                && (x.is_multiple_of(4) || (y + x / 4).is_multiple_of(4));
+            opaque(tint(STONE, if seam { 0.55 } else { 0.85 + 0.3 * n }))
+        }
+        TextureId::Planks => opaque(planks(x, y, n)),
+        TextureId::CraftingTableTop => {
+            let grid = x == 0 || y == 0 || x == size - 1 || y == size - 1 || x == 8 || y == 8;
+            opaque(if grid {
+                tint(BARK, 0.8)
+            } else {
+                planks(x, y, n)
+            })
+        }
+        TextureId::CraftingTableSide => {
+            let tools =
+                (4..=9).contains(&y) && (x == 4 || x == 11 || (y == 4 && (3..=5).contains(&x)));
+            opaque(if y < 3 {
+                tint(BARK, 0.85)
+            } else if tools {
+                tint([160, 160, 160], 1.0)
+            } else {
+                planks(x, y, n)
+            })
+        }
+        TextureId::Stick
+        | TextureId::Coal
+        | TextureId::IronIngot
+        | TextureId::GoldIngot
+        | TextureId::Diamond
+        | TextureId::Apple => item_icon(texture, x, y),
+        TextureId::WoodenPickaxe
+        | TextureId::WoodenAxe
+        | TextureId::WoodenShovel
+        | TextureId::WoodenSword
+        | TextureId::StonePickaxe
+        | TextureId::StoneAxe
+        | TextureId::StoneShovel
+        | TextureId::StoneSword
+        | TextureId::IronPickaxe
+        | TextureId::IronAxe
+        | TextureId::IronShovel
+        | TextureId::IronSword
+        | TextureId::DiamondPickaxe
+        | TextureId::DiamondAxe
+        | TextureId::DiamondShovel
+        | TextureId::DiamondSword => tool_icon(texture, x as i32, y as i32),
         TextureId::Lava => {
             let heat = noise(x / 2, y / 2, 1000);
             opaque(tint(LAVA, 0.8 + 0.4 * heat))
@@ -185,6 +233,115 @@ fn plant_stalks(x: u32, y: u32, size: u32, flower: Option<[u8; 3]>) -> [u8; 4] {
     let top = 3 + stalk % (size / 2);
     if has_stalk && y >= top {
         opaque(tint(GRASS, 0.7 + 0.35 * noise(x, y, 1600)))
+    } else {
+        CLEAR
+    }
+}
+
+fn planks(x: u32, y: u32, n: f32) -> [u8; 3] {
+    // Четыре доски по высоте со швами и смещёнными стыками.
+    let seam_row = y % 4 == 3;
+    let seam_column = (x + (y / 4) * 5).is_multiple_of(16);
+    let grain = 0.88 + 0.12 * noise(x, y / 4, 1800) + 0.06 * n;
+    tint(
+        WOOD_LIGHT,
+        if seam_row || seam_column { 0.6 } else { grain },
+    )
+}
+
+const HANDLE: [u8; 3] = [110, 78, 44];
+
+/// Иконки материалов: палка, уголь, слитки, алмаз, яблоко.
+fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
+    let (fx, fy) = (x as f32 - 7.5, y as f32 - 7.5);
+    match texture {
+        TextureId::Stick => {
+            if x + y == 15 && (3..=12).contains(&x) {
+                opaque(HANDLE)
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::Coal => {
+            let inside = fx * fx * 0.9 + fy * fy * 1.2 < 26.0;
+            if inside {
+                opaque(tint([40, 40, 44], 0.7 + 0.6 * noise(x, y, 1900)))
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::IronIngot | TextureId::GoldIngot => {
+            // Слиток — параллелограмм со светлой верхней гранью.
+            let color = if texture == TextureId::IronIngot {
+                [214, 214, 214]
+            } else {
+                [250, 210, 60]
+            };
+            let row = y as i32 - 5;
+            let left = 2 + (5 - row).max(0) / 2;
+            let inside = (0..6).contains(&row) && (x as i32) >= left && (x as i32) <= left + 10;
+            if inside {
+                opaque(tint(color, if row < 2 { 1.1 } else { 0.85 }))
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::Diamond => {
+            let inside = fx.abs() + fy.abs() * 1.2 < 6.5;
+            if inside {
+                opaque(tint([90, 225, 215], 0.85 + 0.3 * (fx - fy).abs() / 10.0))
+            } else {
+                CLEAR
+            }
+        }
+        _ => {
+            // Яблоко: красный круг с черенком.
+            if (fx * fx + (fy - 1.0) * (fy - 1.0)) < 30.0 {
+                opaque(tint([200, 30, 30], 0.85 + 0.2 * noise(x, y, 2000)))
+            } else if x == 8 && (1..=3).contains(&y) {
+                opaque(HANDLE)
+            } else {
+                CLEAR
+            }
+        }
+    }
+}
+
+/// Иконки инструментов: рукоять по диагонали и навершие цвета материала.
+fn tool_icon(texture: TextureId, x: i32, y: i32) -> [u8; 4] {
+    let index = texture.layer() - TextureId::WoodenPickaxe.layer();
+    let (tier, kind) = (index / 4, index % 4);
+    let head = match tier {
+        0 => [160, 118, 64],
+        1 => [132, 132, 132],
+        2 => [225, 225, 225],
+        _ => [95, 228, 218],
+    };
+    // t — вдоль рукояти (от нижнего левого угла −15 к верхнему правому +15),
+    // s — поперёк неё (0 на диагонали).
+    let t = x - y;
+    let s = x + y - 15;
+
+    let is_head = match kind {
+        // Кирка: дуга поперёк рукояти у её верхнего конца.
+        0 => s.abs() <= 7 && (t - (9 - s * s / 8)).abs() <= 1,
+        // Топор: широкое лезвие с одной стороны рукояти.
+        1 => (5..=11).contains(&t) && (1..=5).contains(&s),
+        // Лопата: овальный ковш на конце.
+        2 => {
+            let (dx, dy) = (x as f32 - 11.5, y as f32 - 3.5);
+            dx * dx + dy * dy < 7.0
+        }
+        // Меч: клинок вдоль рукояти и гарда поперёк.
+        _ => ((0..=1).contains(&s) && (-3..=12).contains(&t)) || (t == -4 && s.abs() <= 3),
+    };
+    let handle_end = if kind == 3 { -4 } else { 6 };
+    let is_handle = s == 0 && (-11..handle_end).contains(&t);
+
+    if is_head {
+        opaque(tint(head, 0.9 + 0.15 * noise(x as u32, y as u32, 2100)))
+    } else if is_handle {
+        opaque(HANDLE)
     } else {
         CLEAR
     }

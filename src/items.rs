@@ -1,0 +1,553 @@
+//! Предметы, стеки и инвентарь игрока.
+//!
+//! Предмет — не блок: блоки ставятся в мир, а предметы лежат в инвентаре. Блочный предмет
+//! ссылается на блок, остальные (материалы, инструменты, еда) существуют только в инвентаре.
+
+use crate::world::block::{BlockId, Face, TextureId};
+
+/// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct ItemId(pub u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Pickaxe,
+    Axe,
+    Shovel,
+    Sword,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ToolTier {
+    Wood,
+    Stone,
+    Iron,
+    Diamond,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Block(BlockId),
+    Material,
+    Tool(ToolKind, ToolTier),
+    /// Сколько единиц голода восстанавливает.
+    Food(u8),
+}
+
+pub struct ItemDef {
+    pub name: &'static str,
+    pub kind: ItemKind,
+    pub max_stack: u8,
+    /// Иконка для неблочных предметов; у блоков берётся боковая текстура блока.
+    icon: Option<TextureId>,
+}
+
+impl ItemDef {
+    const fn block(name: &'static str, block: BlockId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Block(block),
+            max_stack: 64,
+            icon: None,
+        }
+    }
+
+    const fn material(name: &'static str, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Material,
+            max_stack: 64,
+            icon: Some(icon),
+        }
+    }
+
+    const fn tool(name: &'static str, kind: ToolKind, tier: ToolTier, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Tool(kind, tier),
+            max_stack: 1,
+            icon: Some(icon),
+        }
+    }
+
+    const fn food(name: &'static str, nourishment: u8, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Food(nourishment),
+            max_stack: 64,
+            icon: Some(icon),
+        }
+    }
+}
+
+// Полный реестр ID: часть предметов пока используется только через таблицу.
+#[allow(dead_code)]
+impl ItemId {
+    pub const STONE: Self = Self(0);
+    pub const COBBLESTONE: Self = Self(1);
+    pub const DIRT: Self = Self(2);
+    pub const GRASS_BLOCK: Self = Self(3);
+    pub const SAND: Self = Self(4);
+    pub const GRAVEL: Self = Self(5);
+    pub const SANDSTONE: Self = Self(6);
+    pub const SNOW: Self = Self(7);
+    pub const OAK_LOG: Self = Self(8);
+    pub const BIRCH_LOG: Self = Self(9);
+    pub const SPRUCE_LOG: Self = Self(10);
+    pub const PLANKS: Self = Self(11);
+    pub const OAK_LEAVES: Self = Self(12);
+    pub const BIRCH_LEAVES: Self = Self(13);
+    pub const SPRUCE_LEAVES: Self = Self(14);
+    pub const CACTUS: Self = Self(15);
+    pub const COAL_ORE: Self = Self(16);
+    pub const IRON_ORE: Self = Self(17);
+    pub const GOLD_ORE: Self = Self(18);
+    pub const DIAMOND_ORE: Self = Self(19);
+    pub const BEDROCK: Self = Self(20);
+    pub const CRAFTING_TABLE: Self = Self(21);
+    pub const YELLOW_FLOWER: Self = Self(22);
+    pub const RED_FLOWER: Self = Self(23);
+    pub const TALL_GRASS: Self = Self(24);
+    pub const STICK: Self = Self(25);
+    pub const COAL: Self = Self(26);
+    pub const IRON_INGOT: Self = Self(27);
+    pub const GOLD_INGOT: Self = Self(28);
+    pub const DIAMOND: Self = Self(29);
+    pub const APPLE: Self = Self(30);
+    /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
+    const FIRST_TOOL: u16 = 31;
+
+    pub fn tool(kind: ToolKind, tier: ToolTier) -> Self {
+        Self(Self::FIRST_TOOL + tier as u16 * 4 + kind as u16)
+    }
+
+    pub fn def(self) -> &'static ItemDef {
+        &ITEMS[self.0 as usize]
+    }
+
+    /// ID из сохранённых данных; `None`, если такого предмета нет.
+    pub fn from_raw(raw: u16) -> Option<Self> {
+        ((raw as usize) < ITEMS.len()).then_some(Self(raw))
+    }
+
+    /// Все предметы — для творческого режима.
+    pub fn all() -> impl Iterator<Item = ItemId> {
+        (0..ITEMS.len() as u16).map(ItemId)
+    }
+
+    /// Блочный предмет для блока (например, чтобы взять блок в творческом режиме).
+    pub fn for_block(block: BlockId) -> Option<Self> {
+        Self::all().find(|item| item.def().kind == ItemKind::Block(block))
+    }
+
+    pub fn block(self) -> Option<BlockId> {
+        match self.def().kind {
+            ItemKind::Block(block) => Some(block),
+            _ => None,
+        }
+    }
+
+    /// Слой texture array для иконки.
+    pub fn icon_layer(self) -> u32 {
+        let def = self.def();
+        match (def.icon, def.kind) {
+            (Some(icon), _) => icon.layer(),
+            (None, ItemKind::Block(block)) => block
+                .def()
+                .textures
+                .map_or(0, |textures| textures[Face::PosZ.index()].layer()),
+            (None, _) => 0,
+        }
+    }
+}
+
+static ITEMS: [ItemDef; 47] = [
+    ItemDef::block("Камень", BlockId::STONE),
+    ItemDef::block("Булыжник", BlockId::COBBLESTONE),
+    ItemDef::block("Земля", BlockId::DIRT),
+    ItemDef::block("Дёрн", BlockId::GRASS),
+    ItemDef::block("Песок", BlockId::SAND),
+    ItemDef::block("Гравий", BlockId::GRAVEL),
+    ItemDef::block("Песчаник", BlockId::SANDSTONE),
+    ItemDef::block("Снег", BlockId::SNOW),
+    ItemDef::block("Бревно дуба", BlockId::OAK_LOG),
+    ItemDef::block("Бревно берёзы", BlockId::BIRCH_LOG),
+    ItemDef::block("Бревно ели", BlockId::SPRUCE_LOG),
+    ItemDef::block("Доски", BlockId::PLANKS),
+    ItemDef::block("Листва дуба", BlockId::OAK_LEAVES),
+    ItemDef::block("Листва берёзы", BlockId::BIRCH_LEAVES),
+    ItemDef::block("Хвоя ели", BlockId::SPRUCE_LEAVES),
+    ItemDef::block("Кактус", BlockId::CACTUS),
+    ItemDef::block("Угольная руда", BlockId::COAL_ORE),
+    ItemDef::block("Железная руда", BlockId::IRON_ORE),
+    ItemDef::block("Золотая руда", BlockId::GOLD_ORE),
+    ItemDef::block("Алмазная руда", BlockId::DIAMOND_ORE),
+    ItemDef::block("Бедрок", BlockId::BEDROCK),
+    ItemDef::block("Верстак", BlockId::CRAFTING_TABLE),
+    ItemDef::block("Одуванчик", BlockId::YELLOW_FLOWER),
+    ItemDef::block("Мак", BlockId::RED_FLOWER),
+    ItemDef::block("Высокая трава", BlockId::TALL_GRASS),
+    ItemDef::material("Палка", TextureId::Stick),
+    ItemDef::material("Уголь", TextureId::Coal),
+    ItemDef::material("Железный слиток", TextureId::IronIngot),
+    ItemDef::material("Золотой слиток", TextureId::GoldIngot),
+    ItemDef::material("Алмаз", TextureId::Diamond),
+    ItemDef::food("Яблоко", 4, TextureId::Apple),
+    ItemDef::tool(
+        "Деревянная кирка",
+        ToolKind::Pickaxe,
+        ToolTier::Wood,
+        TextureId::WoodenPickaxe,
+    ),
+    ItemDef::tool(
+        "Деревянный топор",
+        ToolKind::Axe,
+        ToolTier::Wood,
+        TextureId::WoodenAxe,
+    ),
+    ItemDef::tool(
+        "Деревянная лопата",
+        ToolKind::Shovel,
+        ToolTier::Wood,
+        TextureId::WoodenShovel,
+    ),
+    ItemDef::tool(
+        "Деревянный меч",
+        ToolKind::Sword,
+        ToolTier::Wood,
+        TextureId::WoodenSword,
+    ),
+    ItemDef::tool(
+        "Каменная кирка",
+        ToolKind::Pickaxe,
+        ToolTier::Stone,
+        TextureId::StonePickaxe,
+    ),
+    ItemDef::tool(
+        "Каменный топор",
+        ToolKind::Axe,
+        ToolTier::Stone,
+        TextureId::StoneAxe,
+    ),
+    ItemDef::tool(
+        "Каменная лопата",
+        ToolKind::Shovel,
+        ToolTier::Stone,
+        TextureId::StoneShovel,
+    ),
+    ItemDef::tool(
+        "Каменный меч",
+        ToolKind::Sword,
+        ToolTier::Stone,
+        TextureId::StoneSword,
+    ),
+    ItemDef::tool(
+        "Железная кирка",
+        ToolKind::Pickaxe,
+        ToolTier::Iron,
+        TextureId::IronPickaxe,
+    ),
+    ItemDef::tool(
+        "Железный топор",
+        ToolKind::Axe,
+        ToolTier::Iron,
+        TextureId::IronAxe,
+    ),
+    ItemDef::tool(
+        "Железная лопата",
+        ToolKind::Shovel,
+        ToolTier::Iron,
+        TextureId::IronShovel,
+    ),
+    ItemDef::tool(
+        "Железный меч",
+        ToolKind::Sword,
+        ToolTier::Iron,
+        TextureId::IronSword,
+    ),
+    ItemDef::tool(
+        "Алмазная кирка",
+        ToolKind::Pickaxe,
+        ToolTier::Diamond,
+        TextureId::DiamondPickaxe,
+    ),
+    ItemDef::tool(
+        "Алмазный топор",
+        ToolKind::Axe,
+        ToolTier::Diamond,
+        TextureId::DiamondAxe,
+    ),
+    ItemDef::tool(
+        "Алмазная лопата",
+        ToolKind::Shovel,
+        ToolTier::Diamond,
+        TextureId::DiamondShovel,
+    ),
+    ItemDef::tool(
+        "Алмазный меч",
+        ToolKind::Sword,
+        ToolTier::Diamond,
+        TextureId::DiamondSword,
+    ),
+];
+
+/// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
+/// для редких находок (яблоко из листвы).
+pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
+    let item = match block {
+        BlockId::GRASS => ItemId::DIRT,
+        BlockId::STONE => ItemId::COBBLESTONE,
+        BlockId::COAL_ORE => ItemId::COAL,
+        BlockId::DIAMOND_ORE => ItemId::DIAMOND,
+        BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
+        BlockId::OAK_LEAVES
+        | BlockId::BIRCH_LEAVES
+        | BlockId::SPRUCE_LEAVES
+        | BlockId::TALL_GRASS
+        | BlockId::BEDROCK => return None,
+        other => ItemId::for_block(other)?,
+    };
+    Some((item, 1))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemStack {
+    pub item: ItemId,
+    pub count: u8,
+}
+
+impl ItemStack {
+    pub fn new(item: ItemId, count: u8) -> Self {
+        Self { item, count }
+    }
+}
+
+pub const HOTBAR_SLOTS: usize = 9;
+pub const INVENTORY_SLOTS: usize = 36;
+
+/// Кнопка мыши в экране инвентаря.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickButton {
+    Primary,
+    Secondary,
+}
+
+/// 36 слотов; первые 9 — хотбар.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub slots: [Option<ItemStack>; INVENTORY_SLOTS],
+    pub selected: usize,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            slots: [None; INVENTORY_SLOTS],
+            selected: 0,
+        }
+    }
+}
+
+impl Inventory {
+    /// Кладёт предметы: сначала в неполные стеки того же предмета, потом в пустые слоты
+    /// (хотбар раньше рюкзака). Возвращает, сколько не поместилось.
+    pub fn add(&mut self, item: ItemId, mut count: u8) -> u8 {
+        let max = item.def().max_stack;
+        for stack in self.slots.iter_mut().flatten() {
+            if count == 0 {
+                break;
+            }
+            if stack.item == item && stack.count < max {
+                let moved = count.min(max - stack.count);
+                stack.count += moved;
+                count -= moved;
+            }
+        }
+        for slot in &mut self.slots {
+            if count == 0 {
+                break;
+            }
+            if slot.is_none() {
+                let moved = count.min(max);
+                *slot = Some(ItemStack::new(item, moved));
+                count -= moved;
+            }
+        }
+        count
+    }
+
+    pub fn selected_stack(&self) -> Option<ItemStack> {
+        self.slots[self.selected]
+    }
+
+    /// Забирает один предмет из выбранного слота.
+    pub fn take_selected(&mut self) -> Option<ItemId> {
+        let slot = &mut self.slots[self.selected];
+        let stack = slot.as_mut()?;
+        let item = stack.item;
+        stack.count -= 1;
+        if stack.count == 0 {
+            *slot = None;
+        }
+        Some(item)
+    }
+
+    /// Клик по слоту с предметом «в руке» (`cursor`), как в Minecraft:
+    /// левой кнопкой — взять стек, положить, объединить или поменять местами;
+    /// правой — взять половину или положить один предмет.
+    pub fn click(&mut self, slot: usize, cursor: &mut Option<ItemStack>, button: ClickButton) {
+        let target = &mut self.slots[slot];
+        match (button, *cursor, *target) {
+            (_, None, None) => {}
+            (ClickButton::Primary, None, Some(stack)) => {
+                *cursor = Some(stack);
+                *target = None;
+            }
+            (ClickButton::Secondary, None, Some(mut stack)) => {
+                let taken = stack.count.div_ceil(2);
+                *cursor = Some(ItemStack::new(stack.item, taken));
+                stack.count -= taken;
+                *target = (stack.count > 0).then_some(stack);
+            }
+            (ClickButton::Primary, Some(held), None) => {
+                *target = Some(held);
+                *cursor = None;
+            }
+            (ClickButton::Secondary, Some(mut held), None) => {
+                *target = Some(ItemStack::new(held.item, 1));
+                held.count -= 1;
+                *cursor = (held.count > 0).then_some(held);
+            }
+            (button, Some(mut held), Some(mut stack)) if held.item == stack.item => {
+                let max = stack.item.def().max_stack;
+                let wanted = if button == ClickButton::Primary {
+                    held.count
+                } else {
+                    1
+                };
+                let moved = wanted.min(max - stack.count);
+                stack.count += moved;
+                held.count -= moved;
+                *target = Some(stack);
+                *cursor = (held.count > 0).then_some(held);
+            }
+            (_, Some(held), Some(stack)) => {
+                *target = Some(held);
+                *cursor = Some(stack);
+            }
+        }
+    }
+
+    /// Текстовая форма для сохранения: `id:количество` через запятую, `-` — пустой слот.
+    pub fn serialize(&self) -> String {
+        self.slots
+            .iter()
+            .map(|slot| match slot {
+                Some(stack) => format!("{}:{}", stack.item.0, stack.count),
+                None => "-".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Обратное к `serialize`; `None`, если строка повреждена.
+    pub fn deserialize(text: &str, selected: usize) -> Option<Self> {
+        let mut inventory = Self {
+            selected: selected.min(HOTBAR_SLOTS - 1),
+            ..Self::default()
+        };
+        let parts: Vec<&str> = text.split(',').collect();
+        if parts.len() != INVENTORY_SLOTS {
+            return None;
+        }
+        for (slot, part) in inventory.slots.iter_mut().zip(parts) {
+            if part == "-" {
+                continue;
+            }
+            let (id, count) = part.split_once(':')?;
+            let item = ItemId::from_raw(id.parse().ok()?)?;
+            let count: u8 = count.parse().ok()?;
+            if count == 0 || count > item.def().max_stack {
+                return None;
+            }
+            *slot = Some(ItemStack::new(item, count));
+        }
+        Some(inventory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_fills_existing_stacks_then_empty_slots() {
+        let mut inventory = Inventory::default();
+        inventory.slots[3] = Some(ItemStack::new(ItemId::DIRT, 60));
+        assert_eq!(inventory.add(ItemId::DIRT, 10), 0);
+        assert_eq!(inventory.slots[3], Some(ItemStack::new(ItemId::DIRT, 64)));
+        assert_eq!(inventory.slots[0], Some(ItemStack::new(ItemId::DIRT, 6)));
+
+        // Инструменты не складываются, переполнение возвращается.
+        let mut full = Inventory::default();
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron);
+        assert_eq!(full.add(pickaxe, 40), 4);
+    }
+
+    #[test]
+    fn clicks_follow_minecraft_rules() {
+        let mut inventory = Inventory::default();
+        let mut cursor = None;
+        inventory.slots[0] = Some(ItemStack::new(ItemId::PLANKS, 9));
+
+        // Правой кнопкой — половина (с округлением вверх).
+        inventory.click(0, &mut cursor, ClickButton::Secondary);
+        assert_eq!(cursor, Some(ItemStack::new(ItemId::PLANKS, 5)));
+        assert_eq!(inventory.slots[0], Some(ItemStack::new(ItemId::PLANKS, 4)));
+
+        // Правой в пустой слот — один предмет.
+        inventory.click(1, &mut cursor, ClickButton::Secondary);
+        assert_eq!(inventory.slots[1], Some(ItemStack::new(ItemId::PLANKS, 1)));
+
+        // Левой на тот же предмет — объединение.
+        inventory.click(0, &mut cursor, ClickButton::Primary);
+        assert_eq!(inventory.slots[0], Some(ItemStack::new(ItemId::PLANKS, 8)));
+        assert_eq!(cursor, None);
+
+        // Левой с другим предметом — обмен.
+        cursor = Some(ItemStack::new(ItemId::STICK, 2));
+        inventory.click(0, &mut cursor, ClickButton::Primary);
+        assert_eq!(inventory.slots[0], Some(ItemStack::new(ItemId::STICK, 2)));
+        assert_eq!(cursor, Some(ItemStack::new(ItemId::PLANKS, 8)));
+    }
+
+    #[test]
+    fn serialization_round_trips_and_rejects_garbage() {
+        let mut inventory = Inventory::default();
+        inventory.add(ItemId::COBBLESTONE, 70);
+        inventory.slots[20] = Some(ItemStack::new(
+            ItemId::tool(ToolKind::Sword, ToolTier::Stone),
+            1,
+        ));
+        inventory.selected = 4;
+
+        let text = inventory.serialize();
+        assert_eq!(Inventory::deserialize(&text, 4), Some(inventory));
+        assert_eq!(Inventory::deserialize("1:5,2:3", 0), None);
+    }
+
+    #[test]
+    fn every_block_item_maps_back_to_its_block() {
+        for item in ItemId::all() {
+            if let Some(block) = item.block() {
+                assert_eq!(ItemId::for_block(block), Some(item), "{}", item.def().name);
+            }
+        }
+        assert_eq!(
+            block_drop(BlockId::STONE, 1),
+            Some((ItemId::COBBLESTONE, 1))
+        );
+        assert_eq!(block_drop(BlockId::TALL_GRASS, 1), None);
+    }
+}

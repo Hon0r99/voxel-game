@@ -42,6 +42,8 @@ impl DepthTexture {
 /// В отличие от атласа, `Repeat`-адресация работает внутри слоя и соседние текстуры не просвечивают.
 pub struct BlockTextures {
     _texture: wgpu::Texture,
+    /// Весь массив слоёв — для иконок предметов в интерфейсе.
+    pub view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
 }
@@ -141,6 +143,7 @@ impl BlockTextures {
 
         Self {
             _texture: texture,
+            view,
             bind_group_layout,
             bind_group,
         }

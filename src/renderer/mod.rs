@@ -2,9 +2,10 @@ mod camera;
 mod crosshair;
 mod font;
 mod gpu_timer;
+mod outline;
 mod placeholder_textures;
-mod text;
 mod texture;
+mod ui;
 
 pub use camera::Camera;
 use camera::Frustum;
@@ -25,8 +26,10 @@ use crate::world::{
 };
 use crosshair::Crosshair;
 use gpu_timer::GpuTimer;
-use text::TextOverlay;
+use outline::BlockOutline;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
+use ui::UiRenderer;
+pub use ui::{Color, UiBuilder};
 
 const SHADER: &str = include_str!("../../shaders/block.wgsl");
 
@@ -173,7 +176,8 @@ pub struct Renderer {
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
-    text_overlay: TextOverlay,
+    ui: UiRenderer,
+    outline: BlockOutline,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
@@ -265,8 +269,9 @@ impl Renderer {
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
         crosshair.resize(&queue, config.width, config.height, window.scale_factor());
-        let mut text_overlay = TextOverlay::new(&device, &queue, config.format);
-        text_overlay.resize(&queue, config.width, config.height, window.scale_factor());
+        let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
+        ui.resize(&queue, config.width, config.height, window.scale_factor());
+        let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
 
         Self {
             window,
@@ -280,7 +285,8 @@ impl Renderer {
             block_textures,
             depth,
             crosshair,
-            text_overlay,
+            ui,
+            outline,
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             chunk_meshes: HashMap::new(),
@@ -298,14 +304,33 @@ impl Renderer {
         self.depth = DepthTexture::new(&self.device, width, height);
         self.crosshair
             .resize(&self.queue, width, height, self.window.scale_factor());
-        self.text_overlay
+        self.ui
             .resize(&self.queue, width, height, self.window.scale_factor());
     }
 
-    /// Строки отладочного оверлея; пустой список — оверлей скрыт.
-    pub fn set_overlay_lines(&mut self, lines: &[String]) {
-        self.text_overlay
-            .set_lines(&self.device, &self.queue, lines);
+    /// Пустой кадр интерфейса под текущий размер окна.
+    pub fn ui_begin(&self) -> UiBuilder {
+        self.ui.begin()
+    }
+
+    /// Интерфейс, который будет нарисован в следующих кадрах поверх мира.
+    pub fn set_ui(&mut self, ui: &UiBuilder) {
+        self.ui.upload(&self.device, &self.queue, ui);
+    }
+
+    /// Блок под прицелом, вокруг которого рисуется контур.
+    pub fn set_outline(&mut self, target: Option<glam::IVec3>) {
+        self.outline.set_target(&self.queue, target);
+    }
+
+    /// Вертикальная синхронизация; применяется сразу, пересозданием поверхности.
+    pub fn set_vsync(&mut self, vsync: bool) {
+        self.config.present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        self.surface.configure(&self.device, &self.config);
     }
 
     pub fn set_fog_range(&mut self, start: f32, end: f32) {
@@ -465,8 +490,9 @@ impl Renderer {
                 stats.record(mesh);
             }
 
+            self.outline.draw(&mut pass, &self.frame_bind_group);
             self.crosshair.draw(&mut pass);
-            self.text_overlay.draw(&mut pass);
+            self.ui.draw(&mut pass);
         }
 
         let resolved = self
@@ -628,19 +654,25 @@ mod tests {
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let block_textures = BlockTextures::new(&device, &queue);
-        let _pipelines = WorldPipelines::new(&device, &block_textures, format);
+        let pipelines = WorldPipelines::new(&device, &block_textures, format);
         let crosshair = Crosshair::new(&device, format);
         crosshair.resize(&queue, 1280, 800, 2.0);
-        let mut text_overlay = TextOverlay::new(&device, &queue, format);
-        text_overlay.resize(&queue, 1280, 800, 2.0);
-        text_overlay.set_lines(&device, &queue, &["FPS 60 кадр 16.6 мс".to_string()]);
+        let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
+        outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
+        let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
+        ui.resize(&queue, 1280, 800, 2.0);
+        let mut frame = ui.begin();
+        frame.text(1.0, 1.0, "FPS 60 кадр 16.6 мс", [1.0; 4]);
+        frame.icon(1.0, 10.0, 16.0, 3);
+        ui.upload(&device, &queue, &frame);
         let error = pollster::block_on(scope.pop());
 
         assert!(error.is_none(), "{error:?}");
     }
 
-    /// Превью оверлея без запуска игры: рисует строки на GPU без окна и пишет
-    /// `target/hud-preview.png`. Запуск: `cargo test hud_preview -- --ignored`.
+    /// Превью интерфейса без запуска игры: рисует экраны на GPU без окна и пишет
+    /// `target/hud-preview-N.png` (инвентарь, палитра, пауза, игра).
+    /// Запуск: `cargo test hud_preview -- --ignored`.
     #[test]
     #[ignore]
     fn hud_preview() {
@@ -648,9 +680,17 @@ mod tests {
             eprintln!("GPU недоступен — превью не построено");
             return;
         };
+        for variant in 0..4 {
+            render_hud_preview(&device, &queue, variant);
+        }
+    }
+
+    fn render_hud_preview(device: &wgpu::Device, queue: &wgpu::Queue, variant: usize) {
+        let (device, queue) = (device.clone(), queue.clone());
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        // Как на экране Retina: 2 физических пикселя на логический.
-        let (width, height) = (1408, 448);
+        // Как окно 1280×800 на экране Retina: 2 физических пикселя на логический.
+        // Ширина строки 2560 · 4 байта кратна 256, как требует копирование текстуры в буфер.
+        let (width, height) = (2560, 1600);
 
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hud-preview"),
@@ -669,19 +709,12 @@ mod tests {
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let depth = DepthTexture::new(&device, width, height);
 
-        let mut overlay = TextOverlay::new(&device, &queue, format);
-        overlay.resize(&queue, width, height, 2.0);
-        let lines = [
-            "Voxel Engine",
-            "60 FPS  кадр 16.67 мс (макс. 21.60)",
-            "CPU 1.29 мс (макс. 2.20)  GPU 0.43 мс  ожидание 14.80 мс",
-            "чанки 288/923  треуг. 69.8k  XYZ -12.5 64.0 3.2  полёт",
-            "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789",
-            ".,:/()-+=%|_? блок: Листва дуба",
-        ]
-        .map(String::from);
-        overlay.set_lines(&device, &queue, &lines);
+        let block_textures = BlockTextures::new(&device, &queue);
+        let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
+        ui.resize(&queue, width, height, 2.0);
+        let mut frame = ui.begin();
+        crate::hud::draw_preview(&mut frame, variant);
+        ui.upload(&device, &queue, &frame);
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -713,10 +746,9 @@ mod tests {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            overlay.draw(&mut pass);
+            ui.draw(&mut pass);
         }
 
-        // Ширина строки 1408 · 4 байта кратна 256, как требует копирование текстуры в буфер.
         let bytes_per_row = width * 4;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hud-preview-readback"),
@@ -755,7 +787,8 @@ mod tests {
             .count();
         assert!(white > 1000, "белых пикселей {white}");
 
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/hud-preview.png");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/hud-preview-{variant}.png"));
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }

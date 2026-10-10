@@ -7,15 +7,22 @@ use std::{
 use glam::{IVec3, Vec3};
 use winit::{
     application::ApplicationHandler,
-    event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{
+        DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+    },
     event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
 
 use crate::{
+    frame_stats::{FrameStats, FrameSummary},
+    gameplay::{GameMode, Gameplay},
+    hud::{self, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
+    items::{ClickButton, Inventory},
     renderer::{Camera, FrameOutcome, RenderStats, Renderer},
+    settings::{SETTINGS_FILE, Settings},
     simulation::player::Player,
     storage::{WorldMeta, WorldStorage},
     streaming::{
@@ -27,7 +34,7 @@ use crate::{
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{self, TerrainGenerator},
-        raycast::raycast,
+        raycast::{RayHit, raycast},
     },
 };
 
@@ -47,9 +54,6 @@ const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 /// Время кадра на встраивание готовых столбцов и загрузку мешей на GPU.
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 
-/// Радиус загрузки мира в столбцах чанков.
-const VIEW_DISTANCE_CHUNKS: i32 = 12;
-
 /// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -57,20 +61,10 @@ const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
 
 /// Дальность, на которой можно ломать и ставить блоки.
-const REACH: f32 = 8.0;
+const REACH: f32 = 6.0;
 
-/// Блоки, выбираемые клавишами 1–9.
-const PLACEABLE_BLOCKS: [BlockId; 9] = [
-    BlockId::STONE,
-    BlockId::DIRT,
-    BlockId::GRASS,
-    BlockId::SAND,
-    BlockId::GRAVEL,
-    BlockId::SNOW,
-    BlockId::OAK_LOG,
-    BlockId::OAK_LEAVES,
-    BlockId::WATER,
-];
+/// Сколько показывается название выбранного предмета над хотбаром (последняя секунда — затухание).
+const SELECTION_LABEL_TIME: f32 = 2.0;
 
 pub struct AppOptions {
     /// Каталог сохранения мира.
@@ -79,8 +73,8 @@ pub struct AppOptions {
     pub seed: u64,
     /// Seed указан явно в командной строке.
     pub seed_explicit: bool,
-    /// Ждать обновления экрана; без vsync FPS показывает реальный запас производительности.
-    pub vsync: bool,
+    /// `--vsync`, если указан: важнее значения из настроек.
+    pub vsync: Option<bool>,
 }
 
 pub struct App {
@@ -110,8 +104,15 @@ struct State {
     camera: Camera,
     player: Player,
     input: InputState,
+    gameplay: Gameplay,
+    settings: Settings,
+    screen: Screen,
     cursor_grabbed: bool,
-    selected_block: BlockId,
+    /// Положение курсора в физических пикселях окна.
+    cursor_position: Option<(f64, f64)>,
+    /// Блок под прицелом в этом кадре.
+    target: Option<RayHit>,
+    selection_changed: Instant,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -133,14 +134,19 @@ struct State {
     initial_loading: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
-enum BlockEdit {
-    Break,
-    Place,
+/// Что сделать с циклом событий после обработки ввода.
+enum Request {
+    None,
+    Quit,
 }
 
 impl State {
     fn new(event_loop: &ActiveEventLoop, options: &AppOptions) -> Self {
+        let mut settings = Settings::load(SETTINGS_FILE.as_ref());
+        if let Some(vsync) = options.vsync {
+            settings.vsync = vsync;
+        }
+
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -151,16 +157,11 @@ impl State {
                 .expect("Не удалось создать окно"),
         );
 
-        let mut renderer = pollster::block_on(Renderer::new(
+        let renderer = pollster::block_on(Renderer::new(
             event_loop.owned_display_handle(),
             window.clone(),
-            options.vsync,
+            settings.vsync,
         ));
-
-        // Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
-        // пока не загружены его соседи.
-        let fog_end = ((VIEW_DISTANCE_CHUNKS - 1) * CHUNK_SIZE as i32) as f32;
-        renderer.set_fog_range(fog_end * 0.65, fog_end);
 
         let storage = Arc::new(
             WorldStorage::open(&options.world_dir).unwrap_or_else(|err| {
@@ -195,19 +196,24 @@ impl State {
             seed,
             world = %storage.root().display(),
             restored = meta.is_some(),
-            view_distance = VIEW_DISTANCE_CHUNKS,
+            view_distance = settings.view_distance,
             worker_threads = tasks.thread_count(),
             "Мир открыт"
         );
 
-        let (player, camera) = match &meta {
+        let (player, mut camera, gameplay) = match meta {
             Some(meta) => {
                 let mut player = Player::new(meta.player_position);
-                player.flying = meta.flying;
+                let mode = if meta.creative {
+                    GameMode::Creative
+                } else {
+                    GameMode::Survival
+                };
+                player.flying = meta.flying && mode == GameMode::Creative;
                 let mut camera = Camera::looking_at(player.eye_position(), Vec3::ZERO);
                 camera.yaw = meta.yaw;
                 camera.pitch = meta.pitch;
-                (player, camera)
+                (player, camera, Gameplay::new(mode, meta.inventory))
             }
             None => {
                 // Новый мир: игрок на поверхности (или воды) над началом координат.
@@ -221,15 +227,20 @@ impl State {
                 (
                     player,
                     Camera::looking_at(eye, eye + Vec3::new(1.0, -0.2, 1.0)),
+                    Gameplay::new(GameMode::Survival, Inventory::default()),
                 )
             }
         };
+        camera.fov_y = (settings.fov as f32).to_radians();
 
-        Self {
+        let mut input = InputState::default();
+        input.sensitivity = settings.sensitivity;
+
+        let mut state = Self {
             window,
             renderer,
             world: World::default(),
-            streamer: ChunkStreamer::new(VIEW_DISTANCE_CHUNKS, storage.clone()),
+            streamer: ChunkStreamer::new(settings.view_distance, storage.clone()),
             storage,
             seed,
             light_scheduler: LightScheduler::default(),
@@ -237,25 +248,41 @@ impl State {
             tasks,
             camera,
             player,
-            input: InputState::default(),
+            input,
+            gameplay,
+            vsync: settings.vsync,
+            settings,
+            screen: Screen::Playing,
             cursor_grabbed: false,
-            vsync: options.vsync,
+            cursor_position: None,
+            target: None,
+            selection_changed: Instant::now(),
             occluded: false,
-            overlay_visible: true,
+            overlay_visible: false,
             retry_at: None,
-            selected_block: PLACEABLE_BLOCKS[0],
             last_frame: Instant::now(),
             last_autosave: Instant::now(),
             frame_stats: FrameStats::new(),
             frame_summary: None,
             render_stats: RenderStats::default(),
             initial_loading: Some(Instant::now()),
-        }
+        };
+        state.apply_view_distance();
+        state
+    }
+
+    /// Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
+    /// пока не загружены его соседи.
+    fn apply_view_distance(&mut self) {
+        let fog_end = ((self.settings.view_distance - 1) * CHUNK_SIZE as i32) as f32;
+        self.renderer.set_fog_range(fog_end * 0.65, fog_end);
+        self.streamer.set_view_distance(self.settings.view_distance);
     }
 
     /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.
     fn save(&mut self) {
         let started = Instant::now();
+        self.gameplay.close_inventory();
         self.streamer.flush(&mut self.world);
         if self.save_meta() {
             tracing::info!(elapsed = ?started.elapsed(), "Мир сохранён");
@@ -279,6 +306,8 @@ impl State {
             yaw: self.camera.yaw,
             pitch: self.camera.pitch,
             flying: self.player.flying,
+            creative: self.gameplay.is_creative(),
+            inventory: self.gameplay.inventory.clone(),
         };
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
@@ -312,35 +341,57 @@ impl State {
         self.cursor_grabbed = grab;
     }
 
-    fn edit_block(&mut self, edit: BlockEdit) {
-        let Some(hit) = raycast(
-            &self.world,
-            self.camera.position,
-            self.camera.forward(),
-            REACH,
-        ) else {
+    /// Переключение экрана: в игре курсор захвачен, в окнах — свободен, движение сбрасывается.
+    fn set_screen(&mut self, screen: Screen) {
+        if self.screen == Screen::Inventory && screen != Screen::Inventory {
+            self.gameplay.close_inventory();
+        }
+        self.screen = screen;
+        self.input.reset();
+        self.set_cursor_grab(screen == Screen::Playing);
+    }
+
+    fn break_block(&mut self) {
+        let Some(hit) = self.target.as_ref() else {
             return;
         };
+        let block = self.world.block(hit.block);
+        if block == BlockId::BEDROCK && !self.gameplay.is_creative() {
+            return;
+        }
+        let pos = hit.block;
+        self.world.set_block(pos, BlockId::AIR);
+        self.gameplay.on_block_broken(block, pos);
+    }
 
-        match edit {
-            BlockEdit::Break => self.world.set_block(hit.block, BlockId::AIR),
-            BlockEdit::Place => {
-                // Нулевая нормаль — камера внутри блока; ставить некуда.
-                let target = hit.block + hit.normal;
-                let target_loaded = self
-                    .streamer
-                    .is_loaded(column_of(ChunkPos::split(target).0));
-                if hit.normal != IVec3::ZERO
-                    && target_loaded
-                    && !self.player.intersects_block(target)
-                {
-                    self.world.set_block(target, self.selected_block);
-                }
-            }
+    fn place_block(&mut self) {
+        let Some(hit) = self.target.as_ref() else {
+            return;
+        };
+        let Some(block) = self.gameplay.block_to_place() else {
+            return;
+        };
+        // Нулевая нормаль — камера внутри блока; ставить некуда.
+        let target = hit.block + hit.normal;
+        let target_loaded = self
+            .streamer
+            .is_loaded(column_of(ChunkPos::split(target).0));
+        let blocks_player = block.is_solid() && self.player.intersects_block(target);
+        if hit.normal != IVec3::ZERO && target_loaded && !blocks_player {
+            self.world.set_block(target, block);
+            self.gameplay.consume_placed();
         }
     }
 
-    fn select_block(&mut self, code: KeyCode) -> bool {
+    fn pick_block(&mut self) {
+        if let Some(hit) = self.target.as_ref() {
+            let block = self.world.block(hit.block);
+            self.gameplay.pick_block(block);
+            self.selection_changed = Instant::now();
+        }
+    }
+
+    fn select_slot(&mut self, code: KeyCode) -> bool {
         let slot = match code {
             KeyCode::Digit1 => 0,
             KeyCode::Digit2 => 1,
@@ -353,8 +404,128 @@ impl State {
             KeyCode::Digit9 => 8,
             _ => return false,
         };
-        self.selected_block = PLACEABLE_BLOCKS[slot];
+        self.gameplay.inventory.selected = slot;
+        self.selection_changed = Instant::now();
         true
+    }
+
+    /// Курсор в пикселях интерфейса.
+    fn ui_cursor(&self) -> Option<(f32, f32)> {
+        let ui = self.renderer.ui_begin();
+        self.cursor_position.map(|(x, y)| ui.physical_to_ui(x, y))
+    }
+
+    fn on_mouse_button(&mut self, button: MouseButton) -> Request {
+        match self.screen {
+            Screen::Playing => {
+                if !self.cursor_grabbed {
+                    self.set_cursor_grab(true);
+                    return Request::None;
+                }
+                match button {
+                    MouseButton::Left => self.break_block(),
+                    MouseButton::Right => self.place_block(),
+                    MouseButton::Middle => self.pick_block(),
+                    _ => {}
+                }
+            }
+            Screen::Inventory => {
+                let Some(point) = self.ui_cursor() else {
+                    return Request::None;
+                };
+                let button = match button {
+                    MouseButton::Left => ClickButton::Primary,
+                    MouseButton::Right => ClickButton::Secondary,
+                    _ => return Request::None,
+                };
+                let size = self.renderer.ui_begin().size();
+                let target = hud::inventory_target(size, self.gameplay.is_creative(), point);
+                if target == InventoryTarget::Outside && self.gameplay.cursor_stack.is_none() {
+                    self.set_screen(Screen::Playing);
+                } else {
+                    self.gameplay.inventory_click(target, button);
+                }
+            }
+            Screen::Paused => {
+                if button != MouseButton::Left {
+                    return Request::None;
+                }
+                let Some(point) = self.ui_cursor() else {
+                    return Request::None;
+                };
+                let size = self.renderer.ui_begin().size();
+                let creative = self.gameplay.is_creative();
+                if let Some(action) = hud::pause_action(size, &self.settings, creative, point) {
+                    return self.apply_pause_action(action);
+                }
+            }
+        }
+        Request::None
+    }
+
+    fn apply_pause_action(&mut self, action: PauseAction) -> Request {
+        match action {
+            PauseAction::Resume => self.set_screen(Screen::Playing),
+            PauseAction::SaveAndQuit => return Request::Quit,
+            PauseAction::ToggleMode => {
+                self.gameplay.mode = match self.gameplay.mode {
+                    GameMode::Survival => GameMode::Creative,
+                    GameMode::Creative => {
+                        self.player.flying = false;
+                        GameMode::Survival
+                    }
+                };
+            }
+            PauseAction::ViewDistance(delta) => {
+                self.settings.view_distance += delta;
+                self.settings.clamp();
+                self.apply_view_distance();
+            }
+            PauseAction::Fov(delta) => {
+                self.settings.fov += delta;
+                self.settings.clamp();
+                self.camera.fov_y = (self.settings.fov as f32).to_radians();
+            }
+            PauseAction::Sensitivity(delta) => {
+                self.settings.sensitivity += delta as f32 * 0.25;
+                self.settings.clamp();
+                self.input.sensitivity = self.settings.sensitivity;
+            }
+            PauseAction::ToggleVsync => {
+                self.settings.vsync = !self.settings.vsync;
+                self.vsync = self.settings.vsync;
+                self.renderer.set_vsync(self.vsync);
+                self.window.request_redraw();
+            }
+        }
+        self.settings.save(SETTINGS_FILE.as_ref());
+        Request::None
+    }
+
+    fn on_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
+        let fresh_press = pressed && !repeat;
+        if fresh_press {
+            match (code, self.screen) {
+                (KeyCode::Escape, Screen::Playing) => return self.set_screen(Screen::Paused),
+                (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
+                (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
+                (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
+                (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
+                _ => {}
+            }
+        }
+        if self.screen != Screen::Playing {
+            return;
+        }
+        if fresh_press {
+            if self.select_slot(code) {
+                return;
+            }
+            if code == KeyCode::KeyF && self.gameplay.is_creative() {
+                self.player.toggle_flying();
+            }
+        }
+        self.input.process_key(code, pressed);
     }
 
     /// Шаг конвейера мира: заказать нужные столбцы, встроить готовые результаты рабочих потоков,
@@ -435,10 +606,12 @@ impl State {
         self.last_frame = now;
         self.retry_at = None;
 
-        self.input.apply_mouse_look(&mut self.camera);
-        // Пока столбец под игроком не загружен, мир под ним пуст — физику не запускаем.
+        if self.screen == Screen::Playing {
+            self.input.apply_mouse_look(&mut self.camera);
+        }
+        // Пауза останавливает игрока; пока столбец под ним не загружен, мир под ним пуст.
         let ground_column = column_of(ChunkPos::split(self.player.position.floor().as_ivec3()).0);
-        if self.streamer.is_loaded(ground_column) {
+        if self.screen != Screen::Paused && self.streamer.is_loaded(ground_column) {
             let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
             self.player
                 .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
@@ -446,12 +619,20 @@ impl State {
         self.camera.position = self.player.eye_position();
         self.update_world();
         self.autosave();
-        let overlay = if self.overlay_visible {
-            self.overlay_lines()
-        } else {
-            Vec::new()
-        };
-        self.renderer.set_overlay_lines(&overlay);
+
+        self.target = (self.screen == Screen::Playing)
+            .then(|| {
+                raycast(
+                    &self.world,
+                    self.camera.position,
+                    self.camera.forward(),
+                    REACH,
+                )
+            })
+            .flatten();
+        self.renderer
+            .set_outline(self.target.as_ref().map(|hit| hit.block));
+        self.build_ui();
         self.render_stats = self.renderer.render(&self.camera);
 
         match self.render_stats.outcome {
@@ -477,6 +658,27 @@ impl State {
         {
             self.frame_summary = Some(summary);
         }
+    }
+
+    fn build_ui(&mut self) {
+        let mut ui = self.renderer.ui_begin();
+        let debug_lines = self.overlay_visible.then(|| self.overlay_lines());
+        let since_selection = self.selection_changed.elapsed().as_secs_f32();
+        let view = HudView {
+            screen: self.screen,
+            creative: self.gameplay.is_creative(),
+            inventory: &self.gameplay.inventory,
+            cursor_stack: self.gameplay.cursor_stack,
+            mouse: (!self.cursor_grabbed)
+                .then(|| self.cursor_position.map(|(x, y)| ui.physical_to_ui(x, y)))
+                .flatten(),
+            debug_lines: debug_lines.as_deref(),
+            settings: &self.settings,
+            selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
+            vitals: (!self.gameplay.is_creative()).then_some((20, 20)),
+        };
+        hud::draw(&mut ui, &view);
+        self.renderer.set_ui(&ui);
     }
 
     /// Окно снова видно: рисование возобновляется без скачка времени кадра.
@@ -536,16 +738,30 @@ impl State {
         ));
 
         let position = self.player.position;
-        let mode = if self.player.flying {
+        let movement = if self.player.flying {
             "полёт"
         } else {
             "ходьба"
         };
+        let mode = if self.gameplay.is_creative() {
+            "творческий"
+        } else {
+            "выживание"
+        };
         lines.push(format!(
-            "XYZ {:.1} {:.1} {:.1}  {mode}",
+            "XYZ {:.1} {:.1} {:.1}  {movement}, {mode}",
             position.x, position.y, position.z
         ));
-        lines.push(format!("блок: {}", self.selected_block.def().name));
+        if let Some(hit) = &self.target {
+            let block = self.world.block(hit.block);
+            lines.push(format!(
+                "цель: {} ({} {} {})",
+                block.def().name,
+                hit.block.x,
+                hit.block.y,
+                hit.block.z
+            ));
+        }
         lines
     }
 }
@@ -610,20 +826,39 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(occluded) => state.set_occluded(occluded),
 
             WindowEvent::Focused(false) => {
-                state.set_cursor_grab(false);
-                state.input.reset();
+                if state.screen == Screen::Playing {
+                    state.set_screen(Screen::Paused);
+                } else {
+                    state.input.reset();
+                }
             }
+
+            WindowEvent::CursorMoved { position, .. } => {
+                state.cursor_position = Some((position.x, position.y));
+            }
+
+            WindowEvent::CursorLeft { .. } => state.cursor_position = None,
 
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => match (state.cursor_grabbed, button) {
-                (false, MouseButton::Left) => state.set_cursor_grab(true),
-                (true, MouseButton::Left) => state.edit_block(BlockEdit::Break),
-                (true, MouseButton::Right) => state.edit_block(BlockEdit::Place),
-                _ => {}
-            },
+            } => {
+                if let Request::Quit = state.on_mouse_button(button) {
+                    event_loop.exit();
+                }
+            }
+
+            WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Playing => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
+                    MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
+                };
+                if steps != 0 {
+                    state.gameplay.scroll_hotbar(steps);
+                    state.selection_changed = Instant::now();
+                }
+            }
 
             WindowEvent::KeyboardInput {
                 event:
@@ -634,23 +869,7 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => {
-                let pressed = key_state == ElementState::Pressed;
-                if code == KeyCode::Escape {
-                    if pressed {
-                        state.set_cursor_grab(false);
-                    }
-                } else if !(pressed && !repeat && state.select_block(code)) {
-                    if pressed && !repeat {
-                        match code {
-                            KeyCode::KeyF => state.player.toggle_flying(),
-                            KeyCode::F3 => state.overlay_visible = !state.overlay_visible,
-                            _ => {}
-                        }
-                    }
-                    state.input.process_key(code, pressed);
-                }
-            }
+            } => state.on_key(code, key_state == ElementState::Pressed, repeat),
 
             WindowEvent::RedrawRequested => state.redraw(),
 
@@ -679,87 +898,5 @@ impl ApplicationHandler for App {
         {
             state.input.process_mouse(dx, dy);
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct FrameSummary {
-    fps: f64,
-    frame_ms: f64,
-    worst_frame_ms: f64,
-    cpu_ms: f64,
-    worst_cpu_ms: f64,
-    /// Среднее ожидание свободного кадра поверхности (vsync или занятый GPU).
-    wait_ms: f64,
-    /// Среднее время GPU на проход отрисовки, если оно измеряется.
-    gpu_ms: Option<f64>,
-}
-
-/// Раз в секунду считает FPS, среднее и худшее время кадра и время работы главного потока.
-struct FrameStats {
-    period_start: Instant,
-    frames: u32,
-    frame_total: Duration,
-    frame_worst: Duration,
-    cpu_total: Duration,
-    cpu_worst: Duration,
-    wait_total: Duration,
-    gpu_total: Duration,
-    gpu_samples: u32,
-}
-
-impl FrameStats {
-    const PERIOD: Duration = Duration::from_secs(1);
-
-    fn new() -> Self {
-        Self {
-            period_start: Instant::now(),
-            frames: 0,
-            frame_total: Duration::ZERO,
-            frame_worst: Duration::ZERO,
-            cpu_total: Duration::ZERO,
-            cpu_worst: Duration::ZERO,
-            wait_total: Duration::ZERO,
-            gpu_total: Duration::ZERO,
-            gpu_samples: 0,
-        }
-    }
-
-    fn record(
-        &mut self,
-        frame_time: Duration,
-        cpu_time: Duration,
-        wait_time: Duration,
-        gpu_time: Option<Duration>,
-    ) -> Option<FrameSummary> {
-        self.frames += 1;
-        self.wait_total += wait_time;
-        if let Some(gpu_time) = gpu_time {
-            self.gpu_total += gpu_time;
-            self.gpu_samples += 1;
-        }
-        self.frame_total += frame_time;
-        self.frame_worst = self.frame_worst.max(frame_time);
-        self.cpu_total += cpu_time;
-        self.cpu_worst = self.cpu_worst.max(cpu_time);
-
-        let elapsed = self.period_start.elapsed();
-        if elapsed < Self::PERIOD {
-            return None;
-        }
-
-        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
-        let frames = self.frames as f64;
-        let summary = FrameSummary {
-            fps: frames / elapsed.as_secs_f64(),
-            frame_ms: ms(self.frame_total) / frames,
-            worst_frame_ms: ms(self.frame_worst),
-            cpu_ms: ms(self.cpu_total) / frames,
-            worst_cpu_ms: ms(self.cpu_worst),
-            wait_ms: ms(self.wait_total) / frames,
-            gpu_ms: (self.gpu_samples > 0).then(|| ms(self.gpu_total) / self.gpu_samples as f64),
-        };
-        *self = Self::new();
-        Some(summary)
     }
 }

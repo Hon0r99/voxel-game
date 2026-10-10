@@ -110,6 +110,13 @@ impl ChunkStreamer {
         }
     }
 
+    /// Новый радиус загрузки; применяется на следующем `update`.
+    pub fn set_view_distance(&mut self, view_distance: i32) {
+        self.view_distance = view_distance;
+        // Сброс центра заставит `update` заново выгрузить лишнее и заказать недостающее.
+        self.center = None;
+    }
+
     /// Столбец, вокруг которого сейчас загружается мир.
     pub fn center(&self) -> Option<ColumnPos> {
         self.center

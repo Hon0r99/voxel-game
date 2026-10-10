@@ -1,0 +1,614 @@
+//! Экраны интерфейса: хотбар, инвентарь, палитра творческого режима, меню паузы, отладка.
+//!
+//! Раскладка задаётся функциями, общими для отрисовки и для попадания курсора, —
+//! клик всегда приходится туда, где элемент нарисован. Координаты — в пикселях интерфейса.
+
+use crate::{
+    items::{HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
+    renderer::{Color, UiBuilder},
+    settings::Settings,
+};
+
+const SLOT: f32 = 20.0;
+const ICON: f32 = 16.0;
+const PANEL_PADDING: f32 = 8.0;
+const TITLE_HEIGHT: f32 = 12.0;
+/// Зазор между основной сеткой и хотбаром в окне инвентаря.
+const HOTBAR_GAP: f32 = 6.0;
+
+const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+const GRAY: Color = [0.75, 0.75, 0.78, 1.0];
+const YELLOW: Color = [1.0, 0.9, 0.4, 1.0];
+const PANEL: Color = [0.1, 0.1, 0.12, 0.85];
+const SLOT_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.35];
+const SLOT_BORDER: Color = [0.55, 0.55, 0.6, 0.9];
+const DIM: Color = [0.0, 0.0, 0.0, 0.5];
+const HOVER: Color = [1.0, 1.0, 1.0, 0.25];
+const BUTTON: Color = [0.25, 0.25, 0.3, 0.95];
+const BUTTON_HOVER: Color = [0.4, 0.4, 0.5, 0.95];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Playing,
+    Inventory,
+    Paused,
+}
+
+/// Всё, что нужно интерфейсу на этот кадр.
+pub struct HudView<'a> {
+    pub screen: Screen,
+    pub creative: bool,
+    pub inventory: &'a Inventory,
+    /// Стек «в руке» при перекладывании в инвентаре.
+    pub cursor_stack: Option<ItemStack>,
+    /// Курсор мыши в пикселях интерфейса, когда он не захвачен.
+    pub mouse: Option<(f32, f32)>,
+    /// Строки отладочной панели (F3); `None` — панель скрыта.
+    pub debug_lines: Option<&'a [String]>,
+    pub settings: &'a Settings,
+    /// Непрозрачность названия выбранного предмета над хотбаром (0 — скрыто).
+    pub selection_label: f32,
+    /// Здоровье и сытость в половинках (0–20); `None` — творческий режим, полосы скрыты.
+    pub vitals: Option<(u8, u8)>,
+}
+
+/// На что указывает курсор в окне инвентаря.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryTarget {
+    Slot(usize),
+    /// Предмет из палитры творческого режима.
+    Palette(ItemId),
+    /// Внутри окна, но не на слоте.
+    Panel,
+    Outside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PauseAction {
+    Resume,
+    ToggleMode,
+    ViewDistance(i32),
+    Fov(i32),
+    Sensitivity(i32),
+    ToggleVsync,
+    SaveAndQuit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Rect {
+    fn contains(&self, (px, py): (f32, f32)) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+pub fn draw(ui: &mut UiBuilder, view: &HudView) {
+    let size = ui.size();
+
+    if let Some(lines) = view.debug_lines {
+        draw_debug(ui, lines);
+    }
+    if let Some(vitals) = view.vitals {
+        draw_vitals(ui, size, vitals);
+    }
+    draw_hotbar(ui, size, view);
+
+    match view.screen {
+        Screen::Playing => {}
+        Screen::Inventory => draw_inventory(ui, size, view),
+        Screen::Paused => draw_pause(ui, size, view),
+    }
+}
+
+fn draw_debug(ui: &mut UiBuilder, lines: &[String]) {
+    let width = lines
+        .iter()
+        .map(|line| UiBuilder::text_width(line))
+        .fold(0.0, f32::max);
+    let line_step = UiBuilder::LINE_HEIGHT + 3.0;
+    let height = lines.len() as f32 * line_step - 3.0;
+    ui.rect(2.0, 2.0, width + 8.0, height + 8.0, [0.0, 0.0, 0.0, 0.45]);
+    for (row, line) in lines.iter().enumerate() {
+        ui.text(6.0, 6.0 + row as f32 * line_step, line, WHITE);
+    }
+}
+
+fn hotbar_slot(size: (f32, f32), index: usize) -> Rect {
+    let x0 = ((size.0 - HOTBAR_SLOTS as f32 * SLOT) / 2.0).floor();
+    Rect {
+        x: x0 + index as f32 * SLOT,
+        y: size.1 - SLOT - 4.0,
+        w: SLOT,
+        h: SLOT,
+    }
+}
+
+fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
+    for index in 0..HOTBAR_SLOTS {
+        let slot = hotbar_slot(size, index);
+        draw_slot(ui, slot, view.inventory.slots[index], !view.creative);
+    }
+    let selected = hotbar_slot(size, view.inventory.selected);
+    ui.frame(
+        selected.x - 1.0,
+        selected.y - 1.0,
+        SLOT + 2.0,
+        SLOT + 2.0,
+        2.0,
+        WHITE,
+    );
+
+    if view.selection_label > 0.0
+        && let Some(stack) = view.inventory.selected_stack()
+    {
+        let name = stack.item.def().name;
+        let x = ((size.0 - UiBuilder::text_width(name)) / 2.0).floor();
+        let y = selected.y - 12.0 - if view.vitals.is_some() { 10.0 } else { 0.0 };
+        ui.text(x, y, name, [1.0, 1.0, 1.0, view.selection_label]);
+    }
+}
+
+/// Здоровье (красные) и сытость (оранжевые) — по 10 значков, каждый на 2 единицы.
+fn draw_vitals(ui: &mut UiBuilder, size: (f32, f32), (health, food): (u8, u8)) {
+    let first = hotbar_slot(size, 0);
+    let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
+    let y = first.y - 9.0;
+    for index in 0..10u8 {
+        let heart_x = first.x + index as f32 * 8.0;
+        let food_x = last.x + last.w - 7.0 - index as f32 * 8.0;
+        draw_pip(ui, heart_x, y, health, index, [0.9, 0.15, 0.15, 1.0]);
+        draw_pip(ui, food_x, y, food, index, [0.85, 0.55, 0.2, 1.0]);
+    }
+}
+
+fn draw_pip(ui: &mut UiBuilder, x: f32, y: f32, value: u8, index: u8, color: Color) {
+    ui.rect(x, y, 7.0, 7.0, [0.0, 0.0, 0.0, 0.6]);
+    let filled = value.saturating_sub(index * 2).min(2);
+    if filled > 0 {
+        let width = if filled == 2 { 5.0 } else { 2.5 };
+        ui.rect(x + 1.0, y + 1.0, width, 5.0, color);
+    }
+}
+
+fn draw_slot(ui: &mut UiBuilder, slot: Rect, stack: Option<ItemStack>, show_count: bool) {
+    ui.rect(slot.x, slot.y, slot.w, slot.h, SLOT_BACKGROUND);
+    ui.frame(slot.x, slot.y, slot.w, slot.h, 1.0, SLOT_BORDER);
+    if let Some(stack) = stack {
+        draw_stack(ui, slot.x + 2.0, slot.y + 2.0, stack, show_count);
+    }
+}
+
+fn draw_stack(ui: &mut UiBuilder, x: f32, y: f32, stack: ItemStack, show_count: bool) {
+    ui.icon(x, y, ICON, stack.item.icon_layer());
+    if show_count && stack.count > 1 {
+        let text = stack.count.to_string();
+        let width = UiBuilder::text_width(&text);
+        ui.text(x + ICON + 1.0 - width, y + ICON - 6.0, &text, WHITE);
+    }
+}
+
+/// Окно инвентаря: сверху сетка (рюкзак или палитра), внизу хотбар.
+struct InventoryLayout {
+    panel: Rect,
+    grid: (f32, f32),
+    top_rows: usize,
+}
+
+fn palette_rows() -> usize {
+    ItemId::all().count().div_ceil(HOTBAR_SLOTS)
+}
+
+fn inventory_layout(size: (f32, f32), creative: bool) -> InventoryLayout {
+    let top_rows = if creative {
+        palette_rows()
+    } else {
+        (INVENTORY_SLOTS - HOTBAR_SLOTS) / HOTBAR_SLOTS
+    };
+    let width = HOTBAR_SLOTS as f32 * SLOT + 2.0 * PANEL_PADDING;
+    let height = TITLE_HEIGHT + (top_rows + 1) as f32 * SLOT + HOTBAR_GAP + 2.0 * PANEL_PADDING;
+    let panel = Rect {
+        x: ((size.0 - width) / 2.0).floor(),
+        y: ((size.1 - height) / 2.0).floor(),
+        w: width,
+        h: height,
+    };
+    InventoryLayout {
+        grid: (
+            panel.x + PANEL_PADDING,
+            panel.y + PANEL_PADDING + TITLE_HEIGHT,
+        ),
+        panel,
+        top_rows,
+    }
+}
+
+impl InventoryLayout {
+    /// Клетка сетки; строка `top_rows` — хотбар, отделённый зазором.
+    fn cell(&self, row: usize, column: usize) -> Rect {
+        let gap = if row >= self.top_rows {
+            HOTBAR_GAP
+        } else {
+            0.0
+        };
+        Rect {
+            x: self.grid.0 + column as f32 * SLOT,
+            y: self.grid.1 + row as f32 * SLOT + gap,
+            w: SLOT,
+            h: SLOT,
+        }
+    }
+
+    /// Ячейка слота инвентаря (только для режима выживания и хотбара).
+    fn slot(&self, index: usize) -> Rect {
+        if index < HOTBAR_SLOTS {
+            self.cell(self.top_rows, index)
+        } else {
+            let index = index - HOTBAR_SLOTS;
+            self.cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS)
+        }
+    }
+}
+
+pub fn inventory_target(size: (f32, f32), creative: bool, point: (f32, f32)) -> InventoryTarget {
+    let layout = inventory_layout(size, creative);
+    if !layout.panel.contains(point) {
+        return InventoryTarget::Outside;
+    }
+    for index in 0..HOTBAR_SLOTS {
+        if layout.slot(index).contains(point) {
+            return InventoryTarget::Slot(index);
+        }
+    }
+    if creative {
+        for (index, item) in ItemId::all().enumerate() {
+            if layout
+                .cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS)
+                .contains(point)
+            {
+                return InventoryTarget::Palette(item);
+            }
+        }
+    } else {
+        for index in HOTBAR_SLOTS..INVENTORY_SLOTS {
+            if layout.slot(index).contains(point) {
+                return InventoryTarget::Slot(index);
+            }
+        }
+    }
+    InventoryTarget::Panel
+}
+
+fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
+    ui.rect(0.0, 0.0, size.0, size.1, DIM);
+    let layout = inventory_layout(size, view.creative);
+    let panel = layout.panel;
+    ui.rect(panel.x, panel.y, panel.w, panel.h, PANEL);
+    ui.frame(panel.x, panel.y, panel.w, panel.h, 1.0, GRAY);
+    let title = if view.creative {
+        "Предметы"
+    } else {
+        "Инвентарь"
+    };
+    ui.text(layout.grid.0, panel.y + PANEL_PADDING, title, GRAY);
+
+    if view.creative {
+        for (index, item) in ItemId::all().enumerate() {
+            let cell = layout.cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS);
+            draw_slot(ui, cell, Some(ItemStack::new(item, 1)), false);
+        }
+    } else {
+        for index in HOTBAR_SLOTS..INVENTORY_SLOTS {
+            draw_slot(ui, layout.slot(index), view.inventory.slots[index], true);
+        }
+    }
+    for index in 0..HOTBAR_SLOTS {
+        draw_slot(
+            ui,
+            layout.slot(index),
+            view.inventory.slots[index],
+            !view.creative,
+        );
+    }
+
+    let Some(mouse) = view.mouse else {
+        return;
+    };
+    let hovered = match inventory_target(size, view.creative, mouse) {
+        InventoryTarget::Slot(index) => Some((layout.slot(index), view.inventory.slots[index])),
+        InventoryTarget::Palette(item) => {
+            let index = item.0 as usize;
+            Some((
+                layout.cell(index / HOTBAR_SLOTS, index % HOTBAR_SLOTS),
+                Some(ItemStack::new(item, 1)),
+            ))
+        }
+        _ => None,
+    };
+    if let Some((cell, stack)) = hovered {
+        ui.rect(
+            cell.x + 1.0,
+            cell.y + 1.0,
+            cell.w - 2.0,
+            cell.h - 2.0,
+            HOVER,
+        );
+        if let (Some(stack), None) = (stack, view.cursor_stack) {
+            draw_tooltip(ui, mouse, stack.item.def().name);
+        }
+    }
+    if let Some(stack) = view.cursor_stack {
+        draw_stack(
+            ui,
+            mouse.0 - ICON / 2.0,
+            mouse.1 - ICON / 2.0,
+            stack,
+            !view.creative,
+        );
+    }
+}
+
+fn draw_tooltip(ui: &mut UiBuilder, (x, y): (f32, f32), text: &str) {
+    let width = UiBuilder::text_width(text) + 6.0;
+    let (x, y) = (x + 8.0, y - 12.0);
+    ui.rect(
+        x,
+        y,
+        width,
+        UiBuilder::LINE_HEIGHT + 6.0,
+        [0.05, 0.0, 0.1, 0.95],
+    );
+    ui.text(x + 3.0, y + 3.0, text, WHITE);
+}
+
+/// Строка меню: подпись, пара кнопок «−»/«+» или действие всей строки.
+type PauseRow = (
+    String,
+    Option<(PauseAction, PauseAction)>,
+    Option<PauseAction>,
+);
+
+struct Button {
+    rect: Rect,
+    action: Option<PauseAction>,
+    label: String,
+}
+
+fn pause_buttons(size: (f32, f32), settings: &Settings, creative: bool) -> Vec<Button> {
+    const WIDTH: f32 = 180.0;
+    const HEIGHT: f32 = 16.0;
+    const GAP: f32 = 4.0;
+    const SMALL: f32 = 16.0;
+
+    let rows: [PauseRow; 7] = [
+        ("Продолжить".into(), None, Some(PauseAction::Resume)),
+        (
+            format!(
+                "Режим: {}",
+                if creative {
+                    "творческий"
+                } else {
+                    "выживание"
+                }
+            ),
+            None,
+            Some(PauseAction::ToggleMode),
+        ),
+        (
+            format!("Дальность: {}", settings.view_distance),
+            Some((PauseAction::ViewDistance(-2), PauseAction::ViewDistance(2))),
+            None,
+        ),
+        (
+            format!("Обзор: {}°", settings.fov),
+            Some((PauseAction::Fov(-5), PauseAction::Fov(5))),
+            None,
+        ),
+        (
+            format!("Мышь: {:.2}", settings.sensitivity),
+            Some((PauseAction::Sensitivity(-1), PauseAction::Sensitivity(1))),
+            None,
+        ),
+        (
+            format!("Vsync: {}", if settings.vsync { "вкл" } else { "выкл" }),
+            None,
+            Some(PauseAction::ToggleVsync),
+        ),
+        (
+            "Сохранить и выйти".into(),
+            None,
+            Some(PauseAction::SaveAndQuit),
+        ),
+    ];
+
+    let total = rows.len() as f32 * (HEIGHT + GAP) - GAP;
+    let x = ((size.0 - WIDTH) / 2.0).floor();
+    let mut y = ((size.1 - total) / 2.0).floor() + 10.0;
+    let mut buttons = Vec::new();
+    for (label, adjust, action) in rows {
+        match adjust {
+            // Значение и кнопки «−» / «+» справа.
+            Some((minus, plus)) => {
+                let label_width = WIDTH - 2.0 * (SMALL + GAP);
+                buttons.push(Button {
+                    rect: Rect {
+                        x,
+                        y,
+                        w: label_width,
+                        h: HEIGHT,
+                    },
+                    action: None,
+                    label,
+                });
+                for (offset, action, text) in [(0.0, minus, "-"), (1.0, plus, "+")] {
+                    buttons.push(Button {
+                        rect: Rect {
+                            x: x + label_width + GAP + offset * (SMALL + GAP),
+                            y,
+                            w: SMALL,
+                            h: HEIGHT,
+                        },
+                        action: Some(action),
+                        label: text.into(),
+                    });
+                }
+            }
+            None => buttons.push(Button {
+                rect: Rect {
+                    x,
+                    y,
+                    w: WIDTH,
+                    h: HEIGHT,
+                },
+                action,
+                label,
+            }),
+        }
+        y += HEIGHT + GAP;
+    }
+    buttons
+}
+
+pub fn pause_action(
+    size: (f32, f32),
+    settings: &Settings,
+    creative: bool,
+    point: (f32, f32),
+) -> Option<PauseAction> {
+    pause_buttons(size, settings, creative)
+        .into_iter()
+        .find(|button| button.rect.contains(point))
+        .and_then(|button| button.action)
+}
+
+fn draw_pause(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
+    ui.rect(0.0, 0.0, size.0, size.1, DIM);
+    let buttons = pause_buttons(size, view.settings, view.creative);
+    if let Some(first) = buttons.first() {
+        let title = "Пауза";
+        let x = ((size.0 - UiBuilder::text_width(title)) / 2.0).floor();
+        ui.text(x, first.rect.y - 16.0, title, WHITE);
+    }
+
+    for button in &buttons {
+        let rect = button.rect;
+        let hovered = view.mouse.is_some_and(|mouse| rect.contains(mouse));
+        let (background, text) = match (button.action, hovered) {
+            (None, _) => ([0.0, 0.0, 0.0, 0.0], GRAY),
+            (Some(_), true) => (BUTTON_HOVER, YELLOW),
+            (Some(_), false) => (BUTTON, WHITE),
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, background);
+        let width = UiBuilder::text_width(&button.label);
+        let tx = (rect.x + (rect.w - width) / 2.0).floor();
+        let ty = (rect.y + (rect.h - UiBuilder::LINE_HEIGHT) / 2.0).floor();
+        ui.text(tx, ty, &button.label, text);
+    }
+}
+
+/// Пример интерфейса для PNG-превью в тестах рендерера.
+#[cfg(test)]
+pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
+    use crate::items::{ToolKind, ToolTier};
+
+    let mut inventory = Inventory::default();
+    inventory.add(ItemId::COBBLESTONE, 64);
+    inventory.add(ItemId::PLANKS, 23);
+    inventory.add(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 1);
+    inventory.add(ItemId::TALL_GRASS, 5);
+    inventory.add(ItemId::APPLE, 3);
+    inventory.slots[12] = Some(ItemStack::new(ItemId::DIAMOND, 7));
+    inventory.slots[20] = Some(ItemStack::new(ItemId::OAK_LEAVES, 40));
+    inventory.selected = 2;
+
+    let settings = Settings::default();
+    let debug = [
+        "Voxel Engine".to_string(),
+        "60 FPS  кадр 16.67 мс (макс. 21.60)".to_string(),
+        "XYZ -12.5 64.0 3.2  ходьба".to_string(),
+    ];
+    let size = ui.size();
+    let (screen, creative, mouse) = match variant {
+        0 => (Screen::Inventory, false, {
+            let slot = inventory_layout(size, false).slot(12);
+            (slot.x + 10.0, slot.y + 10.0)
+        }),
+        1 => (Screen::Inventory, true, (size.0 / 2.0, size.1 / 2.0)),
+        2 => (Screen::Paused, false, (size.0 / 2.0, size.1 / 2.0 - 2.0)),
+        _ => (Screen::Playing, false, (0.0, 0.0)),
+    };
+    let view = HudView {
+        screen,
+        creative,
+        inventory: &inventory,
+        cursor_stack: None,
+        mouse: Some(mouse),
+        debug_lines: Some(&debug),
+        settings: &settings,
+        selection_label: 1.0,
+        vitals: (!creative).then_some((17, 12)),
+    };
+    draw(ui, &view);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (f32, f32) = (640.0, 400.0);
+
+    fn center(rect: Rect) -> (f32, f32) {
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    }
+
+    #[test]
+    fn every_inventory_slot_is_hit_at_its_center() {
+        let layout = inventory_layout(SIZE, false);
+        for index in 0..INVENTORY_SLOTS {
+            assert_eq!(
+                inventory_target(SIZE, false, center(layout.slot(index))),
+                InventoryTarget::Slot(index)
+            );
+        }
+        assert_eq!(
+            inventory_target(SIZE, false, (1.0, 1.0)),
+            InventoryTarget::Outside
+        );
+    }
+
+    #[test]
+    fn creative_palette_cells_map_to_items() {
+        let layout = inventory_layout(SIZE, true);
+        let cell = layout.cell(1, 2);
+        assert_eq!(
+            inventory_target(SIZE, true, center(cell)),
+            InventoryTarget::Palette(ItemId(11))
+        );
+        assert_eq!(
+            inventory_target(SIZE, true, center(layout.slot(4))),
+            InventoryTarget::Slot(4)
+        );
+    }
+
+    #[test]
+    fn pause_buttons_are_clickable() {
+        let settings = Settings::default();
+        let buttons = pause_buttons(SIZE, &settings, false);
+        for button in &buttons {
+            assert_eq!(
+                pause_action(SIZE, &settings, false, center(button.rect)),
+                button.action
+            );
+        }
+        assert!(
+            buttons
+                .iter()
+                .any(|button| button.action == Some(PauseAction::SaveAndQuit))
+        );
+    }
+}

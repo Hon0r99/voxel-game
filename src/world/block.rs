@@ -77,11 +77,38 @@ pub enum TextureId {
     YellowFlower,
     RedFlower,
     Lava,
+    Cobblestone,
+    Planks,
+    CraftingTableTop,
+    CraftingTableSide,
+    // Иконки предметов, которые не являются блоками.
+    Stick,
+    Coal,
+    IronIngot,
+    GoldIngot,
+    Diamond,
+    Apple,
+    WoodenPickaxe,
+    WoodenAxe,
+    WoodenShovel,
+    WoodenSword,
+    StonePickaxe,
+    StoneAxe,
+    StoneShovel,
+    StoneSword,
+    IronPickaxe,
+    IronAxe,
+    IronShovel,
+    IronSword,
+    DiamondPickaxe,
+    DiamondAxe,
+    DiamondShovel,
+    DiamondSword,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 28] = [
+    pub const ALL: [TextureId; 54] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -110,6 +137,32 @@ impl TextureId {
         TextureId::YellowFlower,
         TextureId::RedFlower,
         TextureId::Lava,
+        TextureId::Cobblestone,
+        TextureId::Planks,
+        TextureId::CraftingTableTop,
+        TextureId::CraftingTableSide,
+        TextureId::Stick,
+        TextureId::Coal,
+        TextureId::IronIngot,
+        TextureId::GoldIngot,
+        TextureId::Diamond,
+        TextureId::Apple,
+        TextureId::WoodenPickaxe,
+        TextureId::WoodenAxe,
+        TextureId::WoodenShovel,
+        TextureId::WoodenSword,
+        TextureId::StonePickaxe,
+        TextureId::StoneAxe,
+        TextureId::StoneShovel,
+        TextureId::StoneSword,
+        TextureId::IronPickaxe,
+        TextureId::IronAxe,
+        TextureId::IronShovel,
+        TextureId::IronSword,
+        TextureId::DiamondPickaxe,
+        TextureId::DiamondAxe,
+        TextureId::DiamondShovel,
+        TextureId::DiamondSword,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -148,6 +201,9 @@ impl BlockId {
     pub const YELLOW_FLOWER: Self = Self(22);
     pub const RED_FLOWER: Self = Self(23);
     pub const LAVA: Self = Self(24);
+    pub const COBBLESTONE: Self = Self(25);
+    pub const PLANKS: Self = Self(26);
+    pub const CRAFTING_TABLE: Self = Self(27);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -295,7 +351,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 25] = [
+static BLOCKS: [BlockDef; 28] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -351,4 +407,12 @@ static BLOCKS: [BlockDef; 25] = [
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
     BlockDef::lava("Лава"),
+    BlockDef::uniform("Булыжник", TextureId::Cobblestone),
+    BlockDef::uniform("Доски", TextureId::Planks),
+    BlockDef::column(
+        "Верстак",
+        TextureId::CraftingTableTop,
+        TextureId::CraftingTableSide,
+        TextureId::Planks,
+    ),
 ];

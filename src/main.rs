@@ -1,6 +1,11 @@
 mod app;
+mod frame_stats;
+mod gameplay;
+mod hud;
 mod input;
+mod items;
 mod renderer;
+mod settings;
 mod simulation;
 mod storage;
 mod streaming;
@@ -34,8 +39,9 @@ fn main() {
         seed: seed.unwrap_or(DEFAULT_SEED),
         seed_explicit: seed.is_some(),
         vsync: match arg_value("--vsync").as_deref() {
-            None | Some("on") => true,
-            Some("off") => false,
+            None => None,
+            Some("on") => Some(true),
+            Some("off") => Some(false),
             Some(other) => panic!("--vsync принимает on или off, а не {other}"),
         },
     };

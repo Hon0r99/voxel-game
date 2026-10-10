@@ -17,7 +17,10 @@ use std::{
 
 use glam::{IVec2, Vec3};
 
-use crate::world::chunk::{Chunk, ChunkPos};
+use crate::{
+    items::Inventory,
+    world::chunk::{Chunk, ChunkPos},
+};
 
 pub use format::{decode_column, encode_column};
 
@@ -32,6 +35,8 @@ pub struct WorldMeta {
     pub yaw: f32,
     pub pitch: f32,
     pub flying: bool,
+    pub creative: bool,
+    pub inventory: Inventory,
 }
 
 /// Каталог одного мира. Сам по себе не хранит состояния, поэтому безопасно делится между потоками.
@@ -94,8 +99,21 @@ impl WorldStorage {
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
         let p = meta.player_position;
         let text = format!(
-            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\n",
-            meta.seed, p.x, p.y, p.z, meta.yaw, meta.pitch, meta.flying
+            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\n",
+            meta.seed,
+            p.x,
+            p.y,
+            p.z,
+            meta.yaw,
+            meta.pitch,
+            meta.flying,
+            if meta.creative {
+                "creative"
+            } else {
+                "survival"
+            },
+            meta.inventory.selected,
+            meta.inventory.serialize(),
         );
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
@@ -119,6 +137,9 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     let mut player_position = Vec3::ZERO;
     let (mut yaw, mut pitch) = (0.0, 0.0);
     let mut flying = false;
+    let mut creative = false;
+    let mut selected = 0;
+    let mut inventory_text = None;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
@@ -139,6 +160,9 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
                 _ => return Err(invalid(line)),
             },
             "flying" => flying = value.trim().parse().map_err(|_| invalid(line))?,
+            "mode" => creative = value.trim() == "creative",
+            "selected" => selected = value.trim().parse().map_err(|_| invalid(line))?,
+            "inventory" => inventory_text = Some(value.trim().to_string()),
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
         }
@@ -150,6 +174,13 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
         yaw,
         pitch,
         flying,
+        creative,
+        inventory: match inventory_text {
+            Some(text) => {
+                Inventory::deserialize(&text, selected).ok_or_else(|| invalid("inventory"))?
+            }
+            None => Inventory::default(),
+        },
     })
 }
 
@@ -214,6 +245,13 @@ pub(crate) mod tests {
             yaw: 1.5,
             pitch: -0.25,
             flying: true,
+            creative: true,
+            inventory: {
+                let mut inventory = Inventory::default();
+                inventory.add(crate::items::ItemId::PLANKS, 30);
+                inventory.selected = 3;
+                inventory
+            },
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta));
