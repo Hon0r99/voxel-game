@@ -602,7 +602,11 @@ mod bench {
             phases[4] += lap.elapsed();
         }
         let n = columns.len() as u32;
-        eprintln!("столбец в среднем {:?}", started.elapsed() / n);
+        crate::bench::report_time(
+            "генерация столбца",
+            started.elapsed() / n,
+            Duration::from_micros(600),
+        );
         for (name, phase) in [
             "рельеф и биомы",
             "блоки и пещеры",

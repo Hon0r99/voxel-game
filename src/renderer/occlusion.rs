@@ -452,6 +452,11 @@ mod bench {
             println!(
                 "{name} ({camera}): ячеек {marked}, обход {elapsed:?}, достижимо {reachable} из {with_faces} чанков с проходами"
             );
+            crate::bench::report_time(
+                &format!("обход отсечения {name}"),
+                elapsed,
+                std::time::Duration::from_micros(500),
+            );
         }
     }
 

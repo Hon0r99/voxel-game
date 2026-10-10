@@ -729,7 +729,11 @@ mod tests {
         for _ in 0..runs {
             std::hint::black_box(compute_column_light(&region));
         }
-        println!("свет столбца: {:?} в среднем", started.elapsed() / runs);
+        crate::bench::report_time(
+            "свет столбца",
+            started.elapsed() / runs,
+            std::time::Duration::from_micros(800),
+        );
     }
 
     #[test]

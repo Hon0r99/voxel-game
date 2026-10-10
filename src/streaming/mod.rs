@@ -557,6 +557,18 @@ mod tests {
                             memory.blocks as f64 / 1048576.0,
                             memory.light as f64 / 1048576.0
                         );
+                        // Цели — для дальности 32 (по умолчанию).
+                        crate::bench::report_time(
+                            "загрузка дальности 32",
+                            started.elapsed(),
+                            Duration::from_millis(1500),
+                        );
+                        crate::bench::report(
+                            "память блоков и света",
+                            (memory.blocks + memory.light) as f64 / 1048576.0,
+                            100.0,
+                            "МБ",
+                        );
                         // Перелёт на 8 столбцов: догрузка полосы.
                         camera.x += 8.0 * 16.0;
                         moved_at = Some(Instant::now());
@@ -586,6 +598,11 @@ mod tests {
             percentile(0.5),
             percentile(0.99),
             frames.last().unwrap(),
+        );
+        crate::bench::report_time(
+            "p99 главного потока при загрузке",
+            percentile(0.99),
+            Duration::from_millis(7),
         );
         for (name, slot) in [
             ("streamer", 0),

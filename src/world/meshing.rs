@@ -1048,6 +1048,11 @@ mod tests {
             build / n,
             decor / n
         );
+        crate::bench::report_time(
+            "меш чанка с копией окрестности",
+            (copy + build) / n,
+            Duration::from_micros(250),
+        );
     }
 
     /// Чанк камня в толще камня мешить не нужно; стоит открыть одного соседа

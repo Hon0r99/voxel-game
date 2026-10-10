@@ -1,5 +1,7 @@
 mod app;
 mod audio;
+#[cfg(test)]
+mod bench;
 mod containers;
 mod crafting;
 mod frame_stats;
