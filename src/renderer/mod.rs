@@ -1049,12 +1049,36 @@ mod tests {
         renderer.set_lod_clip(glam::Vec2::splat(8.0), (radius as f32 - 1.5) * 16.0);
 
         let ground = generator.height(8, 8) as f32;
+        // Камера смотрит на берег и мобов на нём, за ними — дальний рельеф.
         let mut camera = Camera::looking_at(
-            Vec3::new(8.0, ground + 30.0, 8.0),
-            Vec3::new(60.0, ground, -60.0),
+            Vec3::new(10.0, ground + 6.0, 12.0),
+            Vec3::new(40.0, ground - 2.0, -30.0),
         );
         camera.z_far = 1500.0;
         renderer.set_fog_range(300.0, 620.0);
+
+        // Мобы перед камерой: проверка моделей.
+        use crate::simulation::mobs::{Mob, MobKind};
+        let mut boxes = Vec::new();
+        for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+            .into_iter()
+            .enumerate()
+        {
+            // В 7 блоках перед камерой, цепочкой вправо по берегу.
+            let side = 2.0 + index as f32 * 1.8;
+            let (x, z) = (
+                10.0 + 0.58 * 7.0 + 0.81 * side,
+                12.0 - 0.81 * 7.0 + 0.58 * side,
+            );
+            let ground = generator
+                .height(x.floor() as i32, z.floor() as i32)
+                .max(crate::world::generation::SEA_LEVEL);
+            let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
+            mob.yaw = -2.0;
+            mob.walk_phase = 0.6;
+            crate::mob_models::mob_boxes(&mob, 1.0, &mut boxes);
+        }
+        renderer.set_models(boxes);
         let pixels = renderer.render_to_pixels(&camera);
 
         let path =

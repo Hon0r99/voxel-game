@@ -69,6 +69,12 @@ fn recipes() -> &'static [Recipe] {
             ),
             shaped(&["PPP", "P P", "PPP"], &[('P', planks)], ItemId::CHEST, 1),
             shaped(
+                &["WWW", "PPP"],
+                &[('W', Item(ItemId::WOOL)), ('P', planks)],
+                ItemId::BED,
+                1,
+            ),
+            shaped(
                 &["CCC", "C C", "CCC"],
                 &[('C', Item(ItemId::COBBLESTONE))],
                 ItemId::FURNACE,

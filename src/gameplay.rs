@@ -50,6 +50,8 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
         BlockId::FURNACE | BlockId::FURNACE_LIT => (3.5, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::GLASS => (0.3, None, None),
+        BlockId::WOOL => (0.8, None, None),
+        BlockId::BED => (0.2, None, None),
         BlockId::OAK_LEAVES | BlockId::BIRCH_LEAVES | BlockId::SPRUCE_LEAVES => (0.2, None, None),
         BlockId::CACTUS => (0.4, None, None),
         BlockId::TALL_GRASS | BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER | BlockId::TORCH => {

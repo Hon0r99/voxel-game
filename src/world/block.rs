@@ -112,11 +112,16 @@ pub enum TextureId {
     FurnaceFrontLit,
     Glass,
     CookedPorkchop,
+    Wool,
+    BedTop,
+    BedSide,
+    RawBeef,
+    CookedBeef,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 62] = [
+    pub const ALL: [TextureId; 67] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -179,6 +184,11 @@ impl TextureId {
         TextureId::FurnaceFrontLit,
         TextureId::Glass,
         TextureId::CookedPorkchop,
+        TextureId::Wool,
+        TextureId::BedTop,
+        TextureId::BedSide,
+        TextureId::RawBeef,
+        TextureId::CookedBeef,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -226,6 +236,8 @@ impl BlockId {
     /// Горящая печь: тот же блок с огнём в топке, светится.
     pub const FURNACE_LIT: Self = Self(31);
     pub const GLASS: Self = Self(32);
+    pub const WOOL: Self = Self(33);
+    pub const BED: Self = Self(34);
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -407,7 +419,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 33] = [
+static BLOCKS: [BlockDef; 35] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -486,4 +498,11 @@ static BLOCKS: [BlockDef; 33] = [
     ),
     BlockDef::furnace_lit("Горящая печь"),
     BlockDef::glass("Стекло"),
+    BlockDef::uniform("Шерсть", TextureId::Wool),
+    BlockDef::column(
+        "Кровать",
+        TextureId::BedTop,
+        TextureId::BedSide,
+        TextureId::Planks,
+    ),
 ];

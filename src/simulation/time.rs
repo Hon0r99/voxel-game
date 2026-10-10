@@ -32,6 +32,22 @@ impl WorldClock {
         self.seconds += dt as f64;
     }
 
+    /// Ночь: в кровати можно проспать до утра.
+    pub fn is_night(&self) -> bool {
+        self.daylight() < 0.5
+    }
+
+    /// Сон до ближайшего утра (то же время, что и начало нового мира).
+    pub fn sleep_until_morning(&mut self) {
+        let day = (self.seconds / DAY_LENGTH).floor();
+        let morning = day * DAY_LENGTH + START_OF_NEW_WORLD;
+        self.seconds = if morning > self.seconds {
+            morning
+        } else {
+            morning + DAY_LENGTH
+        };
+    }
+
     /// Доля суток: 0 — восход, 0.25 — полдень, 0.5 — закат, 0.75 — полночь.
     pub fn time_of_day(&self) -> f32 {
         (self.seconds / DAY_LENGTH).fract() as f32
@@ -73,6 +89,17 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleeping_at_night_wakes_up_next_morning() {
+        let mut clock = WorldClock {
+            seconds: DAY_LENGTH * 3.0 + DAY_LENGTH * 0.8,
+        };
+        assert!(clock.is_night());
+        clock.sleep_until_morning();
+        assert_eq!(clock.seconds, DAY_LENGTH * 4.0 + START_OF_NEW_WORLD);
+        assert!(!clock.is_night());
+    }
 
     fn at(fraction: f64) -> WorldClock {
         WorldClock {

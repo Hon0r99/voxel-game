@@ -24,7 +24,8 @@ const ZOMBIE_SIGHT: f32 = 24.0;
 const ZOMBIE_REACH: f32 = 1.3;
 /// Дальше этого расстояния от игрока мобы исчезают.
 const DESPAWN_DISTANCE: f32 = 96.0;
-const MAX_PIGS: usize = 10;
+/// Мирных животных всех видов вместе.
+const MAX_ANIMALS: usize = 12;
 const MAX_ZOMBIES: usize = 12;
 /// Мобы появляются на кольце вокруг игрока: не на глазах и не за пределами загруженного мира.
 const SPAWN_MIN_DISTANCE: i32 = 24;
@@ -36,28 +37,38 @@ const DARKNESS: f32 = 7.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MobKind {
     Pig,
+    Sheep,
+    Cow,
     Zombie,
 }
 
 impl MobKind {
+    /// Мирные животные: бродят по траве и убегают от удара.
+    pub fn is_passive(self) -> bool {
+        self != Self::Zombie
+    }
+
     /// Полуширина и высота тела.
     pub fn size(self) -> (f32, f32) {
         match self {
             Self::Pig => (0.45, 0.9),
+            Self::Sheep => (0.45, 1.3),
+            Self::Cow => (0.45, 1.4),
             Self::Zombie => (0.3, 1.9),
         }
     }
 
     fn max_health(self) -> f32 {
         match self {
-            Self::Pig => 10.0,
+            Self::Pig | Self::Cow => 10.0,
+            Self::Sheep => 8.0,
             Self::Zombie => 20.0,
         }
     }
 
     fn speed(self) -> f32 {
         match self {
-            Self::Pig => 2.0,
+            Self::Pig | Self::Sheep | Self::Cow => 2.0,
             Self::Zombie => 3.0,
         }
     }
@@ -68,6 +79,8 @@ impl MobKind {
                 ItemId::RAW_PORKCHOP,
                 1 + (rng.next() % 3) as u8,
             )),
+            Self::Sheep => Some(ItemStack::new(ItemId::WOOL, 1)),
+            Self::Cow => Some(ItemStack::new(ItemId::RAW_BEEF, 1 + (rng.next() % 3) as u8)),
             Self::Zombie => None,
         }
     }
@@ -135,7 +148,7 @@ impl Mob {
         self.hurt = HURT_TIME;
         let away = (self.position - from).with_y(0.0).normalize_or_zero();
         self.velocity += away * 6.0 + Vec3::Y * 5.0;
-        if self.kind == MobKind::Pig {
+        if self.kind.is_passive() {
             self.panic = 5.0;
             self.path.clear();
             self.repath = 0.0;
@@ -311,16 +324,17 @@ impl Mobs {
             around.z + (angle.sin() * distance) as i32,
         );
 
-        // Свиньи — на поверхности, на траве под открытым небом, группами.
-        if self.count(MobKind::Pig) < MAX_PIGS && self.rng.next().is_multiple_of(4) {
+        // Животные — на поверхности, на траве под открытым небом, группами одного вида.
+        let animals = self.list.iter().filter(|mob| mob.kind.is_passive()).count();
+        if animals < MAX_ANIMALS && self.rng.next().is_multiple_of(4) {
+            let kind = [MobKind::Pig, MobKind::Sheep, MobKind::Cow][(self.rng.next() % 3) as usize];
             if let Some(feet) = surface(world, column)
                 && world.block(feet - IVec3::Y) == BlockId::GRASS
                 && light_ready(world, feet)
             {
                 for offset in [IVec3::ZERO, IVec3::X, IVec3::Z] {
                     if pathable(world, feet + offset) {
-                        self.list
-                            .push(Mob::new(MobKind::Pig, center_of(feet + offset)));
+                        self.list.push(Mob::new(kind, center_of(feet + offset)));
                     }
                 }
             }
@@ -390,7 +404,7 @@ fn think(
                 wander(mob, world, rng);
             }
         }
-        MobKind::Pig => {
+        MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
             if mob.panic > 0.0 && mob.repath <= 0.0 {
                 mob.repath = 1.0;
                 let goal = random_nearby(mob.feet_cell(), 8, rng);

@@ -505,6 +505,14 @@ impl State {
     /// еда съедается (если голоден), иначе ставится блок.
     fn use_item(&mut self) {
         let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
+        if let (Some(hit), Some(BlockId::BED)) = (&self.target, targeted) {
+            // Кровать — новая точка возрождения; ночью сон до утра.
+            self.spawn = hit.block.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            if self.clock.is_night() {
+                self.clock.sleep_until_morning();
+            }
+            return;
+        }
         if let (Some(hit), Some(block)) = (&self.target, targeted)
             && has_container(block)
         {

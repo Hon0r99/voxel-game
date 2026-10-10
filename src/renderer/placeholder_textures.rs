@@ -145,7 +145,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::Diamond
         | TextureId::Apple
         | TextureId::RawPorkchop
-        | TextureId::CookedPorkchop => item_icon(texture, x, y),
+        | TextureId::CookedPorkchop
+        | TextureId::RawBeef
+        | TextureId::CookedBeef => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -222,6 +224,33 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
             } else {
                 CLEAR
             }
+        }
+        TextureId::Wool => {
+            // Мягкие завитки: светлые и чуть тёмные пятна.
+            let curl = noise(x / 2, y / 2, 2300);
+            opaque(tint([235, 235, 230], 0.82 + 0.18 * curl + 0.06 * n))
+        }
+        TextureId::BedTop => {
+            // Подушка у изголовья, дальше красное одеяло с подогнутым краем.
+            let pillow = y < 5 && (2..=13).contains(&x);
+            opaque(if pillow {
+                tint([240, 240, 235], 0.95 + 0.05 * n)
+            } else if y >= 5 {
+                tint([180, 30, 35], if y == 5 { 0.75 } else { 0.9 + 0.12 * n })
+            } else {
+                planks(x, y, n)
+            })
+        }
+        TextureId::BedSide => {
+            // Сверху одеяло, ниже деревянная рама с ножками.
+            let leg = y >= 12 && (x < 3 || x > 12);
+            opaque(if y < 6 {
+                tint([180, 30, 35], 0.85 + 0.12 * n)
+            } else if y < 12 || leg {
+                planks(x, y, n)
+            } else {
+                tint(BARK, 0.5)
+            })
         }
         TextureId::Lava => {
             let heat = noise(x / 2, y / 2, 1000);
@@ -357,8 +386,17 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
                 CLEAR
             }
         }
-        TextureId::RawPorkchop | TextureId::CookedPorkchop => {
-            // Кусок мяса: розовый овал с полосой жира и косточкой.
+        TextureId::RawPorkchop
+        | TextureId::CookedPorkchop
+        | TextureId::RawBeef
+        | TextureId::CookedBeef => {
+            // Кусок мяса: овал с полосой жира и косточкой; цвет — по виду и прожарке.
+            let (meat_color, fat_color) = match texture {
+                TextureId::RawPorkchop => ([230, 120, 125], [250, 220, 215]),
+                TextureId::RawBeef => ([190, 40, 40], [240, 200, 190]),
+                TextureId::CookedBeef => ([110, 60, 35], [200, 150, 100]),
+                _ => ([150, 85, 45], [225, 180, 120]),
+            };
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);
             let meat = rx * rx / 40.0 + ry * ry / 18.0 < 1.0;
             let fat = meat && (rx * rx / 40.0 + ry * ry / 18.0) > 0.65;
@@ -366,19 +404,9 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
             if bone {
                 opaque([235, 230, 215])
             } else if fat {
-                let fat = if texture == TextureId::CookedPorkchop {
-                    [225, 180, 120]
-                } else {
-                    [250, 220, 215]
-                };
-                opaque(tint(fat, 0.95 + 0.1 * noise(x, y, 2100)))
+                opaque(tint(fat_color, 0.95 + 0.1 * noise(x, y, 2100)))
             } else if meat {
-                let meat = if texture == TextureId::CookedPorkchop {
-                    [150, 85, 45]
-                } else {
-                    [230, 120, 125]
-                };
-                opaque(tint(meat, 0.85 + 0.25 * noise(x, y, 2100)))
+                opaque(tint(meat_color, 0.85 + 0.25 * noise(x, y, 2100)))
             } else {
                 CLEAR
             }

@@ -34,7 +34,9 @@ impl Material {
             | BlockId::FURNACE
             | BlockId::FURNACE_LIT
             | BlockId::GLASS => Self::Stone,
-            BlockId::DIRT | BlockId::GRASS | BlockId::GRAVEL | BlockId::SNOW => Self::Earth,
+            BlockId::DIRT | BlockId::GRASS | BlockId::GRAVEL | BlockId::SNOW | BlockId::WOOL => {
+                Self::Earth
+            }
             BlockId::SAND => Self::Sand,
             BlockId::OAK_LOG
             | BlockId::BIRCH_LOG
@@ -42,6 +44,7 @@ impl Material {
             | BlockId::PLANKS
             | BlockId::CRAFTING_TABLE
             | BlockId::CHEST
+            | BlockId::BED
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES

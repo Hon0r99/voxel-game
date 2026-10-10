@@ -121,6 +121,10 @@ impl ItemId {
     pub const FURNACE: Self = Self(50);
     pub const GLASS: Self = Self(51);
     pub const COOKED_PORKCHOP: Self = Self(52);
+    pub const WOOL: Self = Self(53);
+    pub const BED: Self = Self(54);
+    pub const RAW_BEEF: Self = Self(55);
+    pub const COOKED_BEEF: Self = Self(56);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
 
@@ -168,7 +172,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 53] = [
+static ITEMS: [ItemDef; 57] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -302,6 +306,10 @@ static ITEMS: [ItemDef; 53] = [
     ItemDef::block("Печь", BlockId::FURNACE),
     ItemDef::block("Стекло", BlockId::GLASS),
     ItemDef::food("Жареная свинина", 8, TextureId::CookedPorkchop),
+    ItemDef::block("Шерсть", BlockId::WOOL),
+    ItemDef::block("Кровать", BlockId::BED),
+    ItemDef::food("Сырая говядина", 3, TextureId::RawBeef),
+    ItemDef::food("Стейк", 8, TextureId::CookedBeef),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
