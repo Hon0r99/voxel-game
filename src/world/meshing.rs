@@ -8,6 +8,7 @@ use super::{
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
     shape::{self, Cuboid},
+    visibility::ChunkVisibility,
 };
 
 /// Доли блока в координатах вершин: формы блоков (полублоки, тонкие стволы) задаются
@@ -119,6 +120,8 @@ pub struct ChunkMesh {
     pub translucent: MeshData,
     /// Пучки травы на травяных блоках — только у чанков рядом с игроком (`DECOR_RADIUS`).
     pub decor: MeshData,
+    /// Связность сторон чанка — для отсечения невидимого под землёй.
+    pub visibility: ChunkVisibility,
 }
 
 /// Радиус травяного декора в чанках по горизонтали от центра загрузки; рендерер рисует
@@ -197,6 +200,11 @@ impl NeighborhoodSnapshot {
             neighbors: std::array::from_fn(|i| world.chunk_arc(pos.offset(neighbor_offset(i)))),
             light,
         }
+    }
+
+    /// Сам чанк (без соседей).
+    pub fn center(&self) -> Option<&Chunk> {
+        self.neighbors[13].as_deref()
     }
 
     pub fn build(&self) -> ChunkNeighborhood {

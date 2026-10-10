@@ -11,6 +11,7 @@ use crate::{
         lighting::{self, ColumnLight, LightRegion},
         lod::{self, LodMesh},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},
+        visibility::ChunkVisibility,
     },
 };
 
@@ -85,10 +86,14 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
             neighborhood,
             decor,
         } => {
-            let neighborhood = neighborhood.build();
+            let snapshot = neighborhood;
+            let neighborhood = snapshot.build();
             let mut mesh = meshing::build_chunk_mesh(&neighborhood);
             if decor {
                 mesh.decor = meshing::build_decor(&neighborhood, pos.origin());
+            }
+            if let Some(chunk) = snapshot.center() {
+                mesh.visibility = ChunkVisibility::of(chunk);
             }
             WorldJobResult::Meshed {
                 pos,

@@ -6,6 +6,7 @@ mod font;
 mod gpu_timer;
 mod map_view;
 mod models;
+mod occlusion;
 mod outline;
 mod placeholder_textures;
 mod post;
@@ -34,6 +35,7 @@ use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
     lod::LodMesh,
     meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
+    visibility::ChunkVisibility,
 };
 use clouds::CloudLayer;
 use crosshair::Crosshair;
@@ -42,6 +44,7 @@ pub use map_view::MAP_SIZE;
 use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
+use occlusion::OcclusionCuller;
 use outline::BlockOutline;
 use post::{HDR_FORMAT, PostProcess};
 use shadows::{SHADOW_RADIUS, ShadowMap};
@@ -212,6 +215,10 @@ pub struct RenderStats {
     /// Чанки, прошедшие frustum culling, из всех загруженных на GPU.
     pub visible_chunks: u32,
     pub total_chunks: u32,
+    /// Чанки в поле зрения, отсечённые как недостижимые из чанка камеры (пещеры за камнем).
+    pub occluded_chunks: u32,
+    /// Время обхода связности, если он был в этом кадре.
+    pub occlusion_time: Option<Duration>,
     pub triangles: u32,
     /// Ожидание свободного кадра поверхности. При vsync сюда уходит почти весь запас кадра,
     /// поэтому для оценки нагрузки его вычитают из времени кадра.
@@ -257,6 +264,10 @@ pub struct Renderer {
     /// Меши чанков плотным массивом (обход каждый кадр) и индекс в нём по позиции.
     chunk_meshes: Vec<GpuChunkMesh>,
     chunk_index: HashMap<ChunkPos, usize>,
+    /// Какие чанки вообще могут быть видны из чанка камеры (пещеры за камнем — нет).
+    occlusion: OcclusionCuller,
+    /// Отсечение по связности включено (камера не внутри непрозрачного блока).
+    occlusion_enabled: bool,
     lod: LodRenderer,
     lod_clip: [f32; 4],
 }
@@ -404,6 +415,8 @@ impl Renderer {
             chunk_pool,
             chunk_meshes: Vec::new(),
             chunk_index: HashMap::new(),
+            occlusion: OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1),
+            occlusion_enabled: true,
             lod,
             lod_clip: [0.0; 4],
         }
@@ -503,6 +516,22 @@ impl Renderer {
         self.lod_clip = [center.x, center.y, radius, 0.0];
     }
 
+    /// Радиус загрузки мира в столбцах — дальше чанков нет, обход отсечения туда не идёт.
+    pub fn set_view_distance(&mut self, view_distance: i32) {
+        self.occlusion.set_radius(view_distance);
+    }
+
+    /// Камера внутри непрозрачного блока (полёт сквозь стены) — отсечение по связности
+    /// выключается: из толщи камня иначе не было бы видно ничего.
+    pub fn set_occlusion_enabled(&mut self, enabled: bool) {
+        self.occlusion_enabled = enabled;
+    }
+
+    /// Связность сторон чанка без меша (воздух, толща камня, выгруженный чанк).
+    pub fn set_chunk_visibility(&mut self, pos: ChunkPos, visibility: ChunkVisibility) {
+        self.occlusion.set(pos, visibility);
+    }
+
     pub fn remove_chunk_mesh(&mut self, pos: ChunkPos) {
         let Some(index) = self.chunk_index.remove(&pos) else {
             return;
@@ -534,6 +563,7 @@ impl Renderer {
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
     pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh, with_decor: bool) {
         self.remove_chunk_mesh(pos);
+        self.occlusion.set(pos, mesh.visibility);
         let pool = &mut self.chunk_pool;
         let opaque = pool.upload(
             &self.device,
@@ -681,12 +711,26 @@ impl Renderer {
         );
 
         stats.total_chunks = self.chunk_meshes.len() as u32;
-        let visible: Vec<&GpuChunkMesh> = self
+        let camera_chunk = ChunkPos::split(camera.position.floor().as_ivec3()).0;
+        let traverse_started = Instant::now();
+        if self
+            .occlusion
+            .update(camera_chunk, self.occlusion_enabled)
+        {
+            stats.occlusion_time = Some(traverse_started.elapsed());
+        }
+        let in_frustum: Vec<&GpuChunkMesh> = self
             .chunk_meshes
             .iter()
             .filter(|chunk| chunk.is_visible(&frustum))
             .collect();
+        let visible: Vec<&GpuChunkMesh> = in_frustum
+            .iter()
+            .copied()
+            .filter(|chunk| self.occlusion.is_reachable(chunk.pos))
+            .collect();
         stats.visible_chunks = visible.len() as u32;
+        stats.occluded_chunks = (in_frustum.len() - visible.len()) as u32;
 
         // Сначала все непрозрачные, затем полупрозрачные от дальних к ближним,
         // чтобы смешивание было корректным.

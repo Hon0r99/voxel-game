@@ -8,6 +8,7 @@ pub mod meshing;
 pub mod noise;
 pub mod raycast;
 pub mod shape;
+pub mod visibility;
 
 use std::{
     collections::{HashMap, HashSet},

@@ -13,6 +13,7 @@ use crate::world::{
     World,
     chunk::ChunkPos,
     meshing::{self, DECOR_RADIUS, NeighborhoodSnapshot},
+    visibility::ChunkVisibility,
 };
 
 /// Отправляет изменённые чанки на мешинг в рабочие потоки и отбрасывает устаревшие результаты.
@@ -29,15 +30,15 @@ impl MeshScheduler {
     }
 
     /// Разбирает грязные чанки, ближние первыми, в пределах бюджета. Отрисовываемые уходят
-    /// на мешинг; для остальных (выгруженных или без загруженных соседей) возвращаются позиции,
-    /// чьи меши нужно убрать.
+    /// на мешинг; для остальных (выгруженных, без загруженных соседей, без граней)
+    /// возвращаются позиции, чьи меши нужно убрать, и связность их сторон для отсечения.
     pub fn dispatch(
         &mut self,
         world: &mut World,
         streamer: &ChunkStreamer,
         tasks: &WorldTasks,
         budget: Duration,
-    ) -> Vec<ChunkPos> {
+    ) -> Vec<(ChunkPos, ChunkVisibility)> {
         let started = Instant::now();
         let center = streamer.center().unwrap_or_default();
         let mut removed = Vec::new();
@@ -51,9 +52,15 @@ impl MeshScheduler {
 
             // Выгруженный чанк, чанк без загруженных соседей и чанк, у которого заведомо
             // нет граней (воздух, толща камня), — без меша.
-            if !streamer.is_renderable(column_of(pos)) || meshing::has_no_faces(world, pos) {
+            let renderable = streamer.is_renderable(column_of(pos));
+            if !renderable || meshing::has_no_faces(world, pos) {
                 self.in_flight.remove(&pos);
-                removed.push(pos);
+                // Выгруженный или неотрисовываемый чанк считается открытым, толща камня — нет.
+                let visibility = match world.chunk(pos) {
+                    Some(chunk) if renderable => ChunkVisibility::of(chunk),
+                    _ => ChunkVisibility::ALL,
+                };
+                removed.push((pos, visibility));
                 continue;
             }
             // Свет столбца ещё не посчитан: когда он придёт, чанк будет помечен заново.

@@ -199,6 +199,8 @@ struct State {
     frame_summary: Option<FrameSummary>,
     /// Память мира — обновляется вместе со сводкой кадров, раз в секунду.
     world_memory: WorldMemory,
+    /// Время последнего обхода отсечения пещер.
+    occlusion_time: Duration,
     log_frames: bool,
     /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
     phases: [Duration; 4],
@@ -380,6 +382,7 @@ impl State {
             frame_stats: FrameStats::new(),
             frame_summary: None,
             world_memory: WorldMemory::default(),
+            occlusion_time: Duration::ZERO,
             log_frames: options.log_frames,
             phases: [Duration::ZERO; 4],
             phase_frames: 0,
@@ -399,6 +402,7 @@ impl State {
         self.renderer.set_fog_range(fog_end * 0.5, fog_end);
         self.camera.z_far = fog_end * 1.5;
         self.streamer.set_view_distance(view_distance);
+        self.renderer.set_view_distance(view_distance);
         // Плитки нужны там, где чанков уже нет; полоса перекрытия прячет ступенчатый край.
         self.lod.set_radii(view_distance - 2, FAR_TERRAIN_RADIUS);
     }
@@ -1003,8 +1007,9 @@ impl State {
             &self.tasks,
             MESH_DISPATCH_BUDGET,
         );
-        for pos in removed {
+        for (pos, visibility) in removed {
             self.renderer.remove_chunk_mesh(pos);
+            self.renderer.set_chunk_visibility(pos, visibility);
         }
 
         let idle = self.streamer.pending_columns() == 0
@@ -1151,7 +1156,13 @@ impl State {
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         self.build_ui();
         let ui_done = Instant::now();
+        let camera_block = self.camera.position.floor().as_ivec3();
+        self.renderer
+            .set_occlusion_enabled(!self.world.block(camera_block).is_opaque());
         self.render_stats = self.renderer.render(&self.camera);
+        if let Some(time) = self.render_stats.occlusion_time {
+            self.occlusion_time = time;
+        }
         // Отрисовка без ожидания свободного кадра поверхности.
         let render_time = ui_done
             .elapsed()
@@ -1193,7 +1204,7 @@ impl State {
                     .phases
                     .map(|phase| phase.as_secs_f64() * 1000.0 / frames as f64);
                 tracing::info!(
-                    "{:.0} FPS кадр {:.2} мс (макс. {:.2}) CPU {:.2} мс (макс. {:.2}) GPU {} | симуляция {simulation:.2} мир {world:.2} интерфейс {ui:.2} отрисовка {render:.2} | чанки {}/{} треуг. {}k",
+                    "{:.0} FPS кадр {:.2} мс (макс. {:.2}) CPU {:.2} мс (макс. {:.2}) GPU {} | симуляция {simulation:.2} мир {world:.2} интерфейс {ui:.2} отрисовка {render:.2} | чанки {}/{} (скрыто пещер {}, обход {:.2} мс) треуг. {}k",
                     summary.fps,
                     summary.frame_ms,
                     summary.worst_frame_ms,
@@ -1204,6 +1215,8 @@ impl State {
                         .map_or("-".to_string(), |gpu| format!("{gpu:.2} мс")),
                     self.render_stats.visible_chunks,
                     self.render_stats.total_chunks,
+                    self.render_stats.occluded_chunks,
+                    self.occlusion_time.as_secs_f32() * 1000.0,
                     self.render_stats.triangles / 1000,
                 );
                 self.phases = [Duration::ZERO; 4];
@@ -1516,11 +1529,13 @@ impl State {
         let RenderStats {
             visible_chunks,
             total_chunks,
+            occluded_chunks,
             triangles,
             ..
         } = self.render_stats;
         lines.push(format!(
-            "чанки {visible_chunks}/{total_chunks}  треуг. {:.1}k",
+            "чанки {visible_chunks}/{total_chunks}  скрыто пещер {occluded_chunks} (обход {:.2} мс)  треуг. {:.1}k",
+            self.occlusion_time.as_secs_f32() * 1000.0,
             triangles as f32 / 1000.0
         ));
         lines.push(format!(
