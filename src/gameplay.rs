@@ -3,8 +3,12 @@
 use glam::IVec3;
 
 use crate::{
+    crafting,
     hud::InventoryTarget,
-    items::{ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop},
+    items::{
+        ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop,
+        click_slot,
+    },
     world::{block::BlockId, noise::hash2},
 };
 
@@ -114,6 +118,10 @@ pub struct Gameplay {
     pub inventory: Inventory,
     /// Стек «в руке» в окне инвентаря.
     pub cursor_stack: Option<ItemStack>,
+    /// Сетка крафта построчно; используется квадрат `craft_size × craft_size`.
+    pub craft_grid: [Option<ItemStack>; 9],
+    /// 2 — в инвентаре, 3 — у верстака.
+    pub craft_size: usize,
 }
 
 impl Gameplay {
@@ -122,6 +130,49 @@ impl Gameplay {
             mode,
             inventory,
             cursor_stack: None,
+            craft_grid: [None; 9],
+            craft_size: 2,
+        }
+    }
+
+    /// Открывается окно крафта нужного размера (инвентарь — 2, верстак — 3).
+    pub fn open_crafting(&mut self, size: usize) {
+        self.craft_size = size;
+    }
+
+    /// Что получится из текущей сетки.
+    pub fn craft_result(&self) -> Option<ItemStack> {
+        let side = self.craft_size;
+        let grid: Vec<Option<ItemId>> = self.craft_grid[..side * side]
+            .iter()
+            .map(|stack| stack.map(|stack| stack.item))
+            .collect();
+        crafting::craft(&grid, side)
+    }
+
+    /// Забрать результат крафта в руку: по одному предмету из каждой клетки сетки.
+    fn take_craft_result(&mut self) {
+        let Some(result) = self.craft_result() else {
+            return;
+        };
+        match &mut self.cursor_stack {
+            None => self.cursor_stack = Some(result),
+            Some(held)
+                if held.item == result.item
+                    && held.count + result.count <= result.item.def().max_stack =>
+            {
+                held.count += result.count;
+            }
+            Some(_) => return,
+        }
+        let side = self.craft_size;
+        for cell in &mut self.craft_grid[..side * side] {
+            if let Some(stack) = cell {
+                stack.count -= 1;
+                if stack.count == 0 {
+                    *cell = None;
+                }
+            }
         }
     }
 
@@ -183,17 +234,29 @@ impl Gameplay {
                     (None, ClickButton::Secondary) => Some(ItemStack::new(item, 1)),
                 };
             }
+            InventoryTarget::CraftGrid(cell) => {
+                click_slot(&mut self.craft_grid[cell], &mut self.cursor_stack, button);
+            }
+            InventoryTarget::CraftOutput => self.take_craft_result(),
             InventoryTarget::Panel | InventoryTarget::Outside => {}
         }
     }
 
-    /// Окно инвентаря закрыто: предмет из руки возвращается в инвентарь.
+    /// Окно инвентаря закрыто: предмет из руки и содержимое сетки крафта возвращаются
+    /// в инвентарь.
     pub fn close_inventory(&mut self) {
-        if let Some(stack) = self.cursor_stack.take()
-            && !self.is_creative()
-        {
-            self.inventory.add(stack.item, stack.count);
+        let creative = self.is_creative();
+        let leftovers = self
+            .cursor_stack
+            .take()
+            .into_iter()
+            .chain(self.craft_grid.iter_mut().filter_map(Option::take));
+        for stack in leftovers {
+            if !creative {
+                self.inventory.add(stack.item, stack.count);
+            }
         }
+        self.craft_size = 2;
     }
 
     /// Выбор слота хотбара колесом мыши: `steps` > 0 — вправо, с переходом по кругу.
@@ -260,6 +323,26 @@ mod tests {
         assert!(harvestable(BlockId::DIAMOND_ORE, Some(iron)));
         assert!(harvestable(BlockId::DIRT, None));
         assert_eq!(break_time(BlockId::BEDROCK, Some(iron)), None);
+    }
+
+    #[test]
+    fn crafting_consumes_one_of_each_ingredient() {
+        let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        gameplay.craft_grid[0] = Some(ItemStack::new(ItemId::OAK_LOG, 2));
+        gameplay.inventory_click(InventoryTarget::CraftOutput, ClickButton::Primary);
+        gameplay.inventory_click(InventoryTarget::CraftOutput, ClickButton::Primary);
+        assert_eq!(
+            gameplay.cursor_stack,
+            Some(ItemStack::new(ItemId::PLANKS, 8))
+        );
+        assert_eq!(gameplay.craft_grid[0], None);
+
+        // Закрытие окна возвращает всё в инвентарь.
+        gameplay.close_inventory();
+        assert_eq!(
+            gameplay.inventory.slots[0],
+            Some(ItemStack::new(ItemId::PLANKS, 8))
+        );
     }
 
     #[test]

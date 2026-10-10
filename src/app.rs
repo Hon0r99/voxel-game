@@ -19,7 +19,7 @@ use crate::{
     audio::{Audio, Material, Sound},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{self, GameMode, Gameplay},
-    hud::{self, HudView, InventoryTarget, PauseAction, Screen},
+    hud::{self, CraftingView, HudView, InventoryTarget, PauseAction, Screen},
     input::InputState,
     items::{ClickButton, Inventory, ItemKind},
     renderer::{Atmosphere, Camera, FrameOutcome, RenderStats, Renderer},
@@ -412,8 +412,15 @@ impl State {
         }
     }
 
-    /// Правая кнопка: еда съедается (если голоден), иначе ставится блок.
+    /// Правая кнопка: верстак открывает крафт 3×3, еда съедается (если голоден),
+    /// иначе ставится блок.
     fn use_item(&mut self) {
+        let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
+        if targeted == Some(BlockId::CRAFTING_TABLE) && !self.gameplay.is_creative() {
+            self.set_screen(Screen::Inventory);
+            self.gameplay.open_crafting(3);
+            return;
+        }
         if let Some(stack) = self.gameplay.inventory.selected_stack()
             && let ItemKind::Food(nourishment) = stack.item.def().kind
         {
@@ -505,7 +512,12 @@ impl State {
                     _ => return Request::None,
                 };
                 let size = self.renderer.ui_begin().size();
-                let target = hud::inventory_target(size, self.gameplay.is_creative(), point);
+                let target = hud::inventory_target(
+                    size,
+                    self.gameplay.is_creative(),
+                    self.gameplay.craft_size,
+                    point,
+                );
                 if target == InventoryTarget::Outside && self.gameplay.cursor_stack.is_none() {
                     self.set_screen(Screen::Playing);
                 } else {
@@ -859,6 +871,11 @@ impl State {
             )),
             air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
             damage_flash: self.damage_flash,
+            crafting: (!self.gameplay.is_creative()).then(|| CraftingView {
+                size: self.gameplay.craft_size,
+                grid: self.gameplay.craft_grid,
+                output: self.gameplay.craft_result(),
+            }),
             break_progress: self.mining.map(|(_, progress)| progress),
         };
         hud::draw(&mut ui, &view);

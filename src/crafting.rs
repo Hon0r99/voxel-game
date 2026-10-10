@@ -1,0 +1,242 @@
+//! Рецепты крафта и их распознавание в сетке 2×2 или 3×3.
+
+use std::sync::OnceLock;
+
+use crate::items::{ItemId, ItemStack, ToolKind, ToolTier};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ingredient {
+    Item(ItemId),
+    /// Бревно любой породы.
+    AnyLog,
+}
+
+impl Ingredient {
+    fn matches(self, item: ItemId) -> bool {
+        match self {
+            Self::Item(wanted) => wanted == item,
+            Self::AnyLog => matches!(
+                item,
+                ItemId::OAK_LOG | ItemId::BIRCH_LOG | ItemId::SPRUCE_LOG
+            ),
+        }
+    }
+}
+
+struct Recipe {
+    /// Строки формы; пробел — пустая клетка. Для бесформенного рецепта — пусто.
+    pattern: Vec<&'static str>,
+    key: Vec<(char, Ingredient)>,
+    /// Ингредиенты бесформенного рецепта (порядок не важен).
+    shapeless: Vec<Ingredient>,
+    result: ItemStack,
+}
+
+fn shaped(pattern: &[&'static str], key: &[(char, Ingredient)], item: ItemId, count: u8) -> Recipe {
+    Recipe {
+        pattern: pattern.to_vec(),
+        key: key.to_vec(),
+        shapeless: Vec::new(),
+        result: ItemStack::new(item, count),
+    }
+}
+
+fn shapeless(ingredients: &[Ingredient], item: ItemId, count: u8) -> Recipe {
+    Recipe {
+        pattern: Vec::new(),
+        key: Vec::new(),
+        shapeless: ingredients.to_vec(),
+        result: ItemStack::new(item, count),
+    }
+}
+
+fn recipes() -> &'static [Recipe] {
+    static RECIPES: OnceLock<Vec<Recipe>> = OnceLock::new();
+    RECIPES.get_or_init(|| {
+        use Ingredient::{AnyLog, Item};
+        let planks = Item(ItemId::PLANKS);
+        let stick = Item(ItemId::STICK);
+
+        let mut recipes = vec![
+            shapeless(&[AnyLog], ItemId::PLANKS, 4),
+            shaped(&["P", "P"], &[('P', planks)], ItemId::STICK, 4),
+            shaped(&["PP", "PP"], &[('P', planks)], ItemId::CRAFTING_TABLE, 1),
+            shaped(
+                &["C", "S"],
+                &[('C', Item(ItemId::COAL)), ('S', stick)],
+                ItemId::TORCH,
+                4,
+            ),
+            // Без печи: руда переплавляется углём прямо в сетке.
+            shapeless(
+                &[Item(ItemId::IRON_ORE), Item(ItemId::COAL)],
+                ItemId::IRON_INGOT,
+                1,
+            ),
+            shapeless(
+                &[Item(ItemId::GOLD_ORE), Item(ItemId::COAL)],
+                ItemId::GOLD_INGOT,
+                1,
+            ),
+        ];
+
+        for (material, tier) in [
+            (ItemId::PLANKS, ToolTier::Wood),
+            (ItemId::COBBLESTONE, ToolTier::Stone),
+            (ItemId::IRON_INGOT, ToolTier::Iron),
+            (ItemId::DIAMOND, ToolTier::Diamond),
+        ] {
+            let key = [('M', Item(material)), ('S', stick)];
+            let tools: [(&[&'static str], ToolKind); 4] = [
+                (&["MMM", " S ", " S "], ToolKind::Pickaxe),
+                (&["MM", "MS", " S"], ToolKind::Axe),
+                (&["M", "S", "S"], ToolKind::Shovel),
+                (&["M", "M", "S"], ToolKind::Sword),
+            ];
+            for (pattern, kind) in tools {
+                recipes.push(shaped(pattern, &key, ItemId::tool(kind, tier), 1));
+            }
+        }
+        recipes
+    })
+}
+
+/// Результат крафта для квадратной сетки `side × side` (построчно).
+pub fn craft(grid: &[Option<ItemId>], side: usize) -> Option<ItemStack> {
+    debug_assert_eq!(grid.len(), side * side);
+    let filled: Vec<(usize, usize, ItemId)> = (0..side * side)
+        .filter_map(|i| grid[i].map(|item| (i % side, i / side, item)))
+        .collect();
+    if filled.is_empty() {
+        return None;
+    }
+
+    // Обрезка до занятой области: форма не зависит от положения в сетке.
+    let min_x = filled.iter().map(|c| c.0).min()?;
+    let max_x = filled.iter().map(|c| c.0).max()?;
+    let min_y = filled.iter().map(|c| c.1).min()?;
+    let max_y = filled.iter().map(|c| c.1).max()?;
+    let (width, height) = (max_x - min_x + 1, max_y - min_y + 1);
+    let cell = |x: usize, y: usize| grid[(min_y + y) * side + min_x + x];
+
+    recipes()
+        .iter()
+        .find(|recipe| {
+            if recipe.pattern.is_empty() {
+                matches_shapeless(recipe, &filled)
+            } else {
+                matches_shaped(recipe, width, height, &cell)
+            }
+        })
+        .map(|recipe| recipe.result)
+}
+
+fn matches_shaped(
+    recipe: &Recipe,
+    width: usize,
+    height: usize,
+    cell: &dyn Fn(usize, usize) -> Option<ItemId>,
+) -> bool {
+    let pattern_width = recipe.pattern[0].len();
+    if recipe.pattern.len() != height || pattern_width != width {
+        return false;
+    }
+    // Форма подходит и в зеркальном виде (топор левый и правый).
+    [false, true].into_iter().any(|mirror| {
+        recipe.pattern.iter().enumerate().all(|(y, row)| {
+            row.chars().enumerate().all(|(x, symbol)| {
+                let x = if mirror { width - 1 - x } else { x };
+                let wanted = recipe
+                    .key
+                    .iter()
+                    .find(|(key, _)| *key == symbol)
+                    .map(|(_, ingredient)| *ingredient);
+                match (wanted, cell(x, y)) {
+                    (None, None) => true,
+                    (Some(ingredient), Some(item)) => ingredient.matches(item),
+                    _ => false,
+                }
+            })
+        })
+    })
+}
+
+fn matches_shapeless(recipe: &Recipe, filled: &[(usize, usize, ItemId)]) -> bool {
+    if recipe.shapeless.len() != filled.len() {
+        return false;
+    }
+    let mut used = vec![false; filled.len()];
+    recipe.shapeless.iter().all(|ingredient| {
+        let found = filled
+            .iter()
+            .enumerate()
+            .find(|(index, (_, _, item))| !used[*index] && ingredient.matches(*item));
+        if let Some((index, _)) = found {
+            used[index] = true;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid3(cells: [Option<ItemId>; 9]) -> Option<ItemStack> {
+        craft(&cells, 3)
+    }
+
+    const P: Option<ItemId> = Some(ItemId::PLANKS);
+    const S: Option<ItemId> = Some(ItemId::STICK);
+    const C: Option<ItemId> = Some(ItemId::COBBLESTONE);
+    const N: Option<ItemId> = None;
+
+    #[test]
+    fn log_becomes_planks_anywhere_in_grid() {
+        let mut cells = [None; 4];
+        cells[3] = Some(ItemId::BIRCH_LOG);
+        assert_eq!(craft(&cells, 2), Some(ItemStack::new(ItemId::PLANKS, 4)));
+    }
+
+    #[test]
+    fn shaped_recipes_ignore_offset_and_accept_mirror() {
+        // Палки в правом столбце.
+        assert_eq!(
+            grid3([N, N, P, N, N, P, N, N, N]),
+            Some(ItemStack::new(ItemId::STICK, 4))
+        );
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone);
+        assert_eq!(
+            grid3([C, C, C, N, S, N, N, S, N]).map(|s| s.item),
+            Some(pickaxe)
+        );
+
+        let axe = ItemId::tool(ToolKind::Axe, ToolTier::Wood);
+        assert_eq!(
+            grid3([P, P, N, P, S, N, N, S, N]).map(|s| s.item),
+            Some(axe)
+        );
+        assert_eq!(
+            grid3([N, P, P, N, S, P, N, S, N]).map(|s| s.item),
+            Some(axe)
+        );
+    }
+
+    #[test]
+    fn wrong_shapes_and_extra_items_do_not_craft() {
+        assert_eq!(grid3([P, P, P, N, S, N, N, N, N]), None);
+        assert_eq!(grid3([P, P, P, N, S, N, N, S, S]), None);
+        assert_eq!(craft(&[None; 4], 2), None);
+    }
+
+    #[test]
+    fn ore_smelts_with_coal() {
+        let cells = [Some(ItemId::COAL), None, None, Some(ItemId::IRON_ORE)];
+        assert_eq!(
+            craft(&cells, 2),
+            Some(ItemStack::new(ItemId::IRON_INGOT, 1))
+        );
+    }
+}

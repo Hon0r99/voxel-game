@@ -335,6 +335,55 @@ pub enum ClickButton {
     Secondary,
 }
 
+/// Клик по слоту с предметом «в руке» (`cursor`), как в Minecraft:
+/// левой кнопкой — взять стек, положить, объединить или поменять местами;
+/// правой — взять половину или положить один предмет.
+pub fn click_slot(
+    target: &mut Option<ItemStack>,
+    cursor: &mut Option<ItemStack>,
+    button: ClickButton,
+) {
+    match (button, *cursor, *target) {
+        (_, None, None) => {}
+        (ClickButton::Primary, None, Some(stack)) => {
+            *cursor = Some(stack);
+            *target = None;
+        }
+        (ClickButton::Secondary, None, Some(mut stack)) => {
+            let taken = stack.count.div_ceil(2);
+            *cursor = Some(ItemStack::new(stack.item, taken));
+            stack.count -= taken;
+            *target = (stack.count > 0).then_some(stack);
+        }
+        (ClickButton::Primary, Some(held), None) => {
+            *target = Some(held);
+            *cursor = None;
+        }
+        (ClickButton::Secondary, Some(mut held), None) => {
+            *target = Some(ItemStack::new(held.item, 1));
+            held.count -= 1;
+            *cursor = (held.count > 0).then_some(held);
+        }
+        (button, Some(mut held), Some(mut stack)) if held.item == stack.item => {
+            let max = stack.item.def().max_stack;
+            let wanted = if button == ClickButton::Primary {
+                held.count
+            } else {
+                1
+            };
+            let moved = wanted.min(max - stack.count);
+            stack.count += moved;
+            held.count -= moved;
+            *target = Some(stack);
+            *cursor = (held.count > 0).then_some(held);
+        }
+        (_, Some(held), Some(stack)) => {
+            *target = Some(held);
+            *cursor = Some(stack);
+        }
+    }
+}
+
 /// 36 слотов; первые 9 — хотбар.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inventory {
@@ -399,46 +448,7 @@ impl Inventory {
     /// левой кнопкой — взять стек, положить, объединить или поменять местами;
     /// правой — взять половину или положить один предмет.
     pub fn click(&mut self, slot: usize, cursor: &mut Option<ItemStack>, button: ClickButton) {
-        let target = &mut self.slots[slot];
-        match (button, *cursor, *target) {
-            (_, None, None) => {}
-            (ClickButton::Primary, None, Some(stack)) => {
-                *cursor = Some(stack);
-                *target = None;
-            }
-            (ClickButton::Secondary, None, Some(mut stack)) => {
-                let taken = stack.count.div_ceil(2);
-                *cursor = Some(ItemStack::new(stack.item, taken));
-                stack.count -= taken;
-                *target = (stack.count > 0).then_some(stack);
-            }
-            (ClickButton::Primary, Some(held), None) => {
-                *target = Some(held);
-                *cursor = None;
-            }
-            (ClickButton::Secondary, Some(mut held), None) => {
-                *target = Some(ItemStack::new(held.item, 1));
-                held.count -= 1;
-                *cursor = (held.count > 0).then_some(held);
-            }
-            (button, Some(mut held), Some(mut stack)) if held.item == stack.item => {
-                let max = stack.item.def().max_stack;
-                let wanted = if button == ClickButton::Primary {
-                    held.count
-                } else {
-                    1
-                };
-                let moved = wanted.min(max - stack.count);
-                stack.count += moved;
-                held.count -= moved;
-                *target = Some(stack);
-                *cursor = (held.count > 0).then_some(held);
-            }
-            (_, Some(held), Some(stack)) => {
-                *target = Some(held);
-                *cursor = Some(stack);
-            }
-        }
+        click_slot(&mut self.slots[slot], cursor, button);
     }
 
     /// Текстовая форма для сохранения: `id:количество` через запятую, `-` — пустой слот.
