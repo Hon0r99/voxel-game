@@ -33,10 +33,16 @@ fn main() {
         world_dir: PathBuf::from(SAVES_DIR).join(world_name),
         seed: seed.unwrap_or(DEFAULT_SEED),
         seed_explicit: seed.is_some(),
+        vsync: match arg_value("--vsync").as_deref() {
+            None | Some("on") => true,
+            Some("off") => false,
+            Some(other) => panic!("--vsync принимает on или off, а не {other}"),
+        },
     };
 
+    // Кадры запрашиваются через request_redraw; между ними цикл событий спит.
     let event_loop = EventLoop::new().expect("Не удалось создать event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = app::App::new(options);
     event_loop.run_app(&mut app).expect("Ошибка event loop");

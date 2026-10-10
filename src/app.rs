@@ -8,14 +8,14 @@ use glam::{IVec3, Vec3};
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
-    event_loop::ActiveEventLoop,
+    event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
 
 use crate::{
     input::InputState,
-    renderer::{Camera, RenderStats, Renderer},
+    renderer::{Camera, FrameOutcome, RenderStats, Renderer},
     simulation::player::Player,
     storage::{WorldMeta, WorldStorage},
     streaming::{
@@ -53,6 +53,9 @@ const VIEW_DISTANCE_CHUNKS: i32 = 12;
 /// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Через сколько повторить кадр, если поверхность недоступна, а winit не сообщил о перекрытии окна.
+const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
+
 /// Дальность, на которой можно ломать и ставить блоки.
 const REACH: f32 = 8.0;
 
@@ -76,6 +79,8 @@ pub struct AppOptions {
     pub seed: u64,
     /// Seed указан явно в командной строке.
     pub seed_explicit: bool,
+    /// Ждать обновления экрана; без vsync FPS показывает реальный запас производительности.
+    pub vsync: bool,
 }
 
 pub struct App {
@@ -108,6 +113,15 @@ struct State {
     cursor_grabbed: bool,
     selected_block: BlockId,
 
+    /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
+    /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
+    /// всё равно ограничил бы их частотой монитора.
+    vsync: bool,
+    /// Окно полностью закрыто другими окнами или свёрнуто — кадры не рисуются.
+    occluded: bool,
+    /// Когда повторить кадр, если поверхность была недоступна.
+    retry_at: Option<Instant>,
+
     last_frame: Instant,
     last_autosave: Instant,
     frame_stats: FrameStats,
@@ -138,6 +152,7 @@ impl State {
         let mut renderer = pollster::block_on(Renderer::new(
             event_loop.owned_display_handle(),
             window.clone(),
+            options.vsync,
         ));
 
         // Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
@@ -222,6 +237,9 @@ impl State {
             player,
             input: InputState::default(),
             cursor_grabbed: false,
+            vsync: options.vsync,
+            occluded: false,
+            retry_at: None,
             selected_block: PLACEABLE_BLOCKS[0],
             last_frame: Instant::now(),
             last_autosave: Instant::now(),
@@ -413,6 +431,7 @@ impl State {
         let now = Instant::now();
         let frame_time = now - self.last_frame;
         self.last_frame = now;
+        self.retry_at = None;
 
         self.input.apply_mouse_look(&mut self.camera);
         // Пока столбец под игроком не загружен, мир под ним пуст — физику не запускаем.
@@ -427,9 +446,43 @@ impl State {
         self.autosave();
         self.render_stats = self.renderer.render(&self.camera);
 
-        if let Some(summary) = self.frame_stats.record(frame_time) {
+        match self.render_stats.outcome {
+            FrameOutcome::Presented | FrameOutcome::Retry => {
+                if self.vsync && !self.occluded {
+                    self.window.request_redraw();
+                }
+            }
+            FrameOutcome::Unavailable => {
+                self.retry_at = Some(Instant::now() + UNAVAILABLE_RETRY);
+            }
+        }
+
+        // Время работы кадра без ожидания vsync — реальная нагрузка на главный поток.
+        let cpu_time = now.elapsed().saturating_sub(self.render_stats.surface_wait);
+        if self.render_stats.outcome == FrameOutcome::Presented
+            && let Some(summary) = self.frame_stats.record(
+                frame_time,
+                cpu_time,
+                self.render_stats.surface_wait,
+                self.render_stats.gpu_time,
+            )
+        {
             self.frame_summary = Some(summary);
             self.update_title();
+        }
+    }
+
+    /// Окно снова видно: рисование возобновляется без скачка времени кадра.
+    fn set_occluded(&mut self, occluded: bool) {
+        if self.occluded == occluded {
+            return;
+        }
+        self.occluded = occluded;
+        tracing::debug!(occluded, "Видимость окна изменилась");
+        if !occluded {
+            self.last_frame = Instant::now();
+            self.frame_stats = FrameStats::new();
+            self.window.request_redraw();
         }
     }
 
@@ -437,16 +490,26 @@ impl State {
         let mut title = String::from(WINDOW_TITLE);
         if let Some(FrameSummary {
             fps,
-            average_ms,
-            worst_ms,
+            frame_ms,
+            worst_frame_ms,
+            cpu_ms,
+            worst_cpu_ms,
+            wait_ms,
+            gpu_ms,
         }) = self.frame_summary
         {
-            title += &format!(" | {fps:.0} FPS | кадр {average_ms:.2} мс, макс. {worst_ms:.2} мс");
+            let gpu = gpu_ms.map_or(String::from("—"), |gpu| format!("{gpu:.2} мс"));
+            title += &format!(
+                " | {fps:.0} FPS | кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2}) \
+                 | CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2}) | GPU {gpu} \
+                 | ожидание {wait_ms:.2} мс"
+            );
         }
         let RenderStats {
             visible_chunks,
             total_chunks,
             triangles,
+            ..
         } = self.render_stats;
         let pending = self.streamer.pending_columns();
         let loading = if pending > 0 {
@@ -480,6 +543,35 @@ impl ApplicationHandler for App {
         self.state = Some(state);
     }
 
+    /// С vsync кадры идут по запросам перерисовки, между ними цикл спит. Без vsync кадр рисуется
+    /// здесь же, сразу после разбора событий. Если поверхность была недоступна, цикл просыпается
+    /// по таймеру и пробует снова; пока окно закрыто, цикл просто спит.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        if state.occluded {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+
+        match state.retry_at {
+            Some(retry_at) if Instant::now() < retry_at => {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(retry_at));
+            }
+            Some(_) => {
+                state.retry_at = None;
+                state.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            None if !state.vsync => {
+                state.redraw();
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -496,6 +588,8 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 state.renderer.resize(size.width, size.height);
             }
+
+            WindowEvent::Occluded(occluded) => state.set_occluded(occluded),
 
             WindowEvent::Focused(false) => {
                 state.set_cursor_grab(false);
@@ -537,10 +631,7 @@ impl ApplicationHandler for App {
                 }
             }
 
-            WindowEvent::RedrawRequested => {
-                state.redraw();
-                state.window.request_redraw();
-            }
+            WindowEvent::RedrawRequested => state.redraw(),
 
             _ => {}
         }
@@ -573,16 +664,27 @@ impl ApplicationHandler for App {
 #[derive(Clone, Copy)]
 struct FrameSummary {
     fps: f64,
-    average_ms: f64,
-    worst_ms: f64,
+    frame_ms: f64,
+    worst_frame_ms: f64,
+    cpu_ms: f64,
+    worst_cpu_ms: f64,
+    /// Среднее ожидание свободного кадра поверхности (vsync или занятый GPU).
+    wait_ms: f64,
+    /// Среднее время GPU на проход отрисовки, если оно измеряется.
+    gpu_ms: Option<f64>,
 }
 
-/// Раз в секунду считает FPS, среднее и худшее время кадра.
+/// Раз в секунду считает FPS, среднее и худшее время кадра и время работы главного потока.
 struct FrameStats {
     period_start: Instant,
     frames: u32,
-    total: Duration,
-    worst: Duration,
+    frame_total: Duration,
+    frame_worst: Duration,
+    cpu_total: Duration,
+    cpu_worst: Duration,
+    wait_total: Duration,
+    gpu_total: Duration,
+    gpu_samples: u32,
 }
 
 impl FrameStats {
@@ -592,25 +694,49 @@ impl FrameStats {
         Self {
             period_start: Instant::now(),
             frames: 0,
-            total: Duration::ZERO,
-            worst: Duration::ZERO,
+            frame_total: Duration::ZERO,
+            frame_worst: Duration::ZERO,
+            cpu_total: Duration::ZERO,
+            cpu_worst: Duration::ZERO,
+            wait_total: Duration::ZERO,
+            gpu_total: Duration::ZERO,
+            gpu_samples: 0,
         }
     }
 
-    fn record(&mut self, frame_time: Duration) -> Option<FrameSummary> {
+    fn record(
+        &mut self,
+        frame_time: Duration,
+        cpu_time: Duration,
+        wait_time: Duration,
+        gpu_time: Option<Duration>,
+    ) -> Option<FrameSummary> {
         self.frames += 1;
-        self.total += frame_time;
-        self.worst = self.worst.max(frame_time);
+        self.wait_total += wait_time;
+        if let Some(gpu_time) = gpu_time {
+            self.gpu_total += gpu_time;
+            self.gpu_samples += 1;
+        }
+        self.frame_total += frame_time;
+        self.frame_worst = self.frame_worst.max(frame_time);
+        self.cpu_total += cpu_time;
+        self.cpu_worst = self.cpu_worst.max(cpu_time);
 
         let elapsed = self.period_start.elapsed();
         if elapsed < Self::PERIOD {
             return None;
         }
 
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+        let frames = self.frames as f64;
         let summary = FrameSummary {
-            fps: self.frames as f64 / elapsed.as_secs_f64(),
-            average_ms: self.total.as_secs_f64() * 1000.0 / self.frames as f64,
-            worst_ms: self.worst.as_secs_f64() * 1000.0,
+            fps: frames / elapsed.as_secs_f64(),
+            frame_ms: ms(self.frame_total) / frames,
+            worst_frame_ms: ms(self.frame_worst),
+            cpu_ms: ms(self.cpu_total) / frames,
+            worst_cpu_ms: ms(self.cpu_worst),
+            wait_ms: ms(self.wait_total) / frames,
+            gpu_ms: (self.gpu_samples > 0).then(|| ms(self.gpu_total) / self.gpu_samples as f64),
         };
         *self = Self::new();
         Some(summary)

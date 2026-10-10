@@ -1,12 +1,17 @@
 mod camera;
 mod crosshair;
+mod gpu_timer;
 mod placeholder_textures;
 mod texture;
 
 pub use camera::Camera;
 use camera::Frustum;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use glam::Vec3;
 use wgpu::util::DeviceExt;
@@ -17,6 +22,7 @@ use crate::world::{
     meshing::{BlockVertex, ChunkMesh, MeshData},
 };
 use crosshair::Crosshair;
+use gpu_timer::GpuTimer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 
 const SHADER: &str = include_str!("../../shaders/block.wgsl");
@@ -119,13 +125,30 @@ impl GpuChunkMesh {
     }
 }
 
+/// Чем закончилась попытка нарисовать кадр.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameOutcome {
+    #[default]
+    Presented,
+    /// Поверхность пересоздана — следующий кадр можно рисовать сразу.
+    Retry,
+    /// Окно сейчас не видно (закрыто, свёрнуто) — рисовать нет смысла, повторить позже.
+    Unavailable,
+}
+
 /// Что было нарисовано за кадр.
 #[derive(Clone, Copy, Default)]
 pub struct RenderStats {
+    pub outcome: FrameOutcome,
     /// Чанки, прошедшие frustum culling, из всех загруженных на GPU.
     pub visible_chunks: u32,
     pub total_chunks: u32,
     pub triangles: u32,
+    /// Ожидание свободного кадра поверхности. При vsync сюда уходит почти весь запас кадра,
+    /// поэтому для оценки нагрузки его вычитают из времени кадра.
+    pub surface_wait: Duration,
+    /// Время прохода отрисовки на GPU по последнему готовому замеру (запаздывает на 1–2 кадра).
+    pub gpu_time: Option<Duration>,
 }
 
 impl RenderStats {
@@ -147,6 +170,7 @@ pub struct Renderer {
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
+    gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
 
@@ -154,7 +178,9 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub async fn new(display: OwnedDisplayHandle, window: Arc<Window>) -> Self {
+    /// `vsync` — ждать обновления экрана (FPS не выше частоты монитора, без разрывов кадра);
+    /// без него кадры показываются сразу — режим для замера реального запаса производительности.
+    pub async fn new(display: OwnedDisplayHandle, window: Arc<Window>, vsync: bool) -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(display),
         ));
@@ -177,16 +203,36 @@ impl Renderer {
         tracing::info!(gpu = %info.name, backend = ?info.backend, "GPU выбран");
 
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&wgpu::DeviceDescriptor {
+                // Замер времени GPU, если адаптер его поддерживает.
+                required_features: adapter.features() & GpuTimer::FEATURES,
+                ..Default::default()
+            })
             .await
             .expect("Не удалось создать GPU device");
 
         let size = window.inner_size();
-        let config = surface
+        let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .expect("Не удалось настроить поверхность");
+        config.present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
         surface.configure(&device, &config);
-        tracing::info!(format = ?config.format, present_mode = ?config.present_mode, "Surface настроен");
+
+        let refresh_hz = window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .map(|millihertz| millihertz as f32 / 1000.0);
+        tracing::info!(
+            format = ?config.format,
+            present_mode = ?config.present_mode,
+            supported = ?surface.get_capabilities(&adapter).present_modes,
+            monitor_hz = ?refresh_hz,
+            "Surface настроен"
+        );
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame-uniforms"),
@@ -207,6 +253,11 @@ impl Renderer {
             }],
         });
 
+        let gpu_timer = GpuTimer::new(&device, &queue);
+        if gpu_timer.is_none() {
+            tracing::warn!("Адаптер не поддерживает timestamp queries — время GPU не измеряется");
+        }
+
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
         crosshair.resize(&queue, config.width, config.height, window.scale_factor());
@@ -223,6 +274,7 @@ impl Renderer {
             block_textures,
             depth,
             crosshair,
+            gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             chunk_meshes: HashMap::new(),
         }
@@ -281,17 +333,22 @@ impl Renderer {
     pub fn render(&mut self, camera: &Camera) -> RenderStats {
         let mut stats = RenderStats::default();
 
-        let frame = match self.surface.get_current_texture() {
+        let acquire_started = Instant::now();
+        let acquired = self.surface.get_current_texture();
+        stats.surface_wait = acquire_started.elapsed();
+
+        let frame = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
 
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                self.window.request_redraw();
+                stats.outcome = FrameOutcome::Retry;
                 return stats;
             }
 
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                stats.outcome = FrameOutcome::Unavailable;
                 return stats;
             }
 
@@ -337,6 +394,7 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        let timer_slot = self.gpu_timer.as_ref().and_then(GpuTimer::begin_frame);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -368,7 +426,9 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timer_slot
+                    .zip(self.gpu_timer.as_ref())
+                    .map(|(slot, timer)| timer.timestamp_writes(slot)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -393,7 +453,19 @@ impl Renderer {
             self.crosshair.draw(&mut pass);
         }
 
+        let resolved = self
+            .gpu_timer
+            .as_ref()
+            .map(|timer| timer.resolve_previous(&mut encoder, timer_slot))
+            .unwrap_or_default();
         self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &self.gpu_timer {
+            timer.map(&resolved);
+        }
+        stats.gpu_time = self
+            .gpu_timer
+            .as_ref()
+            .and_then(|timer| timer.collect(&self.device));
 
         self.window.pre_present_notify();
         self.queue.present(frame);
