@@ -243,7 +243,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         }
         TextureId::BedSide => {
             // Сверху одеяло, ниже деревянная рама с ножками.
-            let leg = y >= 12 && (x < 3 || x > 12);
+            let leg = y >= 12 && !(3..=12).contains(&x);
             opaque(if y < 6 {
                 tint([180, 30, 35], 0.85 + 0.12 * n)
             } else if y < 12 || leg {
