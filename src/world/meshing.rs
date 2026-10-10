@@ -2,7 +2,7 @@ use glam::IVec3;
 
 use super::{
     World,
-    block::{BlockId, Face},
+    block::{BlockId, Face, RenderLayer},
     chunk::{CHUNK_SIZE, ChunkPos},
 };
 
@@ -23,6 +23,13 @@ pub struct BlockVertex {
 pub struct MeshData {
     pub vertices: Vec<BlockVertex>,
     pub indices: Vec<u32>,
+}
+
+/// Меш чанка, разделённый по проходам отрисовки.
+#[derive(Default)]
+pub struct ChunkMesh {
+    pub opaque: MeshData,
+    pub translucent: MeshData,
 }
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
@@ -126,27 +133,34 @@ const CORNER_UVS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0
 /// Постоянное затенение сторон, как в классическом Minecraft.
 const FACE_SHADE: [f32; 6] = [0.6, 0.6, 1.0, 0.5, 0.8, 0.8];
 
-/// Строит меш чанка: только грани, не закрытые соседним непрозрачным блоком,
-/// в том числе из соседних чанков.
-pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> MeshData {
-    let mut mesh = MeshData::default();
+/// Строит меш чанка. Грань пропускается, если её закрывает непрозрачный сосед
+/// (в том числе из соседнего чанка) или такой же блок — например, вода рядом с водой.
+pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
+    let mut mesh = ChunkMesh::default();
     let size = CHUNK_SIZE as i32;
 
     for y in 0..size {
         for z in 0..size {
             for x in 0..size {
-                let Some(textures) = neighborhood.get(x, y, z).def().textures else {
+                let block = neighborhood.get(x, y, z);
+                let def = block.def();
+                let Some(textures) = def.textures else {
                     continue;
+                };
+                let target = match def.layer {
+                    RenderLayer::Opaque => &mut mesh.opaque,
+                    RenderLayer::Translucent => &mut mesh.translucent,
                 };
 
                 for face in Face::ALL {
                     let [dx, dy, dz] = face.normal();
-                    if neighborhood.get(x + dx, y + dy, z + dz).is_opaque() {
+                    let neighbor = neighborhood.get(x + dx, y + dy, z + dz);
+                    if neighbor.is_opaque() || neighbor == block {
                         continue;
                     }
 
                     let origin = [x as f32, y as f32, z as f32];
-                    mesh.push_face(origin, face, textures[face.index()].layer());
+                    target.push_face(origin, face, textures[face.index()].layer());
                 }
             }
         }
@@ -181,10 +195,14 @@ impl MeshData {
 mod tests {
     use super::*;
 
-    fn face_count(world: &World, chunk: IVec3) -> usize {
-        let mesh = build_chunk_mesh(&ChunkNeighborhood::gather(world, ChunkPos(chunk)));
+    fn faces(mesh: &MeshData) -> usize {
         assert_eq!(mesh.vertices.len() * 6, mesh.indices.len() * 4);
         mesh.indices.len() / 6
+    }
+
+    fn face_count(world: &World, chunk: IVec3) -> usize {
+        let mesh = build_chunk_mesh(&ChunkNeighborhood::gather(world, ChunkPos(chunk)));
+        faces(&mesh.opaque) + faces(&mesh.translucent)
     }
 
     #[test]
@@ -214,6 +232,20 @@ mod tests {
         world.set_block(IVec3::new(16, 4, 5), BlockId::DIRT);
         assert_eq!(face_count(&world, IVec3::ZERO), 5);
         assert_eq!(face_count(&world, IVec3::X), 5);
+    }
+
+    #[test]
+    fn water_goes_to_translucent_mesh_and_merges_with_water() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::WATER);
+        world.set_block(IVec3::new(4, 4, 5), BlockId::WATER);
+        world.set_block(IVec3::new(3, 3, 5), BlockId::SAND);
+
+        let mesh = build_chunk_mesh(&ChunkNeighborhood::gather(&world, ChunkPos(IVec3::ZERO)));
+        // Две клетки воды: 12 граней минус 2 общие и минус низ над песком.
+        assert_eq!(faces(&mesh.translucent), 9);
+        // Песок под водой виден через неё: все 6 граней.
+        assert_eq!(faces(&mesh.opaque), 6);
     }
 
     #[test]

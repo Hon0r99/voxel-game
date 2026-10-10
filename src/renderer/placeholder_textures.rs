@@ -11,6 +11,10 @@ const BARK: [u8; 3] = [104, 82, 50];
 const WOOD_LIGHT: [u8; 3] = [176, 143, 88];
 const WOOD_DARK: [u8; 3] = [150, 120, 72];
 const LEAVES: [u8; 3] = [62, 124, 38];
+const GRAVEL: [u8; 3] = [128, 120, 114];
+const SNOW: [u8; 3] = [240, 246, 250];
+const WATER: [u8; 3] = [52, 98, 196];
+const WATER_ALPHA: u8 = 170;
 
 /// RGBA8 sRGB-пиксели текстуры `size × size`.
 pub fn generate(texture: TextureId, size: u32) -> Vec<u8> {
@@ -18,7 +22,12 @@ pub fn generate(texture: TextureId, size: u32) -> Vec<u8> {
     for y in 0..size {
         for x in 0..size {
             let [r, g, b] = pixel(texture, x, y, size);
-            data.extend_from_slice(&[r, g, b, 255]);
+            let alpha = if texture == TextureId::Water {
+                WATER_ALPHA
+            } else {
+                255
+            };
+            data.extend_from_slice(&[r, g, b, alpha]);
         }
     }
     data
@@ -58,6 +67,15 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 3] {
                 };
                 tint(ring, 0.92 + 0.12 * n)
             }
+        }
+        TextureId::Gravel => {
+            let pebble = noise(x / 2, y / 2, 500);
+            tint(GRAVEL, 0.7 + 0.45 * pebble + 0.1 * n)
+        }
+        TextureId::Snow => tint(SNOW, 0.93 + 0.07 * n),
+        TextureId::Water => {
+            let ripple = ((x as f32 * 0.8 + y as f32 * 0.4).sin() * 0.5 + 0.5) * 0.08;
+            tint(WATER, 0.9 + ripple + 0.08 * n)
         }
         TextureId::Leaves => {
             let hole = if noise(x, y, 400) > 0.8 { 0.55 } else { 1.0 };

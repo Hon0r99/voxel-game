@@ -1,6 +1,6 @@
 use glam::{IVec3, Vec3};
 
-use super::{World, block::BlockId};
+use super::World;
 
 pub struct RayHit {
     /// Блок, в который попал луч.
@@ -9,7 +9,7 @@ pub struct RayHit {
     pub normal: IVec3,
 }
 
-/// Первый непустой блок вдоль луча (обход сетки по Amanatides–Woo).
+/// Первый блок, на который можно навести прицел, вдоль луча (обход сетки по Amanatides–Woo).
 /// `direction` должен быть нормализован, тогда `max_distance` измеряется в блоках.
 pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RayHit> {
     let mut cell = origin.floor().as_ivec3();
@@ -33,7 +33,7 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
     }
 
     loop {
-        if world.block(cell) != BlockId::AIR {
+        if world.block(cell).def().targetable {
             return Some(RayHit {
                 block: cell,
                 normal,
@@ -55,6 +55,7 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::BlockId;
 
     #[test]
     fn hits_block_and_reports_entry_face() {
@@ -84,6 +85,16 @@ mod tests {
         let direction = Vec3::new(1.0, 1.0, 0.0).normalize();
         let hit = raycast(&world, Vec3::new(0.5, 0.4, 0.5), direction, 10.0).unwrap();
         assert_eq!(hit.block, IVec3::new(3, 3, 0));
+    }
+
+    #[test]
+    fn passes_through_water() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(2, 0, 0), BlockId::WATER);
+        world.set_block(IVec3::new(4, 0, 0), BlockId::SAND);
+
+        let hit = raycast(&world, Vec3::new(0.5, 0.5, 0.5), Vec3::X, 10.0).unwrap();
+        assert_eq!(hit.block, IVec3::new(4, 0, 0));
     }
 
     #[test]

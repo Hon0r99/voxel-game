@@ -7,24 +7,25 @@ pub use camera::Camera;
 
 use std::{collections::HashMap, sync::Arc};
 
+use glam::Vec3;
 use wgpu::util::DeviceExt;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
-    chunk::ChunkPos,
-    meshing::{BlockVertex, MeshData},
+    chunk::{CHUNK_SIZE, ChunkPos},
+    meshing::{BlockVertex, ChunkMesh, MeshData},
 };
 use crosshair::Crosshair;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 
 const SHADER: &str = include_str!("../../shaders/block.wgsl");
 
-const SKY_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.35,
-    g: 0.65,
-    b: 0.90,
-    a: 1.0,
-};
+/// Цвет неба; им же окрашивается туман, чтобы дальние блоки растворялись в небе.
+const SKY_COLOR: [f32; 3] = [0.35, 0.65, 0.90];
+
+/// Горизонтальное расстояние от камеры, на котором начинается и полностью сгущается туман.
+const FOG_START: f32 = 110.0;
+const FOG_END: f32 = 170.0;
 
 const BLOCK_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32];
@@ -50,17 +51,62 @@ fn chunk_instance_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// Данные кадра для шейдера блоков. Раскладка совпадает со структурой `Frame` в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CameraUniform {
+struct FrameUniform {
     view_proj: [[f32; 4]; 4],
+    camera_position: [f32; 4],
+    fog_color: [f32; 4],
+    fog_start: f32,
+    fog_end: f32,
+    _padding: [f32; 2],
+}
+
+struct GpuMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+}
+
+impl GpuMesh {
+    fn new(device: &wgpu::Device, mesh: &MeshData) -> Option<Self> {
+        if mesh.indices.is_empty() {
+            return None;
+        }
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("chunk-vertices"),
+            contents: bytemuck::cast_slice(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("chunk-indices"),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        Some(Self {
+            vertex_buffer,
+            index_buffer,
+            index_count: mesh.indices.len() as u32,
+        })
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, origin_buffer: &wgpu::Buffer) {
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(1, origin_buffer.slice(..));
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+    }
 }
 
 struct GpuChunkMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
-    index_count: u32,
+    center: Vec3,
+    opaque: Option<GpuMesh>,
+    translucent: Option<GpuMesh>,
 }
 
 /// Что было нарисовано за кадр.
@@ -70,6 +116,12 @@ pub struct RenderStats {
     pub triangles: u32,
 }
 
+impl RenderStats {
+    fn record(&mut self, mesh: &GpuMesh) {
+        self.triangles += mesh.index_count / 3;
+    }
+}
+
 pub struct Renderer {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -77,9 +129,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
 
-    pipeline: wgpu::RenderPipeline,
-    camera_buffer: wgpu::Buffer,
-    camera_bind_group: wgpu::BindGroup,
+    opaque_pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
@@ -122,18 +175,18 @@ impl Renderer {
         surface.configure(&device, &config);
         tracing::info!(format = ?config.format, present_mode = ?config.present_mode, "Surface настроен");
 
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("camera-uniforms"),
-            size: std::mem::size_of::<CameraUniform>() as wgpu::BufferAddress,
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame-uniforms"),
+            size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("camera-layout"),
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -143,12 +196,12 @@ impl Renderer {
             }],
         });
 
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("camera-bind-group"),
-            layout: &camera_layout,
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame-bind-group"),
+            layout: &frame_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: camera_buffer.as_entire_binding(),
+                resource: frame_buffer.as_entire_binding(),
             }],
         });
 
@@ -161,49 +214,24 @@ impl Renderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("block-pipeline-layout"),
-            bind_group_layouts: &[
-                Some(&camera_layout),
-                Some(&block_textures.bind_group_layout),
-            ],
+            bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("block-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let opaque_pipeline = create_block_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            config.format,
+            BlockPass::Opaque,
+        );
+        let translucent_pipeline = create_block_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            config.format,
+            BlockPass::Translucent,
+        );
 
         let depth = DepthTexture::new(&device, config.width, config.height);
         let crosshair = Crosshair::new(&device, config.format);
@@ -215,9 +243,10 @@ impl Renderer {
             device,
             queue,
             config,
-            pipeline,
-            camera_buffer,
-            camera_bind_group,
+            opaque_pipeline,
+            translucent_pipeline,
+            frame_buffer,
+            frame_bind_group,
             block_textures,
             depth,
             crosshair,
@@ -239,43 +268,30 @@ impl Renderer {
     }
 
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.
-    pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &MeshData) {
-        if mesh.indices.is_empty() {
+    pub fn upload_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
+        let opaque = GpuMesh::new(&self.device, &mesh.opaque);
+        let translucent = GpuMesh::new(&self.device, &mesh.translucent);
+        if opaque.is_none() && translucent.is_none() {
             self.chunk_meshes.remove(&pos);
             return;
         }
 
-        let vertex_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("chunk-vertices"),
-                contents: bytemuck::cast_slice(&mesh.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-
-        let index_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("chunk-indices"),
-                contents: bytemuck::cast_slice(&mesh.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-
+        let origin = pos.origin().as_vec3();
         let origin_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("chunk-origin"),
-                contents: bytemuck::cast_slice(&pos.origin().as_vec3().to_array()),
+                contents: bytemuck::cast_slice(&origin.to_array()),
                 usage: wgpu::BufferUsages::VERTEX,
             });
 
         self.chunk_meshes.insert(
             pos,
             GpuChunkMesh {
-                vertex_buffer,
-                index_buffer,
                 origin_buffer,
-                index_count: mesh.indices.len() as u32,
+                center: origin + Vec3::splat(CHUNK_SIZE as f32 / 2.0),
+                opaque,
+                translucent,
             },
         );
     }
@@ -303,11 +319,28 @@ impl Renderer {
         };
 
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let uniform = CameraUniform {
+        let [r, g, b] = SKY_COLOR;
+        let uniform = FrameUniform {
             view_proj: camera.view_projection(aspect).to_cols_array_2d(),
+            camera_position: camera.position.extend(1.0).to_array(),
+            fog_color: [r, g, b, 1.0],
+            fog_start: FOG_START,
+            fog_end: FOG_END,
+            _padding: [0.0; 2],
         };
         self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+
+        // Полупрозрачные чанки рисуются от дальних к ближним, чтобы смешивание было корректным.
+        let mut translucent: Vec<_> = self
+            .chunk_meshes
+            .values()
+            .filter_map(|chunk| Some((chunk, chunk.translucent.as_ref()?)))
+            .collect();
+        translucent.sort_by(|(a, _), (b, _)| {
+            let distance = |chunk: &GpuChunkMesh| chunk.center.distance_squared(camera.position);
+            distance(b).total_cmp(&distance(a))
+        });
 
         let view = frame
             .texture
@@ -327,7 +360,12 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SKY_COLOR),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: r as f64,
+                            g: g as f64,
+                            b: b as f64,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -344,18 +382,22 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
 
-            for mesh in self.chunk_meshes.values() {
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, mesh.origin_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-
+            pass.set_pipeline(&self.opaque_pipeline);
+            for chunk in self.chunk_meshes.values() {
                 stats.chunks += 1;
-                stats.triangles += mesh.index_count / 3;
+                if let Some(mesh) = &chunk.opaque {
+                    mesh.draw(&mut pass, &chunk.origin_buffer);
+                    stats.record(mesh);
+                }
+            }
+
+            pass.set_pipeline(&self.translucent_pipeline);
+            for (chunk, mesh) in translucent {
+                mesh.draw(&mut pass, &chunk.origin_buffer);
+                stats.record(mesh);
             }
 
             self.crosshair.draw(&mut pass);
@@ -368,4 +410,63 @@ impl Renderer {
 
         stats
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockPass {
+    Opaque,
+    Translucent,
+}
+
+fn create_block_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    pass: BlockPass,
+) -> wgpu::RenderPipeline {
+    let translucent = pass == BlockPass::Translucent;
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if translucent {
+            "block-translucent-pipeline"
+        } else {
+            "block-opaque-pipeline"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: translucent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            // Поверхность воды должна быть видна и снизу.
+            cull_mode: (!translucent).then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга.
+            depth_write_enabled: Some(!translucent),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }

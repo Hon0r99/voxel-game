@@ -48,11 +48,14 @@ pub enum TextureId {
     LogTop,
     LogSide,
     Leaves,
+    Gravel,
+    Snow,
+    Water,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 8] = [
+    pub const ALL: [TextureId; 11] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -61,6 +64,9 @@ impl TextureId {
         TextureId::LogTop,
         TextureId::LogSide,
         TextureId::Leaves,
+        TextureId::Gravel,
+        TextureId::Snow,
+        TextureId::Water,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -81,6 +87,9 @@ impl BlockId {
     pub const SAND: Self = Self(4);
     pub const OAK_LOG: Self = Self(5);
     pub const OAK_LEAVES: Self = Self(6);
+    pub const GRAVEL: Self = Self(7);
+    pub const SNOW: Self = Self(8);
+    pub const WATER: Self = Self(9);
 
     pub fn def(self) -> &'static BlockDef {
         &BLOCKS[self.0 as usize]
@@ -91,11 +100,22 @@ impl BlockId {
     }
 }
 
+/// В каком проходе рисуется блок.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderLayer {
+    Opaque,
+    /// Со смешиванием по альфе, после всех непрозрачных и от дальних чанков к ближним.
+    Translucent,
+}
+
 /// Описание типа блока.
 pub struct BlockDef {
     pub name: &'static str,
     /// Непрозрачный блок полностью закрывает грани соседей.
     pub opaque: bool,
+    /// Можно ли навести на блок прицел (жидкости и воздух пропускаются).
+    pub targetable: bool,
+    pub layer: RenderLayer,
     /// Текстура для каждой стороны (индекс — `Face::index`). `None` — блок не рисуется.
     pub textures: Option<[TextureId; 6]>,
 }
@@ -105,6 +125,8 @@ impl BlockDef {
         Self {
             name,
             opaque: false,
+            targetable: false,
+            layer: RenderLayer::Opaque,
             textures: None,
         }
     }
@@ -114,6 +136,8 @@ impl BlockDef {
         Self {
             name,
             opaque: true,
+            targetable: true,
+            layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
         }
     }
@@ -128,13 +152,26 @@ impl BlockDef {
         Self {
             name,
             opaque: true,
+            targetable: true,
+            layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
+        }
+    }
+
+    /// Полупрозрачная жидкость: не закрывает соседей и не ловит прицел.
+    const fn liquid(name: &'static str, texture: TextureId) -> Self {
+        Self {
+            name,
+            opaque: false,
+            targetable: false,
+            layer: RenderLayer::Translucent,
+            textures: Some([texture; 6]),
         }
     }
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 7] = [
+static BLOCKS: [BlockDef; 10] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -153,4 +190,7 @@ static BLOCKS: [BlockDef; 7] = [
     ),
     // Пока непрозрачная, как листва в режиме «fast graphics».
     BlockDef::uniform("Листва дуба", TextureId::Leaves),
+    BlockDef::uniform("Гравий", TextureId::Gravel),
+    BlockDef::uniform("Снег", TextureId::Snow),
+    BlockDef::liquid("Вода", TextureId::Water),
 ];

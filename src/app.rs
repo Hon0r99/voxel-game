@@ -19,7 +19,7 @@ use crate::{
         World,
         block::BlockId,
         chunk::ChunkPos,
-        generation,
+        generation::{self, TerrainGenerator},
         meshing::{self, ChunkNeighborhood},
         raycast::raycast,
     },
@@ -38,19 +38,31 @@ const REMESH_BUDGET: Duration = Duration::from_millis(4);
 /// Дальность, на которой можно ломать и ставить блоки.
 const REACH: f32 = 8.0;
 
-/// Блоки, выбираемые клавишами 1–6.
-const PLACEABLE_BLOCKS: [BlockId; 6] = [
+/// Радиус мира в чанках. Пока мир фиксированного размера; заменится streaming на этапе 5.
+const WORLD_RADIUS_CHUNKS: i32 = 10;
+
+/// Блоки, выбираемые клавишами 1–9.
+const PLACEABLE_BLOCKS: [BlockId; 9] = [
     BlockId::STONE,
     BlockId::DIRT,
     BlockId::GRASS,
     BlockId::SAND,
+    BlockId::GRAVEL,
+    BlockId::SNOW,
     BlockId::OAK_LOG,
     BlockId::OAK_LEAVES,
+    BlockId::WATER,
 ];
 
-#[derive(Default)]
 pub struct App {
+    seed: u64,
     state: Option<State>,
+}
+
+impl App {
+    pub fn new(seed: u64) -> Self {
+        Self { seed, state: None }
+    }
 }
 
 struct State {
@@ -77,7 +89,7 @@ enum BlockEdit {
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop) -> Self {
+    fn new(event_loop: &ActiveEventLoop, seed: u64) -> Self {
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -94,18 +106,28 @@ impl State {
         ));
 
         let started = Instant::now();
-        let world = generation::demo_world();
+        let generator = TerrainGenerator::new(seed);
+        let world = generation::generate_world(&generator, WORLD_RADIUS_CHUNKS);
         tracing::info!(
+            seed,
             chunks = world.chunk_count(),
             elapsed = ?started.elapsed(),
             "Мир сгенерирован"
         );
 
+        // Старт над центром мира, взгляд по диагонали вниз.
+        let spawn = Vec3::new(
+            0.5,
+            generator.height(0, 0).max(generation::SEA_LEVEL) as f32 + 24.0,
+            0.5,
+        );
+        let camera = Camera::looking_at(spawn, spawn + Vec3::new(1.0, -0.45, 1.0));
+
         Self {
             window,
             renderer,
             world,
-            camera: Camera::looking_at(Vec3::new(0.0, 48.0, 48.0), Vec3::new(0.0, 22.0, 0.0)),
+            camera,
             fly_camera: FlyCamera::default(),
             cursor_grabbed: false,
             selected_block: PLACEABLE_BLOCKS[0],
@@ -171,6 +193,9 @@ impl State {
             KeyCode::Digit4 => 3,
             KeyCode::Digit5 => 4,
             KeyCode::Digit6 => 5,
+            KeyCode::Digit7 => 6,
+            KeyCode::Digit8 => 7,
+            KeyCode::Digit9 => 8,
             _ => return false,
         };
         self.selected_block = PLACEABLE_BLOCKS[slot];
@@ -199,7 +224,7 @@ impl State {
             let mesh = if self.world.chunk(pos).is_some() {
                 meshing::build_chunk_mesh(&ChunkNeighborhood::gather(&self.world, pos))
             } else {
-                meshing::MeshData::default()
+                meshing::ChunkMesh::default()
             };
             self.renderer.upload_chunk_mesh(pos, &mesh);
             self.world.mark_clean(pos);
@@ -248,7 +273,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let state = State::new(event_loop);
+        let state = State::new(event_loop, self.seed);
         state.window.request_redraw();
         self.state = Some(state);
     }

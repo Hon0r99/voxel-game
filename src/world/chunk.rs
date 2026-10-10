@@ -55,6 +55,10 @@ impl Chunk {
         self.blocks[Self::index(x, y, z)] = block;
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.blocks.iter().all(|&block| block == BlockId::AIR)
+    }
+
     /// Блок по локальным координатам из `ChunkPos::split`.
     pub fn get_local(&self, local: IVec3) -> BlockId {
         self.get(local.x as usize, local.y as usize, local.z as usize)
