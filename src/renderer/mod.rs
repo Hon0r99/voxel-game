@@ -140,11 +140,16 @@ struct FrameUniform {
     light_color: [f32; 4],
 }
 
+/// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
+/// не шли строго вдоль осей блоков. Общее для неба и прямого света.
+fn sun_direction(sun_angle: f32) -> Vec3 {
+    Vec3::new(sun_angle.cos(), sun_angle.sin(), 0.35).normalize()
+}
+
 /// Прямой свет: направление на светило, сила и цвет. Днём — солнце (к закату теплее),
 /// ночью — слабая голубоватая луна напротив; в сумерках сила уходит в ноль.
 fn direct_light(sun_angle: f32) -> (Vec3, f32, Vec3) {
-    // Наклон по Z, чтобы тени не шли строго вдоль осей блоков.
-    let sun = Vec3::new(sun_angle.cos(), sun_angle.sin(), 0.35).normalize();
+    let sun = sun_direction(sun_angle);
     let smoothstep = |edge: f32, x: f32| {
         let t = (x / edge).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -1255,6 +1260,26 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-2.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Третий кадр: закат над океаном, камера смотрит на солнце — небо, зарево, блики.
+        let sun_angle = std::f32::consts::PI - 0.12;
+        let daylight = 0.75;
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle,
+            daylight,
+            sky_color: [0.55, 0.45, 0.45],
+            ..Atmosphere::default()
+        });
+        let camera = Camera::looking_at(
+            Vec3::new(10.0, ground + 4.0, 12.0),
+            Vec3::new(10.0, ground + 4.0, 12.0)
+                + sun_direction(sun_angle) * Vec3::new(1.0, 0.4, 1.0),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-3.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }
