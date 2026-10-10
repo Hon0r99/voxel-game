@@ -7,6 +7,7 @@ mod gpu_timer;
 mod models;
 mod outline;
 mod placeholder_textures;
+mod post;
 mod sky;
 mod sprites;
 mod terrain_lod;
@@ -38,6 +39,7 @@ use gpu_timer::GpuTimer;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use outline::BlockOutline;
+use post::{HDR_FORMAT, PostProcess};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
@@ -196,6 +198,7 @@ pub struct Renderer {
     ui: UiRenderer,
     outline: BlockOutline,
     sky: SkyRenderer,
+    post: PostProcess,
     clouds: CloudLayer,
     sprites: SpriteRenderer,
     sprite_list: Vec<Sprite>,
@@ -299,7 +302,7 @@ impl Renderer {
         });
 
         let block_textures = BlockTextures::new(&device, &queue);
-        let pipelines = WorldPipelines::new(&device, &block_textures, config.format);
+        let pipelines = WorldPipelines::new(&device, &block_textures, HDR_FORMAT);
 
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame-bind-group"),
@@ -320,13 +323,14 @@ impl Renderer {
         crosshair.resize(&queue, config.width, config.height, scale_factor);
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
         ui.resize(&queue, config.width, config.height, scale_factor);
-        let outline = BlockOutline::new(&device, &pipelines.frame_layout, config.format);
-        let sky = SkyRenderer::new(&device, config.format);
-        let clouds = CloudLayer::new(&device, &pipelines.frame_layout, config.format);
+        let outline = BlockOutline::new(&device, &pipelines.frame_layout, HDR_FORMAT);
+        let sky = SkyRenderer::new(&device, HDR_FORMAT);
+        let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
+        let post = PostProcess::new(&device, &queue, config.format, config.width, config.height);
         let chunk_pool = ChunkPool::new(&device);
-        let sprites = SpriteRenderer::new(&device, &pipelines.layout, config.format);
-        let models = ModelRenderer::new(&device, &pipelines.layout, config.format);
-        let lod = LodRenderer::new(&device, &pipelines.layout, config.format);
+        let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
+        let models = ModelRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
+        let lod = LodRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
 
         Self {
             presentation,
@@ -342,6 +346,7 @@ impl Renderer {
             ui,
             outline,
             sky,
+            post,
             clouds,
             sprites,
             sprite_list: Vec::new(),
@@ -371,6 +376,7 @@ impl Renderer {
             scale_factor = presentation.window.scale_factor();
         }
         self.depth = DepthTexture::new(&self.device, width, height);
+        self.post.resize(&self.device, width, height);
         self.crosshair
             .resize(&self.queue, width, height, scale_factor);
         self.ui.resize(&self.queue, width, height, scale_factor);
@@ -631,7 +637,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: &self.post.hdr_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -686,6 +692,27 @@ impl Renderer {
             self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
+        }
+
+        // Тональная кривая в цвета экрана, поверх — прицел и интерфейс (они уже в sRGB).
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("post-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.post.draw(&mut pass);
             self.crosshair.draw(&mut pass);
             self.ui.draw(&mut pass);
         }
@@ -1136,6 +1163,7 @@ mod tests {
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let _models = ModelRenderer::new(&device, &pipelines.layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, format);
+        let _post = PostProcess::new(&device, &queue, format, 1280, 800);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
@@ -1186,7 +1214,6 @@ mod tests {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth = DepthTexture::new(&device, width, height);
 
         let block_textures = BlockTextures::new(&device, &queue);
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
@@ -1213,14 +1240,7 @@ mod tests {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,

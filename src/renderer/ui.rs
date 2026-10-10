@@ -5,7 +5,7 @@
 
 use super::{
     font::{self, CELL_WIDTH, GLYPH_HEIGHT, GLYPH_WIDTH},
-    texture::{BlockTextures, DEPTH_FORMAT},
+    texture::BlockTextures,
 };
 
 const SHADER: &str = include_str!("../../shaders/ui.wgsl");
@@ -308,13 +308,8 @@ impl UiRenderer {
             }),
             primitive: Default::default(),
             // Проход мира использует буфер глубины, поэтому формат обязан совпадать.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            // Рисуется в финальном проходе поверх мира, без буфера глубины.
+            depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,

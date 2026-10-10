@@ -1,5 +1,3 @@
-use super::texture::DEPTH_FORMAT;
-
 const SHADER: &str = include_str!("../../shaders/crosshair.wgsl");
 
 /// Половина длины линий и половина толщины в логических пикселях.
@@ -60,13 +58,8 @@ impl Crosshair {
             }),
             primitive: Default::default(),
             // Проход мира использует буфер глубины, поэтому формат обязан совпадать.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            // Рисуется в финальном проходе поверх мира, без буфера глубины.
+            depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
