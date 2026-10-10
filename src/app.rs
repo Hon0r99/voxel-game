@@ -19,7 +19,8 @@ use crate::{
     simulation::player::Player,
     storage::{WorldMeta, WorldStorage},
     streaming::{
-        ChunkStreamer, MeshScheduler, WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
+        ChunkStreamer, LightScheduler, MeshScheduler, WorldJobResult, WorldTasks, column_of,
+        spawn_world_tasks,
     },
     world::{
         World,
@@ -39,6 +40,9 @@ const MAX_FRAME_DT: f32 = 0.1;
 /// Время кадра главного потока на отправку чанков в мешинг (копирование окрестностей).
 /// Остаток очереди переходит на следующие кадры, поэтому массовые изменения не вызывают фриз.
 const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
+
+/// Время кадра на отправку столбцов на пересчёт света (сбор ссылок на чанки — дёшево).
+const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
 /// Время кадра на встраивание готовых столбцов и загрузку мешей на GPU.
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
@@ -95,6 +99,7 @@ struct State {
     storage: Arc<WorldStorage>,
     seed: u64,
     streamer: ChunkStreamer,
+    light_scheduler: LightScheduler,
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
     camera: Camera,
@@ -210,6 +215,7 @@ impl State {
             streamer: ChunkStreamer::new(VIEW_DISTANCE_CHUNKS, storage.clone()),
             storage,
             seed,
+            light_scheduler: LightScheduler::default(),
             mesh_scheduler: MeshScheduler::default(),
             tasks,
             camera,
@@ -338,6 +344,12 @@ impl State {
             .update(&mut self.world, &self.tasks, self.camera.position);
         self.apply_task_results();
 
+        self.light_scheduler.dispatch(
+            &mut self.world,
+            &self.streamer,
+            &self.tasks,
+            LIGHT_DISPATCH_BUDGET,
+        );
         let removed = self.mesh_scheduler.dispatch(
             &mut self.world,
             &self.streamer,
@@ -349,7 +361,9 @@ impl State {
         }
 
         let idle = self.streamer.pending_columns() == 0
+            && self.light_scheduler.in_flight() == 0
             && self.mesh_scheduler.in_flight() == 0
+            && self.world.light_dirty_count() == 0
             && self.world.dirty_count() == 0;
         if idle && let Some(start) = self.initial_loading.take() {
             tracing::info!(
@@ -370,6 +384,17 @@ impl State {
             match result {
                 WorldJobResult::Generated { column, chunks } => {
                     self.streamer.on_generated(&mut self.world, column, chunks);
+                }
+                WorldJobResult::Lit {
+                    column,
+                    revision,
+                    light,
+                } => {
+                    if self.light_scheduler.accept(column, revision)
+                        && self.streamer.is_loaded(column)
+                    {
+                        self.world.set_column_light(column, light);
+                    }
                 }
                 WorldJobResult::Meshed {
                     pos,

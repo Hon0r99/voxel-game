@@ -3,9 +3,11 @@
 //! потоке ввода-вывода; главный поток только раздаёт задачи и встраивает готовые результаты.
 
 mod jobs;
+mod light_scheduler;
 mod mesh_scheduler;
 
 pub use jobs::{WorldJobResult, WorldTasks, spawn_world_tasks};
+pub use light_scheduler::LightScheduler;
 pub use mesh_scheduler::MeshScheduler;
 
 use std::{
@@ -156,7 +158,8 @@ impl ChunkStreamer {
                     }
                     keep
                 }
-                // Мешинг выгруженного столбца уже не нужен.
+                // Свет и мешинг выгруженного столбца уже не нужны.
+                WorldJob::Light { column, .. } => loaded.contains(column),
                 WorldJob::Mesh { pos, .. } => loaded.contains(&column_of(*pos)),
             };
             keep.then(|| job_priority(job, center))
@@ -323,6 +326,7 @@ impl ChunkStreamer {
         }
 
         self.loaded.remove(&column);
+        world.remove_column_light(column);
         // Соседи перестают быть отрисовываемыми — их меши будут убраны.
         mark_neighborhood_dirty(world, column);
     }
@@ -349,6 +353,7 @@ mod tests {
     struct Harness {
         world: World,
         streamer: ChunkStreamer,
+        light_scheduler: LightScheduler,
         scheduler: MeshScheduler,
         tasks: WorldTasks,
     }
@@ -359,6 +364,7 @@ mod tests {
             Self {
                 world: World::default(),
                 streamer: ChunkStreamer::new(view_distance, storage),
+                light_scheduler: LightScheduler::default(),
                 scheduler: MeshScheduler::default(),
                 tasks: spawn_world_tasks(Arc::new(TerrainGenerator::new(5))),
             }
@@ -387,6 +393,45 @@ mod tests {
                 self.streamer.process_io(&mut self.world);
             }
         }
+    }
+
+    impl Harness {
+        /// Пересчитывает свет всех помеченных столбцов и ждёт результатов.
+        fn compute_light(&mut self) {
+            self.light_scheduler.dispatch(
+                &mut self.world,
+                &self.streamer,
+                &self.tasks,
+                Duration::from_secs(10),
+            );
+            while self.light_scheduler.in_flight() > 0 {
+                match self.tasks.recv_timeout(Duration::from_secs(10)) {
+                    Some(WorldJobResult::Lit {
+                        column,
+                        revision,
+                        light,
+                    }) => {
+                        if self.light_scheduler.accept(column, revision) {
+                            self.world.set_column_light(column, light);
+                        }
+                    }
+                    Some(_) => {}
+                    None => panic!("свет не посчитался"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_is_computed_only_for_columns_with_loaded_neighbors() {
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
+        harness.move_to(IVec2::ZERO);
+        harness.compute_light();
+
+        assert!(harness.world.column_light(IVec2::ZERO).is_some());
+        assert!(harness.world.column_light(IVec2::new(2, 0)).is_none());
+        assert_eq!(harness.world.light_dirty_count(), 0);
     }
 
     #[test]
@@ -461,6 +506,7 @@ mod tests {
         let dir = TempDir::new();
         let mut harness = Harness::new(2, &dir.0);
         harness.move_to(IVec2::ZERO);
+        harness.compute_light();
 
         // Две отправки подряд: принимается только последняя ревизия.
         let pos = ChunkPos(IVec3::new(0, 3, 0));

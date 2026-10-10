@@ -135,6 +135,9 @@ pub struct BlockDef {
     pub solid: bool,
     /// Можно ли навести на блок прицел (жидкости и воздух пропускаются).
     pub targetable: bool,
+    /// Насколько блок ослабляет небесный свет сверх обычной потери 1 за шаг:
+    /// 0 — воздух, `MAX_LIGHT` и больше — свет не проходит.
+    pub light_filter: u8,
     pub layer: RenderLayer,
     /// Текстура для каждой стороны (индекс — `Face::index`). `None` — блок не рисуется.
     pub textures: Option<[TextureId; 6]>,
@@ -147,6 +150,7 @@ impl BlockDef {
             opaque: false,
             solid: false,
             targetable: false,
+            light_filter: 0,
             layer: RenderLayer::Opaque,
             textures: None,
         }
@@ -159,6 +163,7 @@ impl BlockDef {
             opaque: true,
             solid: true,
             targetable: true,
+            light_filter: 15,
             layer: RenderLayer::Opaque,
             textures: Some([texture; 6]),
         }
@@ -176,9 +181,18 @@ impl BlockDef {
             opaque: true,
             solid: true,
             targetable: true,
+            light_filter: 15,
             layer: RenderLayer::Opaque,
             textures: Some([side, side, top, bottom, side, side]),
         }
+    }
+
+    /// Листва: рисуется как непрозрачный блок («fast graphics»), но пропускает небесный свет,
+    /// ослабляя его, — под кронами полумрак, а не полная тень.
+    const fn foliage(name: &'static str, texture: TextureId) -> Self {
+        let mut def = Self::uniform(name, texture);
+        def.light_filter = 1;
+        def
     }
 
     /// Полупрозрачная жидкость: не закрывает соседей и не ловит прицел.
@@ -188,6 +202,7 @@ impl BlockDef {
             opaque: false,
             solid: false,
             targetable: false,
+            light_filter: 1,
             layer: RenderLayer::Translucent,
             textures: Some([texture; 6]),
         }
@@ -212,8 +227,7 @@ static BLOCKS: [BlockDef; 10] = [
         TextureId::LogSide,
         TextureId::LogTop,
     ),
-    // Пока непрозрачная, как листва в режиме «fast graphics».
-    BlockDef::uniform("Листва дуба", TextureId::Leaves),
+    BlockDef::foliage("Листва дуба", TextureId::Leaves),
     BlockDef::uniform("Гравий", TextureId::Gravel),
     BlockDef::uniform("Снег", TextureId::Snow),
     BlockDef::liquid("Вода", TextureId::Water),

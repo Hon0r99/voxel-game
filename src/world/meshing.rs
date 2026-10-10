@@ -4,24 +4,28 @@ use super::{
     World,
     block::{BlockId, Face, RenderLayer},
     chunk::{CHUNK_SIZE, ChunkPos},
+    lighting::ColumnLight,
 };
 
 /// Упакованная вершина меша блоков, 8 байт.
 ///
 /// `packed`: биты 0–14 — позиция x, y, z внутри чанка (по 5 бит, 0..=16),
 /// 15–24 — UV u, v в размерах блока (по 5 бит, 0..=16), 25–27 — сторона (`Face::index`).
-/// `layer` — слой texture array. Раскладка должна совпадать с распаковкой в `block.wgsl`.
+/// `lighting`: биты 0–15 — слой texture array, 16–19 — небесный свет вершины (0–15),
+/// 20–21 — затенение AO (0 — нет, 3 — максимальное).
+/// Раскладка должна совпадать с распаковкой в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BlockVertex {
     pub packed: u32,
-    pub layer: u32,
+    pub lighting: u32,
 }
 
 impl BlockVertex {
-    fn new(position: UVec3, uv: [u32; 2], face: Face, layer: u32) -> Self {
+    fn new(position: UVec3, uv: [u32; 2], face: Face, layer: u32, corner: CornerLight) -> Self {
         debug_assert!(position.max_element() <= CHUNK_SIZE as u32);
         debug_assert!(uv[0] <= CHUNK_SIZE as u32 && uv[1] <= CHUNK_SIZE as u32);
+        debug_assert!(layer <= 0xffff);
         Self {
             packed: position.x
                 | position.y << 5
@@ -29,7 +33,7 @@ impl BlockVertex {
                 | uv[0] << 15
                 | uv[1] << 20
                 | (face.index() as u32) << 25,
-            layer,
+            lighting: layer | (corner.light as u32) << 16 | (corner.occlusion as u32) << 20,
         }
     }
 
@@ -51,6 +55,19 @@ impl BlockVertex {
     fn face(self) -> usize {
         ((self.packed >> 25) & 7) as usize
     }
+
+    #[cfg(test)]
+    fn layer(self) -> u32 {
+        self.lighting & 0xffff
+    }
+
+    #[cfg(test)]
+    fn corner(self) -> CornerLight {
+        CornerLight {
+            light: ((self.lighting >> 16) & 15) as u8,
+            occlusion: ((self.lighting >> 20) & 3) as u8,
+        }
+    }
 }
 
 /// Индексы `u16` достаточно: даже в худшем случае (шахматный порядок блоков)
@@ -70,14 +87,16 @@ pub struct ChunkMesh {
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
 
-/// Блоки чанка с рамкой в один блок из всех 26 соседей.
+/// Блоки и небесный свет чанка с рамкой в один блок из всех 26 соседей.
 /// Самодостаточная копия данных: мешинг не обращается к `World` и идёт в рабочем потоке.
 pub struct ChunkNeighborhood {
     blocks: Box<[BlockId]>,
+    light: Box<[u8]>,
 }
 
 impl ChunkNeighborhood {
-    pub fn gather(world: &World, pos: ChunkPos) -> Self {
+    /// `light` — свет столбца, в котором лежит чанк (он уже включает рамку по X и Z).
+    pub fn gather(world: &World, pos: ChunkPos, light: &ColumnLight) -> Self {
         // Индекс соседа: (z + 1) * 9 + (y + 1) * 3 + (x + 1) для смещений -1..=1.
         let neighbors: [_; 27] = std::array::from_fn(|i| {
             let i = i as i32;
@@ -86,19 +105,22 @@ impl ChunkNeighborhood {
         });
 
         let mut blocks = vec![BlockId::AIR; PADDED_SIZE.pow(3)];
+        let mut lights = vec![0u8; PADDED_SIZE.pow(3)];
         let size = IVec3::splat(CHUNK_SIZE as i32);
+        let base_y = pos.origin().y;
 
         for py in 0..PADDED_SIZE {
             for pz in 0..PADDED_SIZE {
                 for px in 0..PADDED_SIZE {
                     let local = IVec3::new(px as i32, py as i32, pz as i32) - IVec3::ONE;
+                    let index = (py * PADDED_SIZE + pz) * PADDED_SIZE + px;
+                    lights[index] = light.get(local.x, base_y + local.y, local.z);
+
                     let chunk_offset = local.div_euclid(size) + IVec3::ONE;
                     let neighbor = neighbors
                         [(chunk_offset.z * 9 + chunk_offset.y * 3 + chunk_offset.x) as usize];
-
                     if let Some(chunk) = neighbor {
-                        blocks[(py * PADDED_SIZE + pz) * PADDED_SIZE + px] =
-                            chunk.get_local(local.rem_euclid(size));
+                        blocks[index] = chunk.get_local(local.rem_euclid(size));
                     }
                 }
             }
@@ -106,18 +128,29 @@ impl ChunkNeighborhood {
 
         Self {
             blocks: blocks.into_boxed_slice(),
+            light: lights.into_boxed_slice(),
         }
     }
 
-    /// Координаты от `-1` до `CHUNK_SIZE` включительно.
     #[inline]
-    fn get(&self, pos: IVec3) -> BlockId {
+    fn index(pos: IVec3) -> usize {
         let (x, y, z) = (
             (pos.x + 1) as usize,
             (pos.y + 1) as usize,
             (pos.z + 1) as usize,
         );
-        self.blocks[(y * PADDED_SIZE + z) * PADDED_SIZE + x]
+        (y * PADDED_SIZE + z) * PADDED_SIZE + x
+    }
+
+    /// Координаты от `-1` до `CHUNK_SIZE` включительно.
+    #[inline]
+    fn get(&self, pos: IVec3) -> BlockId {
+        self.blocks[Self::index(pos)]
+    }
+
+    #[inline]
+    fn light(&self, pos: IVec3) -> u8 {
+        self.light[Self::index(pos)]
     }
 }
 
@@ -144,11 +177,27 @@ const CORNER_UVS: [[u32; 2]; 4] = [[0, 1], [1, 1], [1, 0], [0, 0]];
 /// Они же — оси двумерной маски при жадном объединении граней.
 const FACE_UV_AXES: [(usize, usize); 6] = [(2, 1), (2, 1), (0, 2), (0, 2), (0, 1), (0, 1)];
 
-/// Что должно совпадать у соседних граней, чтобы их можно было слить в один прямоугольник.
+/// Освещение угла грани: сглаженный небесный свет и ambient occlusion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CornerLight {
+    light: u8,
+    occlusion: u8,
+}
+
+impl CornerLight {
+    /// Яркость для выбора диагонали квада: больше — светлее.
+    fn brightness(self) -> u32 {
+        self.light as u32 * 4 + (3 - self.occlusion as u32)
+    }
+}
+
+/// Что должно совпадать у соседних граней, чтобы их можно было слить в один прямоугольник:
+/// текстура, проход отрисовки и освещение всех четырёх углов (иначе пропали бы тени).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FaceKey {
     layer: u32,
     translucent: bool,
+    corners: [CornerLight; 4],
 }
 
 /// Грань `face` блока `cell` видна, если её не закрывает непрозрачный сосед
@@ -158,7 +207,8 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     let def = block.def();
     let textures = def.textures?;
 
-    let neighbor = neighborhood.get(cell + IVec3::from(face.normal()));
+    let front = cell + IVec3::from(face.normal());
+    let neighbor = neighborhood.get(front);
     if neighbor.is_opaque() || neighbor == block {
         return None;
     }
@@ -166,7 +216,58 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     Some(FaceKey {
         layer: textures[face.index()].layer(),
         translucent: def.layer == RenderLayer::Translucent,
+        corners: std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner)),
     })
+}
+
+/// Освещение угла грани по четырём клеткам перед ней, сходящимся в этом углу:
+/// клетка перед гранью, два соседа по сторонам и диагональный.
+fn corner_light(
+    neighborhood: &ChunkNeighborhood,
+    front: IVec3,
+    face: Face,
+    corner: usize,
+) -> CornerLight {
+    let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+    let position = FACE_CORNERS[face.index()][corner];
+    let toward = |axis: usize| {
+        let mut step = IVec3::ZERO;
+        step[axis] = if position[axis] == 1 { 1 } else { -1 };
+        step
+    };
+    let (side_u, side_v) = (front + toward(u_axis), front + toward(v_axis));
+    let diagonal = front + toward(u_axis) + toward(v_axis);
+
+    let opaque_u = neighborhood.get(side_u).is_opaque();
+    let opaque_v = neighborhood.get(side_v).is_opaque();
+    let opaque_diagonal = neighborhood.get(diagonal).is_opaque();
+
+    // Угол между двумя стенами затенён полностью: диагональ сквозь них не видна.
+    let occlusion = if opaque_u && opaque_v {
+        3
+    } else {
+        opaque_u as u8 + opaque_v as u8 + opaque_diagonal as u8
+    };
+
+    // Среднее по прозрачным клеткам; клетка перед видимой гранью прозрачна всегда.
+    let mut sum = neighborhood.light(front) as u32;
+    let mut count = 1;
+    let diagonal_visible = !(opaque_u && opaque_v);
+    for (pos, opaque) in [
+        (side_u, opaque_u),
+        (side_v, opaque_v),
+        (diagonal, opaque_diagonal || !diagonal_visible),
+    ] {
+        if !opaque {
+            sum += neighborhood.light(pos) as u32;
+            count += 1;
+        }
+    }
+
+    CornerLight {
+        light: ((sum * 2 + count) / (count * 2)) as u8,
+        occlusion,
+    }
 }
 
 /// Строит меш чанка жадным объединением: для каждой стороны и каждого слоя вдоль её нормали
@@ -228,7 +329,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     } else {
                         &mut mesh.opaque
                     };
-                    target.push_quad(origin, extent, face, key.layer);
+                    target.push_quad(origin, extent, face, &key);
 
                     u += width;
                 }
@@ -242,19 +343,30 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
 impl MeshData {
     /// Прямоугольник грани: `origin` — минимальный угол ячеек, `extent` — размер в блоках
     /// (по оси нормали всегда 1). UV растут вместе с размером, текстура повторяется по блокам.
-    fn push_quad(&mut self, origin: UVec3, extent: UVec3, face: Face, layer: u32) {
+    fn push_quad(&mut self, origin: UVec3, extent: UVec3, face: Face, key: &FaceKey) {
         let base = self.vertices.len() as u16;
         let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
 
-        for (corner, [cu, cv]) in FACE_CORNERS[face.index()].iter().zip(CORNER_UVS) {
+        for (corner, ([cu, cv], light)) in FACE_CORNERS[face.index()]
+            .iter()
+            .zip(CORNER_UVS.into_iter().zip(key.corners))
+        {
             let position = origin + UVec3::from(*corner) * extent;
             let uv = [cu * extent[u_axis], cv * extent[v_axis]];
             self.vertices
-                .push(BlockVertex::new(position, uv, face, layer));
+                .push(BlockVertex::new(position, uv, face, key.layer, light));
         }
 
+        // Квад делится по диагонали через более светлую пару углов: тогда одиночная тень
+        // в углу остаётся треугольником в этом углу, а не тянется полосой через весь квад.
+        let [a, b, c, d] = key.corners.map(CornerLight::brightness);
+        let indices = if b + d > a + c {
+            [1, 2, 3, 1, 3, 0]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
         self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            .extend(indices.into_iter().map(|offset| base + offset));
     }
 }
 
@@ -263,6 +375,17 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::world::lighting::{LightRegion, compute_column_light};
+
+    fn neighborhood(world: &World, chunk: IVec3) -> ChunkNeighborhood {
+        let pos = ChunkPos(chunk);
+        let light = compute_column_light(&LightRegion::gather(world, pos.column()));
+        ChunkNeighborhood::gather(world, pos, &light)
+    }
+
+    fn mesh_of(world: &World, chunk: IVec3) -> ChunkMesh {
+        build_chunk_mesh(&neighborhood(world, chunk))
+    }
 
     fn quads(mesh: &MeshData) -> usize {
         assert_eq!(mesh.vertices.len() * 6, mesh.indices.len() * 4);
@@ -270,8 +393,16 @@ mod tests {
     }
 
     fn quad_count(world: &World, chunk: IVec3) -> usize {
-        let mesh = build_chunk_mesh(&ChunkNeighborhood::gather(world, ChunkPos(chunk)));
+        let mesh = mesh_of(world, chunk);
         quads(&mesh.opaque) + quads(&mesh.translucent)
+    }
+
+    /// Квады одной стороны.
+    fn side_quads(mesh: &MeshData, face: Face) -> Vec<&[BlockVertex]> {
+        mesh.vertices
+            .chunks(4)
+            .filter(|quad| quad[0].face() == face.index())
+            .collect()
     }
 
     #[test]
@@ -295,12 +426,15 @@ mod tests {
     }
 
     #[test]
-    fn equal_neighbors_merge_into_one_quad_per_side() {
+    fn equal_lit_neighbors_merge_into_one_quad() {
         let mut world = World::default();
         for x in 2..7 {
             world.set_block(IVec3::new(x, 4, 5), BlockId::STONE);
         }
-        assert_eq!(quad_count(&world, IVec3::ZERO), 6);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        // Верх и бок под открытым небом освещены одинаково — по одному квадрату на ряд.
+        assert_eq!(side_quads(&mesh.opaque, Face::PosY).len(), 1);
+        assert_eq!(side_quads(&mesh.opaque, Face::PosZ).len(), 1);
     }
 
     #[test]
@@ -319,7 +453,7 @@ mod tests {
         world.set_block(IVec3::new(4, 4, 5), BlockId::WATER);
         world.set_block(IVec3::new(3, 3, 5), BlockId::SAND);
 
-        let mesh = build_chunk_mesh(&ChunkNeighborhood::gather(&world, ChunkPos(IVec3::ZERO)));
+        let mesh = mesh_of(&world, IVec3::ZERO);
         // Вода 2×1: верх, ±Z — по одному слитому прямоугольнику, два торца по X,
         // низ — только под второй клеткой (под первой песок).
         assert_eq!(quads(&mesh.translucent), 6);
@@ -332,13 +466,13 @@ mod tests {
         let mut world = World::default();
         world.set_block(IVec3::new(0, 16, 0), BlockId::STONE);
         world.set_block(IVec3::new(-1, 15, -1), BlockId::DIRT);
-        let neighborhood = ChunkNeighborhood::gather(&world, ChunkPos(IVec3::Y));
+        let neighborhood = neighborhood(&world, IVec3::Y);
         assert_eq!(neighborhood.get(IVec3::ZERO), BlockId::STONE);
         assert_eq!(neighborhood.get(IVec3::NEG_ONE), BlockId::DIRT);
     }
 
     #[test]
-    fn solid_chunk_is_six_quads() {
+    fn solid_chunk_has_only_outer_surface() {
         let mut world = World::default();
         for y in 0..16 {
             for z in 0..16 {
@@ -347,16 +481,129 @@ mod tests {
                 }
             }
         }
-        assert_eq!(quad_count(&world, IVec3::ZERO), 6);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        let area: u32 = mesh.opaque.vertices.chunks(4).map(quad_area).sum();
+        assert_eq!(area, 6 * 16 * 16);
+    }
+
+    fn quad_area(quad: &[BlockVertex]) -> u32 {
+        let (u_axis, v_axis) = FACE_UV_AXES[quad[0].face()];
+        let (min, max) = quad.iter().fold((UVec3::MAX, UVec3::ZERO), |(lo, hi), v| {
+            (lo.min(v.position()), hi.max(v.position()))
+        });
+        let size = max - min;
+        size[u_axis] * size[v_axis]
+    }
+
+    /// Пол 5×5 и блок на нём: вершины пола, касающиеся блока, затенены.
+    fn floor_with_block() -> World {
+        let mut world = World::default();
+        for z in 0..5 {
+            for x in 0..5 {
+                world.set_block(IVec3::new(x, 4, z), BlockId::STONE);
+            }
+        }
+        world.set_block(IVec3::new(2, 5, 2), BlockId::STONE);
+        world
+    }
+
+    #[test]
+    fn floor_vertices_next_to_block_are_occluded() {
+        let mesh = mesh_of(&floor_with_block(), IVec3::ZERO);
+        let floor_top: Vec<BlockVertex> = side_quads(&mesh.opaque, Face::PosY)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|vertex| vertex.position().y == 5)
+            .collect();
+
+        // Угол блока (2, 5, 2): у трёх соседних клеток пола вершина затенена одним блоком.
+        let touching: Vec<_> = floor_top
+            .iter()
+            .filter(|vertex| vertex.position() == UVec3::new(2, 5, 2))
+            .collect();
+        assert_eq!(touching.len(), 3);
+        assert!(touching.iter().all(|vertex| vertex.corner().occlusion == 1));
+
+        // Дальний угол пола ничем не затенён.
+        let far = floor_top
+            .iter()
+            .find(|vertex| vertex.position() == UVec3::new(0, 5, 0))
+            .unwrap();
+        assert_eq!(far.corner().occlusion, 0);
+        assert_eq!(far.corner().light, 15);
+    }
+
+    #[test]
+    fn corner_between_two_walls_is_fully_occluded() {
+        let mut world = floor_with_block();
+        // Стены по обе стороны угла (1, 5, 1): блоки (0, 5, 1) и (1, 5, 0).
+        world.set_block(IVec3::new(0, 5, 1), BlockId::STONE);
+        world.set_block(IVec3::new(1, 5, 0), BlockId::STONE);
+        let neighborhood = neighborhood(&world, IVec3::ZERO);
+
+        let key = visible_face(&neighborhood, IVec3::new(1, 4, 1), Face::PosY).unwrap();
+        // У грани PosY угол 3 — минимальные x и z.
+        assert_eq!(FACE_CORNERS[Face::PosY.index()][3], [0, 1, 0]);
+        assert_eq!(key.corners[3].occlusion, 3);
+    }
+
+    #[test]
+    fn quad_splits_along_brighter_diagonal() {
+        let mesh = mesh_of(&floor_with_block(), IVec3::ZERO);
+        // Клетка пола (1, 4, 1): затенён только угол (2, 5, 2) — у PosY это угол 1 (max x, max z).
+        let index = mesh
+            .opaque
+            .vertices
+            .chunks(4)
+            .position(|quad| {
+                quad[0].face() == Face::PosY.index()
+                    && quad.iter().any(|v| v.position() == UVec3::new(1, 5, 1))
+                    && quad.iter().any(|v| v.position() == UVec3::new(2, 5, 2))
+                    && quad_area(quad) == 1
+            })
+            .unwrap();
+        let quad = &mesh.opaque.vertices[index * 4..index * 4 + 4];
+        assert_eq!(quad[1].position(), UVec3::new(2, 5, 2));
+        assert_eq!(quad[1].corner().occlusion, 1);
+
+        // Диагональ проходит через светлые углы 0 и 2, тёмный угол 1 остаётся в одном треугольнике.
+        let base = (index * 4) as u16;
+        let indices = &mesh.opaque.indices[index * 6..index * 6 + 6];
+        assert_eq!(indices, [0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+
+    #[test]
+    fn shaded_floor_under_roof_is_darker() {
+        let mut world = floor_with_block();
+        for z in -3..8 {
+            for x in -3..8 {
+                world.set_block(IVec3::new(x, 9, z), BlockId::STONE);
+            }
+        }
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        let floor_light: Vec<u8> = side_quads(&mesh.opaque, Face::PosY)
+            .into_iter()
+            .flatten()
+            .filter(|vertex| vertex.position().y == 5)
+            .map(|vertex| vertex.corner().light)
+            .collect();
+        assert!(!floor_light.is_empty());
+        assert!(floor_light.iter().all(|&light| light < 15));
     }
 
     #[test]
     fn vertex_packing_round_trips() {
-        let vertex = BlockVertex::new(UVec3::new(16, 0, 9), [16, 3], Face::NegZ, 7);
+        let corner = CornerLight {
+            light: 13,
+            occlusion: 2,
+        };
+        let vertex = BlockVertex::new(UVec3::new(16, 0, 9), [16, 3], Face::NegZ, 7, corner);
         assert_eq!(vertex.position(), UVec3::new(16, 0, 9));
         assert_eq!(vertex.uv(), [16, 3]);
         assert_eq!(vertex.face(), Face::NegZ.index());
-        assert_eq!(vertex.layer, 7);
+        assert_eq!(vertex.layer(), 7);
+        assert_eq!(vertex.corner(), corner);
     }
 
     #[test]
@@ -409,7 +656,7 @@ mod tests {
                 }
             }
         }
-        let neighborhood = ChunkNeighborhood::gather(&world, ChunkPos(IVec3::ZERO));
+        let neighborhood = neighborhood(&world, IVec3::ZERO);
 
         let mut expected: HashMap<(usize, u32), u32> = HashMap::new();
         for y in 0..16 {
@@ -442,7 +689,7 @@ mod tests {
                 });
                 assert_eq!(max_uv, [size[u_axis], size[v_axis]]);
 
-                *actual.entry((face, quad[0].layer)).or_default() += size[u_axis] * size[v_axis];
+                *actual.entry((face, quad[0].layer())).or_default() += size[u_axis] * size[v_axis];
             }
         }
 

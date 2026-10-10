@@ -6,6 +6,7 @@ use crate::{
     world::{
         chunk::{Chunk, ChunkPos},
         generation::TerrainGenerator,
+        lighting::{self, ColumnLight, LightRegion},
         meshing::{self, ChunkMesh, ChunkNeighborhood},
     },
 };
@@ -13,6 +14,11 @@ use crate::{
 /// Работа, которую главный поток отдаёт рабочим потокам.
 pub enum WorldJob {
     Generate(ColumnPos),
+    Light {
+        column: ColumnPos,
+        revision: u64,
+        region: Box<LightRegion>,
+    },
     Mesh {
         pos: ChunkPos,
         revision: u64,
@@ -24,6 +30,11 @@ pub enum WorldJobResult {
     Generated {
         column: ColumnPos,
         chunks: Vec<(ChunkPos, Chunk)>,
+    },
+    Lit {
+        column: ColumnPos,
+        revision: u64,
+        light: ColumnLight,
     },
     Meshed {
         pos: ChunkPos,
@@ -46,6 +57,15 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
             column,
             chunks: generator.generate_column(column.x, column.y),
         },
+        WorldJob::Light {
+            column,
+            revision,
+            region,
+        } => WorldJobResult::Lit {
+            column,
+            revision,
+            light: lighting::compute_column_light(&region),
+        },
         WorldJob::Mesh {
             pos,
             revision,
@@ -59,11 +79,13 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
 }
 
 /// Приоритет задачи (меньше — раньше) по горизонтальному расстоянию от столбца камеры.
-/// На одинаковом расстоянии мешинг идёт раньше генерации: он сразу даёт картинку.
+/// На одинаковом расстоянии свет идёт раньше мешинга (меш его использует), мешинг —
+/// раньше генерации (он сразу даёт картинку).
 pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
-    let (column, generation) = match job {
-        WorldJob::Generate(column) => (*column, 1),
-        WorldJob::Mesh { pos, .. } => (column_of(*pos), 0),
+    let (column, rank) = match job {
+        WorldJob::Light { column, .. } => (*column, 0),
+        WorldJob::Mesh { pos, .. } => (column_of(*pos), 1),
+        WorldJob::Generate(column) => (*column, 2),
     };
-    (column - center).length_squared() as u32 * 2 + generation
+    (column - center).length_squared() as u32 * 3 + rank
 }

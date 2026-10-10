@@ -1,44 +1,51 @@
 pub mod block;
 pub mod chunk;
 pub mod generation;
+pub mod lighting;
 pub mod meshing;
 pub mod noise;
 pub mod raycast;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use glam::{IVec2, IVec3};
 
 use block::BlockId;
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
+use lighting::ColumnLight;
 
 /// Высота мира в чанках; блоки вне `0..WORLD_HEIGHT` не хранятся.
 pub const WORLD_HEIGHT_CHUNKS: i32 = 8;
 pub const WORLD_HEIGHT: i32 = WORLD_HEIGHT_CHUNKS * CHUNK_SIZE as i32;
 
-const FACE_NEIGHBORS: [IVec3; 6] = [
-    IVec3::X,
-    IVec3::NEG_X,
-    IVec3::Y,
-    IVec3::NEG_Y,
-    IVec3::Z,
-    IVec3::NEG_Z,
-];
-
 /// Загруженные чанки мира. Данные блоков — источник истины: любое изменение только
-/// помечает чанки «грязными», а меши перестраиваются отдельно по этому списку.
-/// Для отсутствующего чанка «перестройка» означает удаление его меша.
+/// помечает производные данные устаревшими — меши чанков и свет столбцов, —
+/// а пересчитываются они отдельно по этим спискам.
+/// Для отсутствующего чанка «перестройка меша» означает удаление его меша.
 #[derive(Default)]
 pub struct World {
-    chunks: HashMap<ChunkPos, Chunk>,
+    /// `Arc` позволяет отдавать чанки рабочим потокам без копирования;
+    /// запись копирует чанк, только если на него ещё ссылается задача.
+    chunks: HashMap<ChunkPos, Arc<Chunk>>,
     dirty: HashSet<ChunkPos>,
     /// Чанки, изменённые игроком: их нельзя просто выбросить при выгрузке.
     modified: HashSet<ChunkPos>,
+    /// Небесный свет столбцов — производные данные, как меши.
+    light: HashMap<IVec2, Arc<ColumnLight>>,
+    light_dirty: HashSet<IVec2>,
 }
 
 impl World {
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
-        self.chunks.get(&pos)
+        self.chunks.get(&pos).map(|chunk| &**chunk)
+    }
+
+    /// Ссылка на чанк для передачи в рабочий поток.
+    pub fn chunk_arc(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
+        self.chunks.get(&pos).cloned()
     }
 
     pub fn chunk_count(&self) -> usize {
@@ -53,14 +60,19 @@ impl World {
             .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
     }
 
-    /// Добавляет чанк. Соседи тоже помечаются: их граничные грани могли стать закрытыми.
+    /// Добавляет чанк. Соседи тоже помечаются: их граничные грани и AO могли измениться.
     pub fn insert_chunk(&mut self, pos: ChunkPos, chunk: Chunk) {
-        self.chunks.insert(pos, chunk);
+        self.chunks.insert(pos, Arc::new(chunk));
         self.modified.remove(&pos);
         self.dirty.insert(pos);
-        for offset in FACE_NEIGHBORS {
-            self.mark_dirty_if_loaded(pos.offset(offset));
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    self.mark_dirty_if_loaded(pos.offset(IVec3::new(dx, dy, dz)));
+                }
+            }
         }
+        self.mark_light_dirty_around(pos.column());
     }
 
     /// Добавляет чанк, который уже отличается от процедурной основы (например, прочитан с диска):
@@ -75,21 +87,18 @@ impl World {
         (0..WORLD_HEIGHT_CHUNKS)
             .map(|cy| ChunkPos(IVec3::new(column.x, cy, column.y)))
             .filter(|pos| self.modified.contains(pos))
-            .filter_map(|pos| Some((pos, self.chunks.get(&pos)?.clone())))
+            .filter_map(|pos| Some((pos, Chunk::clone(self.chunks.get(&pos)?))))
             .collect()
     }
 
     /// Столбцы, в которых есть изменённые чанки.
     pub fn modified_columns(&self) -> HashSet<IVec2> {
-        self.modified
-            .iter()
-            .map(|pos| IVec2::new(pos.0.x, pos.0.z))
-            .collect()
+        self.modified.iter().map(|pos| pos.column()).collect()
     }
 
     /// Убирает чанк из мира. Возвращает его и признак изменения игроком.
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<(Chunk, bool)> {
-        let chunk = self.chunks.remove(&pos)?;
+        let chunk = Arc::unwrap_or_clone(self.chunks.remove(&pos)?);
         self.dirty.insert(pos);
         Some((chunk, self.modified.remove(&pos)))
     }
@@ -121,22 +130,26 @@ impl World {
         if chunk.get_local(local) == block {
             return;
         }
-        chunk.set_local(local, block);
+        Arc::make_mut(chunk).set_local(local, block);
         self.modified.insert(chunk_pos);
         self.dirty.insert(chunk_pos);
+        // Свет меняется в пределах 15 блоков — это сам столбец и его соседи.
+        self.mark_light_dirty_around(chunk_pos.column());
 
-        // Блок на границе участвует в меше соседнего чанка.
+        // Блок на границе попадает в рамку мешей соседних чанков, в том числе диагональных
+        // (через AO): для каждой оси — смещение 0 и, если блок на краю, ещё ±1.
         let last = CHUNK_SIZE as i32 - 1;
-        for axis in 0..3 {
-            let mut offset = IVec3::ZERO;
-            if local[axis] == 0 {
-                offset[axis] = -1;
-            } else if local[axis] == last {
-                offset[axis] = 1;
-            } else {
-                continue;
+        let offsets = |coordinate: i32| match coordinate {
+            0 => [0, -1],
+            c if c == last => [0, 1],
+            _ => [0, 0],
+        };
+        for dz in offsets(local.z) {
+            for dy in offsets(local.y) {
+                for dx in offsets(local.x) {
+                    self.mark_dirty_if_loaded(chunk_pos.offset(IVec3::new(dx, dy, dz)));
+                }
             }
-            self.mark_dirty_if_loaded(chunk_pos.offset(offset));
         }
     }
 
@@ -159,6 +172,55 @@ impl World {
 
     pub fn mark_clean(&mut self, pos: ChunkPos) {
         self.dirty.remove(&pos);
+    }
+
+    pub fn column_light(&self, column: IVec2) -> Option<&Arc<ColumnLight>> {
+        self.light.get(&column)
+    }
+
+    fn mark_light_dirty_around(&mut self, column: IVec2) {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.light_dirty.insert(column + IVec2::new(dx, dz));
+            }
+        }
+    }
+
+    /// Столбцы, чей свет нужно пересчитать, от ближайших к `center` к дальним.
+    pub fn light_dirty_by_distance(&self, center: IVec2) -> Vec<IVec2> {
+        let mut dirty: Vec<_> = self.light_dirty.iter().copied().collect();
+        dirty.sort_by_key(|column| (*column - center).length_squared());
+        dirty
+    }
+
+    pub fn light_dirty_count(&self) -> usize {
+        self.light_dirty.len()
+    }
+
+    pub fn mark_light_clean(&mut self, column: IVec2) {
+        self.light_dirty.remove(&column);
+    }
+
+    /// Принимает пересчитанный свет столбца и помечает на перестройку только те чанки,
+    /// для которых видимый мешу свет действительно изменился.
+    pub fn set_column_light(&mut self, column: IVec2, light: ColumnLight) {
+        let changed: Vec<i32> = (0..WORLD_HEIGHT_CHUNKS)
+            .filter(|&cy| {
+                self.light
+                    .get(&column)
+                    .is_none_or(|previous| !previous.section_equals(&light, cy))
+            })
+            .collect();
+        self.light.insert(column, Arc::new(light));
+        for cy in changed {
+            self.mark_dirty_if_loaded(ChunkPos(IVec3::new(column.x, cy, column.y)));
+        }
+    }
+
+    /// Свет выгруженного столбца больше не нужен.
+    pub fn remove_column_light(&mut self, column: IVec2) {
+        self.light.remove(&column);
+        self.light_dirty.remove(&column);
     }
 }
 

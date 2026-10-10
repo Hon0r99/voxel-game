@@ -1,4 +1,4 @@
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 
 use super::block::BlockId;
 
@@ -24,6 +24,11 @@ impl ChunkPos {
 
     pub fn offset(self, delta: IVec3) -> Self {
         Self(self.0 + delta)
+    }
+
+    /// Столбец чанков `(cx, cz)`, к которому относится чанк.
+    pub fn column(self) -> IVec2 {
+        IVec2::new(self.0.x, self.0.z)
     }
 }
 

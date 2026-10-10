@@ -50,6 +50,10 @@ impl MeshScheduler {
                 removed.push(pos);
                 continue;
             }
+            // Свет столбца ещё не посчитан: когда он придёт, чанк будет помечен заново.
+            let Some(light) = world.column_light(column_of(pos)).cloned() else {
+                continue;
+            };
 
             let revision = self.next_revision;
             self.next_revision += 1;
@@ -58,7 +62,7 @@ impl MeshScheduler {
             let job = WorldJob::Mesh {
                 pos,
                 revision,
-                neighborhood: Box::new(ChunkNeighborhood::gather(world, pos)),
+                neighborhood: Box::new(ChunkNeighborhood::gather(world, pos, &light)),
             };
             let priority = job_priority(&job, center);
             tasks.submit(job, priority);
