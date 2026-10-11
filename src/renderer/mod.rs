@@ -12,6 +12,7 @@ mod outline;
 mod placeholder_textures;
 mod post;
 mod shadows;
+mod shafts;
 mod sky;
 mod sprites;
 mod terrain_lod;
@@ -422,7 +423,14 @@ impl Renderer {
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let sky = SkyRenderer::new(&device, HDR_FORMAT);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
-        let post = PostProcess::new(&device, &queue, config.format, config.width, config.height);
+        let post = PostProcess::new(
+            &device,
+            &queue,
+            config.format,
+            &depth.view,
+            config.width,
+            config.height,
+        );
         let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
@@ -489,7 +497,8 @@ impl Renderer {
             scale_factor = presentation.window.scale_factor();
         }
         self.depth = DepthTexture::new(&self.device, width, height);
-        self.post.resize(&self.device, width, height);
+        self.post
+            .resize(&self.device, &self.depth.view, width, height);
         self.crosshair
             .resize(&self.queue, width, height, scale_factor);
         self.ui.resize(&self.queue, width, height, scale_factor);
@@ -740,6 +749,15 @@ impl Renderer {
         };
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
+        // Лучи солнца сквозь кроны и просветы; под водой их нет.
+        let shaft_strength = if atmosphere.underwater { 0.0 } else { light_strength };
+        self.post.prepare_shafts(
+            &self.queue,
+            view_projection,
+            camera,
+            aspect,
+            (toward_light, shaft_strength, light_color),
+        );
         // Какие каскады теней перерисовать в этом кадре (дальние — через кадр).
         let cascade_updates = self.pipelines.shadows.plan(
             camera.position,
@@ -983,7 +1001,7 @@ impl Renderer {
             self.outline.draw(&mut pass, &self.frame_bind_group);
         }
 
-        self.post.encode_bloom(&mut encoder);
+        self.post.encode_effects(&mut encoder);
 
         // Тональная кривая в цвета экрана, поверх — прицел и интерфейс (они уже в sRGB).
         {
@@ -1881,7 +1899,8 @@ mod tests {
         let _models =
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
-        let _post = PostProcess::new(&device, &queue, format, 1280, 800);
+        let depth = DepthTexture::new(&device, 1280, 800);
+        let _post = PostProcess::new(&device, &queue, format, &depth.view, 1280, 800);
         let _map = MapOverlay::new(&device, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));

@@ -19,6 +19,10 @@ var bloom: texture_2d<f32>;
 @group(0) @binding(3)
 var linear_sampler: sampler;
 
+// Солнечные лучи (shafts.wgsl), четверть разрешения.
+@group(0) @binding(4)
+var shafts: texture_2d<f32>;
+
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 };
@@ -47,6 +51,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(input.position.xy);
     let uv = input.position.xy / vec2<f32>(textureDimensions(hdr));
     let glow = textureSampleLevel(bloom, linear_sampler, uv, 0.0).rgb;
-    let color = textureLoad(hdr, pixel, 0).rgb + glow * settings.exposure.y;
+    let rays = textureSampleLevel(shafts, linear_sampler, uv, 0.0).rgb;
+    let color = textureLoad(hdr, pixel, 0).rgb + glow * settings.exposure.y + rays;
     return vec4<f32>(shoulder(max(color * settings.exposure.x, vec3<f32>(0.0))), 1.0);
 }

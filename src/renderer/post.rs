@@ -2,6 +2,8 @@
 //! экрана. Мир рисуется в `Rgba16Float` — яркость может превышать 1 (солнце, блики),
 //! а сжатие в диапазон экрана происходит один раз, в конце.
 
+use super::shafts::{DirectLight, LightShafts};
+
 const SHADER: &str = include_str!("../../shaders/post.wgsl");
 const BLOOM_SHADER: &str = include_str!("../../shaders/bloom.wgsl");
 
@@ -21,16 +23,19 @@ pub struct PostProcess {
     settings: wgpu::Buffer,
     sampler: wgpu::Sampler,
     bloom: Bloom,
+    shafts: LightShafts,
     /// Кадр мира в HDR: в него рисует основной проход.
     pub hdr_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
 
 impl PostProcess {
+    /// `depth_view` — глубина кадра мира (по ней лучи солнца отличают небо от земли).
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         output_format: wgpu::TextureFormat,
+        depth_view: &wgpu::TextureView,
         width: u32,
         height: u32,
     ) -> Self {
@@ -69,6 +74,8 @@ impl PostProcess {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Солнечные лучи (shafts.wgsl), четверть разрешения.
+                texture_entry(4),
             ],
         });
         let pipeline = fullscreen_pipeline(
@@ -102,35 +109,61 @@ impl PostProcess {
 
         let hdr_view = create_target(device, "hdr-target", width, height);
         let bloom = Bloom::new(device, &sampler, &hdr_view, width, height);
-        let bind_group = create_bind_group(device, &layout, &hdr_view, &settings, &bloom, &sampler);
+        let shafts = LightShafts::new(device, depth_view, width, height);
+        let bind_group = create_bind_group(
+            device, &layout, &hdr_view, &settings, &bloom, &shafts, &sampler,
+        );
         Self {
             pipeline,
             layout,
             settings,
             sampler,
             bloom,
+            shafts,
             hdr_view,
             bind_group,
         }
     }
 
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        depth_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) {
         self.hdr_view = create_target(device, "hdr-target", width, height);
         self.bloom
             .resize(device, &self.sampler, &self.hdr_view, width, height);
+        self.shafts.resize(device, depth_view, width, height);
         self.bind_group = create_bind_group(
             device,
             &self.layout,
             &self.hdr_view,
             &self.settings,
             &self.bloom,
+            &self.shafts,
             &self.sampler,
         );
     }
 
-    /// Проходы свечения: после основного прохода, до финального.
-    pub fn encode_bloom(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Положение солнца на экране для лучей (см. `LightShafts::prepare`).
+    pub fn prepare_shafts(
+        &self,
+        queue: &wgpu::Queue,
+        view_projection: glam::Mat4,
+        camera: &super::camera::Camera,
+        aspect: f32,
+        light: DirectLight,
+    ) {
+        self.shafts
+            .prepare(queue, view_projection, camera, aspect, light);
+    }
+
+    /// Проходы свечения и лучей: после основного прохода, до финального.
+    pub fn encode_effects(&self, encoder: &mut wgpu::CommandEncoder) {
         self.bloom.encode(encoder);
+        self.shafts.encode(encoder);
     }
 
     /// Полноэкранный треугольник: кадр + свечение, тональная кривая.
@@ -268,7 +301,7 @@ impl Bloom {
     }
 }
 
-fn fullscreen_pass(
+pub(super) fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     clear: bool,
@@ -276,7 +309,7 @@ fn fullscreen_pass(
     input: &wgpu::BindGroup,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("bloom-pass"),
+        label: Some("post-effect-pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             depth_slice: None,
@@ -300,7 +333,7 @@ fn fullscreen_pass(
     pass.draw(0..3, 0..1);
 }
 
-fn fullscreen_pipeline(
+pub(super) fn fullscreen_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::BindGroupLayout,
@@ -341,7 +374,7 @@ fn fullscreen_pipeline(
     })
 }
 
-fn create_target(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::TextureView {
+pub(super) fn create_target(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -366,6 +399,7 @@ fn create_bind_group(
     hdr_view: &wgpu::TextureView,
     settings: &wgpu::Buffer,
     bloom: &Bloom,
+    shafts: &LightShafts,
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -387,6 +421,10 @@ fn create_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(shafts.result()),
             },
         ],
     })
