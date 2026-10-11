@@ -54,9 +54,11 @@ fn water_hash(p: vec2<f32>) -> f32 {
 }
 
 // Круги от капель дождя: в клетках по полблока расходится кольцо со случайной фазой.
-fn rain_ripples(position: vec2<f32>, normal: vec3<f32>) -> vec3<f32> {
+// Кольца тоньше пикселя (`footprint`) гаснут, как волны в `water_normal`.
+fn rain_ripples(position: vec2<f32>, normal: vec3<f32>, footprint: f32) -> vec3<f32> {
     let rain = frame.weather.z;
-    if rain <= 0.0 {
+    let resolved = 1.0 - smoothstep(0.02, 0.08, footprint);
+    if rain <= 0.0 || resolved <= 0.0 {
         return normal;
     }
     let scaled = position * 2.0;
@@ -70,7 +72,7 @@ fn rain_ripples(position: vec2<f32>, normal: vec3<f32>) -> vec3<f32> {
     let age = fract(frame.time * 0.9 + water_hash(cell + 9.1));
     let ring = distance - age * 0.45;
     let wave = sin(ring * 45.0) * exp(-abs(ring) * 25.0) * (1.0 - age);
-    let slope = offset / max(distance, 1e-3) * wave * 0.35;
+    let slope = offset / max(distance, 1e-3) * wave * 0.35 * resolved;
     return normalize(normal + vec3<f32>(slope.x, 0.0, slope.y));
 }
 
@@ -131,7 +133,8 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     let eye = frame.camera_position.xyz;
     let to_eye = normalize(eye - position);
     let uv = pixel / screen_size();
-    let normal = rain_ripples(position.xz, water_normal(position.xz));
+    let footprint = water_footprint(position);
+    let normal = rain_ripples(position.xz, water_normal(position.xz, footprint), footprint);
 
     // Что под водой: дно из кадра и толщина воды вдоль луча и по вертикали.
     let bottom_depth = depth_at(uv);
@@ -158,7 +161,9 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     // Отражение: найденное в кадре или небо (светлее у горизонта).
     // Для отражения волны вдвое спокойнее: иначе отражённый берег рассыпается рябью.
     let calm = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), normal, 0.5));
-    let reflected = reflect(-to_eye, calm);
+    var reflected = reflect(-to_eye, calm);
+    // Под скользящим углом волна может развернуть луч под воду — там отражать нечего.
+    reflected = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
     let sky = frame.fog_color.rgb * 1.15;
     let traced = trace_reflection(position, reflected);
     let reflection = mix(sky, traced.rgb, traced.a);

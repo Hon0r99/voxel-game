@@ -47,8 +47,21 @@ fn far_terrain_here(pixel: vec2<f32>, world_xz: vec2<f32>) -> bool {
     return noise < share;
 }
 
+// Сколько блоков воды покрывает пиксель вдоль взгляда: растёт с расстоянием и как
+// 1 / синус угла к воде — у глаза на уровне воды пиксель вдали накрывает много волн.
+fn water_footprint(position: vec3<f32>) -> f32 {
+    let offset = frame.camera_position.xyz - position;
+    let distance = max(length(offset), 1e-3);
+    // Строка y вид-проекции — масштаб проекции по y, умноженный на единичную строку вида.
+    let projection_y = length(vec3<f32>(frame.view_proj[0][1], frame.view_proj[1][1], frame.view_proj[2][1]));
+    let pixel = 2.0 / (projection_y * frame.screen.y);
+    return distance * pixel / max(abs(offset.y) / distance, 0.02);
+}
+
 // Нормаль поверхности воды: сумма трёх бегущих волн (только наклон, геометрия плоская).
-fn water_normal(position: vec2<f32>) -> vec3<f32> {
+// Волна, период которой короче пары пикселей (`footprint` — `water_footprint`), гаснет:
+// иначе вдали и под скользящим углом нормаль скачет от пикселя к пикселю и вода рябит.
+fn water_normal(position: vec2<f32>, footprint: f32) -> vec3<f32> {
     let t = frame.time;
     var slope = vec2<f32>(0.0);
     // Направление, частота, амплитуда, скорость.
@@ -61,7 +74,8 @@ fn water_normal(position: vec2<f32>) -> vec3<f32> {
     for (var i = 0; i < 3; i += 1) {
         let wave = waves[i];
         let phase = dot(wave.xy, position) * wave.z + t * speeds[i];
-        slope += wave.xy * (wave.w * wave.z * cos(phase));
+        let resolved = 1.0 - smoothstep(0.4, 1.6, footprint * wave.z);
+        slope += wave.xy * (wave.w * wave.z * cos(phase) * resolved);
     }
     return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 }
@@ -70,7 +84,7 @@ fn water_normal(position: vec2<f32>) -> vec3<f32> {
 // вода почти зеркальная и плотнее) и блик светила там, где оно не в тени.
 fn water_surface(position: vec3<f32>, body: vec3<f32>, body_alpha: f32, sunlit: f32) -> vec4<f32> {
     let to_eye = normalize(frame.camera_position.xyz - position);
-    let normal = water_normal(position.xz);
+    let normal = water_normal(position.xz, water_footprint(position));
     let cosine = clamp(abs(dot(to_eye, normal)), 0.0, 1.0);
     let fresnel = 0.03 + 0.97 * pow(1.0 - cosine, 5.0);
     // Небо в отражении светлее у горизонта; ночью тёмное — цвет неба уже это учитывает.
