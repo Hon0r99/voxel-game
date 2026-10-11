@@ -13,7 +13,7 @@ mod trees;
 #[cfg(test)]
 pub use trees::gallery as tree_gallery;
 
-pub use biomes::{Biome, Precipitation};
+pub use biomes::{Biome, Precipitation, Soundscape};
 use biomes::{BiomeInput, Surface};
 
 use glam::IVec3;

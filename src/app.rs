@@ -16,7 +16,7 @@ use winit::{
 };
 
 use crate::{
-    audio::{Audio, Material, Sound},
+    audio::{Ambience, Audio, Material, Sound},
     containers::{Container, Containers, has_container},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{self, GameMode, Gameplay},
@@ -52,7 +52,7 @@ use crate::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
-        generation::{Precipitation, TerrainGenerator},
+        generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
         lighting,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
@@ -106,8 +106,19 @@ const REACH: f32 = 6.0;
 /// Промежуток между ударами по блоку при добыче, секунды.
 const MINING_HIT_INTERVAL: f32 = 0.25;
 
-/// С какой высоты падения слышно приземление, блоков.
-const LANDING_SOUND_HEIGHT: f32 = 1.5;
+/// С какой высоты падения слышно приземление, блоков: обычный прыжок — уже слышно.
+const LANDING_SOUND_HEIGHT: f32 = 0.5;
+
+/// Фон пещеры: толща над головой, с которой он начинается, и за сколько блоков нарастает…
+const CAVE_ROOF_MIN: i32 = 6;
+const CAVE_ROOF_FADE: f32 = 10.0;
+/// …и небесный свет, ниже которого место считается закрытым (под кроной он почти полный).
+const CAVE_SKY_LIGHT: f32 = 8.0;
+/// Ветер на открытом месте: с какой высоты и за сколько блоков нарастает.
+const WIND_ALTITUDE_MIN: i32 = 90;
+const WIND_ALTITUDE_FADE: f32 = 60.0;
+/// Прибой слышен не выше стольких блоков над уровнем моря.
+const SHORE_HEIGHT: i32 = 16;
 
 /// Сколько показывается название выбранного предмета над хотбаром (последняя секунда — затухание).
 const SELECTION_LABEL_TIME: f32 = 2.0;
@@ -493,6 +504,8 @@ struct State {
     /// Дымка биома: текущая (плавно догоняет цель), цель и когда брался биом.
     haze: ([f32; 3], f32),
     haze_target: ([f32; 3], f32),
+    /// Звуковой фон биома под камерой; берётся вместе с дымкой.
+    soundscape: Soundscape,
     haze_sampled: Instant,
     log_frames: bool,
     /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
@@ -680,6 +693,7 @@ impl State {
             foliage_tint: None,
             haze: ([1.0; 3], 1.0),
             haze_target: ([1.0; 3], 1.0),
+            soundscape: Soundscape::Meadow,
             haze_sampled: Instant::now(),
             log_frames,
             phases: [Duration::ZERO; 4],
@@ -1466,6 +1480,7 @@ impl State {
             let biome = self.generator.biome_at(camera.x, camera.z);
             self.haze_target = biome.haze();
             self.weather_view.biome_precipitation = biome.precipitation();
+            self.soundscape = biome.soundscape();
         }
         let blend = 1.0 - (-dt * 0.7).exp();
         let ((color, density), (target_color, target_density)) = (&mut self.haze, self.haze_target);
@@ -1602,7 +1617,10 @@ impl State {
                     && self.player.velocity.y > 0.0
                     && !self.player.flying
                 {
-                    self.audio.play(Sound::Jump);
+                    let below = (before - Vec3::Y * 0.1).floor().as_ivec3();
+                    if let Some(material) = Material::of(self.world.block(below)) {
+                        self.audio.play(Sound::Jump(material));
+                    }
                 }
                 self.play_footsteps(before);
                 self.update_vitals(dt);
@@ -1616,7 +1634,7 @@ impl State {
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
         let underwater = eye_block == BlockId::WATER;
-        self.audio.set_underwater(underwater);
+        self.update_ambience(underwater);
         if underwater && !self.was_underwater {
             self.audio.play(Sound::Splash);
             let surface = self.camera.position.floor() + Vec3::new(0.0, 1.0, 0.0);
@@ -1747,8 +1765,10 @@ impl State {
             let feet = self.player.position;
             let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
             self.particles.landing(feet, below, fall);
-            if fall > LANDING_SOUND_HEIGHT {
-                self.audio.play(Sound::Land);
+            if fall > LANDING_SOUND_HEIGHT
+                && let Some(material) = Material::of(below)
+            {
+                self.audio.play(Sound::Land(material));
             }
         }
         if self.gameplay.is_creative() {
@@ -1983,6 +2003,45 @@ impl State {
                     .mining(pos, self.world.block(pos), point, normal);
             }
         }
+    }
+
+    /// Фон по месту: пещера (темно и толща над головой), вода, а под открытым небом — по
+    /// биому и времени суток; дождь глушит птиц и сверчков и усиливает ветер.
+    fn update_ambience(&mut self, underwater: bool) {
+        let camera = self.camera.position.floor().as_ivec3();
+        let sky_light = f32::from(lighting::sky_of(self.world.light_at(camera)));
+        let roof = self.weather_view.roof;
+        let depth = ((roof - CAVE_ROOF_MIN) as f32 / CAVE_ROOF_FADE).clamp(0.0, 1.0);
+        let darkness = (1.0 - sky_light / CAVE_SKY_LIGHT).clamp(0.0, 1.0);
+        let cave = depth * darkness;
+        let outdoors = if underwater {
+            0.0
+        } else {
+            sky_light / f32::from(lighting::MAX_LIGHT) * (1.0 - cave)
+        };
+        let day = ((self.clock.daylight() - 0.3) / 0.4).clamp(0.0, 1.0);
+        let rain = self.weather_view.rain();
+        let calm = outdoors * (1.0 - rain);
+        let altitude =
+            ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
+        let biome_wind = match self.soundscape {
+            Soundscape::Cold => 0.7,
+            Soundscape::Dry => 0.4,
+            _ => 0.0,
+        };
+        let wind = outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
+        let lively = matches!(self.soundscape, Soundscape::Forest | Soundscape::Meadow);
+        let near_sea = camera.y <= SEA_LEVEL + SHORE_HEIGHT;
+        self.audio.set_ambience(Ambience {
+            cave,
+            underwater: f32::from(u8::from(underwater)),
+            wind,
+            forest: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Forest)),
+            meadow: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Meadow)),
+            night: calm * (1.0 - day) * f32::from(u8::from(lively)),
+            shore: outdoors
+                * f32::from(u8::from(self.soundscape == Soundscape::Shore && near_sea)),
+        });
     }
 
     /// Шаг звучит каждые 1,7 блока, пройденных по земле; звук — по материалу под ногами.

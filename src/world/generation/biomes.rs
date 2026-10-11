@@ -103,6 +103,35 @@ impl Biome {
         }
     }
 
+    /// Какой фон звучит в биоме под открытым небом.
+    pub fn soundscape(self) -> Soundscape {
+        match self {
+            Biome::Ocean
+            | Biome::DeepOcean
+            | Biome::FrozenOcean
+            | Biome::River
+            | Biome::Beach
+            | Biome::SnowyBeach
+            | Biome::StonyShore => Soundscape::Shore,
+            Biome::Forest
+            | Biome::BirchForest
+            | Biome::DarkForest
+            | Biome::Jungle
+            | Biome::Swamp
+            | Biome::Taiga => Soundscape::Forest,
+            Biome::Plains | Biome::FlowerMeadow | Biome::Savanna | Biome::AlpineMeadow => {
+                Soundscape::Meadow
+            }
+            Biome::Desert | Biome::Badlands | Biome::Volcanic => Soundscape::Dry,
+            Biome::SnowyTaiga
+            | Biome::SnowyPlains
+            | Biome::Crags
+            | Biome::StonyPeaks
+            | Biome::SnowySlopes
+            | Biome::FrozenPeaks => Soundscape::Cold,
+        }
+    }
+
     /// Холодно настолько, что вода сверху замерзает.
     pub fn freezes(self) -> bool {
         matches!(
@@ -127,6 +156,17 @@ impl Biome {
             _ => Precipitation::Rain,
         }
     }
+}
+
+/// Звуковой фон биома: лес и поляны — птицы днём и сверчки ночью, берег — прибой,
+/// сухие и холодные — ветер.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soundscape {
+    Forest,
+    Meadow,
+    Shore,
+    Dry,
+    Cold,
 }
 
 /// Осадки в биоме.

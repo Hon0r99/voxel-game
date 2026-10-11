@@ -86,7 +86,7 @@
 
 Звуки — файлы из `assets/sounds/` (`blocks/`, `player/`, `items/`, `ui/`, `environment/`; Ogg
 Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/sounds/sound_manifest.json`
-(`SOUND_MANIFEST`): события (`block.stone.break`, `player.step.grass`, `ui.inventory.open`,
+(`SOUND_MANIFEST`; кроме Vorbis, записи фона — MP3 и FLAC, у `rodio` фичи `mp3`, `flac`): события (`block.stone.break`, `player.step.grass`, `ui.inventory.open`,
 `env.cave.loop`…) → файлы, флаг `loop`, у каждого файла `gain_db` (выравнивание вариантов) и
 источник. Файлы декодирует поток `sound-loader` при `Audio::new` (`load_bank`, `serde_json`,
 у `rodio` — фича `vorbis`); `Audio::update` / `play` забирают результат. Пока файлов нет (или
@@ -97,16 +97,29 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
   растение, стекло (и лёд), шерсть; полублок — как полный. `Material::step_event` /
   `break_event` / `place_event` — события манифеста.
 - `Sound` → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
-  добыче — шаг, у дерева свой), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения),
-  `Jump`, `Land`, `Throw`, `Eat`, `Click`, `InventoryOpen` / `InventoryClose`, `SlotSwitch`.
-  Вариант — случайный, не повторяет предыдущий; у звуков мира разброс высоты ±6 %, у интерфейса — нет.
+  добыче — шаг, у дерева свой), `Jump` / `Land` (шаг по материалу под ногами, приземление
+  громче), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения), `Throw`, `Eat`, `Click`,
+  `InventoryOpen` / `InventoryClose`, `SlotSwitch`. Вариант — случайный, не повторяет
+  предыдущий; у звуков мира разброс высоты ±6 %. У событий интерфейса по одному файлу и без
+  разброса: одно действие звучит одинаково.
 - Где звучат: шаг — каждые 1.7 блока по земле (`App::play_footsteps`); удар — каждые
   `MINING_HIT_INTERVAL` = 0.25 с добычи (`update_mining`); прыжок — отрыв от земли со скоростью
-  вверх; приземление — с высоты больше `LANDING_SOUND_HEIGHT` = 1.5; инвентарь — в `set_screen`;
+  вверх; приземление — с высоты больше `LANDING_SOUND_HEIGHT` = 0.5 (обычный прыжок тоже); инвентарь — в `set_screen`;
   кнопки — пауза, экран смерти и главное меню (`Menu::is_button` — та же раскладка, что у `click`).
-- Фон (`Ambient`): пещера, ветер, под водой — бесконечные петли, громкость плавно (`AMBIENT_FADE`)
-  идёт к уровню. Уровни пещеры и ветра ставит `WeatherView::update_sound` (`Audio::set_ambience`),
-  под водой — `App` (`set_underwater`). При выходе в меню `stop_world_loops`.
+- Фон (`Ambient`, уровни — `Ambience`): пещера, под водой, ветер, лес днём (птицы), поляны днём
+  (редкие птицы), ночь (сверчки) — бесконечные петли с кроссфейдом `LOOP_CROSSFADE` = 0.5 с на
+  стыке (`seamless_loop`); берег — отдельные накаты через паузы `SHORE_GAP` = 1.5–4.5 с.
+  Громкость плавно (`AMBIENT_FADE`) идёт к уровню; при выходе в меню `stop_world_loops`.
+- Уровни считает `App::update_ambience` каждый кадр:
+  - пещера = толща над головой (`WeatherView::roof`, от `CAVE_ROOF_MIN` = 6 за `CAVE_ROOF_FADE` = 10)
+    × темнота по небесному свету в точке камеры (ниже `CAVE_SKY_LIGHT` = 8). Крона деревьев
+    небесный свет почти не гасит, поэтому под деревом это не пещера;
+  - «снаружи» = небесный свет / 15 × (1 − пещера), под водой 0; птицы и сверчки × (1 − дождь);
+  - биом — `Biome::soundscape()` (берётся с дымкой раз в 0.5 с): `Forest` / `Meadow` — птицы днём
+    (`clock.daylight` 0.3…0.7 — переход), сверчки ночью; `Shore` — прибой не выше
+    `SEA_LEVEL + SHORE_HEIGHT` (16); `Dry` / `Cold` — ветер 0.4 / 0.7;
+  - ветер = снаружи × доля открытого неба (`WeatherView::open_sky`) × max(высота от
+    `WIND_ALTITUDE_MIN` = 90 за `WIND_ALTITUDE_FADE` = 60, ветер биома, дождь / 2).
 - Дождь — две бесконечные синтезированные петли (`rodio::Player`, открытая и глухая), громкости
   ставит `Audio::set_rain` каждый кадр; гром — `Audio::play_thunder(distance)` с задержкой по
   расстоянию ([weather.md](weather.md)).

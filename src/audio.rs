@@ -186,9 +186,9 @@ pub enum Sound {
     Hurt,
     /// Сильный удар: урон от падения.
     HurtHeavy,
-    Jump,
-    /// Приземление после заметного падения.
-    Land,
+    /// Прыжок и приземление звучат шагом по материалу под ногами, приземление — громче.
+    Jump(Material),
+    Land(Material),
     /// Предмет выброшен.
     Throw,
     Eat,
@@ -222,8 +222,8 @@ impl Sound {
             Sound::Pickup => ("item.pickup", 0.35),
             Sound::Hurt => ("player.hurt", 0.5),
             Sound::HurtHeavy => ("player.hurt_heavy", 0.6),
-            Sound::Jump => ("player.jump", 0.25),
-            Sound::Land => ("player.land", 0.4),
+            Sound::Jump(material) => (material.step_event(), 0.3),
+            Sound::Land(material) => (material.step_event(), 0.45),
             Sound::Throw => ("item.drop", 0.4),
             Sound::Eat => ("item.use", 0.5),
             Sound::Click => ("ui.button.click", 0.4),
@@ -251,8 +251,8 @@ impl Sound {
         match self {
             Sound::Step(material) => step(material, 0.12),
             Sound::Hit(material) => step(material, 0.18),
-            Sound::Jump => step(Material::Earth, 0.08),
-            Sound::Land => step(Material::Earth, 0.2),
+            Sound::Jump(material) => step(material, 0.12),
+            Sound::Land(material) => step(material, 0.18),
             Sound::Break(material) => Recipe {
                 duration: 0.18,
                 volume: 0.35,
@@ -509,41 +509,119 @@ struct RainLoops {
     muffled: Player,
 }
 
-/// Фоновые петли: пещера, ветер на высоте, звук под водой.
+/// Уровни фона (0…1). Их каждый кадр считает игра (`App::update_ambience`) — по пещере,
+/// воде, биому и времени суток, — а звук плавно идёт к ним.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ambience {
+    pub cave: f32,
+    pub underwater: f32,
+    pub wind: f32,
+    /// Лес днём: птицы.
+    pub forest: f32,
+    /// Поляны днём: редкие птицы.
+    pub meadow: f32,
+    /// Ночь: сверчки.
+    pub night: f32,
+    /// Берег: прибой.
+    pub shore: f32,
+}
+
+/// Слой фона: бесконечная петля, а у прибоя — отдельные накаты через случайные паузы.
 #[derive(Clone, Copy)]
 enum Ambient {
     Cave,
-    Wind,
     Underwater,
+    Wind,
+    Forest,
+    Meadow,
+    Night,
+    Shore,
 }
 
 impl Ambient {
-    const ALL: [Ambient; 3] = [Ambient::Cave, Ambient::Wind, Ambient::Underwater];
+    const ALL: [Ambient; 7] = [
+        Ambient::Cave,
+        Ambient::Underwater,
+        Ambient::Wind,
+        Ambient::Forest,
+        Ambient::Meadow,
+        Ambient::Night,
+        Ambient::Shore,
+    ];
 
     fn event(self) -> &'static str {
         match self {
             Ambient::Cave => "env.cave.loop",
-            Ambient::Wind => "env.wind.loop",
             Ambient::Underwater => "env.underwater.loop",
+            Ambient::Wind => "env.wind.loop",
+            Ambient::Forest => "env.forest.day",
+            Ambient::Meadow => "env.meadow.day",
+            Ambient::Night => "env.night",
+            Ambient::Shore => "env.shore.wave",
         }
     }
 
-    /// Громкость петли при уровне 1.
+    /// Громкость при уровне 1.
     fn volume(self) -> f32 {
         match self {
             Ambient::Cave => 0.6,
-            Ambient::Wind => 0.35,
             Ambient::Underwater => 0.5,
+            Ambient::Wind => 0.35,
+            Ambient::Forest => 0.45,
+            Ambient::Meadow => 0.35,
+            Ambient::Night => 0.3,
+            Ambient::Shore => 0.45,
         }
+    }
+
+    fn level(self, ambience: &Ambience) -> f32 {
+        match self {
+            Ambient::Cave => ambience.cave,
+            Ambient::Underwater => ambience.underwater,
+            Ambient::Wind => ambience.wind,
+            Ambient::Forest => ambience.forest,
+            Ambient::Meadow => ambience.meadow,
+            Ambient::Night => ambience.night,
+            Ambient::Shore => ambience.shore,
+        }
+    }
+
+    fn scattered(self) -> bool {
+        matches!(self, Ambient::Shore)
     }
 }
 
-/// Петля с плавно меняющейся громкостью; `player` создаётся при первом ненулевом уровне.
+/// Слой фона с плавно меняющейся громкостью; петля создаётся при первом ненулевом уровне.
 #[derive(Default)]
-struct AmbientLoop {
+struct AmbientLayer {
     player: Option<Player>,
     level: f32,
     target: f32,
+    /// Для разовых звуков (прибой): через сколько секунд следующий.
+    next_in: f32,
+}
+
+/// Длина кроссфейда на стыке петли, секунды.
+const LOOP_CROSSFADE: f32 = 0.5;
+/// Пауза между накатами прибоя: от и до, секунды.
+const SHORE_GAP: (f32, f32) = (1.5, 4.5);
+
+/// Петля без щелчка на стыке: начало плавно перетекает из хвоста записи.
+fn seamless_loop(clip: &Clip) -> SamplesBuffer {
+    let channels = usize::from(clip.channels.get());
+    let frames = clip.samples.len() / channels;
+    let fade = ((clip.sample_rate.get() as f32 * LOOP_CROSSFADE) as usize).min(frames / 4);
+    let length = frames - fade;
+    let mut samples = clip.samples[..length * channels].to_vec();
+    for frame in 0..fade {
+        let t = frame as f32 / fade as f32;
+        for channel in 0..channels {
+            let i = frame * channels + channel;
+            let tail = clip.samples[(length + frame) * channels + channel];
+            samples[i] = samples[i] * t + tail * (1.0 - t);
+        }
+    }
+    SamplesBuffer::new(clip.channels, clip.sample_rate, samples)
 }
 
 /// Скорость изменения уровня фоновой петли, долей в секунду: смена без щелчков.
@@ -561,7 +639,7 @@ pub struct Audio {
     bank: Bank,
     /// Последний сыгранный вариант события — подряд он не повторяется.
     last_clip: HashMap<&'static str, usize>,
-    ambient: [AmbientLoop; 3],
+    ambient: [AmbientLayer; 7],
 }
 
 impl Audio {
@@ -603,27 +681,62 @@ impl Audio {
         }
     }
 
-    /// Каждый кадр: принять загруженные файлы и плавно довести фоновые петли до цели.
+    /// Каждый кадр: принять загруженные файлы и плавно довести фон до цели.
     pub fn update(&mut self, dt: f32) {
         self.receive_bank();
+        if self.sink.is_none() {
+            return;
+        }
+        for (index, ambient) in Ambient::ALL.into_iter().enumerate() {
+            let step = AMBIENT_FADE * dt;
+            let layer = &mut self.ambient[index];
+            layer.level += (layer.target - layer.level).clamp(-step, step);
+            if ambient.scattered() {
+                self.update_scattered(ambient, index, dt);
+            } else {
+                self.update_loop(ambient, index);
+            }
+        }
+    }
+
+    fn update_loop(&mut self, ambient: Ambient, index: usize) {
         let Some(sink) = &self.sink else {
             return;
         };
-        for (ambient, state) in Ambient::ALL.into_iter().zip(&mut self.ambient) {
-            let step = AMBIENT_FADE * dt;
-            state.level += (state.target - state.level).clamp(-step, step);
-            if state.player.is_none() && state.level > 0.0 {
-                let Some(clip) = self.bank.get(ambient.event()).and_then(|clips| clips.first())
-                else {
-                    continue;
-                };
-                let player = Player::connect_new(sink.mixer());
-                player.append(clip.buffer().repeat_infinite());
-                state.player = Some(player);
-            }
-            if let Some(player) = &state.player {
-                player.set_volume((state.level * ambient.volume()) as _);
-            }
+        let layer = &mut self.ambient[index];
+        if layer.player.is_none() && layer.level > 0.0 {
+            let Some(clip) = self.bank.get(ambient.event()).and_then(|clips| clips.first()) else {
+                return;
+            };
+            let player = Player::connect_new(sink.mixer());
+            player.set_volume(0.0);
+            player.append(seamless_loop(clip).repeat_infinite());
+            layer.player = Some(player);
+        }
+        if let Some(player) = &layer.player {
+            player.set_volume((layer.level * ambient.volume()) as _);
+        }
+    }
+
+    /// Разовые звуки фона через случайные паузы, громкость — по уровню в момент начала.
+    fn update_scattered(&mut self, ambient: Ambient, index: usize, dt: f32) {
+        let level = self.ambient[index].level;
+        if level < 0.02 {
+            return;
+        }
+        self.ambient[index].next_in -= dt;
+        if self.ambient[index].next_in > 0.0 {
+            return;
+        }
+        let random = (self.rng.next() % 1000) as f32 / 1000.0;
+        self.ambient[index].next_in = SHORE_GAP.0 + (SHORE_GAP.1 - SHORE_GAP.0) * random;
+        let Some(clip) = self.pick_clip(ambient.event()) else {
+            return;
+        };
+        if let Some(sink) = &self.sink {
+            let volume = level * ambient.volume() * (0.7 + 0.3 * random);
+            sink.mixer()
+                .add(clip.buffer().amplify(volume as _).speed(0.95 + 0.1 * random));
         }
     }
 
@@ -641,14 +754,10 @@ impl Audio {
         }
     }
 
-    /// Уровни фона (0…1): пещера — глубоко под землёй, ветер — на открытой высоте.
-    pub fn set_ambience(&mut self, cave: f32, wind: f32) {
-        self.ambient[Ambient::Cave as usize].target = cave.clamp(0.0, 1.0);
-        self.ambient[Ambient::Wind as usize].target = wind.clamp(0.0, 1.0);
-    }
-
-    pub fn set_underwater(&mut self, underwater: bool) {
-        self.ambient[Ambient::Underwater as usize].target = f32::from(u8::from(underwater));
+    pub fn set_ambience(&mut self, ambience: Ambience) {
+        for (layer, ambient) in self.ambient.iter_mut().zip(Ambient::ALL) {
+            layer.target = ambient.level(&ambience).clamp(0.0, 1.0);
+        }
     }
 
     /// Выход из мира: дождь и фон замолкают сразу.
@@ -791,8 +900,6 @@ mod tests {
             Sound::Pickup,
             Sound::Hurt,
             Sound::HurtHeavy,
-            Sound::Jump,
-            Sound::Land,
             Sound::Throw,
             Sound::Eat,
             Sound::Click,
@@ -806,6 +913,8 @@ mod tests {
                 Sound::Break(material),
                 Sound::Place(material),
                 Sound::Hit(material),
+                Sound::Jump(material),
+                Sound::Land(material),
             ]);
         }
         sounds
@@ -827,6 +936,30 @@ mod tests {
                 assert!((0.01..=1.0).contains(&peak), "{event}: пик {peak}");
             }
         }
+    }
+
+    #[test]
+    fn seamless_loop_continues_from_its_tail() {
+        // Стерео-пила: без кроссфейда на стыке был бы скачок с 1 до 0.
+        let frames = 4000;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|i| {
+                let value = i as f32 / frames as f32;
+                [value, -value]
+            })
+            .collect();
+        let clip = Clip {
+            channels: NonZero::new(2).expect("2 канала"),
+            sample_rate: NonZero::new(1000).expect("частота"),
+            samples: samples.into(),
+        };
+        let looped: Vec<f32> = seamless_loop(&clip).collect();
+        let fade = 500;
+        assert_eq!(looped.len(), (frames - fade) * 2);
+        let last = &looped[looped.len() - 2..];
+        let next_original = (frames - fade) as f32 / frames as f32;
+        assert!((looped[0] - next_original).abs() < 0.01, "начало {}", looped[0]);
+        assert!((last[0] - looped[0]).abs() < 0.01 && (last[1] - looped[1]).abs() < 0.01);
     }
 
     #[test]

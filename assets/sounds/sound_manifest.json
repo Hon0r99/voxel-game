@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "format": "Ogg Vorbis (оригиналы без перекодирования)",
+  "format": "Ogg Vorbis; новые записи фона — в исходных форматах (MP3, FLAC) без перекодирования",
   "generated": "2026-10-11",
   "review_status": "Подобрано по акустическому анализу (длительность, громкость, спектр, огибающая) и описаниям наборов; на слух не проверялось — прослушать перед интеграцией.",
   "integration_notes": [
@@ -73,6 +73,38 @@
       "author": "SketchMan3 (derived from \"Loopable Dungeon Ambience\" by JaggedStone, CC0)",
       "url": "https://opengameart.org/content/wind-whoosh-loop",
       "download_url": "https://opengameart.org/sites/default/files/wind%20woosh%20loop.ogg",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "bsb_forest": {
+      "title": "Forest (0100)",
+      "author": "Joseph Sardin (BigSoundBank)",
+      "url": "https://bigsoundbank.com/forest-s0100.html",
+      "download_url": "https://bigsoundbank.com/UPLOAD/ogg/0100.ogg",
+      "license": "CC0 1.0 (BigSoundBank: «Free and Royalty Free», коммерческое использование разрешено; https://bigsoundbank.com/licenses.html)",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "oga_birds": {
+      "title": "Ambient Bird Sounds",
+      "author": "isaiah658",
+      "url": "https://opengameart.org/content/ambient-bird-sounds",
+      "download_url": "https://opengameart.org/sites/default/files/birds-isaiah658_0.ogg",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "oga_crickets": {
+      "title": "Crickets Ambient Noise - loopable",
+      "author": "Wolfgang_ (Ted Kerr)",
+      "url": "https://opengameart.org/content/crickets-ambient-noise-loopable",
+      "download_url": "https://opengameart.org/sites/default/files/crickets_1.mp3",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "oga_waves": {
+      "title": "Beach Ocean Waves",
+      "author": "jasinski (загрузил qubodup; источник freesound.org/people/jasinski/sounds/18363)",
+      "url": "https://opengameart.org/content/beach-ocean-waves",
+      "download_url": "https://opengameart.org/sites/default/files/wave_0N_cc0-18363__jasinski__alkaibeach.flac (N = 1…4)",
       "license": "CC0 1.0",
       "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
     }
@@ -236,15 +268,6 @@
       ],
       "note": "_002 и _004 — побайтовые дубликаты _001 и _003, исключены"
     },
-    "player.jump": {
-      "category": "player",
-      "loop": false,
-      "files": [
-        "assets/sounds/player/jump_01.ogg",
-        "assets/sounds/player/jump_02.ogg"
-      ],
-      "note": "шорох одежды"
-    },
     "player.hurt": {
       "category": "player",
       "loop": false,
@@ -318,74 +341,57 @@
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/inventory_open_01.ogg",
-        "assets/sounds/ui/inventory_open_02.ogg",
-        "assets/sounds/ui/inventory_open_03.ogg"
+        "assets/sounds/ui/inventory_open.ogg"
       ],
-      "note": "огибающая нарастает к концу (пик в конце) — согласуется с «открытием»"
+      "note": "огибающая нарастает к концу (пик в конце) — согласуется с «открытием»; один вариант: одно действие звучит одинаково"
     },
     "ui.inventory.close": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/inventory_close_01.ogg",
-        "assets/sounds/ui/inventory_close_02.ogg",
-        "assets/sounds/ui/inventory_close_03.ogg"
+        "assets/sounds/ui/inventory_close.ogg"
       ],
-      "note": "пик в начале — зеркальная пара к open"
+      "note": "пик в начале — зеркальная пара к open; один вариант: одно действие звучит одинаково"
     },
     "ui.button.click": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/click_01.ogg",
-        "assets/sounds/ui/click_02.ogg",
-        "assets/sounds/ui/click_03.ogg",
-        "assets/sounds/ui/click_04.ogg",
-        "assets/sounds/ui/click_05.ogg"
+        "assets/sounds/ui/click.ogg"
       ],
-      "note": ""
+      "note": "один вариант: одно действие звучит одинаково"
     },
     "ui.slot.switch": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/slot_switch_01.ogg",
-        "assets/sounds/ui/slot_switch_02.ogg"
+        "assets/sounds/ui/slot_switch.ogg"
       ],
-      "note": "очень короткий тик; tick_001 практически беззвучен (-70 dBFS), исключён"
+      "note": "очень короткий тик; tick_001 практически беззвучен (-70 dBFS), исключён; один вариант: одно действие звучит одинаково"
     },
     "ui.confirm": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/confirm_01.ogg",
-        "assets/sounds/ui/confirm_02.ogg",
-        "assets/sounds/ui/confirm_03.ogg",
-        "assets/sounds/ui/confirm_04.ogg"
+        "assets/sounds/ui/confirm.ogg"
       ],
-      "note": ""
+      "note": "один вариант: одно действие звучит одинаково"
     },
     "ui.back": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/back_01.ogg",
-        "assets/sounds/ui/back_02.ogg",
-        "assets/sounds/ui/back_03.ogg",
-        "assets/sounds/ui/back_04.ogg"
+        "assets/sounds/ui/back.ogg"
       ],
-      "note": "отмена/назад"
+      "note": "отмена/назад; один вариант: одно действие звучит одинаково"
     },
     "ui.error": {
       "category": "ui",
       "loop": false,
       "files": [
-        "assets/sounds/ui/error_01.ogg",
-        "assets/sounds/ui/error_02.ogg",
-        "assets/sounds/ui/error_03.ogg"
+        "assets/sounds/ui/error.ogg"
       ],
-      "note": "глухие короткие сигналы"
+      "note": "глухие короткие сигналы; один вариант: одно действие звучит одинаково"
     },
     "env.water.flow": {
       "category": "environment",
@@ -491,18 +497,40 @@
       "alias_of": "player.step.grass",
       "note": "шелест; листья, трава, цветы"
     },
-    "player.land": {
-      "category": "player",
+    "env.forest.day": {
+      "category": "environment",
+      "loop": true,
+      "files": [
+        "assets/sounds/environment/forest_day_loop_01.ogg"
+      ],
+      "note": "лес днём: ровный фон с разными птицами; стык сглаживается кроссфейдом"
+    },
+    "env.meadow.day": {
+      "category": "environment",
+      "loop": true,
+      "files": [
+        "assets/sounds/environment/meadow_birds_loop_01.ogg"
+      ],
+      "note": "поляны днём: редкие птицы с паузами"
+    },
+    "env.night": {
+      "category": "environment",
+      "loop": true,
+      "files": [
+        "assets/sounds/environment/night_crickets_loop_01.mp3"
+      ],
+      "note": "ночь вне снегов и пустынь: сверчки"
+    },
+    "env.shore.wave": {
+      "category": "environment",
       "loop": false,
       "files": [
-        "assets/sounds/blocks/earth_break_01.ogg",
-        "assets/sounds/blocks/earth_break_02.ogg",
-        "assets/sounds/blocks/earth_break_03.ogg",
-        "assets/sounds/blocks/earth_break_04.ogg",
-        "assets/sounds/blocks/earth_break_05.ogg"
+        "assets/sounds/environment/shore_wave_01.flac",
+        "assets/sounds/environment/shore_wave_02.flac",
+        "assets/sounds/environment/shore_wave_03.flac",
+        "assets/sounds/environment/shore_wave_04.flac"
       ],
-      "alias_of": "block.earth.break",
-      "note": "приземление после падения"
+      "note": "берег: отдельные накаты, игра ставит их через случайные паузы"
     }
   },
   "files": [
@@ -1067,6 +1095,83 @@
       "gain_db": 0.0
     },
     {
+      "path": "assets/sounds/environment/forest_day_loop_01.ogg",
+      "category": "environment",
+      "source": "bsb_forest",
+      "original_file": "bsb_0100.ogg",
+      "channels": 1,
+      "sample_rate": 48000,
+      "duration_s": 54.5,
+      "gain_db": 14.0,
+      "sha256": "419df5947cf7518e5dd8b99eed322797f30e6ffbf41888ea45ed50fbd7876de2"
+    },
+    {
+      "path": "assets/sounds/environment/meadow_birds_loop_01.ogg",
+      "category": "environment",
+      "source": "oga_birds",
+      "original_file": "birds-isaiah658_0.ogg",
+      "channels": 2,
+      "sample_rate": 48000,
+      "duration_s": 30.69,
+      "gain_db": 6.0,
+      "sha256": "359e4e3f9da9d75aac64cede511c7e3ef8b461f9d9f8c230f8f80e44c4b3e35f"
+    },
+    {
+      "path": "assets/sounds/environment/night_crickets_loop_01.mp3",
+      "category": "environment",
+      "source": "oga_crickets",
+      "original_file": "crickets_1.mp3",
+      "channels": 2,
+      "sample_rate": 44100,
+      "duration_s": 11.49,
+      "gain_db": 6.0,
+      "sha256": "5b5bd1f744087888c5623543c3ff80be9c2ce106093993e7c8a8492b0280b2c0"
+    },
+    {
+      "path": "assets/sounds/environment/shore_wave_01.flac",
+      "category": "environment",
+      "source": "oga_waves",
+      "original_file": "wave_01_cc0-18363__jasinski__alkaibeach.flac",
+      "channels": 2,
+      "sample_rate": 44100,
+      "duration_s": 4.0,
+      "gain_db": 7.0,
+      "sha256": "fcfca178eca2eac536e8c2a4ed5cf8096e44c921acd587047b3d9f1d7845435c"
+    },
+    {
+      "path": "assets/sounds/environment/shore_wave_02.flac",
+      "category": "environment",
+      "source": "oga_waves",
+      "original_file": "wave_02_cc0-18363__jasinski__alkaibeach.flac",
+      "channels": 2,
+      "sample_rate": 44100,
+      "duration_s": 2.5,
+      "gain_db": 7.0,
+      "sha256": "53b5c28c0edc36f049e77e65f2cf8a86135103328c44c1507c416e6469d18096"
+    },
+    {
+      "path": "assets/sounds/environment/shore_wave_03.flac",
+      "category": "environment",
+      "source": "oga_waves",
+      "original_file": "wave_03_cc0-18363__jasinski__alkaibeach.flac",
+      "channels": 2,
+      "sample_rate": 44100,
+      "duration_s": 2.25,
+      "gain_db": 7.0,
+      "sha256": "fc795f95f352b354867d69a587daecb8815334e28e3b56a7798c5f3005349054"
+    },
+    {
+      "path": "assets/sounds/environment/shore_wave_04.flac",
+      "category": "environment",
+      "source": "oga_waves",
+      "original_file": "wave_04_cc0-18363__jasinski__alkaibeach.flac",
+      "channels": 2,
+      "sample_rate": 44100,
+      "duration_s": 3.51,
+      "gain_db": 7.0,
+      "sha256": "3c490e736365fdd617ce8405470d8878fc6146d9a8dba448d622addb01cfff3b"
+    },
+    {
       "path": "assets/sounds/environment/splash_01.ogg",
       "category": "environment",
       "source": "oga_water",
@@ -1499,34 +1604,6 @@
       "rms_dbfs_audible": -13.7,
       "sha256": "f4c0c3eb8ab6517583b8218ed03f28923d1b687379aab4c1d5a6d4c10cf8e500",
       "gain_db": 0.0
-    },
-    {
-      "path": "assets/sounds/player/jump_01.ogg",
-      "category": "player",
-      "source": "kenney_rpg",
-      "original_file": "cloth2.ogg",
-      "channels": 2,
-      "sample_rate": 48000,
-      "duration_s": 0.415,
-      "audible_s": 0.32,
-      "peak_dbfs": -10.4,
-      "rms_dbfs_audible": -28.5,
-      "sha256": "8a7451193c38bc05483aec25dd193e163a15d44cf7fff04ac7912573231b0201",
-      "gain_db": 0.0
-    },
-    {
-      "path": "assets/sounds/player/jump_02.ogg",
-      "category": "player",
-      "source": "kenney_rpg",
-      "original_file": "cloth4.ogg",
-      "channels": 2,
-      "sample_rate": 48000,
-      "duration_s": 0.383,
-      "audible_s": 0.35,
-      "peak_dbfs": -16.2,
-      "rms_dbfs_audible": -36.3,
-      "sha256": "e7ab9a6c4466dea874196c61f59bf1da05cfe58748f42fadd695d441a154a99b",
-      "gain_db": 7.8
     },
     {
       "path": "assets/sounds/player/step_earth_01.ogg",
@@ -1977,7 +2054,7 @@
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/back_01.ogg",
+      "path": "assets/sounds/ui/back.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "back_001.ogg",
@@ -1991,63 +2068,7 @@
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/back_02.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "back_002.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.067,
-      "audible_s": 0.02,
-      "peak_dbfs": -4.0,
-      "rms_dbfs_audible": -17.6,
-      "sha256": "61581c58194e3f19f531072edabbc344204c7e0a2887b8ededce4357bcf09195",
-      "gain_db": 0.0
-    },
-    {
-      "path": "assets/sounds/ui/back_03.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "back_003.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.09,
-      "audible_s": 0.05,
-      "peak_dbfs": -0.9,
-      "rms_dbfs_audible": -17.0,
-      "sha256": "ff5e87de1230b1a5f1fa83e5a4ba9d7eb1c07154267ac34b510a17d4caa03cef",
-      "gain_db": -0.6
-    },
-    {
-      "path": "assets/sounds/ui/back_04.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "back_004.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.07,
-      "audible_s": 0.03,
-      "peak_dbfs": -2.3,
-      "rms_dbfs_audible": -19.7,
-      "sha256": "c22e3c49f42c2a5ba6748e91283efe124f32822469c1258c3e5d7b3d7ab9361c",
-      "gain_db": 1.3
-    },
-    {
-      "path": "assets/sounds/ui/click_01.ogg",
-      "category": "ui",
-      "source": "kenney_ui",
-      "original_file": "click1.ogg",
-      "channels": 2,
-      "sample_rate": 44100,
-      "duration_s": 0.091,
-      "audible_s": 0.01,
-      "peak_dbfs": -3.0,
-      "rms_dbfs_audible": -15.0,
-      "sha256": "59175ac17cd49a68dd736285738441287636112a84a6f7ce0d89921bda5a5360",
-      "gain_db": -3.6
-    },
-    {
-      "path": "assets/sounds/ui/click_02.ogg",
+      "path": "assets/sounds/ui/click.ogg",
       "category": "ui",
       "source": "kenney_ui",
       "original_file": "click2.ogg",
@@ -2058,52 +2079,10 @@
       "peak_dbfs": -2.3,
       "rms_dbfs_audible": -16.6,
       "sha256": "c394b46bc6737f7f7edfbfa3031ce621b7a43d498d456d6198364eee9cd3e306",
-      "gain_db": -2.0
-    },
-    {
-      "path": "assets/sounds/ui/click_03.ogg",
-      "category": "ui",
-      "source": "kenney_ui",
-      "original_file": "click3.ogg",
-      "channels": 2,
-      "sample_rate": 44100,
-      "duration_s": 0.083,
-      "audible_s": 0.04,
-      "peak_dbfs": -1.2,
-      "rms_dbfs_audible": -24.5,
-      "sha256": "e3e7fc7ccd9c5cfdf77bffa05aee10d4973812076c76dc889ba2b16ea434127f",
-      "gain_db": 0.2
-    },
-    {
-      "path": "assets/sounds/ui/click_04.ogg",
-      "category": "ui",
-      "source": "kenney_ui",
-      "original_file": "click4.ogg",
-      "channels": 2,
-      "sample_rate": 44100,
-      "duration_s": 0.034,
-      "audible_s": 0.03,
-      "peak_dbfs": -1.7,
-      "rms_dbfs_audible": -19.1,
-      "sha256": "9c02bbfc872b50eb8750adf4b7c343120f19f5d2f04ab06a7a8948368a77b872",
-      "gain_db": 0.5
-    },
-    {
-      "path": "assets/sounds/ui/click_05.ogg",
-      "category": "ui",
-      "source": "kenney_ui",
-      "original_file": "click5.ogg",
-      "channels": 2,
-      "sample_rate": 44100,
-      "duration_s": 0.029,
-      "audible_s": 0.02,
-      "peak_dbfs": -5.4,
-      "rms_dbfs_audible": -18.6,
-      "sha256": "52d41e0bb012731bf2a391d53ffb52265ef21589c7701e66b391d5e36a65b293",
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/confirm_01.ogg",
+      "path": "assets/sounds/ui/confirm.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "confirmation_001.ogg",
@@ -2114,52 +2093,10 @@
       "peak_dbfs": -1.2,
       "rms_dbfs_audible": -11.2,
       "sha256": "063564703b6094d70718a3e787a55cc9141611e4ecd6b6637f8828f79b4a8c3a",
-      "gain_db": -0.1
+      "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/confirm_02.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "confirmation_002.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.539,
-      "audible_s": 0.43,
-      "peak_dbfs": -1.3,
-      "rms_dbfs_audible": -14.2,
-      "sha256": "33b17a9a9a2397c62b285c52c33a907fdffb476909c99e42dde603f6a7a8b12c",
-      "gain_db": 0.3
-    },
-    {
-      "path": "assets/sounds/ui/confirm_03.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "confirmation_003.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.321,
-      "audible_s": 0.27,
-      "peak_dbfs": -1.4,
-      "rms_dbfs_audible": -14.9,
-      "sha256": "3091bf0be0497f825769ee0733ca7bdc3bcd59bd6c6e8f2ba8f93d580ff38022",
-      "gain_db": 0.4
-    },
-    {
-      "path": "assets/sounds/ui/confirm_04.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "confirmation_004.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.49,
-      "audible_s": 0.44,
-      "peak_dbfs": -0.9,
-      "rms_dbfs_audible": -11.3,
-      "sha256": "568967a3d9f8a8f6af54ea01729c4882284308f2a27d78c07ffd7ee0d6951661",
-      "gain_db": -0.1
-    },
-    {
-      "path": "assets/sounds/ui/error_01.ogg",
+      "path": "assets/sounds/ui/error.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "error_004.ogg",
@@ -2173,35 +2110,7 @@
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/error_02.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "error_007.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.192,
-      "audible_s": 0.17,
-      "peak_dbfs": -1.3,
-      "rms_dbfs_audible": -13.2,
-      "sha256": "f1ee4c1ac8bfe1a82eacb54b26f49e8974bab93bcf10c01800bc10dbf730f559",
-      "gain_db": -3.6
-    },
-    {
-      "path": "assets/sounds/ui/error_03.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "error_008.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.136,
-      "audible_s": 0.13,
-      "peak_dbfs": -1.0,
-      "rms_dbfs_audible": -20.8,
-      "sha256": "eba17ecb2a426bfd4a8a6acff5f8a86202b6424a77af0fd842e37809a1ab6d81",
-      "gain_db": 0.0
-    },
-    {
-      "path": "assets/sounds/ui/inventory_close_01.ogg",
+      "path": "assets/sounds/ui/inventory_close.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "close_002.ogg",
@@ -2215,35 +2124,7 @@
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/inventory_close_02.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "close_003.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.314,
-      "audible_s": 0.29,
-      "peak_dbfs": -2.1,
-      "rms_dbfs_audible": -15.1,
-      "sha256": "39a1a7f3bc001766c1881841e9903c6b16f5a10b5666e0791d7f6444677d8b05",
-      "gain_db": -1.2
-    },
-    {
-      "path": "assets/sounds/ui/inventory_close_03.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "close_004.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.323,
-      "audible_s": 0.29,
-      "peak_dbfs": -1.3,
-      "rms_dbfs_audible": -17.3,
-      "sha256": "41b41e01ac75f4bc5a9c8dc3b0de744fa7f877757463692783c12a8ae4bfae6b",
-      "gain_db": 0.3
-    },
-    {
-      "path": "assets/sounds/ui/inventory_open_01.ogg",
+      "path": "assets/sounds/ui/inventory_open.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "open_002.ogg",
@@ -2254,52 +2135,10 @@
       "peak_dbfs": -0.9,
       "rms_dbfs_audible": -16.3,
       "sha256": "24ff224fe2c09c6aed1b41249825382dc74cf324b887ff279d8494912ce2beee",
-      "gain_db": -0.1
-    },
-    {
-      "path": "assets/sounds/ui/inventory_open_02.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "open_003.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.313,
-      "audible_s": 0.31,
-      "peak_dbfs": -1.0,
-      "rms_dbfs_audible": -15.2,
-      "sha256": "bcdca6b5c9c33aa15ca3fb18a1fa8d98a01b528b85be08c5a610e57c75fc022d",
-      "gain_db": -1.1
-    },
-    {
-      "path": "assets/sounds/ui/inventory_open_03.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "open_004.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.322,
-      "audible_s": 0.32,
-      "peak_dbfs": -1.0,
-      "rms_dbfs_audible": -17.4,
-      "sha256": "4e02b8287bc4d9e7bf7a889cb9e48613c8eb22a310dfb0bf29c2bfd0a1e4bea5",
       "gain_db": 0.0
     },
     {
-      "path": "assets/sounds/ui/slot_switch_01.ogg",
-      "category": "ui",
-      "source": "kenney_interface",
-      "original_file": "tick_002.ogg",
-      "channels": 1,
-      "sample_rate": 44100,
-      "duration_s": 0.02,
-      "audible_s": 0.01,
-      "peak_dbfs": -9.2,
-      "rms_dbfs_audible": -20.9,
-      "sha256": "869442f54214be902ec7437f79e400dc91c1bfd90d18a6dd2d5b7e41ffbf457b",
-      "gain_db": 5.5
-    },
-    {
-      "path": "assets/sounds/ui/slot_switch_02.ogg",
+      "path": "assets/sounds/ui/slot_switch.ogg",
       "category": "ui",
       "source": "kenney_interface",
       "original_file": "tick_004.ogg",
@@ -2310,7 +2149,7 @@
       "peak_dbfs": -0.9,
       "rms_dbfs_audible": -15.4,
       "sha256": "0253d5f7d8d2afbbc370eac2a4539bb844239f0c98343e516d376b137c06d27c",
-      "gain_db": -0.1
+      "gain_db": 0.0
     }
   ]
 }

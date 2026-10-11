@@ -24,12 +24,6 @@ const SNOW_HEIGHT: i32 = 190;
 const HEIGHTS_PERIOD: Duration = Duration::from_millis(200);
 /// Радиус, по которому решается, слышен ли дождь открыто или через крышу.
 const HEARING_RADIUS: i32 = 4;
-/// Толща над головой, с которой начинается фон пещеры, и за сколько блоков он нарастает.
-const CAVE_ROOF_MIN: i32 = 6;
-const CAVE_ROOF_FADE: f32 = 10.0;
-/// Высота, с которой на открытом месте слышен ветер, и за сколько блоков он нарастает.
-const WIND_ALTITUDE_MIN: i32 = 90;
-const WIND_ALTITUDE_FADE: f32 = 60.0;
 /// Сколько горит молния, секунды.
 const BOLT_LIFETIME: f32 = 0.7;
 /// Молния начинается в тучах над точкой удара.
@@ -103,6 +97,9 @@ impl Bolt {
 pub struct WeatherView {
     /// Тип осадков в биоме под игроком (берётся вместе с дымкой биома).
     pub biome_precipitation: Precipitation,
+    /// Доля открытого неба вокруг камеры (0…1) и толща над ней, блоков — для фона звука.
+    pub open_sky: f32,
+    pub roof: i32,
     /// Осадки, выбранные в творческом режиме вместо биомных; `None` — по биому.
     pub precipitation_override: Option<Precipitation>,
     /// Сила дождя и снега у игрока: плавно догоняют погоду, на границе пустыни — затихают.
@@ -123,6 +120,8 @@ impl WeatherView {
     pub fn new(seed: u64) -> Self {
         Self {
             biome_precipitation: Precipitation::Rain,
+            open_sky: 1.0,
+            roof: 0,
             precipitation_override: None,
             rain: 0.0,
             snow: 0.0,
@@ -246,7 +245,7 @@ impl WeatherView {
 
     /// Шум дождя: открыто, если вокруг дождь доходит до высоты камеры, иначе — глухо через
     /// крышу; глубоко под землёй не слышен.
-    fn update_sound(&self, camera: IVec3, audio: &mut Audio) {
+    fn update_sound(&mut self, camera: IVec3, audio: &mut Audio) {
         let mut open = 0;
         let mut total = 0;
         for dz in -HEARING_RADIUS..=HEARING_RADIUS {
@@ -271,11 +270,8 @@ impl WeatherView {
             loudness * open_share,
             loudness * (1.0 - open_share) * depth_fade,
         );
-        // Пещера — когда над головой толща породы и вокруг нет открытого неба; ветер — на
-        // открытом месте, тем сильнее, чем выше над равнинами.
-        let cave = ((roof - CAVE_ROOF_MIN) as f32 / CAVE_ROOF_FADE).clamp(0.0, 1.0) * (1.0 - open_share);
-        let altitude = ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
-        audio.set_ambience(cave, open_share * altitude.max(self.rain * 0.5));
+        self.open_sky = open_share;
+        self.roof = roof;
     }
 
     /// Следующий (`step` > 0) или предыдущий выбор осадков: по биому → дождь → снег →
