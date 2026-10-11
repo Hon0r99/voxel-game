@@ -67,7 +67,8 @@
   Если тонируется по климату — в `TINTED_TEXTURES`; если светится — в `EMISSIVE_TEXTURES`.
   Проверка — тест `every_listed_texture_file_loads` и превью `textures_preview`.
 - **Текстура из другого набора**: только CC0 / CC BY / CC BY-SA (не NC — например, Futureazoo
-  TextureRepository под CC BY-NC-SA не подходит); файл 16×16 под игровым именем, строка в
+  TextureRepository под CC BY-NC-SA не подходит; Foreck's Textures и Kompy-Textures не берём:
+  в их LICENSE.txt заявлена CC BY 4.0, а приложен текст CC BY-NC-SA 4.0); файл 16×16 под игровым именем, строка в
   `assets/textures/LICENSE.md` (автор, репозиторий, коммит, оригинальный путь) и в `CREDITS.md`.
 - **Заменить пак** — заменить файлы в `assets/textures` с теми же именами (и лицензию).
 
