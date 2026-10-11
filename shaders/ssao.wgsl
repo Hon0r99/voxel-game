@@ -23,10 +23,14 @@ var depth_texture: texture_depth_2d;
 @group(0) @binding(2)
 var raw_occlusion: texture_2d<f32>;
 
-const SAMPLES: i32 = 12;
+const SAMPLES: i32 = 8;
 // Наибольший радиус выборки на экране, доля высоты кадра: вплотную к стене радиус в блоках
 // накрыл бы пол-экрана, и выборки читали бы глубину по всему кадру.
 const MAX_SCREEN_RADIUS: f32 = 0.05;
+// Дальше `AO_DISTANCE` блоков затенения нет (с `AO_FADE` оно плавно гаснет): радиус там —
+// пара пикселей, а таких точек на виде вдаль большинство.
+const AO_FADE: f32 = 128.0;
+const AO_DISTANCE: f32 = 192.0;
 // Контактные тени: шаги и длина луча к светилу, блоки; дальше этого от камеры их нет.
 const CONTACT_STEPS: i32 = 10;
 const CONTACT_LENGTH: f32 = 0.7;
@@ -72,6 +76,10 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 1.0, -1.0, 1.0);
     }
     let center = world_at(uv, depth);
+    let distance_to_eye = distance(ssao.camera_position.xyz, center);
+    if distance_to_eye >= AO_DISTANCE {
+        return vec4<f32>(1.0, 1.0, distance_to_eye, 1.0);
+    }
     let texel = 1.0 / full_size();
     // Нормаль по соседям: с каждой оси берётся меньший перепад — край предмета не ломает её.
     let right = world_at(uv + vec2<f32>(texel.x, 0.0), depth_at(uv + vec2<f32>(texel.x, 0.0))) - center;
@@ -115,12 +123,12 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             occluded += range;
         }
     }
-    let ao = clamp(1.0 - occluded / f32(SAMPLES) * ssao.params.y, 0.0, 1.0);
+    let fade = 1.0 - smoothstep(AO_FADE, AO_DISTANCE, distance_to_eye);
+    let ao = clamp(1.0 - occluded / f32(SAMPLES) * ssao.params.y * fade, 0.0, 1.0);
 
     // Контактная тень: короткий луч к светилу; мелкие предметы (трава декора) теней в
     // каскады не отбрасывают — здесь их тень видна.
     var lit = 1.0;
-    let distance_to_eye = length(to_eye);
     if ssao.light.w > 0.0 && dot(normal, ssao.light.xyz) > 0.0 && distance_to_eye < CONTACT_DISTANCE {
         let step = CONTACT_LENGTH / f32(CONTACT_STEPS);
         var point = center + normal * 0.03;
