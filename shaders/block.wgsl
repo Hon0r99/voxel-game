@@ -69,10 +69,14 @@ var cloud_noise: texture_3d<f32>;
 @group(0) @binding(5)
 var cloud_sampler: sampler;
 
-// Слой облаков и масштаб их формы — как в cloud_volume.wgsl.
+// Слой облаков, масштабы шума и сетка колонок — как в cloud_volume.wgsl.
 const CLOUD_BOTTOM: f32 = 180.0;
 const CLOUD_TOP: f32 = 250.0;
 const CLOUD_SHAPE_SCALE: f32 = 768.0;
+const CLOUD_DETAIL_SCALE: f32 = 128.0;
+const CLOUD_CELL: f32 = 12.0;
+const CLOUD_LAYER: f32 = 10.0;
+const CLOUD_LEVELS: f32 = 7.0;
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -327,22 +331,35 @@ fn fs_depth(input: VertexOutput) {
     _ = surface_color(input);
 }
 
-// Тень облака: точка слоя облаков на луче к светилу и плотность формы в ней (как у
-// `density` в cloud_volume.wgsl, без мелкой эрозии).
+// Верх колонки облака в ячейке (как `column` в cloud_volume.wgsl; 0 — пусто).
+fn cloud_column_top(cell: vec2<f32>) -> f32 {
+    let center = (cell + 0.5) * CLOUD_CELL;
+    let point = vec3<f32>(center.x, CLOUD_BOTTOM, center.y);
+    let shape = textureSampleLevel(cloud_noise, cloud_sampler, point / CLOUD_SHAPE_SCALE, 0.0).r;
+    let threshold = 1.0 - mix(0.42, 0.85, frame.clouds.y);
+    let fill = smoothstep(threshold, threshold + 0.3, shape);
+    if fill <= 0.0 {
+        return 0.0;
+    }
+    let detail = textureSampleLevel(cloud_noise, cloud_sampler, point / CLOUD_DETAIL_SCALE, 0.0).r;
+    let levels = clamp(floor(fill * CLOUD_LEVELS + (detail - 0.5) * 2.0 + 0.5), 0.0, CLOUD_LEVELS);
+    return select(0.0, CLOUD_BOTTOM + levels * CLOUD_LAYER, levels > 0.0);
+}
+
+// Тень облака: точка у дна слоя облаков на луче к светилу — внутри колонки ли она.
 fn cloud_shadow(position: vec3<f32>) -> f32 {
     let toward = frame.light_direction.xyz;
     if frame.clouds.z < 0.5 || toward.y < 0.05 {
         return 1.0;
     }
-    let middle = (CLOUD_BOTTOM + CLOUD_TOP) * 0.5;
-    let along = (middle - position.y) / toward.y;
+    let height = CLOUD_BOTTOM + CLOUD_LAYER * 0.6;
+    let along = (height - position.y) / toward.y;
     if along <= 0.0 {
         return 1.0;
     }
-    let point = position + toward * along + vec3<f32>(frame.clouds.x, 0.0, 0.0);
-    let shape = textureSampleLevel(cloud_noise, cloud_sampler, point / CLOUD_SHAPE_SCALE, 0.0).r;
-    let threshold = 1.0 - mix(0.42, 0.85, frame.clouds.y);
-    return 1.0 - 0.7 * smoothstep(threshold, threshold + 0.22, shape);
+    let point = position + toward * along;
+    let cell = floor((point.xz + vec2<f32>(frame.clouds.x, 0.0)) / CLOUD_CELL);
+    return select(1.0, 0.3, cloud_column_top(cell) > height);
 }
 
 // Затенение SSAO в пикселе: (рассеянный, прямой); без него — (1, 1).
