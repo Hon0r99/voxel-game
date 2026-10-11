@@ -92,6 +92,14 @@
 `Audio::set_rain` каждый кадр; гром — `Audio::play_thunder(distance)` с задержкой по
 расстоянию ([weather.md](weather.md)).
 
+Подготовлена, но ещё не подключена библиотека звуковых файлов `assets/sounds/`
+(`blocks/`, `player/`, `items/`, `ui/`, `environment/`; Ogg Vorbis, все CC0, авторы — в
+[CREDITS.md](../CREDITS.md)). `assets/sounds/sound_manifest.json`: события (`block.stone.break`,
+`player.step.grass`, `ui.inventory.open`, `env.cave.loop`…) → файлы, флаг `loop`, у каждого
+файла `gain_db` (выравнивание вариантов) и источник. Для загрузки нужно включить у `rodio`
+фичу декодера Vorbis — сейчас подключён только `playback`. Новые звуки — только CC0/совместимые,
+с записью в манифесте и CREDITS.md.
+
 ## Как сделать
 
 - **Новый предмет**: строка в конец `ITEMS` (+ размер), константа `ItemId`, иконка
