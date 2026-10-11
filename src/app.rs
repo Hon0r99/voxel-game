@@ -1034,6 +1034,15 @@ impl State {
         }
     }
 
+    /// Уровень света предмета в руке: факел светит так же, как поставленный.
+    fn held_light(&self) -> u8 {
+        self.gameplay
+            .inventory
+            .selected_stack()
+            .and_then(|stack| stack.item.block())
+            .map_or(0, |block| block.def().light_emission)
+    }
+
     /// Дымка биома под камерой: раз в полсекунды берётся биом, к его дымке текущая плавно
     /// подтягивается за несколько секунд — на границе биомов без скачка.
     fn update_haze(&mut self, dt: f32) {
@@ -1186,6 +1195,7 @@ impl State {
             sun_angle: self.clock.sun_angle(),
             underwater,
             haze_density,
+            held_light: self.held_light(),
         });
         self.update_world();
         self.autosave();

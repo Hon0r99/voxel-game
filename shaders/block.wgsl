@@ -27,6 +27,8 @@ struct Frame {
     shadow_radii: vec4<f32>,
     // Слои светящихся текстур (бит на слой, `EMISSIVE_TEXTURES` в renderer/mod.rs).
     emissive_layers: vec4<u32>,
+    // x — уровень света предмета в руке у камеры (0 — нет).
+    held_light: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -224,8 +226,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     let sky = (vec3<f32>(ambient) + direct) * ao;
-    // Каналы не складываются: берётся более яркий, как в Minecraft.
-    var light = max(max(sky, input.light.z * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
+    // тот же канал блоков.
+    let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));
+    var light = max(max(sky, block_light * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
     let emissive = is_emissive(input.layer);
     if emissive {
         light = max(light, vec3<f32>(1.0));
@@ -246,6 +250,25 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
     return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), alpha);
+}
+
+// Свет предмета в руке: уровень падает на единицу за блок от камеры, как у блоков. Стен
+// он не учитывает, поэтому грани, отвёрнутые от камеры, не освещаются — свет не пробивает
+// стену в соседнюю пещеру.
+fn held_light(position: vec3<f32>, normal: vec3<f32>, face: u32) -> f32 {
+    let source = frame.held_light.x;
+    if source <= 0.0 {
+        return 0.0;
+    }
+    let to_camera = frame.camera_position.xyz - position;
+    let distance = length(to_camera);
+    let level = source - distance;
+    if level <= 0.0 {
+        return 0.0;
+    }
+    let toward = to_camera / max(distance, 1e-3);
+    let facing = select(smoothstep(-0.05, 0.25, dot(normal, toward)), 1.0, face >= 6u);
+    return pow(LIGHT_FALLOFF, 15.0 - level) * facing;
 }
 
 // Светящаяся ли текстура (лава, огонь факела и печи).

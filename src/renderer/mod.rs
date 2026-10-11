@@ -86,6 +86,9 @@ pub struct Atmosphere {
     pub underwater: bool,
     /// Плотность тумана биома: 1 — обычная, меньше — туман ближе (см. `Biome::haze`).
     pub haze_density: f32,
+    /// Свет предмета в руке игрока (уровень 0–15, как у блока): факел освещает пещеру
+    /// вокруг камеры.
+    pub held_light: u8,
 }
 
 impl Default for Atmosphere {
@@ -97,6 +100,7 @@ impl Default for Atmosphere {
             sun_angle: std::f32::consts::FRAC_PI_2,
             underwater: false,
             haze_density: 1.0,
+            held_light: 0,
         }
     }
 }
@@ -166,6 +170,8 @@ struct FrameUniform {
     shadow_radii: [f32; CASCADE_COUNT],
     /// Слои светящихся текстур (`EMISSIVE_TEXTURES`, бит на слой).
     emissive_layers: [u32; 4],
+    /// x — уровень света предмета в руке у камеры (0 — нет).
+    held_light: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -790,6 +796,7 @@ impl Renderer {
             shadow_cascades: cascade_matrices.map(|matrix| matrix.to_cols_array_2d()),
             shadow_radii: CASCADE_RADII,
             emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
+            held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1864,6 +1871,8 @@ mod tests {
             sky_color: [0.01, 0.015, 0.04],
             daylight: 0.2,
             sun_angle: std::f32::consts::PI + 1.2,
+            // Факел в руке освещает площадку перед камерой.
+            held_light: 14,
             ..Atmosphere::default()
         });
         let ground = camp_ground as f32;
@@ -1874,6 +1883,17 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-6.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Седьмой кадр: тёмная стена выемки вдали от лавы — её освещает только факел в руке.
+        let camera = Camera::looking_at(
+            Vec3::new(camp.x as f32 + 0.5, ground + 2.6, camp.y as f32 + 5.0),
+            Vec3::new(camp.x as f32 + 0.5, ground + 2.0, camp.y as f32 + 11.0),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-7.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }
