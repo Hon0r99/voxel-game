@@ -35,6 +35,10 @@ const AO_DISTANCE: f32 = 192.0;
 const CONTACT_STEPS: i32 = 10;
 const CONTACT_LENGTH: f32 = 0.7;
 const CONTACT_DISTANCE: f32 = 40.0;
+// Насколько поверхность у выборки должна подняться над плоскостью точки, чтобы затенять:
+// плоскость сама себя не затеняет (иначе на стене под острым углом — тёмные полосы).
+const PLANE_BIAS: f32 = 0.02;
+const PLANE_BIAS_PER_BLOCK: f32 = 0.002;
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -46,15 +50,30 @@ fn full_size() -> vec2<f32> {
     return ssao.params.zw;
 }
 
-fn depth_at(uv: vec2<f32>) -> f32 {
+fn texel_of(uv: vec2<f32>) -> vec2<i32> {
     let size = full_size();
-    let texel = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
+    return vec2<i32>(clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0));
+}
+
+fn depth_of(texel: vec2<i32>) -> f32 {
     return textureLoad(depth_texture, texel, 0);
 }
 
 fn world_at(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     let point = ssao.inverse_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     return point.xyz / point.w;
+}
+
+// Точка мира в центре текселя — по той же глубине, что прочитана: uv между текселями
+// дал бы глубину одного, а положение другого, и точка ушла бы с поверхности.
+fn point_of(texel: vec2<i32>, depth: f32) -> vec3<f32> {
+    return world_at((vec2<f32>(texel) + 0.5) / full_size(), depth);
+}
+
+fn neighbour(texel: vec2<i32>, offset: vec2<i32>) -> vec3<f32> {
+    let size = vec2<i32>(full_size());
+    let at = clamp(texel + offset, vec2<i32>(0), size - 1);
+    return point_of(at, depth_of(at));
 }
 
 fn screen_of(position: vec3<f32>) -> vec3<f32> {
@@ -69,23 +88,23 @@ fn hash(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
-    // Пиксель половинного разрешения — центр квадрата 2×2 полного.
-    let uv = pixel.xy * 2.0 / full_size();
-    let depth = depth_at(uv);
+    // Пиксель половинного разрешения — левый верхний тексель квадрата 2×2 полного.
+    let center_texel = min(vec2<i32>(pixel.xy) * 2, vec2<i32>(full_size()) - 1);
+    let depth = depth_of(center_texel);
     if depth <= 0.0 {
         return vec4<f32>(1.0, 1.0, -1.0, 1.0);
     }
-    let center = world_at(uv, depth);
+    let center = point_of(center_texel, depth);
     let distance_to_eye = distance(ssao.camera_position.xyz, center);
     if distance_to_eye >= AO_DISTANCE {
         return vec4<f32>(1.0, 1.0, distance_to_eye, 1.0);
     }
-    let texel = 1.0 / full_size();
+    let uv = (vec2<f32>(center_texel) + 0.5) / full_size();
     // Нормаль по соседям: с каждой оси берётся меньший перепад — край предмета не ломает её.
-    let right = world_at(uv + vec2<f32>(texel.x, 0.0), depth_at(uv + vec2<f32>(texel.x, 0.0))) - center;
-    let left = center - world_at(uv - vec2<f32>(texel.x, 0.0), depth_at(uv - vec2<f32>(texel.x, 0.0)));
-    let down = world_at(uv + vec2<f32>(0.0, texel.y), depth_at(uv + vec2<f32>(0.0, texel.y))) - center;
-    let up = center - world_at(uv - vec2<f32>(0.0, texel.y), depth_at(uv - vec2<f32>(0.0, texel.y)));
+    let right = neighbour(center_texel, vec2<i32>(1, 0)) - center;
+    let left = center - neighbour(center_texel, vec2<i32>(-1, 0));
+    let down = neighbour(center_texel, vec2<i32>(0, 1)) - center;
+    let up = center - neighbour(center_texel, vec2<i32>(0, -1));
     let dx = select(left, right, dot(right, right) < dot(left, left));
     let dy = select(up, down, dot(down, down) < dot(up, up));
     var normal = normalize(cross(dy, dx));
@@ -102,6 +121,7 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let size = full_size();
     let edge = (screen_of(center + tangent * ssao.params.x).xy - uv) * vec2<f32>(size.x / size.y, 1.0);
     let radius = ssao.params.x * min(1.0, MAX_SCREEN_RADIUS / max(length(edge), 1e-5));
+    let plane_bias = PLANE_BIAS + distance_to_eye * PLANE_BIAS_PER_BLOCK;
 
     var occluded = 0.0;
     for (var i = 0; i < SAMPLES; i += 1) {
@@ -114,13 +134,17 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         let scale = mix(0.15, 1.0, t * t);
         let sample_point = center + normal * 0.03 + direction * radius * scale;
         let screen = screen_of(sample_point);
-        let scene = depth_at(screen.xy);
+        let sample_texel = texel_of(screen.xy);
+        let scene = depth_of(sample_texel);
         // Геометрия кадра ближе выборки — выборка внутри предмета.
         if scene > screen.z {
-            let surface = world_at(screen.xy, scene);
-            // Далёкий передний план (край обрыва) не затеняет точку за ним.
-            let range = smoothstep(0.0, 1.0, radius * 1.5 / max(distance(surface, center), 1e-3));
-            occluded += range;
+            let surface = point_of(sample_texel, scene);
+            // Затеняет только то, что выше плоскости точки: своя же плоскость — нет.
+            if dot(surface - center, normal) > plane_bias {
+                // Далёкий передний план (край обрыва) не затеняет точку за ним.
+                let range = smoothstep(0.0, 1.0, radius * 1.5 / max(distance(surface, center), 1e-3));
+                occluded += range;
+            }
         }
     }
     let fade = 1.0 - smoothstep(AO_FADE, AO_DISTANCE, distance_to_eye);
@@ -138,13 +162,15 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             if any(screen.xy < vec2<f32>(0.0)) || any(screen.xy > vec2<f32>(1.0)) {
                 break;
             }
-            let scene = depth_at(screen.xy);
+            let contact_texel = texel_of(screen.xy);
+            let scene = depth_of(contact_texel);
             if scene > screen.z {
-                let surface = world_at(screen.xy, scene);
+                let surface = point_of(contact_texel, scene);
                 let eye = ssao.camera_position.xyz;
                 let behind = distance(eye, point) - distance(eye, surface);
                 // Предмет тоньше полублока перед лучом — тень; толще — это стена позади.
-                if behind < 0.5 {
+                // Своя плоскость тени не даёт.
+                if behind < 0.5 && dot(surface - center, normal) > plane_bias {
                     lit = 0.0;
                     break;
                 }
