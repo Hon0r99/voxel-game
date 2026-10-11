@@ -44,6 +44,7 @@ use glam::Vec3;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
+    WORLD_HEIGHT, WORLD_MIN_Y,
     block::Face,
     block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
@@ -896,10 +897,20 @@ impl Renderer {
 
     pub fn upload_lod_tile(&mut self, tile: LodTile, mesh: &LodMesh) {
         self.lod.upload(&self.device, &self.queue, tile, mesh);
+        self.invalidate_shadows_of_tile(tile);
     }
 
     pub fn remove_lod_tile(&mut self, tile: LodTile) {
         self.lod.remove(tile);
+        self.invalidate_shadows_of_tile(tile);
+    }
+
+    /// Плитка поменялась: дальние каскады, в коробку которых она попадает, перерисуются.
+    fn invalidate_shadows_of_tile(&mut self, tile: LodTile) {
+        let (origin, size) = (tile.origin().as_vec2(), tile.blocks() as f32);
+        let min = Vec3::new(origin.x, WORLD_MIN_Y as f32, origin.y);
+        let max = min + Vec3::new(size, WORLD_HEIGHT as f32, size);
+        self.pipelines.shadows.invalidate(min, max);
     }
 
     /// Круг радиуса `edge`, внутри которого мир нарисован чанками, а не дальним рельефом;
@@ -946,6 +957,9 @@ impl Renderer {
     }
 
     fn release(&mut self, chunk: GpuChunkMesh) {
+        if chunk.casts_shadow {
+            self.invalidate_shadows_of_chunk(chunk.origin);
+        }
         for range in [chunk.opaque, chunk.translucent, chunk.decor]
             .into_iter()
             .flatten()
@@ -1010,6 +1024,14 @@ impl Renderer {
         }
         let origin = pos.origin().as_vec3();
         let slot = pool.allocate_slot(&self.device, &self.queue, origin);
+        let casts_shadow = mesh
+            .opaque
+            .vertices
+            .iter()
+            .any(|vertex| vertex.sky_light() > 0);
+        if casts_shadow {
+            self.invalidate_shadows_of_chunk(origin);
+        }
         self.chunk_index.insert(pos, self.chunk_meshes.len());
         self.chunk_meshes.push(GpuChunkMesh {
             pos,
@@ -1020,12 +1042,15 @@ impl Renderer {
             translucent,
             decor,
             decor_built: with_decor,
-            casts_shadow: mesh
-                .opaque
-                .vertices
-                .iter()
-                .any(|vertex| vertex.sky_light() > 0),
+            casts_shadow,
         });
+    }
+
+    /// Меш чанка в `origin` поменялся: каскады теней с ним в коробке перерисуются.
+    fn invalidate_shadows_of_chunk(&mut self, origin: Vec3) {
+        self.pipelines
+            .shadows
+            .invalidate(origin, origin + Vec3::splat(CHUNK_SIZE as f32));
     }
 
     pub fn render(&mut self, camera: &Camera) -> RenderStats {

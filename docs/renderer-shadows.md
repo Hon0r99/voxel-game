@@ -30,8 +30,15 @@
    слабая голубоватая луна напротив; в сумерках сила → 0 (тогда теней нет).
 2. `ShadowMap::plan(camera, forward, toward_light, casts)`:
    - нет светила → `None`, каскады не рисуются, карты считаются недействительными;
-   - расписание `cascade_updates`: каскады 0 и 1 — каждый кадр, 2 и 3 — по очереди
-     (чётный/нечётный кадр); после паузы или скачка направления — все;
+   - состояние расписания — `Schedule` (тестируется без GPU);
+   - каскады 0 и 1 — каждый кадр с плавным направлением светила;
+   - дальние (`FIRST_CACHED_CASCADE` = 2 и 3) **кэшируются**: светило для них — ступенями
+     (`CACHED_LIGHT_STEP_COS`, ≈ 0.1°, раз в ~0.3 с при дне 20 мин), центр — на сетке с шагом
+     `CACHED_CENTER_STEP` = 1/8 радиуса (каскад 3 — 128 блоков). Каскад перерисовывается,
+     только если его матрица изменилась или в его коробке поменялись меши (`invalidate` —
+     из `upload_chunk_mesh`/`release` для чанков с `casts_shadow` и из загрузки/удаления
+     плиток LOD); не больше одного дальнего за кадр, при двух — по очереди
+     (`cascade_updates`); после паузы или скачка направления — все сразу;
    - для обновляемых — новая матрица `light_view_projection(center, toward_light, radius)`:
      ортогональная коробка, центр **привязан к сетке текселей** (тени не дрожат при
      движении), глубина вмещает каскад и высоту мира.
@@ -78,5 +85,5 @@
 ## Тесты
 
 `center_lands_in_the_middle_of_the_map`, `far_cascade_holds_mountains_toward_a_low_sun`,
-`far_cascades_alternate_and_restart_together`. Визуально — `world_preview` (`-2.png`: тени крон
+`far_cascades_alternate_and_restart_together`, `far_cascades_stay_cached_until_light_box_or_meshes_change`. Визуально — `world_preview` (`-2.png`: тени крон
 утром) и `landscape_preview` (`LANDSCAPE_SUN=0.3` — длинные тени гор).

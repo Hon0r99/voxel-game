@@ -11,7 +11,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-use super::{block_vertex_layout, chunk_instance_layout};
+use super::{block_vertex_layout, camera::Frustum, chunk_instance_layout};
 
 /// Число каскадов (`CASCADE_COUNT` в block.wgsl).
 pub const CASCADE_COUNT: usize = 4;
@@ -29,6 +29,15 @@ const DEPTH_MARGIN: f32 = 384.0;
 const FORWARD_SHIFT: f32 = 0.4;
 /// Поворот светила за кадр больше ≈ 0.5° — скачок, а не ход времени.
 const LIGHT_JUMP_COS: f32 = 0.99996;
+/// Первый дальний каскад: дальние перерисовываются, только когда изменилась их матрица или
+/// меши в их коробке (`invalidate`).
+pub const FIRST_CACHED_CASCADE: usize = 2;
+/// Дальние каскады берут направление светила ступенями: новое — когда солнце ушло от
+/// прежнего больше чем на ≈ 0.1° (раз в ~0.3 с игрового времени при дне в 20 минут).
+const CACHED_LIGHT_STEP_COS: f32 = 0.999_998_5;
+/// Центр дальнего каскада — на сетке с шагом в эту долю радиуса: при ходьбе коробка
+/// сдвигается редко (каскад 3 — раз в 128 блоков).
+const CACHED_CENTER_STEP: f32 = 1.0 / 8.0;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Глубина для проходов теней — общая у чанков, дальнего рельефа и моделей.
@@ -71,6 +80,11 @@ pub struct ShadowMap {
     /// Группа 2 основного прохода: карты каскадов и сэмплер сравнения.
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
+    schedule: Schedule,
+}
+
+/// Какие каскады когда перерисовывать и с какими матрицами.
+struct Schedule {
     /// Матрицы, с которыми каскады нарисованы в последний раз.
     matrices: [Mat4; CASCADE_COUNT],
     /// Номер кадра теней: от него зависит, какой дальний каскад обновляется.
@@ -80,6 +94,26 @@ pub struct ShadowMap {
     /// Направление на светило в прошлом кадре: при скачке (смена времени, солнце ↔ луна)
     /// перерисовываются все каскады.
     light: Vec3,
+    /// Ступень направления светила для дальних каскадов (`CACHED_LIGHT_STEP_COS`).
+    cached_light: Vec3,
+    /// В коробке каскада поменялись меши с его последней отрисовки.
+    dirty: [bool; CASCADE_COUNT],
+    /// Коробки каскадов для `invalidate` (без ближней плоскости, как при отборе отрисовок).
+    frustums: [Frustum; CASCADE_COUNT],
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            matrices: [Mat4::IDENTITY; CASCADE_COUNT],
+            frame: 0,
+            valid: false,
+            light: Vec3::ZERO,
+            cached_light: Vec3::ZERO,
+            dirty: [true; CASCADE_COUNT],
+            frustums: std::array::from_fn(|_| Frustum::from_view_projection(Mat4::IDENTITY)),
+        }
+    }
 }
 
 impl ShadowMap {
@@ -197,10 +231,7 @@ impl ShadowMap {
             solid_pipeline,
             bind_group_layout,
             bind_group,
-            matrices: [Mat4::IDENTITY; CASCADE_COUNT],
-            frame: 0,
-            valid: false,
-            light: Vec3::ZERO,
+            schedule: Schedule::default(),
         }
     }
 
@@ -217,9 +248,34 @@ impl ShadowMap {
         &self.views[index]
     }
 
-    /// Какие каскады перерисовать в этом кадре: ближние — всегда, дальние — по очереди
-    /// (после паузы в тенях — все сразу). Обновляет хранимые матрицы; `None` — светила нет,
-    /// каскады не рисуются.
+    /// Какие каскады перерисовать в этом кадре (`Schedule::plan`); `None` — светила нет.
+    pub fn plan(
+        &mut self,
+        camera: Vec3,
+        forward: Vec3,
+        toward_light: Vec3,
+        casts_shadows: bool,
+    ) -> Option<[bool; CASCADE_COUNT]> {
+        self.schedule
+            .plan(camera, forward, toward_light, casts_shadows)
+    }
+
+    /// Меши в коробке `min..max` поменялись: каскады, которые её задевают, перерисуются.
+    pub fn invalidate(&mut self, min: Vec3, max: Vec3) {
+        self.schedule.invalidate(min, max);
+    }
+
+    /// Матрицы, с которыми нарисованы каскады.
+    pub fn matrices(&self) -> &[Mat4; CASCADE_COUNT] {
+        &self.schedule.matrices
+    }
+}
+
+impl Schedule {
+    /// Какие каскады перерисовать в этом кадре: ближние — всегда, дальние — когда сдвинулась
+    /// их коробка, сменилась ступень светила или поменялись меши в коробке, и не больше
+    /// одного за кадр (после паузы в тенях или скачка светила — все сразу). Обновляет
+    /// хранимые матрицы; `None` — светила нет, каскады не рисуются.
     pub fn plan(
         &mut self,
         camera: Vec3,
@@ -231,31 +287,66 @@ impl ShadowMap {
             self.valid = false;
             return None;
         }
-        let jumped = self.light.dot(toward_light) < LIGHT_JUMP_COS;
-        let update = cascade_updates(self.frame, !self.valid || jumped);
+        let restart = !self.valid || self.light.dot(toward_light) < LIGHT_JUMP_COS;
+        if restart || self.cached_light.dot(toward_light) < CACHED_LIGHT_STEP_COS {
+            self.cached_light = toward_light;
+        }
+        let ahead = forward.with_y(0.0).normalize_or_zero();
+        let matrices: [Mat4; CASCADE_COUNT] = std::array::from_fn(|index| {
+            let radius = CASCADE_RADII[index];
+            let center = camera + ahead * radius * FORWARD_SHIFT;
+            if index < FIRST_CACHED_CASCADE {
+                light_view_projection(center, toward_light, radius)
+            } else {
+                let step = radius * CACHED_CENTER_STEP;
+                let center = (center / step).round() * step;
+                light_view_projection(center, self.cached_light, radius)
+            }
+        });
+        let wanted = std::array::from_fn(|index| {
+            self.dirty[index] || matrices[index] != self.matrices[index]
+        });
+        let update = cascade_updates(self.frame, restart, wanted);
         self.frame += 1;
         self.valid = true;
         self.light = toward_light;
-        let ahead = forward.with_y(0.0).normalize_or_zero();
-        for (index, radius) in CASCADE_RADII.into_iter().enumerate() {
+        for index in 0..CASCADE_COUNT {
             if update[index] {
-                let center = camera + ahead * radius * FORWARD_SHIFT;
-                self.matrices[index] = light_view_projection(center, toward_light, radius);
+                self.matrices[index] = matrices[index];
+                self.frustums[index] =
+                    Frustum::from_view_projection(matrices[index]).without_near_plane();
+                self.dirty[index] = false;
             }
         }
         Some(update)
     }
 
-    /// Матрицы, с которыми нарисованы каскады.
-    pub fn matrices(&self) -> &[Mat4; CASCADE_COUNT] {
-        &self.matrices
+    /// Меши в коробке `min..max` поменялись: каскады, которые её задевают, перерисуются.
+    pub fn invalidate(&mut self, min: Vec3, max: Vec3) {
+        for (dirty, frustum) in self.dirty.iter_mut().zip(&self.frustums) {
+            *dirty |= frustum.intersects_aabb(min, max);
+        }
     }
 }
 
-/// Расписание каскадов: ближние — каждый кадр, дальние — по очереди; `restart` — все.
-fn cascade_updates(frame: u64, restart: bool) -> [bool; CASCADE_COUNT] {
+/// Расписание каскадов: ближние — каждый кадр; из дальних, которым нужна перерисовка
+/// (`wanted`), — один за кадр, при двух — по очереди; `restart` — все.
+fn cascade_updates(
+    frame: u64,
+    restart: bool,
+    wanted: [bool; CASCADE_COUNT],
+) -> [bool; CASCADE_COUNT] {
+    if restart {
+        return [true; CASCADE_COUNT];
+    }
     let odd = frame % 2 == 1;
-    [true, true, restart || !odd, restart || odd]
+    let [_, _, second, third] = wanted;
+    [
+        true,
+        true,
+        second && (!third || !odd),
+        third && (!second || odd),
+    ]
 }
 
 /// Матрица вида-проекции света для каскада: ортогональная коробка вокруг `center`, смотрящая
@@ -313,10 +404,47 @@ mod tests {
 
     #[test]
     fn far_cascades_alternate_and_restart_together() {
-        assert_eq!(cascade_updates(0, true), [true; CASCADE_COUNT]);
-        assert_eq!(cascade_updates(5, true), [true; CASCADE_COUNT]);
-        let (even, odd) = (cascade_updates(2, false), cascade_updates(3, false));
-        assert_eq!(even, [true, true, true, false]);
-        assert_eq!(odd, [true, true, false, true]);
+        let none = [false; CASCADE_COUNT];
+        assert_eq!(cascade_updates(0, true, none), [true; CASCADE_COUNT]);
+        assert_eq!(cascade_updates(5, true, none), [true; CASCADE_COUNT]);
+        // Ничего не изменилось — дальние не рисуются.
+        assert_eq!(cascade_updates(2, false, none), [true, true, false, false]);
+        // Нужны оба — по очереди.
+        let both = [false, false, true, true];
+        assert_eq!(cascade_updates(2, false, both), [true, true, true, false]);
+        assert_eq!(cascade_updates(3, false, both), [true, true, false, true]);
+        // Нужен один — сразу.
+        assert_eq!(
+            cascade_updates(3, false, [false, false, true, false]),
+            [true, true, true, false]
+        );
+    }
+
+    fn plan(map: &mut Schedule, camera: Vec3, light: Vec3) -> [bool; CASCADE_COUNT] {
+        map.plan(camera, Vec3::X, light, true).unwrap()
+    }
+
+    #[test]
+    fn far_cascades_stay_cached_until_light_box_or_meshes_change() {
+        let mut map = Schedule::default();
+        let light = Vec3::new(0.5, 0.8, 0.3).normalize();
+        // Центры дальних каскадов (115, 70, 0) и (410, 70, 0) — внутри клеток своих сеток.
+        let camera = Vec3::new(0.0, 70.0, 0.0);
+        assert_eq!(plan(&mut map, camera, light), [true; CASCADE_COUNT]);
+        // Тот же кадр ещё раз: дальние на месте.
+        assert_eq!(plan(&mut map, camera, light), [true, true, false, false]);
+        // Шаг игрока и чуть сдвинувшееся солнце — внутри ступеней.
+        let nudged = (light + Vec3::new(0.0, 0.0, 0.0005)).normalize();
+        let walked = camera + Vec3::new(3.0, 0.0, 2.0);
+        assert_eq!(plan(&mut map, walked, nudged), [true, true, false, false]);
+        // Поменялся меш в коробке дальнего каскада.
+        map.invalidate(Vec3::new(1000.0, 60.0, 0.0), Vec3::new(1016.0, 76.0, 16.0));
+        assert_eq!(plan(&mut map, walked, nudged), [true, true, false, true]);
+        // Солнце ушло на ступень (≈ 0.2°, но не скачок) — оба дальних, по очереди.
+        let moved = (light + Vec3::new(0.0, 0.0, 0.004)).normalize();
+        let first = plan(&mut map, walked, moved);
+        let second = plan(&mut map, walked, moved);
+        assert!(first[2] != first[3] && second[2] != second[3] && first[2] != second[2]);
+        assert_eq!(plan(&mut map, walked, moved), [true, true, false, false]);
     }
 }
