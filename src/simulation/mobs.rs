@@ -34,6 +34,17 @@ const SPAWN_MAX_DISTANCE: i32 = 56;
 const SPAWN_INTERVAL: f32 = 1.0;
 /// Зомби появляются, где эффективный свет ниже этого.
 const DARKNESS: f32 = 7.0;
+/// Сколько секунд накормленное животное ищет пару.
+const LOVE_TIME: f32 = 30.0;
+/// Пауза между потомством у родителей.
+const BREED_COOLDOWN: f32 = 300.0;
+/// Детёныш вырастает за сутки.
+const BABY_TIME: f32 = 1200.0;
+/// Кормление детёныша приближает взросление на эту долю.
+const FEED_GROWTH: f32 = 0.1;
+/// Пару ищут в этом радиусе, потомство появляется, когда пара сошлась ближе `BREED_DISTANCE`.
+const PARTNER_RANGE: f32 = 8.0;
+const BREED_DISTANCE: f32 = 1.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MobKind {
@@ -57,6 +68,21 @@ impl MobKind {
             Self::Cow => (0.45, 1.4),
             Self::Zombie => (0.3, 1.9),
         }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pig => "pig",
+            Self::Sheep => "sheep",
+            Self::Cow => "cow",
+            Self::Zombie => "zombie",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Pig, Self::Sheep, Self::Cow, Self::Zombie]
+            .into_iter()
+            .find(|kind| kind.name() == name)
     }
 
     fn max_health(self) -> f32 {
@@ -107,6 +133,13 @@ pub struct Mob {
     attack_cooldown: f32,
     /// Пока больше нуля, свинья убегает.
     panic: f32,
+    /// Возраст: меньше нуля — детёныш (столько секунд до взросления).
+    pub age: f32,
+    /// Пока больше нуля, животное накормлено и ищет пару.
+    pub love: f32,
+    breed_cooldown: f32,
+    /// Прирученное (кормленое или рождённое у игрока): не исчезает вдали и сохраняется.
+    pub persistent: bool,
 }
 
 impl Mob {
@@ -125,11 +158,38 @@ impl Mob {
             idle: 0.0,
             attack_cooldown: 0.0,
             panic: 0.0,
+            age: 0.0,
+            love: 0.0,
+            breed_cooldown: 0.0,
+            persistent: false,
         }
     }
 
-    pub fn aabb(&self) -> (Vec3, Vec3) {
+    /// Детёныш у прирученных родителей.
+    fn baby(kind: MobKind, position: Vec3) -> Self {
+        let mut mob = Self::new(kind, position);
+        mob.age = -BABY_TIME;
+        mob.persistent = true;
+        mob
+    }
+
+    pub fn is_baby(&self) -> bool {
+        self.age < 0.0
+    }
+
+    /// Масштаб модели и тела: детёныш вдвое меньше.
+    pub fn scale(&self) -> f32 {
+        if self.is_baby() { 0.5 } else { 1.0 }
+    }
+
+    /// Полуширина и высота тела с учётом возраста.
+    pub fn size(&self) -> (f32, f32) {
         let (half_width, height) = self.kind.size();
+        (half_width * self.scale(), height * self.scale())
+    }
+
+    pub fn aabb(&self) -> (Vec3, Vec3) {
+        let (half_width, height) = self.size();
         (
             self.position - Vec3::new(half_width, 0.0, half_width),
             self.position + Vec3::new(half_width, height, half_width),
@@ -175,7 +235,7 @@ impl Mob {
     }
 
     fn physics(&mut self, world: &World, wish: Vec2, dt: f32) {
-        let size = self.kind.size();
+        let size = self.size();
         let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
         let control = if self.on_ground { 12.0 } else { 2.0 };
         let horizontal = horizontal.lerp(wish, (control * dt).min(1.0));
@@ -231,12 +291,14 @@ pub struct MobContext {
     pub daylight: f32,
 }
 
-/// Итоги кадра для игры: урон игроку и добыча с убитых мобов.
+/// Итоги кадра для игры: урон игроку, добыча с убитых мобов, новорождённые.
 #[derive(Debug, Default)]
 pub struct MobEvents {
     /// Удары по игроку: урон и направление отбрасывания.
     pub hits: Vec<(f32, Vec3)>,
     pub drops: Vec<(Vec3, ItemStack)>,
+    /// Где появились детёныши.
+    pub births: Vec<Vec3>,
 }
 
 pub struct Mobs {
@@ -264,8 +326,13 @@ impl Mobs {
             self.try_spawn(world, context);
         }
 
-        for mob in &mut self.list {
-            think(mob, world, dt, context, &mut self.rng, &mut events);
+        let partners = self.partners();
+        for (mob, partner) in self.list.iter_mut().zip(partners) {
+            // Пока мир под мобом не загружен, он замирает, а не падает в пустоту.
+            if !light_ready(world, mob.feet_cell()) {
+                continue;
+            }
+            think(mob, world, dt, context, partner, &mut self.rng, &mut events);
             let mut remaining = dt;
             let wish = desired_velocity(mob, context);
             while remaining > 0.0 {
@@ -273,24 +340,143 @@ impl Mobs {
                 mob.physics(world, wish, step);
                 remaining -= step;
             }
-            if body_touches(world, mob.position, mob.kind.size(), BlockId::LAVA) {
+            if body_touches(world, mob.position, mob.size(), BlockId::LAVA) {
                 mob.health -= 8.0 * dt;
             }
         }
+        self.breed(&mut events);
 
         let rng = &mut self.rng;
         self.list.retain(|mob| {
             if mob.health <= 0.0 {
-                if let Some(stack) = mob.kind.drop(rng) {
+                if !mob.is_baby()
+                    && let Some(stack) = mob.kind.drop(rng)
+                {
                     events.drops.push((mob.position + Vec3::Y * 0.5, stack));
                 }
                 return false;
             }
-            // Выпавший из мира или ушедший далеко исчезает.
+            // Выпавший из мира исчезает; ушедший далеко — если не приручён.
             mob.position.y > (WORLD_MIN_Y - 16) as f32
-                && mob.position.distance(context.player) < DESPAWN_DISTANCE
+                && (mob.persistent || mob.position.distance(context.player) < DESPAWN_DISTANCE)
         });
         events
+    }
+
+    /// Покормить моба `index` предметом `item`. `true` — съел: взрослое животное ищет пару,
+    /// детёныш быстрее растёт; накормленное становится прирученным.
+    pub fn feed(&mut self, index: usize, item: ItemId) -> bool {
+        let mob = &mut self.list[index];
+        if !mob.kind.is_passive() || item != ItemId::WHEAT {
+            return false;
+        }
+        if mob.is_baby() {
+            mob.age *= 1.0 - FEED_GROWTH;
+        } else if mob.love > 0.0 || mob.breed_cooldown > 0.0 {
+            return false;
+        } else {
+            mob.love = LOVE_TIME;
+        }
+        mob.persistent = true;
+        true
+    }
+
+    /// Для каждого влюблённого — ближайший влюблённый того же вида рядом.
+    fn partners(&self) -> Vec<Option<Vec3>> {
+        let ready = |mob: &Mob| mob.love > 0.0 && !mob.is_baby();
+        self.list
+            .iter()
+            .enumerate()
+            .map(|(index, mob)| {
+                if !ready(mob) {
+                    return None;
+                }
+                self.list
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, partner)| {
+                        other != index && partner.kind == mob.kind && ready(partner)
+                    })
+                    .map(|(_, partner)| partner.position)
+                    .filter(|position| position.distance(mob.position) < PARTNER_RANGE)
+                    .min_by(|a, b| {
+                        a.distance(mob.position)
+                            .total_cmp(&b.distance(mob.position))
+                    })
+            })
+            .collect()
+    }
+
+    /// Сошедшиеся пары влюблённых рождают детёныша.
+    fn breed(&mut self, events: &mut MobEvents) {
+        let ready = |mob: &Mob| mob.love > 0.0 && !mob.is_baby();
+        for first in 0..self.list.len() {
+            for second in first + 1..self.list.len() {
+                let (a, b) = (&self.list[first], &self.list[second]);
+                if a.kind != b.kind
+                    || !ready(a)
+                    || !ready(b)
+                    || a.position.distance(b.position) > BREED_DISTANCE
+                {
+                    continue;
+                }
+                let (kind, middle) = (a.kind, (a.position + b.position) * 0.5);
+                for parent in [first, second] {
+                    let parent = &mut self.list[parent];
+                    parent.love = 0.0;
+                    parent.breed_cooldown = BREED_COOLDOWN;
+                }
+                self.list.push(Mob::baby(kind, middle));
+                events.births.push(middle);
+            }
+        }
+    }
+
+    /// Прирученные животные — по строке: `вид x y z здоровье возраст`.
+    pub fn serialize(&self) -> String {
+        self.list
+            .iter()
+            .filter(|mob| mob.persistent)
+            .map(|mob| {
+                let p = mob.position;
+                format!(
+                    "{} {} {} {} {} {}\n",
+                    mob.kind.name(),
+                    p.x,
+                    p.y,
+                    p.z,
+                    mob.health,
+                    mob.age
+                )
+            })
+            .collect()
+    }
+
+    /// Прирученные животные из `serialize`; повреждённые строки пропускаются.
+    pub fn load(&mut self, text: &str) {
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let [kind, numbers @ ..] = parts.as_slice() else {
+                continue;
+            };
+            let Some(kind) = MobKind::from_name(kind) else {
+                continue;
+            };
+            let Ok(numbers) = numbers
+                .iter()
+                .map(|part| part.parse::<f32>())
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            if let [x, y, z, health, age] = numbers[..] {
+                let mut mob = Mob::new(kind, Vec3::new(x, y, z));
+                mob.health = health.clamp(1.0, kind.max_health());
+                mob.age = age.min(0.0);
+                mob.persistent = true;
+                self.list.push(mob);
+            }
+        }
     }
 
     /// Ближайший моб на луче и расстояние до него.
@@ -327,7 +513,12 @@ impl Mobs {
         );
 
         // Животные — на поверхности, на траве под открытым небом, группами одного вида.
-        let animals = self.list.iter().filter(|mob| mob.kind.is_passive()).count();
+        // Прирученные в предел не входят.
+        let animals = self
+            .list
+            .iter()
+            .filter(|mob| mob.kind.is_passive() && !mob.persistent)
+            .count();
         if animals < MAX_ANIMALS && self.rng.next().is_multiple_of(4) {
             let kind = [MobKind::Pig, MobKind::Sheep, MobKind::Cow][(self.rng.next() % 3) as usize];
             if let Some(feet) = surface(world, column)
@@ -371,9 +562,13 @@ fn think(
     world: &World,
     dt: f32,
     context: MobContext,
+    partner: Option<Vec3>,
     rng: &mut SplitMix64,
     events: &mut MobEvents,
 ) {
+    mob.age = (mob.age + dt).min(0.0);
+    mob.love = (mob.love - dt).max(0.0);
+    mob.breed_cooldown = (mob.breed_cooldown - dt).max(0.0);
     mob.hurt = (mob.hurt - dt).max(0.0);
     mob.attack_cooldown = (mob.attack_cooldown - dt).max(0.0);
     mob.panic = (mob.panic - dt).max(0.0);
@@ -415,6 +610,15 @@ fn think(
                 mob.repath = 1.0;
                 let goal = random_nearby(mob.feet_cell(), 8, rng);
                 mob.path = find_path(world, mob.feet_cell(), goal, 300).unwrap_or_default();
+            } else if mob.panic == 0.0
+                && let Some(partner) = partner
+            {
+                // Влюблённые идут друг к другу.
+                if mob.repath <= 0.0 {
+                    mob.repath = 0.5;
+                    let goal = (partner + Vec3::Y * 0.1).floor().as_ivec3();
+                    mob.path = find_path(world, mob.feet_cell(), goal, 200).unwrap_or_default();
+                }
             } else if mob.panic == 0.0 {
                 wander(mob, world, rng);
             }
@@ -502,6 +706,7 @@ fn center_of(cell: IVec3) -> Vec3 {
 mod tests {
     use super::*;
 
+    /// Каменный пол с посчитанным светом: без света мобы считают столбец незагруженным.
     fn floor_world() -> World {
         let mut world = World::default();
         for z in -8..8 {
@@ -509,7 +714,78 @@ mod tests {
                 world.set_block(IVec3::new(x, 10, z), BlockId::STONE);
             }
         }
+        for cz in -1..=0 {
+            for cx in -1..=0 {
+                let column = IVec2::new(cx, cz);
+                let light = lighting::compute_column_light(&lighting::LightRegion::gather(
+                    &world, column,
+                ));
+                world.set_column_light(column, light);
+            }
+        }
         world
+    }
+
+    fn day(player: Vec3) -> MobContext {
+        MobContext {
+            target: None,
+            player,
+            daylight: 1.0,
+        }
+    }
+
+    #[test]
+    fn fed_animals_pair_up_and_have_a_baby_that_grows() {
+        let world = floor_world();
+        let mut mobs = Mobs::new(1);
+        mobs.spawn_timer = f32::MAX;
+        mobs.list.push(Mob::new(MobKind::Cow, Vec3::new(-4.5, 11.0, 0.5)));
+        mobs.list.push(Mob::new(MobKind::Cow, Vec3::new(3.5, 11.0, 0.5)));
+        assert!(!mobs.feed(0, ItemId::APPLE));
+        assert!(mobs.feed(0, ItemId::WHEAT));
+        assert!(!mobs.feed(0, ItemId::WHEAT), "уже ищет пару");
+        assert!(mobs.feed(1, ItemId::WHEAT));
+
+        let mut births = Vec::new();
+        for _ in 0..(10 * 60) {
+            births.extend(mobs.update(&world, 1.0 / 60.0, day(Vec3::new(0.5, 11.0, 0.5))).births);
+        }
+        assert_eq!(births.len(), 1);
+        assert_eq!(mobs.list.len(), 3);
+        let baby = &mobs.list[2];
+        assert!(baby.is_baby() && baby.persistent);
+        assert!(baby.size().1 < MobKind::Cow.size().1);
+        assert!(!mobs.feed(0, ItemId::WHEAT), "родители отдыхают");
+
+        let before = mobs.list[2].age;
+        assert!(mobs.feed(2, ItemId::WHEAT));
+        assert!(mobs.list[2].age > before);
+        mobs.list[2].age = -0.01;
+        mobs.update(&world, 0.05, day(Vec3::ZERO));
+        assert!(!mobs.list[2].is_baby());
+    }
+
+    #[test]
+    fn tamed_animals_stay_and_are_saved() {
+        let world = floor_world();
+        let mut mobs = Mobs::new(1);
+        mobs.spawn_timer = f32::MAX;
+        mobs.list.push(Mob::new(MobKind::Sheep, Vec3::new(0.5, 11.0, 0.5)));
+        mobs.list.push(Mob::new(MobKind::Pig, Vec3::new(2.5, 11.0, 0.5)));
+        mobs.feed(0, ItemId::WHEAT);
+        // Игрок далеко: дикая свинья исчезает, прирученная овца остаётся.
+        mobs.update(&world, 0.05, day(Vec3::new(500.0, 11.0, 0.0)));
+        assert_eq!(mobs.list.len(), 1);
+        assert_eq!(mobs.list[0].kind, MobKind::Sheep);
+
+        let mut loaded = Mobs::new(2);
+        loaded.load(&mobs.serialize());
+        loaded.load("cow 1 2\nдракон 1 2 3 4 5\n");
+        assert_eq!(loaded.list.len(), 1);
+        let sheep = &loaded.list[0];
+        assert_eq!(sheep.kind, MobKind::Sheep);
+        assert!(sheep.persistent);
+        assert!(sheep.position.distance(mobs.list[0].position) < 1e-4);
     }
 
     #[test]

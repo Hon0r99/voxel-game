@@ -34,6 +34,7 @@ type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 
 /// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
 const CONTAINERS_FILE: &str = "containers.txt";
+const MOBS_FILE: &str = "mobs.txt";
 const META_FILE: &str = "world.meta";
 const COLUMNS_DIR: &str = "columns";
 const REGIONS_DIR: &str = "regions";
@@ -216,6 +217,18 @@ impl WorldStorage {
 
     pub fn save_containers(&self, text: &str) -> io::Result<()> {
         write_atomically(&self.root.join(CONTAINERS_FILE), text.as_bytes())
+    }
+
+    /// Прирученные животные (текст, см. `Mobs::serialize`); пусто, если файла нет.
+    pub fn load_mobs(&self) -> io::Result<String> {
+        match fs::read_to_string(self.root.join(MOBS_FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        }
+    }
+
+    pub fn save_mobs(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(MOBS_FILE), text.as_bytes())
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {

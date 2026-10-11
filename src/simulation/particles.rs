@@ -39,6 +39,8 @@ pub enum ParticleKind {
     Dust,
     /// Белое облачко (гибель моба).
     Puff,
+    /// Розовое сердечко над накормленным животным: медленно всплывает.
+    Heart,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +69,7 @@ impl Particle {
             ParticleKind::Droplet => (22.0, 0.3),
             ParticleKind::Dust => (0.0, 0.6),
             ParticleKind::Puff => (-0.8, 2.5),
+            ParticleKind::Heart => (-1.0, 3.0),
         }
     }
 }
@@ -228,6 +231,22 @@ impl Particles {
         }
     }
 
+    /// Сердечки над головой животного, которое ищет пару или родилось.
+    pub fn hearts(&mut self, center: Vec3, count: usize) {
+        for _ in 0..count {
+            let offset = self.spread() * Vec3::new(0.4, 0.2, 0.4);
+            let life = 1.0 + self.unit() * 0.5;
+            self.push(Particle {
+                kind: ParticleKind::Heart,
+                position: center + offset,
+                velocity: Vec3::Y * 0.3,
+                age: 0.0,
+                life,
+                size: 0.08,
+            });
+        }
+    }
+
     /// Брызги капель дождя: `rate` — сколько в секунду, `point` даёт случайную точку
     /// земли под открытым небом рядом с игроком.
     pub fn rain_splashes(
@@ -284,7 +303,8 @@ impl Particles {
                 ParticleKind::Droplet
                 | ParticleKind::Dust
                 | ParticleKind::Smoke
-                | ParticleKind::Puff => {
+                | ParticleKind::Puff
+                | ParticleKind::Heart => {
                     particle.age = particle.life;
                 }
                 // Крошки и искры: по каждой оси отдельно — скользят по полу и стенам.

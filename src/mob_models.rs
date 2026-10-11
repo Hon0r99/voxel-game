@@ -181,7 +181,9 @@ pub fn mob_boxes(mob: &Mob, brightness: f32, out: &mut Vec<ModelBox>) {
         MobKind::Zombie => &ZOMBIE_PARTS,
     };
     // Поворот: перед модели (−Z) смотрит по направлению `yaw`, как камера.
-    let body = Mat4::from_translation(mob.position) * Mat4::from_rotation_y(-mob.yaw);
+    let body = Mat4::from_translation(mob.position)
+        * Mat4::from_rotation_y(-mob.yaw)
+        * Mat4::from_scale(Vec3::splat(mob.scale()));
     let stride = mob.walk_phase.sin() * 0.7;
     let hurt = (mob.hurt / 0.5).clamp(0.0, 1.0);
 

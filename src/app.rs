@@ -569,6 +569,11 @@ impl State {
             None => launch.seed,
         };
         let restored = meta.is_some();
+        let mut mobs = Mobs::new(seed);
+        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать прирученных животных: {err}");
+            String::new()
+        }));
 
         let generator = Arc::new(TerrainGenerator::new(seed));
         let tasks = spawn_world_tasks(generator.clone());
@@ -655,7 +660,7 @@ impl State {
             particles: Particles::new(seed),
             containers,
             open_container: None,
-            mobs: Mobs::new(seed),
+            mobs,
             farming: Farming::new(seed),
             rng: SplitMix64(seed),
             spawn,
@@ -797,6 +802,9 @@ impl State {
         };
         if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
+        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
+            tracing::error!("Не удалось сохранить прирученных животных: {err}");
         }
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
@@ -944,9 +952,40 @@ impl State {
         }
     }
 
-    /// Правая кнопка: кровать — сон, сундук и печь открываются, верстак открывает
-    /// крафт 3×3, еда съедается (если голоден), иначе ставится блок.
+    /// Покормить пшеницей животное под прицелом, если оно ближе блока. `true` — съело.
+    fn feed_mob(&mut self) -> bool {
+        let Some(item) = self.gameplay.inventory.selected_stack().map(|stack| stack.item) else {
+            return false;
+        };
+        let (origin, direction) = (self.camera.position, self.camera.forward());
+        let Some((index, distance)) = self.mobs.raycast(origin, direction, REACH) else {
+            return false;
+        };
+        let block_distance = self.target.as_ref().and_then(|hit| {
+            ray_box(
+                origin,
+                direction,
+                hit.block.as_vec3(),
+                hit.block.as_vec3() + Vec3::ONE,
+            )
+        });
+        if block_distance.is_some_and(|block| block < distance) || !self.mobs.feed(index, item) {
+            return false;
+        }
+        self.gameplay.consume_placed();
+        self.audio.play(Sound::Eat);
+        let mob = &self.mobs.list[index];
+        self.particles
+            .hearts(mob.position + Vec3::Y * mob.size().1, 4);
+        true
+    }
+
+    /// Правая кнопка: животное ест пшеницу, кровать — сон, сундук и печь открываются,
+    /// верстак открывает крафт 3×3, еда съедается (если голоден), иначе ставится блок.
     fn use_item(&mut self) {
+        if self.feed_mob() {
+            return;
+        }
         let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
         if let Some(hit) = &self.target
             && let Some((head, _, facing)) = sleep::bed_at(&self.world, hit.block)
@@ -2026,6 +2065,16 @@ impl State {
         let events = self.mobs.update(&self.world, dt, context);
         if !events.hits.is_empty() {
             self.wake_up(false);
+        }
+        for birth in &events.births {
+            self.particles.hearts(*birth + Vec3::Y * 0.6, 7);
+        }
+        // Над влюблёнными изредка всплывают сердечки.
+        for mob in self.mobs.list.iter().filter(|mob| mob.love > 0.0) {
+            if (self.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
+                let height = mob.size().1;
+                self.particles.hearts(mob.position + Vec3::Y * height, 1);
+            }
         }
         for (damage, direction) in events.hits {
             self.vitals.health = (self.vitals.health - damage).max(0.0);
