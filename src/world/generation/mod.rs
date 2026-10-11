@@ -75,6 +75,9 @@ pub struct SurfaceSample {
     /// Поверх него — полублок.
     pub slab: bool,
     pub top: BlockId,
+    /// Блоки под верхним (глубина 1) и под слоем почвы — ими окрашены обрывы вдали.
+    pub below: BlockId,
+    pub deep: BlockId,
     /// Листва крон, если это лес.
     pub canopy: Option<BlockId>,
     /// Уровень воды (море или озеро); вода есть, если он выше `height`.
@@ -229,11 +232,13 @@ impl TerrainGenerator {
     /// Чистая функция, как и вся генерация, — без пещер, руд и отдельных деревьев.
     pub fn surface_sample(&self, x: i32, z: i32) -> SurfaceSample {
         let info = self.column_info(x, z);
+        let layer = |depth: i32| {
+            self.ground_block(IVec3::new(x, info.height - depth, z), depth, info.surface)
+        };
         let top = if info.frozen && info.height < info.water {
             BlockId::ICE
         } else {
-            let surface = IVec3::new(x, info.height, z);
-            self.ground_block(surface, 0, info.surface)
+            layer(0)
         };
         let canopy = match info.biome {
             Biome::Forest => Some(BlockId::OAK_LEAVES),
@@ -247,6 +252,8 @@ impl TerrainGenerator {
             height: info.height,
             slab: info.slab,
             top,
+            below: layer(1),
+            deep: layer(biomes::SOIL_DEPTH + 1),
             canopy,
             water: info.water,
         }

@@ -2,17 +2,20 @@
 //!
 //! Раскладка каталога мира:
 //! - `world.meta` — текстовые пары `ключ=значение`;
-//! - `columns/<cx>_<cz>.bin` — изменённые чанки одного столбца.
+//! - `regions/r.<rx>.<rz>.bin` — сжатые изменённые чанки столбцов региона (`REGION_SIZE`²);
+//! - `columns/<cx>_<cz>.bin` — старый формат (столбец на файл), только чтение: при записи
+//!   столбец переезжает в регион, а старый файл удаляется.
 //!
 //! Процедурная основа не сохраняется: она восстанавливается из seed.
 
 mod format;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::SystemTime,
 };
 
@@ -23,12 +26,16 @@ use crate::{
     world::chunk::{Chunk, ChunkPos},
 };
 
-pub use format::{decode_column, encode_column};
+use format::{Region, region_of};
+
+/// Столбец внутри региона и его новые сжатые данные; `None` — удалить из сохранения.
+type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 
 /// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
 const CONTAINERS_FILE: &str = "containers.txt";
 const META_FILE: &str = "world.meta";
 const COLUMNS_DIR: &str = "columns";
+const REGIONS_DIR: &str = "regions";
 
 /// Состояние мира, которое не выводится из seed.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,52 +55,141 @@ pub struct WorldMeta {
     pub spawn: Vec3,
 }
 
-/// Каталог одного мира. Сам по себе не хранит состояния, поэтому безопасно делится между потоками.
+/// Каталог одного мира. Делится между потоками: столбцы читает и пишет поток ввода-вывода,
+/// метаданные — главный поток.
 pub struct WorldStorage {
     root: PathBuf,
+    /// Прочитанные регионы. Файл региона перезаписывается целиком, поэтому его столбцы
+    /// держатся в памяти (сжатыми — это килобайты на изменённый столбец).
+    regions: Mutex<HashMap<IVec2, Region>>,
 }
 
 impl WorldStorage {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        fs::create_dir_all(root.join(COLUMNS_DIR))?;
-        Ok(Self { root })
+        fs::create_dir_all(root.join(REGIONS_DIR))?;
+        Ok(Self {
+            root,
+            regions: Mutex::default(),
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    fn column_path(&self, column: IVec2) -> PathBuf {
+    fn legacy_column_path(&self, column: IVec2) -> PathBuf {
         self.root
             .join(COLUMNS_DIR)
             .join(format!("{}_{}.bin", column.x, column.y))
     }
 
-    /// Столбцы, для которых на диске есть файл.
+    fn region_path(&self, region: IVec2) -> PathBuf {
+        self.root
+            .join(REGIONS_DIR)
+            .join(format!("r.{}.{}.bin", region.x, region.y))
+    }
+
+    /// Регион из кэша или с диска; нет файла — пустой.
+    fn region<'a>(
+        &self,
+        regions: &'a mut HashMap<IVec2, Region>,
+        region: IVec2,
+    ) -> io::Result<&'a mut Region> {
+        match regions.entry(region) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let loaded = match fs::read(self.region_path(region)) {
+                    Ok(bytes) => format::decode_region(&bytes)?,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Region::new(),
+                    Err(err) => return Err(err),
+                };
+                Ok(entry.insert(loaded))
+            }
+        }
+    }
+
+    fn lock_regions(&self) -> std::sync::MutexGuard<'_, HashMap<IVec2, Region>> {
+        self.regions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Столбцы, для которых на диске есть изменения (в регионах или старых файлах).
     pub fn saved_columns(&self) -> io::Result<HashSet<IVec2>> {
         let mut columns = HashSet::new();
-        for entry in fs::read_dir(self.root.join(COLUMNS_DIR))? {
-            let name = entry?.file_name();
-            let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".bin")) else {
+
+        let mut regions = self.lock_regions();
+        for name in file_names(&self.root.join(REGIONS_DIR))? {
+            let Some(coords) = name.strip_prefix("r.").and_then(|n| n.strip_suffix(".bin")) else {
                 continue;
             };
-            if let Some((x, z)) = stem.split_once('_')
-                && let (Ok(x), Ok(z)) = (x.parse(), z.parse())
-            {
-                columns.insert(IVec2::new(x, z));
+            let Some(region_pos) = parse_pair(coords, '.') else {
+                continue;
+            };
+            match self.region(&mut regions, region_pos) {
+                Ok(region) => columns.extend(region.keys().map(|&(x, z)| {
+                    region_pos * format::REGION_SIZE + IVec2::new(x.into(), z.into())
+                })),
+                Err(err) => tracing::error!(?region_pos, "Регион повреждён: {err}"),
+            }
+        }
+
+        for name in file_names(&self.root.join(COLUMNS_DIR))? {
+            if let Some(column) = name.strip_suffix(".bin").and_then(|n| parse_pair(n, '_')) {
+                columns.insert(column);
             }
         }
         Ok(columns)
     }
 
     pub fn load_column(&self, column: IVec2) -> io::Result<Vec<(ChunkPos, Chunk)>> {
-        let bytes = fs::read(self.column_path(column))?;
-        decode_column(column, &bytes)
+        let (region_pos, local) = region_of(column);
+        {
+            let mut regions = self.lock_regions();
+            if let Some(data) = self.region(&mut regions, region_pos)?.get(&local) {
+                return format::decompress_column(column, data);
+            }
+        }
+        let bytes = fs::read(self.legacy_column_path(column))?;
+        format::decode_legacy_column(column, &bytes)
     }
 
-    pub fn save_column(&self, column: IVec2, chunks: &[(ChunkPos, Chunk)]) -> io::Result<()> {
-        write_atomically(&self.column_path(column), &encode_column(chunks))
+    /// Записывает изменённые чанки столбцов; каждый затронутый регион перезаписывается один раз.
+    /// Пустой список чанков удаляет столбец из сохранения.
+    pub fn save_columns(&self, columns: &[(IVec2, Vec<(ChunkPos, Chunk)>)]) -> io::Result<()> {
+        let mut by_region: HashMap<IVec2, Vec<ColumnUpdate>> = HashMap::new();
+        for (column, chunks) in columns {
+            let (region_pos, local) = region_of(*column);
+            let data = if chunks.is_empty() {
+                None
+            } else {
+                Some(format::compress_column(chunks)?)
+            };
+            by_region.entry(region_pos).or_default().push((local, data));
+        }
+
+        let mut regions = self.lock_regions();
+        for (region_pos, updates) in by_region {
+            let region = self.region(&mut regions, region_pos)?;
+            for (local, data) in updates {
+                match data {
+                    Some(data) => region.insert(local, data),
+                    None => region.remove(&local),
+                };
+            }
+            let path = self.region_path(region_pos);
+            if region.is_empty() {
+                remove_if_exists(&path)?;
+            } else {
+                write_atomically(&path, &format::encode_region(region))?;
+            }
+        }
+        drop(regions);
+
+        // Только после записи региона: при сбое остаётся старый файл, а не пустота.
+        for (column, _) in columns {
+            remove_if_exists(&self.legacy_column_path(*column))?;
+        }
+        Ok(())
     }
 
     pub fn load_meta(&self) -> io::Result<Option<WorldMeta>> {
@@ -219,6 +315,35 @@ pub fn delete_world(dir: &Path) -> io::Result<()> {
     fs::remove_dir_all(dir)
 }
 
+/// Имена файлов каталога; нет каталога — пусто.
+fn file_names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        if let Ok(name) = entry?.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Пара целых `x<sep>z`.
+fn parse_pair(text: &str, separator: char) -> Option<IVec2> {
+    let (x, z) = text.split_once(separator)?;
+    Some(IVec2::new(x.parse().ok()?, z.parse().ok()?))
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// Запись во временный файл и переименование: при сбое на диске остаётся либо старая,
 /// либо новая версия, но не обрезанная.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -341,10 +466,49 @@ pub(crate) mod tests {
             (ChunkPos(IVec3::new(-4, 5, 7)), Chunk::default()),
         ];
         let column = IVec2::new(-4, 7);
-        storage.save_column(column, &chunks).unwrap();
-
+        let neighbour = IVec2::new(-3, 7);
+        storage
+            .save_columns(&[(column, chunks.clone()), (neighbour, chunks[1..].to_vec())])
+            .unwrap();
         assert_eq!(storage.load_column(column).unwrap(), chunks);
+
+        // Новый экземпляр читает с диска, а не из кэша; оба столбца — в одном файле региона.
+        let reopened = WorldStorage::open(&dir.0).unwrap();
+        assert_eq!(
+            reopened.saved_columns().unwrap(),
+            HashSet::from([column, neighbour])
+        );
+        assert_eq!(reopened.load_column(column).unwrap(), chunks);
+        assert_eq!(fs::read_dir(dir.0.join(REGIONS_DIR)).unwrap().count(), 1);
+
+        // Пустой список удаляет столбец, последний столбец — и файл региона.
+        reopened.save_columns(&[(column, Vec::new())]).unwrap();
+        assert!(reopened.load_column(column).is_err());
+        reopened.save_columns(&[(neighbour, Vec::new())]).unwrap();
+        assert_eq!(fs::read_dir(dir.0.join(REGIONS_DIR)).unwrap().count(), 0);
+    }
+
+    /// Сохранение прежней версии (столбец на файл) читается и при записи переезжает в регион.
+    #[test]
+    fn legacy_column_files_are_read_and_migrated() {
+        let dir = TempDir::new();
+        let column = IVec2::new(40, -70);
+        let mut chunk = Chunk::default();
+        chunk.set(5, 6, 7, BlockId::PLANKS);
+        let chunks = vec![(ChunkPos(IVec3::new(40, 4, -70)), chunk)];
+        fs::create_dir_all(dir.0.join(COLUMNS_DIR)).unwrap();
+        let legacy = dir.0.join(COLUMNS_DIR).join("40_-70.bin");
+        fs::write(&legacy, format::tests::legacy_column_file(&chunks)).unwrap();
+
+        let storage = WorldStorage::open(&dir.0).unwrap();
         assert_eq!(storage.saved_columns().unwrap(), HashSet::from([column]));
+        assert_eq!(storage.load_column(column).unwrap(), chunks);
+
+        storage.save_columns(&[(column, chunks.clone())]).unwrap();
+        assert!(!legacy.exists());
+        let reopened = WorldStorage::open(&dir.0).unwrap();
+        assert_eq!(reopened.saved_columns().unwrap(), HashSet::from([column]));
+        assert_eq!(reopened.load_column(column).unwrap(), chunks);
     }
 
     #[test]

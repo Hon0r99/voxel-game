@@ -121,8 +121,14 @@ impl LightShafts {
         width: u32,
         height: u32,
     ) {
-        (self.target, self.bind_group) =
-            Self::targets(device, &self.layout, &self.uniform, depth_view, width, height);
+        (self.target, self.bind_group) = Self::targets(
+            device,
+            &self.layout,
+            &self.uniform,
+            depth_view,
+            width,
+            height,
+        );
     }
 
     /// Положение и сила лучей на этот кадр по камере и прямому свету светила.
@@ -157,7 +163,13 @@ impl LightShafts {
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        fullscreen_pass(encoder, &self.target, true, &self.pipeline, &self.bind_group);
+        fullscreen_pass(
+            encoder,
+            &self.target,
+            true,
+            &self.pipeline,
+            &self.bind_group,
+        );
     }
 
     pub fn result(&self) -> &wgpu::TextureView {

@@ -1,8 +1,20 @@
-//! Бинарный формат файла столбца (все числа little-endian):
+//! Бинарные форматы сохранений (все числа little-endian).
+//!
+//! Файл региона (`regions/r.<rx>.<rz>.bin`, `REGION_SIZE`² столбцов):
 //!
 //! ```text
-//! magic    4 байта  "VXCL"
+//! magic    4 байта  "VXRG"
 //! version  u16      FORMAT_VERSION
+//! count    u16      число столбцов
+//! столбец × count (по возрастанию z, затем x):
+//!   x, z   u8, u8   координаты столбца внутри региона
+//!   length u32      размер сжатых данных
+//!   data            кадр zstd с контрольной суммой; внутри — чанки столбца
+//! ```
+//!
+//! Чанки столбца (внутри кадра zstd; так же — после заголовка в старом файле столбца):
+//!
+//! ```text
 //! count    u16      число чанков
 //! чанк × count:
 //!   cy     i32      высота чанка в столбце (`MIN_CHUNK_Y..MAX_CHUNK_Y`)
@@ -13,9 +25,16 @@
 //! ```
 //!
 //! Блоки идут во внутреннем порядке `Chunk::iter`, сжаты RLE — в воксельных данных
-//! длинные серии воздуха, камня и воды встречаются постоянно.
+//! длинные серии воздуха, камня и воды встречаются постоянно; zstd поверх RLE убирает
+//! повторы между сериями и чанками.
+//!
+//! Версия 1 — файл на каждый столбец (`columns/<cx>_<cz>.bin`): magic "VXCL", version u16,
+//! затем чанки столбца без сжатия. Такие файлы читаются и переезжают в регион при записи.
 
-use std::io;
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+};
 
 use glam::{IVec2, IVec3};
 
@@ -25,13 +44,114 @@ use crate::world::{
     chunk::{CHUNK_VOLUME, Chunk, ChunkPos},
 };
 
-const MAGIC: &[u8; 4] = b"VXCL";
-const FORMAT_VERSION: u16 = 1;
+const REGION_MAGIC: &[u8; 4] = b"VXRG";
+const FORMAT_VERSION: u16 = 2;
 
-pub fn encode_column(chunks: &[(ChunkPos, Chunk)]) -> Vec<u8> {
+const LEGACY_MAGIC: &[u8; 4] = b"VXCL";
+const LEGACY_VERSION: u16 = 1;
+
+/// Сторона региона в столбцах.
+pub const REGION_SIZE: i32 = 32;
+
+/// Уровень zstd: запись идёт в потоке ввода-вывода и редко, поэтому выше уровня по умолчанию.
+const ZSTD_LEVEL: i32 = 9;
+
+/// Больше чанков в столбце не бывает; распакованные данные — не больше худшего случая RLE.
+const MAX_COLUMN_BYTES: usize = 2 + (MAX_CHUNK_Y - MIN_CHUNK_Y) as usize * (8 + CHUNK_VOLUME * 4);
+
+/// Сжатые столбцы одного региона по координатам внутри него `(x, z)`.
+pub type Region = BTreeMap<(u8, u8), Vec<u8>>;
+
+/// Регион столбца и координаты столбца внутри него.
+pub fn region_of(column: IVec2) -> (IVec2, (u8, u8)) {
+    let region = column.div_euclid(IVec2::splat(REGION_SIZE));
+    let local = column - region * REGION_SIZE;
+    (region, (local.x as u8, local.y as u8))
+}
+
+/// Чанки столбца в сжатом виде — запись региона.
+pub fn compress_column(chunks: &[(ChunkPos, Chunk)]) -> io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    encode_chunks(&mut raw, chunks);
+    let mut encoder = zstd::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+    encoder.include_checksum(true)?;
+    encoder.write_all(&raw)?;
+    encoder.finish()
+}
+
+pub fn decompress_column(column: IVec2, compressed: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+    let mut raw = Vec::new();
+    zstd::Decoder::new(compressed)?
+        .take(MAX_COLUMN_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|err| invalid(&format!("сжатые данные повреждены: {err}")))?;
+    if raw.len() > MAX_COLUMN_BYTES {
+        return Err(invalid("слишком большой столбец"));
+    }
+    let mut reader = Reader { bytes: &raw };
+    let chunks = decode_chunks(&mut reader, column)?;
+    reader.finish()?;
+    Ok(chunks)
+}
+
+pub fn encode_region(region: &Region) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(REGION_MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&(region.len() as u16).to_le_bytes());
+    for (&(x, z), data) in region {
+        out.extend_from_slice(&[x, z]);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+pub fn decode_region(bytes: &[u8]) -> io::Result<Region> {
+    let mut reader = Reader { bytes };
+    if reader.take(4)? != REGION_MAGIC {
+        return Err(invalid("неверная сигнатура региона"));
+    }
+    let version = reader.u16()?;
+    if version != FORMAT_VERSION {
+        return Err(invalid(&format!(
+            "неподдерживаемая версия региона {version}"
+        )));
+    }
+
+    let count = reader.u16()?;
+    let mut region = Region::new();
+    for _ in 0..count {
+        let [x, z] = reader.array()?;
+        if i32::from(x) >= REGION_SIZE || i32::from(z) >= REGION_SIZE {
+            return Err(invalid("столбец за пределами региона"));
+        }
+        let length = reader.u32()? as usize;
+        let data = reader.take(length)?.to_vec();
+        if region.insert((x, z), data).is_some() {
+            return Err(invalid("столбец записан дважды"));
+        }
+    }
+    reader.finish()?;
+    Ok(region)
+}
+
+/// Старый файл одного столбца (версия 1).
+pub fn decode_legacy_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+    let mut reader = Reader { bytes };
+    if reader.take(4)? != LEGACY_MAGIC {
+        return Err(invalid("неверная сигнатура"));
+    }
+    let version = reader.u16()?;
+    if version != LEGACY_VERSION {
+        return Err(invalid(&format!("неподдерживаемая версия {version}")));
+    }
+    let chunks = decode_chunks(&mut reader, column)?;
+    reader.finish()?;
+    Ok(chunks)
+}
+
+fn encode_chunks(out: &mut Vec<u8>, chunks: &[(ChunkPos, Chunk)]) {
     out.extend_from_slice(&(chunks.len() as u16).to_le_bytes());
 
     for (pos, chunk) in chunks {
@@ -51,21 +171,9 @@ pub fn encode_column(chunks: &[(ChunkPos, Chunk)]) -> Vec<u8> {
             out.extend_from_slice(&block.0.to_le_bytes());
         }
     }
-
-    out
 }
 
-pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
-    let mut reader = Reader { bytes };
-
-    if reader.take(4)? != MAGIC {
-        return Err(invalid("неверная сигнатура"));
-    }
-    let version = reader.u16()?;
-    if version != FORMAT_VERSION {
-        return Err(invalid(&format!("неподдерживаемая версия {version}")));
-    }
-
+fn decode_chunks(reader: &mut Reader, column: IVec2) -> io::Result<Vec<(ChunkPos, Chunk)>> {
     let count = reader.u16()?;
     let mut chunks = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -92,15 +200,14 @@ pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, C
         let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
         chunks.push((pos, Chunk::from_blocks(&blocks)));
     }
-
-    if !reader.bytes.is_empty() {
-        return Err(invalid("лишние данные в конце файла"));
-    }
     Ok(chunks)
 }
 
 fn invalid(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("файл столбца: {what}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("сохранение столбца: {what}"),
+    )
 }
 
 struct Reader<'a> {
@@ -132,10 +239,18 @@ impl Reader<'_> {
     fn i32(&mut self) -> io::Result<i32> {
         Ok(i32::from_le_bytes(self.array()?))
     }
+
+    fn finish(&self) -> io::Result<()> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid("лишние данные в конце"))
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn random_chunk(seed: u32) -> Chunk {
@@ -171,41 +286,106 @@ mod tests {
         (column, chunks)
     }
 
+    /// Файл столбца в формате версии 1 — так его писала прежняя версия игры.
+    pub fn legacy_column_file(chunks: &[(ChunkPos, Chunk)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(LEGACY_MAGIC);
+        out.extend_from_slice(&LEGACY_VERSION.to_le_bytes());
+        encode_chunks(&mut out, chunks);
+        out
+    }
+
     #[test]
     fn round_trips_random_chunks() {
         let (column, chunks) = sample();
-        let bytes = encode_column(&chunks);
-        assert_eq!(decode_column(column, &bytes).unwrap(), chunks);
+        let compressed = compress_column(&chunks).unwrap();
+        assert_eq!(decompress_column(column, &compressed).unwrap(), chunks);
     }
 
     #[test]
-    fn rle_compresses_uniform_chunk() {
-        let chunks = vec![(ChunkPos(IVec3::ZERO), Chunk::default())];
-        // Заголовок 8 байт + cy 4 + число серий 4 + одна серия 4.
-        assert_eq!(encode_column(&chunks).len(), 20);
-    }
-
-    #[test]
-    fn rejects_corrupted_files() {
+    fn reads_legacy_column_files() {
         let (column, chunks) = sample();
-        let bytes = encode_column(&chunks);
+        let bytes = legacy_column_file(&chunks);
+        assert_eq!(decode_legacy_column(column, &bytes).unwrap(), chunks);
+        // Первые байты файла версии 1 не меняются: заголовок и число чанков.
+        assert_eq!(&bytes[..8], b"VXCL\x01\x00\x03\x00");
+    }
 
+    #[test]
+    fn compression_beats_rle() {
+        let (_, chunks) = sample();
+        let rle = legacy_column_file(&chunks).len();
+        let compressed = compress_column(&chunks).unwrap().len();
+        assert!(
+            compressed * 2 < rle,
+            "zstd {compressed} байт, RLE {rle} байт"
+        );
+
+        let uniform = vec![(ChunkPos(IVec3::ZERO), Chunk::default())];
+        assert!(compress_column(&uniform).unwrap().len() < 40);
+    }
+
+    /// На настоящем рельефе (столбец целиком, как после больших правок игрока).
+    #[test]
+    fn generated_column_compresses_well() {
+        let generator = crate::world::generation::TerrainGenerator::new(5);
+        let mut rle = 0;
+        let mut compressed = 0;
+        for (cx, cz) in [(0, 0), (7, -3), (-20, 11)] {
+            let chunks = generator.generate_column(cx, cz);
+            rle += legacy_column_file(&chunks).len();
+            let data = compress_column(&chunks).unwrap();
+            assert_eq!(decompress_column(IVec2::new(cx, cz), &data).unwrap(), chunks);
+            compressed += data.len();
+        }
+        eprintln!("RLE {rle} байт, zstd {compressed} байт");
+        assert!(compressed * 3 < rle, "RLE {rle} байт, zstd {compressed} байт");
+    }
+
+    #[test]
+    fn region_round_trips_and_region_of_wraps_negative_columns() {
+        let (column, chunks) = sample();
+        let (region_pos, local) = region_of(column);
+        assert_eq!(region_pos, IVec2::new(0, -1));
+        assert_eq!(local, (3, 23));
+        assert_eq!(region_of(IVec2::new(-1, 32)), (IVec2::new(-1, 1), (31, 0)));
+
+        let mut region = Region::new();
+        region.insert(local, compress_column(&chunks).unwrap());
+        region.insert((0, 0), compress_column(&[]).unwrap());
+        let decoded = decode_region(&encode_region(&region)).unwrap();
+        assert_eq!(decoded, region);
+        assert_eq!(decompress_column(column, &decoded[&local]).unwrap(), chunks);
+    }
+
+    #[test]
+    fn rejects_corrupted_data() {
+        let (column, chunks) = sample();
+        let compressed = compress_column(&chunks).unwrap();
+        let mut flipped = compressed.clone();
+        let middle = flipped.len() / 2;
+        flipped[middle] ^= 0x55;
+        assert!(decompress_column(column, &flipped).is_err());
+        assert!(decompress_column(column, &compressed[..compressed.len() - 3]).is_err());
+
+        let mut region = Region::new();
+        region.insert((1, 2), compressed);
+        let bytes = encode_region(&region);
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
-        assert!(decode_column(column, &bad_magic).is_err());
-
-        assert!(decode_column(column, &bytes[..bytes.len() - 3]).is_err());
-
+        assert!(decode_region(&bad_magic).is_err());
+        assert!(decode_region(&bytes[..bytes.len() - 1]).is_err());
         let mut trailing = bytes.clone();
         trailing.push(0);
-        assert!(decode_column(column, &trailing).is_err());
+        assert!(decode_region(&trailing).is_err());
 
-        let outside = encode_column(&[(ChunkPos(IVec3::Y * MAX_CHUNK_Y), Chunk::default())]);
-        assert!(decode_column(column, &outside).is_err());
-
-        let mut unknown_block = encode_column(&[(ChunkPos(IVec3::ZERO), Chunk::default())]);
+        let legacy = legacy_column_file(&chunks);
+        assert!(decode_legacy_column(column, &legacy[..legacy.len() - 3]).is_err());
+        let outside = legacy_column_file(&[(ChunkPos(IVec3::Y * MAX_CHUNK_Y), Chunk::default())]);
+        assert!(decode_legacy_column(column, &outside).is_err());
+        let mut unknown_block = legacy_column_file(&[(ChunkPos(IVec3::ZERO), Chunk::default())]);
         let last = unknown_block.len();
         unknown_block[last - 2..].copy_from_slice(&999u16.to_le_bytes());
-        assert!(decode_column(column, &unknown_block).is_err());
+        assert!(decode_legacy_column(column, &unknown_block).is_err());
     }
 }

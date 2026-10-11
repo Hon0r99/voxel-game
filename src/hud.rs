@@ -872,6 +872,40 @@ pub fn settings_rows<A>(
             None,
             Some(wrap(SettingChange::ToggleVsync)),
         ),
+        (
+            match settings.lod_horizon {
+                0 => "Горизонт: выкл".into(),
+                km => format!("Горизонт: {km} км"),
+            },
+            Some((
+                wrap(SettingChange::LodHorizon(-1)),
+                wrap(SettingChange::LodHorizon(1)),
+            )),
+            None,
+        ),
+        (
+            format!(
+                "Детали вдали: {}",
+                ["низкие", "средние", "высокие"][(settings.lod_detail - 1) as usize]
+            ),
+            Some((
+                wrap(SettingChange::LodDetail(-1)),
+                wrap(SettingChange::LodDetail(1)),
+            )),
+            None,
+        ),
+        (
+            match settings.lod_blend {
+                0 => "Переход: резкий".into(),
+                1 => "Переход: 1 чанк".into(),
+                chunks => format!("Переход: {chunks} чанка"),
+            },
+            Some((
+                wrap(SettingChange::LodBlend(-1)),
+                wrap(SettingChange::LodBlend(1)),
+            )),
+            None,
+        ),
     ]
 }
 

@@ -2,6 +2,8 @@
 
 use std::{fs, io, path::Path};
 
+use crate::world::lod::LodRings;
+
 pub const SETTINGS_FILE: &str = "settings.cfg";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +15,12 @@ pub struct Settings {
     /// Множитель чувствительности мыши.
     pub sensitivity: f32,
     pub vsync: bool,
+    /// Горизонт дальнего рельефа в километрах (`LOD_HORIZONS`), 0 — без дальнего рельефа.
+    pub lod_horizon: i32,
+    /// Детализация дальнего рельефа: 1 — низкая, 2 — средняя, 3 — высокая.
+    pub lod_detail: i32,
+    /// Ширина полосы, где чанки растворяются в дальнем рельефе, в чанках (0 — резкий край).
+    pub lod_blend: i32,
 }
 
 impl Default for Settings {
@@ -22,6 +30,9 @@ impl Default for Settings {
             fov: 70,
             sensitivity: 1.0,
             vsync: true,
+            lod_horizon: 4,
+            lod_detail: 2,
+            lod_blend: 2,
         }
     }
 }
@@ -34,12 +45,29 @@ pub enum SettingChange {
     /// Шаг 0.25.
     Sensitivity(i32),
     ToggleVsync,
+    /// Шаг по списку `LOD_HORIZONS`.
+    LodHorizon(i32),
+    LodDetail(i32),
+    LodBlend(i32),
 }
 
 impl Settings {
     pub const VIEW_DISTANCE_RANGE: (i32, i32) = (4, 32);
     pub const FOV_RANGE: (i32, i32) = (50, 110);
     pub const SENSITIVITY_RANGE: (f32, f32) = (0.25, 3.0);
+    pub const LOD_HORIZONS: [i32; 5] = [0, 1, 2, 4, 8];
+    pub const LOD_DETAIL_RANGE: (i32, i32) = (1, 3);
+    pub const LOD_BLEND_RANGE: (i32, i32) = (0, 4);
+
+    /// Кольца уровней дальнего рельефа; `None` — он выключен. Кольцо нулевого уровня
+    /// (клетка в блок) — 8/16/24 столбца, каждое следующее вдвое шире с вдвое большей клеткой.
+    /// Число плиток растёт как квадрат первого кольца: на высокой — в 2.25 раза больше.
+    pub fn lod_rings(&self) -> Option<LodRings> {
+        (self.lod_horizon > 0).then(|| LodRings {
+            first: [8, 16, 24][(self.lod_detail - 1) as usize],
+            horizon: self.lod_horizon * 1024 / crate::world::chunk::CHUNK_SIZE as i32,
+        })
+    }
 
     /// Читает настройки; отсутствующий файл или неизвестные ключи не ошибка.
     pub fn load(path: &Path) -> Self {
@@ -62,8 +90,15 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n",
-            self.view_distance, self.fov, self.sensitivity, self.vsync
+            "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
+             lod_horizon={}\nlod_detail={}\nlod_blend={}\n",
+            self.view_distance,
+            self.fov,
+            self.sensitivity,
+            self.vsync,
+            self.lod_horizon,
+            self.lod_detail,
+            self.lod_blend
         )
     }
 
@@ -95,6 +130,21 @@ impl Settings {
                         settings.vsync = v;
                     }
                 }
+                "lod_horizon" => {
+                    if let Ok(v) = value.parse() {
+                        settings.lod_horizon = v;
+                    }
+                }
+                "lod_detail" => {
+                    if let Ok(v) = value.parse() {
+                        settings.lod_detail = v;
+                    }
+                }
+                "lod_blend" => {
+                    if let Ok(v) = value.parse() {
+                        settings.lod_blend = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -109,6 +159,17 @@ impl Settings {
             SettingChange::Fov(delta) => self.fov += delta,
             SettingChange::Sensitivity(delta) => self.sensitivity += delta as f32 * 0.25,
             SettingChange::ToggleVsync => self.vsync = !self.vsync,
+            SettingChange::LodHorizon(delta) => {
+                let horizons = Self::LOD_HORIZONS;
+                let index = horizons
+                    .iter()
+                    .position(|&km| km >= self.lod_horizon)
+                    .unwrap_or(horizons.len() - 1) as i32;
+                let index = (index + delta).clamp(0, horizons.len() as i32 - 1);
+                self.lod_horizon = horizons[index as usize];
+            }
+            SettingChange::LodDetail(delta) => self.lod_detail += delta,
+            SettingChange::LodBlend(delta) => self.lod_blend += delta,
         }
         self.clamp();
     }
@@ -121,6 +182,16 @@ impl Settings {
         self.fov = self.fov.clamp(min, max);
         let (min, max) = Self::SENSITIVITY_RANGE;
         self.sensitivity = self.sensitivity.clamp(min, max);
+        // Горизонт из файла — ближайший из списка не меньше него.
+        let horizons = Self::LOD_HORIZONS;
+        self.lod_horizon = horizons
+            .into_iter()
+            .find(|&km| km >= self.lod_horizon)
+            .unwrap_or(horizons[horizons.len() - 1]);
+        let (min, max) = Self::LOD_DETAIL_RANGE;
+        self.lod_detail = self.lod_detail.clamp(min, max);
+        let (min, max) = Self::LOD_BLEND_RANGE;
+        self.lod_blend = self.lod_blend.clamp(min, max);
     }
 }
 
@@ -135,6 +206,9 @@ mod tests {
             fov: 90,
             sensitivity: 1.5,
             vsync: false,
+            lod_horizon: 8,
+            lod_detail: 3,
+            lod_blend: 0,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 
@@ -142,5 +216,25 @@ mod tests {
         assert_eq!(wild.view_distance, 32);
         assert_eq!(wild.fov, 50);
         assert_eq!(wild.sensitivity, 1.0);
+
+        let lod = Settings::parse("lod_horizon=3\nlod_detail=9\nlod_blend=-1\n");
+        assert_eq!((lod.lod_horizon, lod.lod_detail, lod.lod_blend), (4, 3, 0));
+        let mut stepped = lod.clone();
+        stepped.change(SettingChange::LodHorizon(1));
+        assert_eq!(stepped.lod_horizon, 8);
+        stepped.change(SettingChange::LodHorizon(1));
+        assert_eq!(stepped.lod_horizon, 8);
+        for _ in 0..5 {
+            stepped.change(SettingChange::LodHorizon(-1));
+        }
+        assert_eq!(stepped.lod_horizon, 0);
+        assert_eq!(stepped.lod_rings(), None);
+        assert_eq!(
+            Settings::default().lod_rings(),
+            Some(LodRings {
+                first: 16,
+                horizon: 256
+            })
+        );
     }
 }

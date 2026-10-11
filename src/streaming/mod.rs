@@ -47,12 +47,13 @@ pub fn column_of(pos: ChunkPos) -> ColumnPos {
     IVec2::new(pos.0.x, pos.0.z)
 }
 
+/// Изменённые чанки столбца для записи.
+type ColumnSave = (ColumnPos, Vec<(ChunkPos, Chunk)>);
+
 enum IoJob {
     Load(ColumnPos),
-    Save {
-        column: ColumnPos,
-        chunks: Vec<(ChunkPos, Chunk)>,
-    },
+    /// Пачка столбцов: каждый затронутый файл региона перезаписывается один раз.
+    Save(Vec<ColumnSave>),
 }
 
 enum IoResult {
@@ -61,7 +62,7 @@ enum IoResult {
         result: io::Result<Vec<(ChunkPos, Chunk)>>,
     },
     Saved {
-        column: ColumnPos,
+        columns: usize,
         result: io::Result<()>,
     },
 }
@@ -96,9 +97,9 @@ impl ChunkStreamer {
                 column,
                 result: storage.load_column(column),
             },
-            IoJob::Save { column, chunks } => IoResult::Saved {
-                column,
-                result: storage.save_column(column, &chunks),
+            IoJob::Save(columns) => IoResult::Saved {
+                columns: columns.len(),
+                result: storage.save_columns(&columns),
             },
         });
 
@@ -223,12 +224,13 @@ impl ChunkStreamer {
 
     /// Ставит в очередь запись всех изменённых загруженных столбцов, не дожидаясь её.
     pub fn save_loaded(&mut self, world: &World) {
-        for column in world.modified_columns() {
-            if self.loaded.contains(&column) {
-                let chunks = world.modified_chunks_in_column(column);
-                self.save_column(column, chunks);
-            }
-        }
+        let columns = world
+            .modified_columns()
+            .into_iter()
+            .filter(|column| self.loaded.contains(column))
+            .map(|column| (column, world.modified_chunks_in_column(column)))
+            .collect();
+        self.save_columns(columns);
     }
 
     /// Записывает все изменённые загруженные столбцы и ждёт окончания записи. Вызывается при выходе.
@@ -264,10 +266,10 @@ impl ChunkStreamer {
                 });
                 self.finish_load(world, column, generated, stored);
             }
-            IoResult::Saved { column, result } => {
+            IoResult::Saved { columns, result } => {
                 self.pending_saves -= 1;
                 if let Err(err) = result {
-                    tracing::error!(?column, "Не удалось сохранить столбец: {err}");
+                    tracing::error!(columns, "Не удалось сохранить столбцы: {err}");
                 }
             }
         }
@@ -301,10 +303,14 @@ impl ChunkStreamer {
         mark_neighborhood_dirty(world, column);
     }
 
-    fn save_column(&mut self, column: ColumnPos, chunks: Vec<(ChunkPos, Chunk)>) {
-        self.saved_columns.insert(column);
+    fn save_columns(&mut self, columns: Vec<ColumnSave>) {
+        if columns.is_empty() {
+            return;
+        }
+        self.saved_columns
+            .extend(columns.iter().map(|(column, _)| *column));
         self.pending_saves += 1;
-        self.io.submit(IoJob::Save { column, chunks }, 0);
+        self.io.submit(IoJob::Save(columns), 0);
     }
 
     fn unload_limit_sq(&self) -> i32 {
@@ -321,12 +327,15 @@ impl ChunkStreamer {
             .filter(|column| (*column - center).length_squared() > limit_sq)
             .collect();
 
-        for column in far {
-            self.unload_column(world, column);
-        }
+        let saves = far
+            .into_iter()
+            .filter_map(|column| self.unload_column(world, column))
+            .collect();
+        self.save_columns(saves);
     }
 
-    fn unload_column(&mut self, world: &mut World, column: ColumnPos) {
+    /// Убирает столбец из мира; возвращает его изменённые чанки для записи.
+    fn unload_column(&mut self, world: &mut World, column: ColumnPos) -> Option<ColumnSave> {
         let mut modified = Vec::new();
         for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
             let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
@@ -334,14 +343,11 @@ impl ChunkStreamer {
                 modified.push((pos, chunk));
             }
         }
-        if !modified.is_empty() {
-            self.save_column(column, modified);
-        }
-
         self.loaded.remove(&column);
         world.remove_column_light(column);
         // Соседи перестают быть отрисовываемыми — их меши будут убраны.
         mark_neighborhood_dirty(world, column);
+        (!modified.is_empty()).then_some((column, modified))
     }
 }
 

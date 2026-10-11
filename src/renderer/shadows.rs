@@ -261,8 +261,8 @@ mod tests {
     fn center_lands_in_the_middle_of_the_map() {
         let toward_light = Vec3::new(0.5, 0.8, 0.3).normalize();
         let center = Vec3::new(100.0, 64.0, -40.0);
-        let clip = light_view_projection(center, toward_light, CASCADE_RADII[0])
-            .project_point3(center);
+        let clip =
+            light_view_projection(center, toward_light, CASCADE_RADII[0]).project_point3(center);
         assert!(clip.x.abs() < 0.01 && clip.y.abs() < 0.01, "{clip}");
         assert!((clip.z - 0.5).abs() < 0.01, "{clip}");
         // Точка выше по лучу света — ближе к светилу, глубина меньше.
