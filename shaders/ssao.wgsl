@@ -66,7 +66,7 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = pixel.xy * 2.0 / full_size();
     let depth = depth_at(uv);
     if depth <= 0.0 {
-        return vec4<f32>(1.0);
+        return vec4<f32>(1.0, 1.0, -1.0, 1.0);
     }
     let center = world_at(uv, depth);
     let texel = 1.0 / full_size();
@@ -139,33 +139,31 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
         lit = mix(lit, 1.0, smoothstep(CONTACT_DISTANCE * 0.6, CONTACT_DISTANCE, distance_to_eye));
     }
-    return vec4<f32>(ao, lit, 0.0, 1.0);
+    return vec4<f32>(ao, lit, distance_to_eye, 1.0);
 }
 
-// Размытие 5×5 с весом по близости глубины: затенение не переходит через край предмета.
+// Размытие 5×5 с весом по близости расстояния до камеры (его пишет `fs_ao` в b): затенение
+// не переходит через край предмета.
 @fragment
 fn fs_blur(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let half_size = vec2<i32>(textureDimensions(raw_occlusion));
     let center = vec2<i32>(pixel.xy);
-    let uv = pixel.xy * 2.0 / full_size();
-    let depth = depth_at(uv);
-    if depth <= 0.0 {
+    let center_distance = textureLoad(raw_occlusion, center, 0).b;
+    if center_distance < 0.0 {
         return vec4<f32>(1.0);
     }
-    let center_distance = distance(ssao.camera_position.xyz, world_at(uv, depth));
+    let falloff = 1.0 / max(center_distance * 0.03, 0.05);
     var sum = vec2<f32>(0.0);
     var weight = 0.0;
     for (var y = -2; y <= 2; y += 1) {
         for (var x = -2; x <= 2; x += 1) {
             let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), half_size - 1);
-            let sample_uv = (vec2<f32>(texel) + 0.5) * 2.0 / full_size();
-            let sample_depth = depth_at(sample_uv);
-            if sample_depth <= 0.0 {
+            let raw = textureLoad(raw_occlusion, texel, 0);
+            if raw.b < 0.0 {
                 continue;
             }
-            let sample_distance = distance(ssao.camera_position.xyz, world_at(sample_uv, sample_depth));
-            let w = exp(-abs(sample_distance - center_distance) / max(center_distance * 0.03, 0.05));
-            sum += textureLoad(raw_occlusion, texel, 0).rg * w;
+            let w = exp(-abs(raw.b - center_distance) * falloff);
+            sum += raw.rg * w;
             weight += w;
         }
     }

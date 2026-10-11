@@ -10,6 +10,9 @@ use super::post::fullscreen_pipeline;
 
 const SHADER: &str = include_str!("../../shaders/ssao.wgsl");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+/// Сырое затенение: r, g — как в итоге, b — расстояние точки до камеры (вес размытия; −1 —
+/// небо), чтобы размытие не читало глубину и не пересчитывало точки.
+const RAW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Радиус выборки затенения в блоках и его сила.
 const RADIUS: f32 = 0.8;
 const INTENSITY: f32 = 1.1;
@@ -91,7 +94,7 @@ impl Ssao {
             label: Some("ssao-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let ao = fullscreen_pipeline(device, "ssao", &layout, &shader, "fs_ao", FORMAT, None);
+        let ao = fullscreen_pipeline(device, "ssao", &layout, &shader, "fs_ao", RAW_FORMAT, None);
         let blur = fullscreen_pipeline(
             device,
             "ssao-blur",
@@ -221,7 +224,7 @@ impl Targets {
         height: u32,
     ) -> Self {
         let half = ((width / 2).max(1), (height / 2).max(1));
-        let target = |label| {
+        let target = |label, format| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -233,15 +236,15 @@ impl Targets {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: FORMAT,
+                    format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
         };
-        let raw = target("ssao-raw");
-        let blurred = target("ssao-blurred");
+        let raw = target("ssao-raw", RAW_FORMAT);
+        let blurred = target("ssao-blurred", FORMAT);
         let bind_group = |input: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssao-bind-group"),
