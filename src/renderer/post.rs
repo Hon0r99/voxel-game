@@ -161,9 +161,14 @@ impl PostProcess {
     }
 
     /// Проходы свечения и лучей: после основного прохода, до финального.
-    pub fn encode_effects(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Свечение и лучи; `timestamps` — метки времени GPU на последнем проходе.
+    pub fn encode_effects(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         self.bloom.encode(encoder);
-        self.shafts.encode(encoder);
+        self.shafts.encode(encoder, timestamps);
     }
 
     /// Полноэкранный треугольник: кадр + свечение, тональная кривая.
@@ -287,12 +292,19 @@ impl Bloom {
             } else {
                 &self.downsample
             };
-            fullscreen_pass(encoder, &self.levels[level], true, pipeline, input);
+            fullscreen_pass(encoder, &self.levels[level], true, pipeline, input, None);
         }
         // Уровень i+1 прибавляется к уровню i, от самого маленького к половине кадра.
         for (step, input) in self.up_inputs.iter().enumerate() {
             let target = count - 2 - step;
-            fullscreen_pass(encoder, &self.levels[target], false, &self.upsample, input);
+            fullscreen_pass(
+                encoder,
+                &self.levels[target],
+                false,
+                &self.upsample,
+                input,
+                None,
+            );
         }
     }
 
@@ -307,6 +319,7 @@ pub(super) fn fullscreen_pass(
     clear: bool,
     pipeline: &wgpu::RenderPipeline,
     input: &wgpu::BindGroup,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("post-effect-pass"),
@@ -324,7 +337,7 @@ pub(super) fn fullscreen_pass(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: timestamps,
         occlusion_query_set: None,
         multiview_mask: None,
     });

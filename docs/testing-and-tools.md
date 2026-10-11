@@ -46,6 +46,22 @@ cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 | `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности |
 | `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход |
 | `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня |
+| `bench_render` | renderer/render_bench.rs | кадр без окна: время GPU по участкам, CPU, треугольники — см. ниже |
+
+### Кадр без окна: `bench_render`
+
+```bash
+cargo test --release bench_render -- --ignored --nocapture
+```
+
+Мир seed 42 с настройками максимума (дальность 32, LOD 8 км, детализация 3, полоса 4), загружен
+в круге как в игре; сцены «горизонт», «сверху», «вода», «пещера»; варианты «максимум», «облака»,
+«без-ssao», «без-lod» (последний — всегда в конце: плитки выгружаются); размеры 5120×2880 и
+2560×1440. Кадры идут подряд (не больше 2 в работе у GPU) в текстуру — без компоновщика macOS и
+ограничения частотой монитора. Переменные: `BENCH_SIZES=5120x2880,2560x1440`, `BENCH_VARIANTS`,
+`BENCH_VIEW`, `BENCH_LOD_KM`, `BENCH_LOD_DETAIL`, `BENCH_LOD_BLEND`, `BENCH_FRAMES` (120). Итог
+дописывается в `target/bench-render.txt`. Главный инструмент для «до/после» оптимизаций —
+[performance-plan.md](performance-plan.md); гонять на простаивающей машине.
 
 ## Картинки без запуска игры (`#[ignore]`)
 
@@ -69,8 +85,10 @@ cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 cargo run --release -- --world perf-bench --log-frames --exit-after 40
 ```
 
-Раз в секунду в лог: FPS, кадр (среднее и худшее), CPU (без ожидания поверхности), GPU
-(timestamp queries), разбивка CPU (симуляция, мир, интерфейс, отрисовка), чанки
+Раз в секунду в лог: FPS, запас (1000 / max(CPU, GPU) — сколько кадров дал бы этот темп без
+ограничения окна), кадр (среднее и худшее), CPU (без ожидания поверхности), GPU всего кадра и
+по участкам (timestamp queries, [renderer.md](renderer.md#время-gpu-gpu_timerrs)), разбивка CPU
+(симуляция, мир, интерфейс, отрисовка), чанки
 видимые/все/скрытые отсечением, время обхода, треугольники. Отдельный мир `perf-bench` — не
 трогать сохранения пользователя. `--vsync off` — реальный запас (в окне macOS FPS всё равно
 упирается в частоту монитора — смотреть CPU/GPU).

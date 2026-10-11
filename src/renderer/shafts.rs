@@ -162,13 +162,18 @@ impl LightShafts {
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         fullscreen_pass(
             encoder,
             &self.target,
             true,
             &self.pipeline,
             &self.bind_group,
+            timestamps,
         );
     }
 

@@ -163,8 +163,13 @@ impl Ssao {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
-    /// Затенение по глубине прохода глубины и его размытие.
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Затенение по глубине прохода глубины и его размытие; `timestamps` — метки времени GPU
+    /// на проходе размытия.
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        mut timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         for (label, pipeline, bind_group, target) in [
             (
                 "ssao-pass",
@@ -191,7 +196,11 @@ impl Ssao {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: if label == "ssao-blur-pass" {
+                    timestamps.take()
+                } else {
+                    None
+                },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

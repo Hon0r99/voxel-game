@@ -182,6 +182,14 @@ impl LodRenderer {
         triangles
     }
 
+    /// Сколько плиток подготовлено для всех каскадов теней.
+    pub fn shadow_draw_count(&self) -> u32 {
+        self.shadow_draws
+            .iter()
+            .map(|range| range.len() as u32)
+            .sum()
+    }
+
     /// Рисует подготовленные плитки при уже установленных группах привязок мира.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.draws.is_empty() {

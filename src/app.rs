@@ -1734,8 +1734,9 @@ impl State {
                     .phases
                     .map(|phase| phase.as_secs_f64() * 1000.0 / frames as f64);
                 tracing::info!(
-                    "{:.0} FPS кадр {:.2} мс (макс. {:.2}) CPU {:.2} мс (макс. {:.2}) GPU {} | симуляция {simulation:.2} мир {world:.2} интерфейс {ui:.2} отрисовка {render:.2} | чанки {}/{} (скрыто пещер {}, обход {:.2} мс) треуг. {}k",
+                    "{:.0} FPS (запас ~{:.0}) кадр {:.2} мс (макс. {:.2}) CPU {:.2} мс (макс. {:.2}) GPU {}{} | симуляция {simulation:.2} мир {world:.2} интерфейс {ui:.2} отрисовка {render:.2} | чанки {}/{} (скрыто пещер {}, обход {:.2} мс) треуг. {}k",
                     summary.fps,
+                    summary.potential_fps(),
                     summary.frame_ms,
                     summary.worst_frame_ms,
                     summary.cpu_ms,
@@ -1743,6 +1744,12 @@ impl State {
                     summary
                         .gpu_ms
                         .map_or("-".to_string(), |gpu| format!("{gpu:.2} мс")),
+                    summary
+                        .gpu_sections_ms
+                        .map_or(String::new(), |sections| format!(
+                            " ({})",
+                            gpu_sections_text(&sections)
+                        )),
                     self.render_stats.visible_chunks,
                     self.render_stats.total_chunks,
                     self.render_stats.occluded_chunks,
@@ -2022,8 +2029,7 @@ impl State {
         let day = ((self.clock.daylight() - 0.3) / 0.4).clamp(0.0, 1.0);
         let rain = self.weather_view.rain();
         let calm = outdoors * (1.0 - rain);
-        let altitude =
-            ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
+        let altitude = ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
         let biome_wind = match self.soundscape {
             Soundscape::Cold => 0.7,
             Soundscape::Dry => 0.4,
@@ -2039,8 +2045,7 @@ impl State {
             forest: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Forest)),
             meadow: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Meadow)),
             night: calm * (1.0 - day) * f32::from(u8::from(lively)),
-            shore: outdoors
-                * f32::from(u8::from(self.soundscape == Soundscape::Shore && near_sea)),
+            shore: outdoors * f32::from(u8::from(self.soundscape == Soundscape::Shore && near_sea)),
         });
     }
 
@@ -2136,22 +2141,29 @@ impl State {
         lines.push(self.generator.describe(feet.x, feet.z));
 
         match self.frame_summary {
-            Some(FrameSummary {
-                fps,
-                frame_ms,
-                worst_frame_ms,
-                cpu_ms,
-                worst_cpu_ms,
-                wait_ms,
-                gpu_ms,
-            }) => {
+            Some(
+                summary @ FrameSummary {
+                    fps,
+                    frame_ms,
+                    worst_frame_ms,
+                    cpu_ms,
+                    worst_cpu_ms,
+                    wait_ms,
+                    gpu_ms,
+                    gpu_sections_ms,
+                },
+            ) => {
                 let gpu = gpu_ms.map_or(String::from("-"), |gpu| format!("{gpu:.2} мс"));
+                let potential = summary.potential_fps();
                 lines.push(format!(
-                    "{fps:.0} FPS  кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2})"
+                    "{fps:.0} FPS (запас ~{potential:.0})  кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2})"
                 ));
                 lines.push(format!(
                     "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс"
                 ));
+                if let Some(sections) = gpu_sections_ms {
+                    lines.push(format!("GPU: {}", gpu_sections_text(&sections)));
+                }
             }
             None => lines.push(String::from("FPS -")),
         }
@@ -2414,4 +2426,15 @@ impl ApplicationHandler for App {
             state.input.process_mouse(dx, dy);
         }
     }
+}
+
+/// Участки кадра на GPU с ненулевым временем: «тени 1.20 мир 3.40 …».
+fn gpu_sections_text(sections: &[f64; crate::renderer::GPU_SECTIONS]) -> String {
+    crate::renderer::SECTION_NAMES
+        .iter()
+        .zip(sections)
+        .filter(|(_, ms)| **ms >= 0.005)
+        .map(|(name, ms)| format!("{name} {ms:.2}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -13,6 +13,8 @@ mod outline;
 mod particles;
 mod placeholder_textures;
 mod post;
+#[cfg(test)]
+mod render_bench;
 mod shadows;
 mod shafts;
 mod sky;
@@ -51,7 +53,8 @@ use cloud_volume::{CloudLight, CloudVolume};
 use clouds::CloudLayer;
 use crosshair::Crosshair;
 pub use font::has_glyph;
-use gpu_timer::GpuTimer;
+pub use gpu_timer::{GpuFrameTime, SECTION_NAMES, SECTIONS as GPU_SECTIONS};
+use gpu_timer::{GpuTimer, Mark};
 pub use map_view::MAP_SIZE;
 use map_view::MapOverlay;
 pub use models::ModelBox;
@@ -294,11 +297,13 @@ pub struct RenderStats {
     /// Время обхода связности, если он был в этом кадре.
     pub occlusion_time: Option<Duration>,
     pub triangles: u32,
+    /// Отрисовок (чанков и плиток LOD) во всех проходах теней этого кадра.
+    pub shadow_draws: u32,
     /// Ожидание свободного кадра поверхности. При vsync сюда уходит почти весь запас кадра,
     /// поэтому для оценки нагрузки его вычитают из времени кадра.
     pub surface_wait: Duration,
-    /// Время прохода отрисовки на GPU по последнему готовому замеру (запаздывает на 1–2 кадра).
-    pub gpu_time: Option<Duration>,
+    /// Время кадра на GPU и его участков по последнему готовому замеру (запаздывает на 1–2 кадра).
+    pub gpu_time: Option<GpuFrameTime>,
 }
 
 /// Окно и его поверхность. Без них (в тестах) рендерер рисует в текстуру.
@@ -888,14 +893,30 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.submit_frame(camera, &view, &mut stats);
+
+        if let Some(presentation) = &self.presentation {
+            presentation.window.pre_present_notify();
+        }
+        self.queue.present(frame);
+        stats
+    }
+
+    /// Записывает и отправляет кадр в `view` с замером времени GPU; показ — у вызывающего.
+    fn submit_frame(
+        &mut self,
+        camera: &Camera,
+        view: &wgpu::TextureView,
+        stats: &mut RenderStats,
+    ) -> wgpu::SubmissionIndex {
         let timer_slot = self.gpu_timer.as_ref().and_then(GpuTimer::begin_frame);
-        let mut encoder = self.encode_frame(camera, &view, timer_slot, &mut stats);
+        let mut encoder = self.encode_frame(camera, view, timer_slot, stats);
         let resolved = self
             .gpu_timer
             .as_ref()
             .map(|timer| timer.resolve_previous(&mut encoder, timer_slot))
             .unwrap_or_default();
-        self.queue.submit([encoder.finish()]);
+        let submission = self.queue.submit([encoder.finish()]);
         if let Some(timer) = &self.gpu_timer {
             timer.map(&resolved);
         }
@@ -903,12 +924,7 @@ impl Renderer {
             .gpu_timer
             .as_ref()
             .and_then(|timer| timer.collect(&self.device));
-
-        if let Some(presentation) = &self.presentation {
-            presentation.window.pre_present_notify();
-        }
-        self.queue.present(frame);
-        stats
+        submission
     }
 
     /// Записывает кадр мира и интерфейса в `view`; отправку и показ делает вызывающий.
@@ -1133,9 +1149,11 @@ impl Renderer {
             );
             Some(start..draws.len())
         });
+        stats.shadow_draws = (draws.len() - draw_count) as u32;
         stats.triangles += self
             .lod
             .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);
+        stats.shadow_draws += self.lod.shadow_draw_count();
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
 
@@ -1145,12 +1163,22 @@ impl Renderer {
                 label: Some("frame-encoder"),
             });
 
+        // Метки времени GPU (`gpu_timer::Mark`): начало кадра — на первом проходе.
+        let timer = timer_slot.zip(self.gpu_timer.as_ref());
+        let marks = |begin: Option<Mark>, end: Option<Mark>| {
+            timer.map(|(slot, timer)| timer.timestamp_writes(slot, begin, end))
+        };
+        let first_shadow = shadow_draws.iter().position(Option::is_some);
+        let last_shadow = shadow_draws.iter().rposition(Option::is_some);
+
         // Каскады теней: глубина из положения светила. Каскад без перерисовки хранит карту
         // прошлого кадра (его матрица — в `ShadowMap`).
         for (cascade, draws) in shadow_draws.into_iter().enumerate() {
             let Some(draws) = draws else {
                 continue;
             };
+            let begin = (first_shadow == Some(cascade)).then_some(Mark::Start);
+            let end = (last_shadow == Some(cascade)).then_some(Mark::ShadowsEnd);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-pass"),
                 color_attachments: &[],
@@ -1162,7 +1190,9 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: (begin.is_some() || end.is_some())
+                    .then(|| marks(begin, end))
+                    .flatten(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1179,15 +1209,8 @@ impl Renderer {
         }
 
         // Проход глубины непрозрачных чанков и затенение по нему; основной проход берёт
-        // готовую глубину. Метка начала времени GPU — на первом проходе кадра мира.
-        let begin_timer = || {
-            timer_slot
-                .zip(self.gpu_timer.as_ref())
-                .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
-                    end_of_pass_write_index: None,
-                    ..timer.timestamp_writes(slot)
-                })
-        };
+        // готовую глубину.
+        let mut frame_started = first_shadow.is_some();
         if self.ssao_enabled {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth-prepass"),
@@ -1200,17 +1223,22 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: begin_timer(),
+                timestamp_writes: marks(
+                    (!frame_started).then_some(Mark::Start),
+                    Some(Mark::PrepassEnd),
+                ),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            frame_started = true;
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
             pass.set_pipeline(&self.pipelines.depth_prepass);
             self.chunk_pool.draw(&mut pass, 0..opaque_draws);
             drop(pass);
-            self.ssao.encode(&mut encoder);
+            self.ssao
+                .encode(&mut encoder, marks(None, Some(Mark::SsaoEnd)));
         }
 
         {
@@ -1242,11 +1270,10 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: if self.ssao_enabled {
-                    None
-                } else {
-                    begin_timer()
-                },
+                timestamp_writes: marks(
+                    (!frame_started).then_some(Mark::Start),
+                    Some(Mark::WorldEnd),
+                ),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1281,6 +1308,7 @@ impl Renderer {
             self.cloud_volume.encode_march(&mut encoder);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("cloud-composite-pass"),
+                timestamp_writes: marks(None, Some(Mark::CloudsEnd)),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.post.hdr_view,
                     depth_slice: None,
@@ -1291,7 +1319,6 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1317,12 +1344,7 @@ impl Renderer {
                     depth_ops: None,
                     stencil_ops: None,
                 }),
-                timestamp_writes: timer_slot
-                    .zip(self.gpu_timer.as_ref())
-                    .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
-                        beginning_of_pass_write_index: None,
-                        ..timer.timestamp_writes(slot)
-                    }),
+                timestamp_writes: marks(None, Some(Mark::TranslucentEnd)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1339,12 +1361,14 @@ impl Renderer {
             self.outline.draw(&mut pass, &self.frame_bind_group);
         }
 
-        self.post.encode_effects(&mut encoder);
+        self.post
+            .encode_effects(&mut encoder, marks(None, Some(Mark::EffectsEnd)));
 
         // Тональная кривая в цвета экрана, поверх — прицел и интерфейс (они уже в sRGB).
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post-pass"),
+                timestamp_writes: marks(None, Some(Mark::End)),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -1355,7 +1379,6 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1675,7 +1698,7 @@ mod tests {
     }
 
     /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
-    fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(super) fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::default(),
@@ -1814,7 +1837,12 @@ mod tests {
 
     impl Renderer {
         /// Рендерер без окна: кадр рисуется в текстуру `width × height`.
-        fn headless(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32) -> Self {
+        pub(in crate::renderer) fn headless(
+            device: wgpu::Device,
+            queue: wgpu::Queue,
+            width: u32,
+            height: u32,
+        ) -> Self {
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -1890,22 +1918,21 @@ mod tests {
         horizon: 256,
     };
 
-    /// Плитки дальнего рельефа первых `levels` уровней вокруг столбца `center` (строятся
-    /// параллельно) и граница с чанками, как в игре (`app::lod_blend`): чанки нарисованы
-    /// в квадрате `radius` столбцов.
-    fn load_preview_lod(
+    /// Плитки дальнего рельефа первых `levels` уровней колец `rings` вокруг столбца `center`
+    /// (строятся параллельно) и граница с чанками, как в игре (`app::lod_blend`): край чанков
+    /// `edge` и полоса перехода `blend` в блоках. Возвращает загруженные плитки.
+    pub(super) fn load_preview_lod(
         renderer: &mut Renderer,
         generator: &crate::world::generation::TerrainGenerator,
         center: glam::IVec2,
-        radius: i32,
+        rings: lod::LodRings,
+        (edge, blend): (f32, f32),
         levels: usize,
-    ) {
-        let edge = (radius as f32 - 1.75) * CHUNK_SIZE as f32;
-        let blend = 2.0 * CHUNK_SIZE as f32;
+    ) -> Vec<LodTile> {
         let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
         renderer.set_lod_clip(middle, edge, blend);
-        let inner = edge - blend - CHUNK_SIZE as f32 / 2.0;
-        let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, PREVIEW_RINGS)
+        let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
+        let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, rings)
             .into_iter()
             .filter(|tile| (tile.level as usize) < levels)
             .collect();
@@ -1928,15 +1955,42 @@ mod tests {
         for (tile, mesh) in &meshes {
             renderer.upload_lod_tile(*tile, mesh);
         }
+        tiles
     }
 
-    /// Мир превью: столбцы в квадрате `radius` вокруг `center` — генерация (в потоках),
-    /// свет и меши; на GPU — меши всех столбцов, кроме крайних.
-    fn load_preview_world(
+    /// Граница чанков и LOD превью: чанки в квадрате `radius` столбцов, полоса в два чанка.
+    fn preview_lod_edge(radius: i32) -> (f32, f32) {
+        (
+            (radius as f32 - 1.75) * CHUNK_SIZE as f32,
+            2.0 * CHUNK_SIZE as f32,
+        )
+    }
+
+    /// `f` для каждого элемента в потоках по числу ядер; порядок результатов — как у `items`.
+    pub(super) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let f = &f;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = items
+                .chunks(items.len().div_ceil(threads).max(1))
+                .map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<_>>()))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        })
+    }
+
+    /// Мир превью: столбцы в квадрате `radius` вокруг `center` (`round` — в круге, как
+    /// загружает игра) — генерация, свет и меши в потоках; на GPU — меши всех столбцов,
+    /// кроме крайних.
+    pub(super) fn load_preview_world(
         renderer: &mut Renderer,
         generator: &crate::world::generation::TerrainGenerator,
         center: glam::IVec2,
         radius: i32,
+        round: bool,
         edits: &[(glam::IVec3, crate::world::block::BlockId)],
     ) -> crate::world::World {
         use crate::world::{
@@ -1946,28 +2000,24 @@ mod tests {
             visibility::ChunkVisibility,
         };
 
-        let columns: Vec<glam::IVec2> = (-radius..=radius)
-            .flat_map(|z| (-radius..=radius).map(move |x| center + glam::IVec2::new(x, z)))
+        // Круг на столбец шире: у крайних столбцов внутри круга есть соседи для света.
+        let within = |offset: glam::IVec2, radius: i32| {
+            if round {
+                offset.length_squared() <= radius * radius
+            } else {
+                offset.abs().max_element() <= radius
+            }
+        };
+        let columns: Vec<glam::IVec2> = (-radius - 1..=radius + 1)
+            .flat_map(|z| (-radius - 1..=radius + 1).map(move |x| glam::IVec2::new(x, z)))
+            .filter(|&offset| within(offset, radius + i32::from(round)))
+            .map(|offset| center + offset)
             .collect();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let generated: Vec<_> = std::thread::scope(|scope| {
-            let handles: Vec<_> = columns
-                .chunks(columns.len().div_ceil(threads))
-                .map(|part| {
-                    scope.spawn(move || {
-                        part.iter()
-                            .flat_map(|column| generator.generate_column(column.x, column.y))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap())
-                .collect()
+        let generated = par_map(&columns, |column| {
+            generator.generate_column(column.x, column.y)
         });
         let mut world = World::default();
-        for (pos, chunk) in generated {
+        for (pos, chunk) in generated.into_iter().flatten() {
             world.insert_chunk(pos, chunk);
         }
         for &(pos, block) in edits {
@@ -1976,25 +2026,42 @@ mod tests {
         let inner: Vec<glam::IVec2> = columns
             .iter()
             .copied()
-            .filter(|column| (*column - center).abs().max_element() < radius)
+            .filter(|column| {
+                let offset = *column - center;
+                if round {
+                    within(offset, radius)
+                } else {
+                    offset.abs().max_element() < radius
+                }
+            })
             .collect();
-        for &column in &inner {
-            let light = compute_column_light(&LightRegion::gather(&world, column));
+        let lights = par_map(&inner, |&column| {
+            compute_column_light(&LightRegion::gather(&world, column))
+        });
+        for (&column, light) in inner.iter().zip(lights) {
             world.set_column_light(column, light);
         }
-        for &column in &inner {
-            let light = world.column_light(column).unwrap().clone();
-            for cy in crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y {
-                let pos = ChunkPos(glam::IVec3::new(column.x, cy, column.y));
-                let Some(chunk) = world.chunk(pos) else {
-                    continue;
-                };
-                let visibility = ChunkVisibility::of(chunk);
-                let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
-                let neighborhood = snapshot.build();
-                let mut mesh = build_chunk_mesh(&neighborhood);
-                mesh.decor = crate::world::meshing::build_decor(&neighborhood, pos.origin());
-                mesh.visibility = visibility;
+        // Меши — порциями: все сразу заняли бы гигабайты памяти при большой дальности.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        for part in inner.chunks(threads * 8) {
+            let meshes = par_map(part, |&column| {
+                let light = world.column_light(column).unwrap().clone();
+                (crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y)
+                    .filter_map(|cy| {
+                        let pos = ChunkPos(glam::IVec3::new(column.x, cy, column.y));
+                        let chunk = world.chunk(pos)?;
+                        let visibility = ChunkVisibility::of(chunk);
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        let neighborhood = snapshot.build();
+                        let mut mesh = build_chunk_mesh(&neighborhood);
+                        mesh.decor =
+                            crate::world::meshing::build_decor(&neighborhood, pos.origin());
+                        mesh.visibility = visibility;
+                        Some((pos, mesh))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (pos, mesh) in meshes.into_iter().flatten() {
                 renderer.upload_chunk_mesh(pos, &mesh, true);
             }
         }
@@ -2029,8 +2096,15 @@ mod tests {
         let generator = TerrainGenerator::new(42);
         let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
         let radius = 16;
-        load_preview_world(&mut renderer, &generator, center, radius, &[]);
-        load_preview_lod(&mut renderer, &generator, center, radius, lod::MAX_LEVELS);
+        load_preview_world(&mut renderer, &generator, center, radius, false, &[]);
+        load_preview_lod(
+            &mut renderer,
+            &generator,
+            center,
+            PREVIEW_RINGS,
+            preview_lod_edge(radius),
+            lod::MAX_LEVELS,
+        );
         // Туман как в игре: до края дальнего рельефа (app.rs, `apply_lod`).
         let fog_end = (PREVIEW_RINGS.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
         renderer.set_fog_range(fog_end * 0.25, fog_end);
@@ -2193,11 +2267,24 @@ mod tests {
             let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
             edits.push((pos, block));
         }
-        let world =
-            load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, &edits);
+        let world = load_preview_world(
+            &mut renderer,
+            &generator,
+            glam::IVec2::ZERO,
+            radius,
+            false,
+            &edits,
+        );
 
         // Дальний рельеф — ближние уровни (до километра).
-        load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius, 3);
+        load_preview_lod(
+            &mut renderer,
+            &generator,
+            glam::IVec2::ZERO,
+            PREVIEW_RINGS,
+            preview_lod_edge(radius),
+            3,
+        );
 
         let ground = generator.height(8, 8) as f32;
         // Камера смотрит на берег и мобов на нём, за ними — дальний рельеф.
@@ -2479,7 +2566,7 @@ mod tests {
         let ssao_depth = DepthTexture::new(&device, 64, 64);
         let ssao = Ssao::new(&device, &ssao_depth.view, 64, 64);
         let mut ssao_encoder = device.create_command_encoder(&Default::default());
-        ssao.encode(&mut ssao_encoder);
+        ssao.encode(&mut ssao_encoder, None);
         let clouds = CloudVolume::new(&device, &queue, &ssao_depth.view, 64, 64);
         clouds.encode_march(&mut ssao_encoder);
         queue.submit([ssao_encoder.finish()]);
