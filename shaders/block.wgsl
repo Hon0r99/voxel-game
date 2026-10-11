@@ -25,6 +25,8 @@ struct Frame {
     // и полуширины их областей в блоках.
     shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
+    // Слои светящихся текстур (бит на слой, `EMISSIVE_TEXTURES` в renderer/mod.rs).
+    emissive_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -111,6 +113,8 @@ const LIGHT_FALLOFF: f32 = 0.8;
 const MIN_BRIGHTNESS: f32 = 0.06;
 // Доля рассеянного света неба; остальное даёт прямое солнце.
 const SKY_AMBIENT: f32 = 0.45;
+// Насколько ярче полного света горят светящиеся пиксели (порог bloom ≈ 1.4).
+const EMISSIVE_GLOW: f32 = 1.6;
 // Свет факелов и лавы тёплый.
 const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.85, 0.65);
 // Слой текстуры воды (`TextureId::Water`): её поверхность колышется.
@@ -221,9 +225,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     let sky = (vec3<f32>(ambient) + direct) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft.
-    let light = max(max(sky, input.light.z * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    var light = max(max(sky, input.light.z * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    let emissive = is_emissive(input.layer);
+    if emissive {
+        light = max(light, vec3<f32>(1.0));
+    }
 
     var rgb = color.rgb * biome_tint(input.layer, input.world_position) * light;
+    if emissive {
+        rgb *= emission(color.rgb);
+    }
     var alpha = color.a;
     if input.layer == WATER_LAYER && input.face == 2u {
         let surface = water_surface(input.world_position, rgb, color.a, sunlit);
@@ -235,6 +246,18 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
     return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), alpha);
+}
+
+// Светящаяся ли текстура (лава, огонь факела и печи).
+fn is_emissive(layer: u32) -> bool {
+    return ((frame.emissive_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+}
+
+// Множитель яркости светящегося пикселя: яркие (пламя, лава) выходят за порог свечения
+// bloom, тёмные (камень печи, древко факела) остаются как есть.
+fn emission(color: vec3<f32>) -> f32 {
+    let brightest = max(color.r, max(color.g, color.b));
+    return 1.0 + EMISSIVE_GLOW * smoothstep(0.45, 0.85, brightest);
 }
 
 // Нормаль поверхности воды: сумма трёх бегущих волн (только наклон, геометрия плоская).

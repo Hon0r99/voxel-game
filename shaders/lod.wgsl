@@ -21,6 +21,8 @@ struct Frame {
     // Каскады теней (как в block.wgsl, функции — в shadow.wgsl).
     shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
+    // Слои светящихся текстур (как в block.wgsl).
+    emissive_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -104,7 +106,12 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if frame.light_direction.w > 0.0 && any(direct > vec3<f32>(0.0)) {
         direct *= shadow(input.world_position, frame.light_direction.xyz);
     }
-    let brightness = max(input.ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
+    var brightness = max(input.ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
+    // Лава вдали светится и ночью, как вблизи (block.wgsl).
+    let emissive = ((frame.emissive_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    if emissive {
+        brightness = max(brightness, vec3<f32>(1.0)) * 1.8;
+    }
     var rgb = color.rgb * tint * brightness;
     // Вода вдали, как и вблизи (block.wgsl), отражает небо по Френелю: под скользящим
     // углом — почти целиком.

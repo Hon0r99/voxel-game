@@ -35,6 +35,7 @@ use glam::Vec3;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
+    block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
     lod::{LodMesh, LodTile},
     meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
@@ -162,7 +163,14 @@ struct FrameUniform {
     shadow_cascades: [[[f32; 4]; 4]; CASCADE_COUNT],
     /// Полуширины областей каскадов (`CASCADE_RADII`).
     shadow_radii: [f32; CASCADE_COUNT],
+    /// Слои светящихся текстур (`EMISSIVE_TEXTURES`, бит на слой).
+    emissive_layers: [u32; 4],
 }
+
+/// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
+/// выходят за порог свечения bloom.
+const EMISSIVE_TEXTURES: [TextureId; 3] =
+    [TextureId::Lava, TextureId::Torch, TextureId::FurnaceFrontLit];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
 /// не шли строго вдоль осей блоков. Общее для неба и прямого света.
@@ -763,6 +771,7 @@ impl Renderer {
             tint_layers: biome_tint::tint_layers(),
             shadow_cascades: cascade_matrices.map(|matrix| matrix.to_cols_array_2d()),
             shadow_radii: CASCADE_RADII,
+            emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1454,6 +1463,7 @@ mod tests {
         generator: &crate::world::generation::TerrainGenerator,
         center: glam::IVec2,
         radius: i32,
+        edits: &[(glam::IVec3, crate::world::block::BlockId)],
     ) {
         use crate::world::{
             World,
@@ -1485,6 +1495,9 @@ mod tests {
         let mut world = World::default();
         for (pos, chunk) in generated {
             world.insert_chunk(pos, chunk);
+        }
+        for &(pos, block) in edits {
+            world.set_block(pos, block);
         }
         let inner: Vec<glam::IVec2> = columns
             .iter()
@@ -1541,7 +1554,7 @@ mod tests {
         let generator = TerrainGenerator::new(42);
         let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
         let radius = 16;
-        load_preview_world(&mut renderer, &generator, center, radius);
+        load_preview_world(&mut renderer, &generator, center, radius, &[]);
         load_preview_lod(&mut renderer, &generator, center, radius - 2, lod::LEVELS);
         let middle = (center * CHUNK_SIZE as i32).as_vec2() + glam::Vec2::splat(8.0);
         renderer.set_lod_clip(middle, (radius as f32 - 1.5) * 16.0);
@@ -1677,7 +1690,37 @@ mod tests {
 
         let radius = 8;
         let generator = TerrainGenerator::new(42);
-        load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius);
+        // Ночная сцена шестого кадра: лавовая яма, факелы и горящая печь в стороне от остальных.
+        use crate::world::block::BlockId;
+        let sea = crate::world::generation::SEA_LEVEL;
+        let camp = (0..40)
+            .map(|step| glam::IVec2::new(-90 + step * 4, -90))
+            .find(|column| generator.height(column.x, column.y) > sea + 3)
+            .unwrap_or(glam::IVec2::new(-60, -60));
+        let camp_ground = generator.height(camp.x, camp.y);
+        let mut edits = Vec::new();
+        for z in -10..=10 {
+            for x in -10..=10 {
+                // Площадка на уровне земли: над ней воздух, под ней камень.
+                let column = camp + glam::IVec2::new(x, z);
+                for y in camp_ground + 1..camp_ground + 12 {
+                    edits.push((glam::IVec3::new(column.x, y, column.y), BlockId::AIR));
+                }
+                let pit = x.abs() <= 1 && (0..=2).contains(&z);
+                let top = if pit { BlockId::LAVA } else { BlockId::STONE };
+                edits.push((glam::IVec3::new(column.x, camp_ground, column.y), top));
+            }
+        }
+        for (x, z, block) in [
+            (-3, -1, BlockId::TORCH),
+            (3, -1, BlockId::TORCH),
+            (0, -3, BlockId::TORCH),
+            (-2, 3, BlockId::FURNACE_LIT),
+        ] {
+            let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
+            edits.push((pos, block));
+        }
+        load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, &edits);
 
         // Дальний рельеф — ближний уровень (до километра).
         load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius - 2, 1);
@@ -1793,6 +1836,26 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-5.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Шестой кадр: ночь у лавовой ямы — светящиеся лава, факелы и печь.
+        renderer.set_map_rect(None);
+        renderer.set_ui(&renderer.ui_begin());
+        renderer.set_atmosphere(Atmosphere {
+            sky_color: [0.01, 0.015, 0.04],
+            daylight: 0.2,
+            sun_angle: std::f32::consts::PI + 1.2,
+            ..Atmosphere::default()
+        });
+        let ground = camp_ground as f32;
+        let camera = Camera::looking_at(
+            Vec3::new(camp.x as f32 + 0.5, ground + 4.0, camp.y as f32 + 8.0),
+            Vec3::new(camp.x as f32 + 0.5, ground, camp.y as f32),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-6.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }

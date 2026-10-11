@@ -26,12 +26,7 @@ pub const TINTED_TEXTURES: [TextureId; 6] = [
 
 /// Битовая маска слоёв `TINTED_TEXTURES` для шейдера (по биту на слой).
 pub fn tint_layers() -> [u32; 4] {
-    let mut mask = [0u32; 4];
-    for texture in TINTED_TEXTURES {
-        let layer = texture.layer() as usize;
-        mask[layer / 32] |= 1 << (layer % 32);
-    }
-    mask
+    super::texture::layer_mask(&TINTED_TEXTURES)
 }
 
 pub struct BiomeTint {

@@ -5,6 +5,16 @@ use crate::world::block::TextureId;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Битовая маска слоёв массива текстур для шейдера (по биту на слой, 128 слоёв).
+pub fn layer_mask(textures: &[TextureId]) -> [u32; 4] {
+    let mut mask = [0u32; 4];
+    for texture in textures {
+        let layer = texture.layer() as usize;
+        mask[layer / 32] |= 1 << (layer % 32);
+    }
+    mask
+}
+
 const BLOCK_TEXTURE_SIZE: u32 = 16;
 
 pub struct DepthTexture {
