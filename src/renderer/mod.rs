@@ -114,6 +114,8 @@ pub struct Atmosphere {
     pub wetness: f32,
     /// Сила дождя у игрока (0..1): круги от капель на воде.
     pub rain: f32,
+    /// Северное сияние ночью (0..1): в холодных биомах (`Biome::aurora`).
+    pub aurora: f32,
 }
 
 impl Default for Atmosphere {
@@ -129,6 +131,7 @@ impl Default for Atmosphere {
             overcast: 0.0,
             wetness: 0.0,
             rain: 0.0,
+            aurora: 0.0,
         }
     }
 }
@@ -2615,6 +2618,44 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-9.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Десятый кадр: ночное небо в холодном биоме — северное сияние, мерцающие звёзды и
+        // падающая звезда (момент, когда она в середине полёта; камера смотрит на неё).
+        let (time, head) = (0..20_000)
+            .map(|step| f64::from(step) * 0.05)
+            .find_map(|time| {
+                sky::meteor(time).and_then(|(head, _, fade)| (fade > 0.4).then_some((time, head)))
+            })
+            .expect("падающая звезда за 1000 с");
+        renderer.set_atmosphere(Atmosphere {
+            sky_color: [0.012, 0.016, 0.04],
+            daylight: 0.2,
+            time,
+            sun_angle: 4.6,
+            aurora: 1.0,
+            ..Atmosphere::default()
+        });
+        let eye = Vec3::new(0.0, 150.0, 0.0);
+        let look = Vec3::new(head.x, head.y.min(0.35), head.z).normalize();
+        let pixels = renderer.render_to_pixels(&Camera::looking_at(eye, eye + look));
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-10.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Одиннадцатый кадр: радуга после дождя — земля мокрая, тучи ушли, солнце низко за
+        // спиной (на востоке), взгляд на запад.
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.3,
+            wetness: 0.9,
+            ..Atmosphere::default()
+        });
+        let pixels =
+            renderer.render_to_pixels(&Camera::looking_at(eye, eye + Vec3::new(-1.0, 0.25, -0.2)));
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-11.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }

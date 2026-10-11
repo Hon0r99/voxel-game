@@ -512,6 +512,9 @@ struct State {
     /// Звуковой фон биома под камерой; берётся вместе с дымкой.
     soundscape: Soundscape,
     haze_sampled: Instant,
+    /// Северное сияние: плавно к `Biome::aurora` биома под камерой, как дымка.
+    aurora: f32,
+    aurora_target: f32,
     log_frames: bool,
     /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
     phases: [Duration; 4],
@@ -700,6 +703,8 @@ impl State {
             haze_target: ([1.0; 3], 1.0),
             soundscape: Soundscape::Meadow,
             haze_sampled: Instant::now(),
+            aurora: 0.0,
+            aurora_target: 0.0,
             log_frames,
             phases: [Duration::ZERO; 4],
             phase_frames: 0,
@@ -1487,6 +1492,7 @@ impl State {
             let camera = self.camera.position.floor().as_ivec3();
             let biome = self.generator.biome_at(camera.x, camera.z);
             self.haze_target = biome.haze();
+            self.aurora_target = biome.aurora();
             self.weather_view.biome_precipitation = biome.precipitation();
             self.soundscape = biome.soundscape();
         }
@@ -1496,6 +1502,7 @@ impl State {
             *channel += (target - *channel) * blend;
         }
         *density += (target_density - *density) * blend;
+        self.aurora += (self.aurora_target - self.aurora) * blend;
     }
 
     /// Карта оттенков травы и листвы центрируется на игроке и заказывается заново, когда
@@ -1669,6 +1676,7 @@ impl State {
             overcast,
             wetness: self.weather_view.wetness(),
             rain: self.weather_view.rain(),
+            aurora: self.aurora,
         });
         self.renderer
             .set_weather(self.weather_view.strips(self.camera.position, underwater));

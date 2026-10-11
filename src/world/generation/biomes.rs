@@ -82,6 +82,19 @@ impl Biome {
         }
     }
 
+    /// Северное сияние ночью: в снежных и ледяных биомах.
+    pub fn aurora(self) -> f32 {
+        match self {
+            Biome::SnowyPlains
+            | Biome::SnowyTaiga
+            | Biome::SnowySlopes
+            | Biome::FrozenPeaks
+            | Biome::FrozenOcean
+            | Biome::SnowyBeach => 1.0,
+            _ => 0.0,
+        }
+    }
+
     /// Дымка биома: множитель цвета тумана и неба у горизонта и плотность тумана
     /// (1 — обычная, меньше — туман ближе): болото — сырая зелёная мгла, пустыня — тёплое
     /// марево, снега — холодная белёсая дымка.

@@ -15,6 +15,10 @@ const SUN_SIZE: f32 = 9.0;
 const MOON_SIZE: f32 = 6.0;
 const STAR_COUNT: usize = 400;
 const STAR_SIZE: f32 = 0.22;
+/// Падающие звёзды: окно времени, вероятность звезды в окне, длительность полёта.
+const METEOR_PERIOD: f64 = 9.0;
+const METEOR_CHANCE: f32 = 0.35;
+const METEOR_DURATION: f32 = 0.9;
 
 /// Раскладка совпадает со структурой `Sky` в sky.wgsl.
 #[repr(C)]
@@ -25,6 +29,7 @@ struct SkyUniform {
     horizon: [f32; 4],
     sun: [f32; 4],
     glow: [f32; 4],
+    night: [f32; 4],
 }
 
 #[repr(C)]
@@ -41,8 +46,8 @@ pub struct SkyRenderer {
     bind_group: wgpu::BindGroup,
     vertex_buffer: wgpu::Buffer,
     vertex_count: u32,
-    /// Направления звёзд при угле солнца 0 и их яркость.
-    stars: Vec<(Vec3, f32)>,
+    /// Направления звёзд при угле солнца 0, их яркость и фаза мерцания.
+    stars: Vec<Star>,
 }
 
 impl SkyRenderer {
@@ -55,6 +60,7 @@ impl SkyRenderer {
                 horizon: [0.0; 4],
                 sun: [0.0, 1.0, 0.0, 0.0],
                 glow: [0.0; 4],
+                night: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -153,7 +159,7 @@ impl SkyRenderer {
             cache: None,
         });
 
-        let capacity = (STAR_COUNT + 2) * 6;
+        let capacity = (STAR_COUNT + 3) * 6;
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky-vertices"),
             size: (capacity * std::mem::size_of::<SkyVertex>()) as wgpu::BufferAddress,
@@ -190,31 +196,52 @@ impl SkyRenderer {
         let clear = 1.0 - atmosphere.overcast;
         let glow = glow * clear;
         let [r, g, b] = atmosphere.sky_color;
+        // Звёзды проявляются по мере того, как гаснет день.
+        // Тучи гасят и день: без куба звёзды проступали бы днём сквозь редеющий дождь.
+        let night = ((1.0 - atmosphere.daylight) / 0.8).clamp(0.0, 1.0) * clear.powi(3);
+        let time = (atmosphere.time % 3600.0) as f32;
         let uniform = SkyUniform {
             rotation_view_proj: rotation_view_projection.to_cols_array_2d(),
             inverse_view_proj: rotation_view_projection.inverse().to_cols_array_2d(),
             horizon: [r, g, b, 1.0],
             sun: sun.extend(0.0).to_array(),
             glow: glow.extend(1.0).to_array(),
+            night: [
+                time,
+                night,
+                atmosphere.aurora,
+                rainbow(sun.y, atmosphere.wetness, atmosphere.overcast),
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // Звёзды проявляются по мере того, как гаснет день.
-        // Тучи гасят и день: без куба звёзды проступали бы днём сквозь редеющий дождь.
-        let night = ((1.0 - atmosphere.daylight) / 0.8).clamp(0.0, 1.0) * clear.powi(3);
 
-        let mut vertices = Vec::with_capacity((STAR_COUNT + 2) * 6);
+        let mut vertices = Vec::with_capacity((STAR_COUNT + 3) * 6);
         // Диск солнца ярче белого — в HDR-кадре он светится; луна тоже чуть ярче.
         push_billboard(&mut vertices, sun, SUN_SIZE, [6.0, 5.4, 3.8, clear]);
         push_billboard(&mut vertices, -sun, MOON_SIZE, [1.3, 1.35, 1.5, clear]);
         if night > 0.01 {
             let rotation = Mat4::from_rotation_z(angle);
-            for &(direction, brightness) in &self.stars {
-                let direction = rotation.transform_vector3(direction);
+            for star in &self.stars {
+                let direction = rotation.transform_vector3(star.direction);
+                // Мерцание: у каждой звезды свои частота и фаза; у горизонта сильнее
+                // (толще воздух).
+                let depth = 1.0 - direction.y.clamp(0.0, 1.0);
+                let twinkle = 1.0
+                    - (0.15 + 0.35 * depth) * (0.5 + 0.5 * (time * star.speed + star.phase).sin());
                 push_billboard(
                     &mut vertices,
                     direction,
                     STAR_SIZE,
-                    [1.0, 1.0, 1.0, brightness * night],
+                    [1.0, 1.0, 1.0, star.brightness * night * twinkle],
+                );
+            }
+            if let Some((head, tail, fade)) = meteor(atmosphere.time) {
+                push_streak(
+                    &mut vertices,
+                    head,
+                    tail,
+                    STAR_SIZE * 0.8,
+                    2.5 * night * fade,
                 );
             }
         }
@@ -257,8 +284,88 @@ fn push_billboard(vertices: &mut Vec<SkyVertex>, direction: Vec3, half_size: f32
     ]);
 }
 
+/// Полоса от `tail` к `head` на небесной сфере: голова яркая, хвост гаснет.
+fn push_streak(
+    vertices: &mut Vec<SkyVertex>,
+    head: Vec3,
+    tail: Vec3,
+    half_width: f32,
+    brightness: f32,
+) {
+    let head = head.normalize() * SKY_DISTANCE;
+    let tail = tail.normalize() * SKY_DISTANCE;
+    let side = (head - tail).cross(head).normalize_or_zero() * half_width;
+    let bright = [1.6, 1.6, 1.8, brightness];
+    let faded = [1.0, 1.0, 1.2, 0.0];
+    let vertex = |position: Vec3, color| SkyVertex {
+        position: position.to_array(),
+        color,
+    };
+    vertices.extend_from_slice(&[
+        vertex(tail - side, faded),
+        vertex(head - side, bright),
+        vertex(head + side, bright),
+        vertex(tail - side, faded),
+        vertex(head + side, bright),
+        vertex(tail + side, faded),
+    ]);
+}
+
+/// Падающая звезда в момент `time`: голова, конец хвоста и яркость (растёт и гаснет за
+/// полёт). Время делится на окна по `METEOR_PERIOD`; в окне звезда есть с вероятностью
+/// `METEOR_CHANCE` — путь и момент старта из хеша номера окна, без состояния.
+pub(super) fn meteor(time: f64) -> Option<(Vec3, Vec3, f32)> {
+    let window = (time / METEOR_PERIOD).floor();
+    let mut rng = crate::world::noise::SplitMix64(0x4d45_5445_4f52 ^ window as i64 as u64);
+    let mut unit = || (rng.next() >> 11) as f32 / (1u64 << 53) as f32;
+    if unit() > METEOR_CHANCE {
+        return None;
+    }
+    let start = unit() * (METEOR_PERIOD as f32 - METEOR_DURATION);
+    let t = ((time - window * METEOR_PERIOD) as f32 - start) / METEOR_DURATION;
+    if !(0.0..1.0).contains(&t) {
+        return None;
+    }
+    // Старт высоко в небе, полёт вниз и вбок на ~25°.
+    let azimuth = unit() * std::f32::consts::TAU;
+    let elevation = 0.5 + unit() * 0.6;
+    let from = Vec3::new(
+        azimuth.cos() * elevation.cos(),
+        elevation.sin(),
+        azimuth.sin() * elevation.cos(),
+    );
+    let sideways = Vec3::Y.cross(from).normalize_or_zero() * (unit() - 0.5) * 2.0;
+    let direction = (sideways - Vec3::Y * 0.7).normalize_or_zero();
+    let path = 0.45;
+    let head = (from + direction * path * t).normalize();
+    let tail = (from + direction * path * (t - 0.25).max(0.0)).normalize();
+    let fade = (t * 6.0).min(1.0) * (1.0 - t);
+    Some((head, tail, fade))
+}
+
+/// Радуга после дождя: земля ещё мокрая, тучи разошлись, солнце над горизонтом, но
+/// невысоко (выше ~42° дуга целиком под горизонтом).
+fn rainbow(sun_height: f32, wetness: f32, overcast: f32) -> f32 {
+    let smoothstep = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    smoothstep(0.15, 0.5, wetness)
+        * (1.0 - smoothstep(0.15, 0.45, overcast))
+        * smoothstep(0.02, 0.12, sun_height)
+        * (1.0 - smoothstep(0.45, 0.65, sun_height))
+}
+
+struct Star {
+    direction: Vec3,
+    brightness: f32,
+    /// Мерцание: радиан в секунду и начальная фаза.
+    speed: f32,
+    phase: f32,
+}
+
 /// Детерминированные направления звёзд, равномерно по сфере.
-fn generate_stars() -> Vec<(Vec3, f32)> {
+fn generate_stars() -> Vec<Star> {
     let mut rng = crate::world::noise::SplitMix64(0x5747_4152);
     let mut unit = || (rng.next() >> 11) as f32 / (1u64 << 53) as f32;
     (0..STAR_COUNT)
@@ -266,10 +373,12 @@ fn generate_stars() -> Vec<(Vec3, f32)> {
             let z = unit() * 2.0 - 1.0;
             let phi = unit() * std::f32::consts::TAU;
             let r = (1.0 - z * z).sqrt();
-            (
-                Vec3::new(r * phi.cos(), r * phi.sin(), z),
-                0.4 + 0.6 * unit(),
-            )
+            Star {
+                direction: Vec3::new(r * phi.cos(), r * phi.sin(), z),
+                brightness: 0.4 + 0.6 * unit(),
+                speed: 1.5 + 3.0 * unit(),
+                phase: unit() * std::f32::consts::TAU,
+            }
         })
         .collect()
 }
