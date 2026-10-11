@@ -25,6 +25,17 @@ struct Frame {
     held_light: vec4<f32>,
     // x = 1 — плитки окрашены по уровню детализации.
     lod_view: vec4<f32>,
+    // Поля до `ambient_*` — как в block.wgsl (здесь не используются).
+    weather: vec4<f32>,
+    inverse_view_proj: mat4x4<f32>,
+    screen: vec4<f32>,
+    clouds: vec4<f32>,
+    // Рассеянный свет (surface.wgsl `ambient_tint`): rgb — оттенок неба сверху (яркость ≈ 1).
+    ambient_sky: vec4<f32>,
+    // rgb — оттенок отражённого от земли снизу (яркость ≈ 1), a — сила тёплого отскока на боках.
+    ambient_ground: vec4<f32>,
+    // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
+    ambient_bounce: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -139,7 +150,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила с тенями,
     // как у блоков вблизи.
     let normal = FACE_NORMAL[input.face];
-    let ambient = frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face];
+    let ambient = frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face] * ambient_tint(normal, false);
     let toward_light = frame.light_direction.xyz;
     let facing = max(dot(normal, toward_light), 0.0);
     var sunlit = 1.0;
@@ -147,7 +158,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         sunlit = shadow(input.world_position, normal);
     }
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
-    var light = max(vec3<f32>(ambient) + direct, vec3<f32>(MIN_BRIGHTNESS));
+    var light = max(ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
     // Лава вдали светится и ночью, как вблизи (block.wgsl).
     let emissive = ((frame.emissive_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
     if emissive {

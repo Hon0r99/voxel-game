@@ -2,6 +2,20 @@
 // воды и переход от чанков к дальнему рельефу. Использует `frame` и `block_textures`
 // шейдера, к которому дописан.
 
+// Оттенок рассеянного света по нормали (по образцу `fast_global_illumination` из Minerust):
+// сверху — цвет неба, снизу — отражённый от земли, бока — между ними плюс тёплый отскок от
+// освещённой земли со стороны, противоположной солнцу. Яркость оттенков ≈ 1 — меняется цвет,
+// а не сила света. Одна функция для чанков и дальнего рельефа: на стыке нет шва по цвету.
+fn ambient_tint(normal: vec3<f32>, plant: bool) -> vec3<f32> {
+    if plant {
+        return mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, 0.6);
+    }
+    var tint = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, normal.y * 0.5 + 0.5);
+    let side = 1.0 - abs(normal.y);
+    let bounce = max(dot(normal, frame.ambient_bounce.xyz), 0.0) * side * frame.ambient_ground.a;
+    return tint * mix(vec3<f32>(1.0), vec3<f32>(1.18, 1.0, 0.8), bounce);
+}
+
 // Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
 const TEXTURE_SIZE: f32 = 16.0;
 

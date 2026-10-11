@@ -40,8 +40,8 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `clouds` (самый длинный) |
-| `lod.wgsl` | `lod_view` |
+| `block.wgsl` | `ambient_bounce` (самый длинный) |
+| `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
 

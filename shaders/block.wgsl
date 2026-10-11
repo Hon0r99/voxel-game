@@ -39,6 +39,12 @@ struct Frame {
     screen: vec4<f32>,
     // x — сдвиг ветра облаков, y — облачность, z = 1 — объёмные облака (тени на земле).
     clouds: vec4<f32>,
+    // Рассеянный свет (surface.wgsl `ambient_tint`): rgb — оттенок неба сверху (яркость ≈ 1).
+    ambient_sky: vec4<f32>,
+    // rgb — оттенок отражённого от земли снизу (яркость ≈ 1), a — сила тёплого отскока на боках.
+    ambient_ground: vec4<f32>,
+    // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
+    ambient_bounce: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -288,7 +294,8 @@ fn shade(input: VertexOutput, use_occlusion: bool) -> Shaded {
     let normal = FACE_NORMAL[input.face];
 
     // Рассеянный свет неба — по открытости (flood-fill света) и стороне грани.
-    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face] * screen.x;
+    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face] * screen.x
+        * ambient_tint(normal, input.face >= 6u);
     // Прямой свет светила — только под открытым небом и не в тени.
     let toward_light = frame.light_direction.xyz;
     let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face >= 6u);
@@ -299,7 +306,7 @@ fn shade(input: VertexOutput, use_occlusion: bool) -> Shaded {
     }
     sunlit *= screen.y * cloud_shadow(input.world_position);
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
-    let sky = (vec3<f32>(ambient) + direct) * ao;
+    let sky = (ambient + direct) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
     let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));

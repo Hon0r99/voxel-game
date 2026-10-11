@@ -65,7 +65,7 @@
 
 ```
 openness = 0.8^(15 − sky_light)                  // из вершины, сглажено по углам
-ambient  = openness · daylight · SKY_AMBIENT(0.45) · FACE_SHADE[face]
+ambient  = openness · daylight · SKY_AMBIENT(0.45) · FACE_SHADE[face] · ambient_tint(n)
 direct   = light_color · strength · max(n·L, 0) · smoothstep(0.55, 1, openness) · shadow()
 sky      = (ambient + direct) · AO
 block    = max(0.8^(15 − block_light), held_light()) · AO · BLOCK_LIGHT_TINT (тёплый)
@@ -74,6 +74,11 @@ rgb      = texel · biome_tint · light
 ```
 
 - `FACE_SHADE` — `[0.6, 0.6, 1.0, 0.5, 0.8, 0.8, 0.9, 0.9]` (±X, верх, низ, ±Z, растения, декор).
+- `ambient_tint` (`surface.wgsl`, общая для чанков и LOD — без шва на стыке): оттенок по
+  нормали с яркостью ≈ 1 — сверху цвет неба (`sky_color`, приглушённый к белому на 65%),
+  снизу тёплый отражённый от земли (ночью нейтральный), бока — между ними и тёплый отскок
+  со стороны, противоположной солнцу (до 0.5, гаснет ночью и в непогоду); растения — 60%
+  неба. Значения считает `ambient_tints` на CPU (тест `ambient_tints_keep_brightness`).
 - AO: `[1.0, 0.8, 0.65, 0.5]`.
 - **Светящиеся текстуры** (`EMISSIVE_TEXTURES`: лава, факел, горящая печь; маска
   `emissive_layers`) не темнеют ночью, а яркие пиксели умножаются на

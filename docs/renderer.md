@@ -89,6 +89,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `inverse_view_proj` | Мировая точка по пикселю и глубине (вода, [water.md](water.md)) |
 | `screen` | Размер кадра; z = 1 — затенение SSAO посчитано ([ssao.md](ssao.md)) |
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
+| `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
 (`min_binding_size` = размер `FrameUniform` — шейдер не может требовать больше).

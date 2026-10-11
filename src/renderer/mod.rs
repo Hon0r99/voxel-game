@@ -210,6 +210,12 @@ struct FrameUniform {
     screen: [f32; 4],
     /// x — сдвиг ветра облаков, y — облачность, z = 1 — объёмные облака (и их тени).
     clouds: [f32; 4],
+    /// Рассеянный свет (`ambient_tints`): rgb — оттенок неба для верхних граней.
+    ambient_sky: [f32; 4],
+    /// rgb — оттенок отражённого от земли для нижних граней, a — сила тёплого отскока.
+    ambient_ground: [f32; 4],
+    /// xyz — направление отскока от освещённой земли (от солнца по горизонтали).
+    ambient_bounce: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -224,6 +230,30 @@ const EMISSIVE_TEXTURES: [TextureId; 3] = [
 /// не шли строго вдоль осей блоков. Общее для неба и прямого света.
 fn sun_direction(sun_angle: f32) -> Vec3 {
     Vec3::new(sun_angle.cos(), sun_angle.sin(), 0.35).normalize()
+}
+
+/// Яркость цвета (линейного), веса Rec. 709.
+fn luminance(color: Vec3) -> f32 {
+    color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// Оттенки рассеянного света (`ambient_tint` в surface.wgsl), каждый с яркостью 1: сверху —
+/// цвет неба, приглушённый к белому; снизу — тёплый отражённый от земли с примесью травы
+/// (ночью нейтральный); на боках со стороны от солнца — тёплый отскок, днём и не в непогоду.
+fn ambient_tints(sky_color: [f32; 3], sun_angle: f32, overcast: f32) -> [[f32; 4]; 3] {
+    let normalized = |color: Vec3| color / luminance(color).max(1e-4);
+    let sky = Vec3::from(sky_color).max(Vec3::splat(1e-4));
+    let sky_tint = normalized(Vec3::ONE.lerp(normalized(sky).min(Vec3::splat(2.0)), 0.35));
+    let sun = sun_direction(sun_angle);
+    let day = (sun.y / 0.25).clamp(0.0, 1.0);
+    let ground_tint = normalized(Vec3::ONE.lerp(Vec3::new(1.1, 1.02, 0.8), day));
+    let bounce = Vec3::new(-sun.x, 0.0, -sun.z).normalize_or_zero();
+    let strength = 0.5 * day * (1.0 - overcast);
+    [
+        sky_tint.extend(0.0).to_array(),
+        ground_tint.extend(strength).to_array(),
+        bounce.extend(0.0).to_array(),
+    ]
 }
 
 /// Прямой свет: направление на светило, сила и цвет. Днём — солнце (к закату теплее),
@@ -1019,6 +1049,11 @@ impl Renderer {
                 .is_some_and(|updates| updates[index])
                 .then(|| Frustum::from_view_projection(cascade_matrices[index]))
         });
+        let [ambient_sky, ambient_ground, ambient_bounce] = ambient_tints(
+            atmosphere.sky_color,
+            atmosphere.sun_angle,
+            atmosphere.overcast,
+        );
         let uniform = FrameUniform {
             view_proj: view_projection.to_cols_array_2d(),
             camera_position: camera.position.extend(1.0).to_array(),
@@ -1059,6 +1094,9 @@ impl Renderer {
                 f32::from(u8::from(self.volumetric_clouds)),
                 0.0,
             ],
+            ambient_sky,
+            ambient_ground,
+            ambient_bounce,
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1694,6 +1732,26 @@ mod tests {
             include_str!("../../shaders/lod.wgsl").contains(&expected),
             "lod.wgsl: {expected}"
         );
+    }
+
+    #[test]
+    fn ambient_tints_keep_brightness() {
+        for sun_angle in [0.1_f32, 0.9, 1.57, 3.0, 4.5] {
+            for sky in [
+                [0.35, 0.65, 0.9],
+                [0.9, 0.5, 0.3],
+                [0.01, 0.01, 0.03],
+                [0.0; 3],
+            ] {
+                let [top, bottom, bounce] = ambient_tints(sky, sun_angle, 0.0);
+                for tint in [top, bottom] {
+                    let luma = luminance(Vec3::new(tint[0], tint[1], tint[2]));
+                    assert!((luma - 1.0).abs() < 1e-3, "{tint:?}");
+                    assert!(tint[..3].iter().all(|&c| c > 0.0));
+                }
+                assert!(bounce[1] == 0.0 && (0.0..=0.5).contains(&bottom[3]));
+            }
+        }
     }
 
     #[test]
