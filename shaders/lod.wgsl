@@ -54,7 +54,8 @@ var block_textures: texture_2d_array<f32>;
 var block_sampler: sampler;
 
 // `LodVertex` (world/lod.rs): `data` — биты 0–7 слой текстуры, 8–10 сторона (`Face`),
-// 11–14 уровень плитки.
+// 11–14 уровень плитки, 15–22 слой почвы и 23–30 слой камня стенки (у остального — тот же,
+// что 0–7).
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) data: u32,
@@ -66,7 +67,29 @@ struct VertexOutput {
     @location(1) @interpolate(flat) face: u32,
     @location(2) @interpolate(flat) level: u32,
     @location(3) world_position: vec3<f32>,
+    // Слои почвы и камня (биты 0–7, 8–15) и верх стенки — у первой вершины квада он и есть
+    // (`LodMesh::wall`).
+    @location(4) @interpolate(flat) bands: u32,
+    @location(5) @interpolate(flat) top: f32,
 };
+
+// Полосы стенки, как `SOIL_LAYERS` и `FINE_WALL_LEVELS` в world/lod.rs: сверху блок
+// поверхности (на ближних уровнях — блок толщиной), под ним почва, ниже — камень.
+const SOIL_LAYERS: f32 = 3.0;
+const FINE_WALL_LEVELS: u32 = 2u;
+
+// Слой текстуры пикселя: стенка — одним квадом, полоса выбирается по высоте.
+fn band_layer(input: VertexOutput) -> u32 {
+    let y = input.world_position.y;
+    let soil = select(input.top, input.top - 1.0, input.level < FINE_WALL_LEVELS);
+    if y > soil {
+        return input.layer;
+    }
+    if y > input.top - 1.0 - SOIL_LAYERS {
+        return input.bands & 0xffu;
+    }
+    return input.bands >> 8u;
+}
 
 // Как в block.wgsl: затенение сторон, их нормали и доли света.
 var<private> FACE_SHADE: array<f32, 6> = array<f32, 6>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8);
@@ -105,6 +128,8 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.layer = input.data & 0xffu;
     output.face = (input.data >> 8u) & 7u;
     output.level = (input.data >> 11u) & 15u;
+    output.bands = (input.data >> 15u) & 0xffffu;
+    output.top = input.position.y;
     output.world_position = input.position;
     return output;
 }
@@ -133,15 +158,16 @@ fn face_uv(position: vec3<f32>, face: u32) -> vec2<f32> {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let layer = band_layer(input);
     // Ближе края рисуют чанки (в полосе перехода — вперемешку по шуму).
     if !far_terrain_here(input.clip_position.xy, input.world_position.xz) {
         discard;
     }
-    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
-    let color = sample_crisp(face_uv(input.world_position, input.face) + flow, input.layer);
+    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), layer == WATER_LAYER);
+    let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
     var tint = vec3<f32>(1.0);
-    let tinted = ((frame.tint_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    let tinted = ((frame.tint_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
     if tinted && frame.tint_rect.z > 0.0 {
         let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
         tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
@@ -160,7 +186,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     var light = max(ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
     // Лава вдали светится и ночью, как вблизи (block.wgsl).
-    let emissive = ((frame.emissive_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    let emissive = ((frame.emissive_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
     if emissive {
         light = max(light, vec3<f32>(1.0));
     }
@@ -171,7 +197,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Вода — как вблизи (волны, отражение неба, блик), но непрозрачная: дно под ней не
     // нарисовано, вместо него — затемнённый цвет самой воды.
-    if input.layer == WATER_LAYER && input.face == 2u {
+    if layer == WATER_LAYER && input.face == 2u {
         let surface = water_surface(input.world_position, rgb, color.a, sunlit);
         rgb = mix(rgb * WATER_FLOOR, surface.rgb, surface.a);
     }

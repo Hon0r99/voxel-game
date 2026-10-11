@@ -32,10 +32,16 @@ const TREE_LEVELS: u8 = 4;
 const ROUND_CROWN_LEVELS: u8 = 2;
 /// Крона дерева вдали чуть меньше габаритов листвы: у настоящей кроны край рыхлый.
 const CROWN_SHRINK: f32 = 0.85;
-/// Толщина слоя почвы под верхним блоком на обрыве (как `SOIL_DEPTH` генератора).
+/// Толщина слоя почвы под верхним блоком на обрыве (как `SOIL_DEPTH` генератора). Полосы
+/// стенок выбирает шейдер (`SOIL_LAYERS` в lod.wgsl), здесь — для сверки в тесте.
+#[cfg(test)]
 const SOIL_LAYERS: f32 = 3.0;
-/// Уровни, на которых у стенок отдельная полоса верхнего блока (клетка до 2 блоков).
+/// Уровни, на которых у стенок отдельная полоса верхнего блока (клетка до 2 блоков;
+/// `FINE_WALL_LEVELS` в lod.wgsl).
+#[cfg(test)]
 const FINE_WALL_LEVELS: u8 = 2;
+/// Уровни, на которых у деревьев есть ствол (клетка до 4 блоков): дальше он меньше пикселя.
+const TRUNK_LEVELS: u8 = 3;
 
 /// Кольца уровней детализации: уровень `k` лежит до `first << k` столбцов от центра,
 /// последний — до горизонта.
@@ -122,7 +128,8 @@ impl LodTile {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LodVertex {
     pub position: [f32; 3],
-    /// Биты 0–7 — слой texture array, 8–10 — сторона (`Face`), 11–14 — уровень плитки.
+    /// Биты 0–7 — слой texture array, 8–10 — сторона (`Face`), 11–14 — уровень плитки,
+    /// 15–22 и 23–30 — слои почвы и камня стенки (у остального — те же, что 0–7).
     pub data: u32,
 }
 
@@ -289,8 +296,10 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
     }
     let round = tile.level < ROUND_CROWN_LEVELS;
     for tree in generator.tree_boxes(origin, origin + IVec2::splat(tile.blocks())) {
-        let (low, high) = tree.trunk;
-        mesh.cuboid(low.as_vec3(), high.as_vec3(), tree.wood);
+        if tile.level < TRUNK_LEVELS {
+            let (low, high) = tree.trunk;
+            mesh.cuboid(low.as_vec3(), high.as_vec3(), tree.wood);
+        }
         let Some((low, high, leaves)) = tree.crown else {
             continue;
         };
@@ -312,31 +321,25 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
 }
 
 impl LodMesh {
-    /// Стенка от `wall.bottom` до верха клетки между точками `ends` (x, z), окрашенная
-    /// слоями: верхний блок, почва под ним, глубже — камень. На грубых уровнях верхний блок
-    /// тоньше клетки и не рисуется отдельно.
+    /// Стенка от `wall.bottom` до верха клетки между точками `ends` (x, z) — один квад;
+    /// полосы (верхний блок, почва под ним, глубже — камень; на грубых уровнях верхний блок
+    /// тоньше клетки и не рисуется отдельно) выбирает шейдер по высоте (`band_layer` в
+    /// lod.wgsl). Первая вершина — верхняя: по ней шейдер знает верх стенки.
     fn wall(&mut self, ends: [[f32; 2]; 2], wall: Wall, face: Face) {
         let [[ax, az], [bx, bz]] = ends;
-        let top = wall.cell.top;
-        let soil = if self.level < FINE_WALL_LEVELS {
-            (top - 1.0).max(wall.bottom)
-        } else {
-            top
-        };
-        let rock = (top - 1.0 - SOIL_LAYERS).max(wall.bottom);
-        for (high, low, block) in [
-            (top, soil, wall.cell.block),
-            (soil, rock, wall.cell.below),
-            (rock, wall.bottom, wall.cell.deep),
-        ] {
-            if high > low {
-                self.quad(
-                    [[ax, high, az], [ax, low, az], [bx, low, bz], [bx, high, bz]],
-                    block,
-                    face,
-                );
-            }
-        }
+        let (top, bottom) = (wall.cell.top, wall.bottom);
+        let bands = face_layer(wall.cell.below, face) | face_layer(wall.cell.deep, face) << 8;
+        self.quad_with_bands(
+            [
+                [ax, top, az],
+                [ax, bottom, az],
+                [bx, bottom, bz],
+                [bx, top, bz],
+            ],
+            wall.cell.block,
+            face,
+            bands,
+        );
     }
 
     /// Коробка из шести граней с текстурами блока `block`.
@@ -375,8 +378,16 @@ impl LodMesh {
     }
 
     fn quad(&mut self, corners: [[f32; 3]; 4], block: BlockId, face: Face) {
-        let data =
-            face_layer(block, face) | (face.index() as u32) << 8 | u32::from(self.level) << 11;
+        let layer = face_layer(block, face);
+        self.quad_with_bands(corners, block, face, layer | layer << 8);
+    }
+
+    /// `bands` — слои почвы и камня (биты 0–7, 8–15) для полос стенки.
+    fn quad_with_bands(&mut self, corners: [[f32; 3]; 4], block: BlockId, face: Face, bands: u32) {
+        let data = face_layer(block, face)
+            | (face.index() as u32) << 8
+            | u32::from(self.level) << 11
+            | bands << 15;
         let base = self.vertices.len() as u16;
         self.vertices
             .extend(corners.map(|position| LodVertex { position, data }));
@@ -406,7 +417,7 @@ mod tests {
                     .map(|quad| [quad[0], quad[2]].map(|i| mesh.vertices[i as usize]))
                     .filter(|[corner, _]| {
                         corner.data >> 8 & 7 == Face::PosY.index() as u32
-                            && corner.data >> 11 == u32::from(level)
+                            && corner.data >> 11 & 15 == u32::from(level)
                     })
                     .map(|[a, b]| {
                         let ([x0, _, z0], [x1, _, z1]) = (a.position, b.position);
@@ -434,6 +445,15 @@ mod tests {
         let tile = LodTile::containing(3, IVec2::new(-1, 130));
         assert_eq!(tile.pos, IVec2::new(-1, 1));
         assert_eq!(tile.center_column(), IVec2::new(-4, 12));
+    }
+
+    #[test]
+    fn wall_bands_in_shader_match_tiles() {
+        let shader = include_str!("../../shaders/lod.wgsl");
+        assert!(shader.contains(&format!("const SOIL_LAYERS: f32 = {SOIL_LAYERS:.1};")));
+        assert!(shader.contains(&format!(
+            "const FINE_WALL_LEVELS: u32 = {FINE_WALL_LEVELS}u;"
+        )));
     }
 
     #[test]
