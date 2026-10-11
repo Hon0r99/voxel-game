@@ -1,0 +1,99 @@
+# Симуляция: игрок, время, здоровье, предметы, мобы
+
+Всё, что меняется со временем по правилам игры. Работает в главном потоке, не зависит от
+winit (ввод приходит как `MovementInput`).
+
+**Файлы:** [`src/simulation/player.rs`](../src/simulation/player.rs) ·
+[`time.rs`](../src/simulation/time.rs) · [`vitals.rs`](../src/simulation/vitals.rs) ·
+[`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
+[`pathfinding.rs`](../src/simulation/pathfinding.rs) · [`src/mob_models.rs`](../src/mob_models.rs) ·
+отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/sprites.rs`](../src/renderer/sprites.rs)
+
+**Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
+[world-blocks-chunks.md](world-blocks-chunks.md) (формы и коллизии) ·
+[renderer-atmosphere-post.md](renderer-atmosphere-post.md#время-суток-worldclock)
+
+## Игрок (`player.rs`)
+
+- AABB 0.6 × 1.8, глаза на 1.62; `position` — центр ступней.
+- Ходьба 4.3, бег 5.6 блока/с; разгон на земле 60, в воздухе 12; гравитация 32, прыжок 9
+  (~1.25 блока); предельная скорость 60; в воде — замедление 0.6, слабая гравитация,
+  всплытие пробелом.
+- `STEP_HEIGHT` = 0.6 — заход на ступеньку (полублок) без прыжка.
+- Полёт (`flying`, `fly_speed` 2–200, с бегом ×4), `noclip` — сквозь блоки.
+- Интегрирование шагами `MAX_STEP` = 1/120 с — при предельной скорости за шаг меньше блока.
+- `move_body(world, position, velocity, size, ...)` — **общая физика тела игрока и мобов**:
+  сдвиг по одной оси и выталкивание из твёрдых параллелепипедов (`shape::solid_boxes` —
+  учитывает полублоки и брусья). `body_touches(world, pos, size, kind)` — вода/лава.
+- `take_fall_distance` — высота завершённого падения (урон в `vitals`); `teleport`,
+  `intersects_block` (нельзя ставить блок в себя), `head_in_water`, `in_lava`.
+- Физика ждёт загрузки столбца под игроком (проверка в `App::redraw`).
+
+## Время (`time.rs`)
+
+`WorldClock { seconds }` — сутки 20 мин; см.
+[renderer-atmosphere-post.md](renderer-atmosphere-post.md#время-суток-worldclock).
+
+## Здоровье, сытость, воздух (`vitals.rs`)
+
+Единицы — половинки значков, 0–20. `tick(dt, Exposure { moving, sprinting, head_in_water,
+in_lava }) -> урон`: усталость (покой/ходьба/бег) тратит сытость порциями; регенерация при
+сытости ≥ 18; голод бьёт при нуле; воздух 10 с, затем 2 урона/с; лава 4 урона за 0.5 с.
+`land(distance)` — урон 1 за блок падения сверх 3. `eat`, `is_hungry`, `is_dead`.
+В творческом режиме не тикает.
+
+## Выпавшие предметы (`entities.rs`)
+
+`ItemEntity` — маленький куб с гравитацией (столкновения по осям), не подбирается 1 с после
+появления, тянется к игроку с 2 блоков, подбирается с 0.9, исчезает через 5 минут.
+`Entities::update(world, dt, collector) -> индексы подобранных` — `App` кладёт их в
+инвентарь (остаток остаётся лежать). На диск не сохраняются. Рисуются спрайтами-иконками
+(`SpriteRenderer`, развёрнуты к камере, освещение — `App::brightness_at`).
+
+## Мобы (`mobs.rs`)
+
+- `MobKind`: `Pig`, `Sheep`, `Cow` (мирные) и `Zombie`; `size()`, здоровье, добыча (`drop`).
+- `Mobs::update(world, dt, MobContext { target, player, daylight }) -> MobEvents { hits, drops }`:
+  раз в секунду `try_spawn`; для каждого — `think` (ИИ) и физика шагами 1/60 с (`move_body`);
+  лава ранит; мёртвые роняют добычу; дальше 96 блоков от игрока или ниже y = −16 — исчезают.
+- Появление на кольце 24–56 блоков от игрока: животные группами на траве (всего ≤ 12),
+  зомби (≤ 12) — где эффективный свет < 7 (`can_spawn_zombie`: ночью на поверхности, днём в
+  пещерах); только у столбцов с посчитанным светом.
+- ИИ: мирные бродят и убегают от удара; зомби видят игрока с 24 блоков, идут по A*, бьют на
+  3 с отбрасыванием (раз в секунду, вплотную 1.3), горят на солнце.
+- `Mob::hurt(damage, from)` — красная вспышка 0.5 с и неуязвимость; `Mobs::raycast` — удар
+  игрока (сравнивается с расстоянием до блока).
+- `target: None` (творческий режим, смерть) — зомби не атакуют.
+
+## Поиск пути (`pathfinding.rs`)
+
+`find_path(world, start, goal, max_nodes) -> Option<Vec<IVec3>>` — A* по клеткам ног для
+мобов ростом до 2 блоков: шаги по 4 направлениям, подъём на блок, спуск до `MAX_DROP` = 3;
+полублок — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
+достигнутой клетке.
+
+## Модели мобов (`mob_models.rs` → `renderer/models.rs`)
+
+Моб — набор цветных параллелепипедов (`Part`: центр, размер, цвет, качание ног `Swing`).
+`mob_boxes(mob, brightness, &mut Vec<ModelBox>)` — коробки с освещением и вспышкой удара;
+`ModelRenderer` собирает геометрию на CPU каждый кадр (мобов немного), рисует в проходе мира
+и в ближние каскады теней (`MODEL_CASCADES`).
+
+## Как сделать
+
+- **Новый моб**: вариант `MobKind` (размер, здоровье, добыча, `is_passive`), правило
+  появления в `try_spawn`, поведение в `think`/`desired_velocity`, детали в `mob_models.rs`.
+- **Изменить физику игрока** — константы `player.rs`; общая часть с мобами — `move_body`.
+
+## Тесты
+
+- `player.rs`: `falls_and_lands_on_floor`, `walks_onto_slab_without_jumping_but_not_onto_block`,
+  `wall_stops_horizontal_movement`, `jump_reaches_about_one_and_a_quarter_blocks`,
+  `can_jump_onto_one_block_step`, `ceiling_stops_jump`, `flying_ignores_gravity`,
+  `sinks_slowly_in_water`, `reports_fall_height_on_landing`, `player_cell_blocks_placement`.
+- `vitals.rs`: падение сверх 3 блоков, утопление, регенерация и голод, лава.
+- `entities.rs`: падение и покой на земле, полёт к игроку после задержки.
+- `mobs.rs`: `zombies_spawn_only_in_darkness`, `zombie_walks_to_player_and_attacks`,
+  `killed_pig_drops_meat_and_disappears`.
+- `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели.
+- `time.rs`: сон до утра, полдень/полночь, тёплый закат.

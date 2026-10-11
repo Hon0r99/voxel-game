@@ -1,0 +1,122 @@
+# Архитектура
+
+Обзор того, как части движка связаны между собой. Детали каждой части — в документах,
+на которые ведут ссылки.
+
+**Связано:** [app.md](app.md) · [streaming.md](streaming.md) · [renderer.md](renderer.md) ·
+[world-blocks-chunks.md](world-blocks-chunks.md) · [lod.md](lod.md)
+
+## Слои
+
+```
+main.rs ─ разбор аргументов → App (winit ApplicationHandler)
+app.rs  ─ Mode::Menu(MenuMode) | Mode::Game(State); Shell = окно + Renderer + Settings + Audio
+          ├─ simulation/   игрок, время, здоровье, предметы на земле, мобы (главный поток)
+          ├─ gameplay.rs, items.rs, crafting.rs, containers.rs — правила игры
+          ├─ streaming/    что загружать, что пересчитывать (главный поток раздаёт задачи)
+          │    └─ tasks.rs TaskPool → рабочие потоки: генерация, свет, мешинг, LOD, оттенки
+          ├─ storage/      чтение/запись столбцов (свой поток ввода-вывода)
+          ├─ world/        данные блоков, свет, мешер, генератор (чистые функции)
+          └─ renderer/     GPU: пулы мешей, проходы, тени, небо, пост-обработка, интерфейс
+hud.rs, menu.rs — раскладка и отрисовка интерфейса через renderer::UiBuilder
+```
+
+Модули верхнего уровня объявлены в [`src/main.rs`](../src/main.rs). Отдельных crates нет.
+
+## Потоки
+
+| Поток | Кто создаёт | Что делает |
+|-------|-------------|------------|
+| Главный | winit | События окна, ввод, симуляция, раздача задач, встраивание результатов (с бюджетом), запись команд GPU |
+| `world-N` (ядра − 1) | `streaming::spawn_world_tasks` → `TaskPool` | `WorldJob`: генерация столбца, свет столбца, мешинг чанка, плитка LOD, карта оттенков. QoS «utility» на macOS |
+| `io-0` (1 поток) | `ChunkStreamer::new` → `TaskPool` | Чтение и запись файлов столбцов строго по очереди (FIFO) |
+| `map` | `State::request_map` | Картинка карты мира (`map::render`, внутри — scoped-потоки по строкам) |
+| поток `rodio` | `Audio::new` | Вывод звука |
+
+Главный поток никогда не ждёт рабочие потоки во время игры (кроме `ChunkStreamer::flush`
+при выходе). Нельзя создавать поток на чанк.
+
+## Путь данных: от столбца до пикселя
+
+```
+ChunkStreamer::update ──WorldJob::Generate(column)──▶ TerrainGenerator::generate_column
+        ▲                                                   │ Vec<(ChunkPos, Chunk)>
+        │                                                   ▼
+        │                         ChunkStreamer::on_generated ─(есть файл?)─▶ io: load_column
+        │                                                   ▼
+        │                         World::insert_chunk / insert_modified_chunk
+        │                         (помечает dirty меши 3×3×3 и свет 3×3 столбцов)
+        │                                                   ▼
+LightScheduler::dispatch ──WorldJob::Light{LightRegion}──▶ lighting::compute_column_light
+        │                                                   ▼ (accept по ревизии)
+        │                         World::set_column_light (помечает чанки с изменившимся светом)
+        │                                                   ▼
+MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ meshing::build_chunk_mesh
+                                                            ▼ (accept по ревизии)
+                                  Renderer::upload_chunk_mesh → ChunkPool (общие буферы)
+                                                            ▼
+                                  Renderer::render: frustum + occlusion → multi-draw
+```
+
+Параллельно: `LodStreamer` → `WorldJob::Lod(tile)` → `lod::build_tile` →
+`Renderer::upload_lod_tile` ([lod.md](lod.md)); `WorldJob::FoliageTint` → карта оттенков
+([renderer-textures.md](renderer-textures.md#карта-оттенков-травы-и-листвы)).
+
+Порядок внутри кадра — `State::update_world` в [`src/app.rs`](../src/app.rs), см.
+[app.md](app.md#update_world--конвейер-мира-за-кадр).
+
+## Бюджеты главного потока за кадр
+
+| Константа (`app.rs`) | Значение | Что ограничивает |
+|----------------------|----------|------------------|
+| `RESULTS_BUDGET` | 3 мс | Встраивание результатов `TaskPool` (`apply_task_results`) |
+| `LIGHT_DISPATCH_BUDGET` | 1 мс | Сбор `LightRegion` и отправка света |
+| `MESH_DISPATCH_BUDGET` | 2 мс | Сбор `NeighborhoodSnapshot` и отправка мешинга |
+
+Плюс лимиты числа элементов за кадр: `DISPATCH_LIMIT` 1024 столбца света и 2048 чанков
+мешинга (`nearest_first` отбирает ближайшие без полной сортировки).
+
+## Инварианты
+
+1. **Данные блоков — источник истины.** `World::chunks` (`Arc<Chunk>`) — единственное
+   хранилище блоков. Меши (`ChunkMesh` → GPU), свет (`ColumnLight`), связность
+   (`ChunkVisibility`), плитки LOD и карта — производные и пересоздаются.
+2. **Изменение блоков — только через `World`.** `set_block`, `insert_chunk`,
+   `insert_modified_chunk` сами помечают меши всех затронутых соседей (включая диагональные —
+   AO) и свет 3×3 столбцов. Прямая запись в `Chunk` в обход `World` ломает пересчёт.
+3. **Генерация — чистая функция.** `TerrainGenerator` зависит только от seed и координат;
+   всё, что выступает за столбец (кроны, жилы, декор), считается и для соседей теми же
+   чистыми функциями. На этом держится streaming и LOD.
+4. **Ревизии.** У каждой отправки света/мешинга — номер ревизии; принимается только
+   последняя (`LightScheduler::accept`, `MeshScheduler::accept`). Устаревшие результаты
+   отбрасываются молча.
+5. **Меш — только при загруженных 8 соседях** (`ChunkStreamer::is_renderable`) и посчитанном
+   свете столбца.
+6. **Высота мира** — `WORLD_MIN_Y = -64 … WORLD_MAX_Y = 320` (384 блока, 24 секции).
+   Циклы по высоте — через `WORLD_MIN_Y..WORLD_MAX_Y` или `MIN_CHUNK_Y..MAX_CHUNK_Y`.
+7. **ID на диске.** Новые `BlockId`, `TextureId` (слои), `ItemId` — только в конец таблиц.
+   Изменение формата файла столбца — новая `FORMAT_VERSION` и тест совместимости.
+8. **GPU-контракты.** `FrameUniform` ↔ `struct Frame` в шейдерах (только дописывать в конец);
+   `BlockVertex` ↔ распаковка в `block.wgsl`; константы, продублированные в WGSL, сверяют
+   тесты ([shaders.md](shaders.md)).
+9. **Цикл кадра без холостого хода.** С vsync — `ControlFlow::Wait` и `RedrawRequested`;
+   без vsync — кадр из `about_to_wait`. При `Occluded` не рисовать
+   ([app.md](app.md#цикл-кадра)).
+
+## Координаты и единицы
+
+- Блок — `IVec3` мировых координат. Чанк (секция 16³) — `ChunkPos(IVec3)` в чанках;
+  `ChunkPos::split(block) -> (ChunkPos, local)` — с `div_euclid`, отрицательные координаты
+  корректны.
+- Столбец — `ColumnPos = IVec2 (cx, cz)`; `column_of(ChunkPos)`.
+- Порядок блоков в чанке: индекс `(y * 16 + z) * 16 + x`.
+- Вершины чанка — в 1/16 блока (`meshing::SUB`), относительно угла чанка; мировое смещение —
+  per-instance атрибут из слота `ChunkPool`.
+- Плитка LOD — `LodTile { level, pos }`, координаты вершин мировые (`f32`).
+- Камера: `yaw = 0` смотрит вдоль −Z, положительный yaw — вправо; глубина обратная (reversed-Z).
+
+## Версии зависимостей
+
+`wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` — код пишется под эти версии
+(см. [../CLAUDE.md](../CLAUDE.md)). В `glam 0.34` функции камеры — в
+`glam::camera::rh::{view, proj::directx}`.

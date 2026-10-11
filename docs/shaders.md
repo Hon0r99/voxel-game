@@ -1,0 +1,79 @@
+# Шейдеры (WGSL)
+
+Все шейдеры — в [`shaders/`](../shaders), подключаются через `include_str!` (иногда
+`concat!` двух файлов). Валидация на настоящем GPU — тест
+`renderer::tests::shaders_and_pipelines_pass_validation`: **после любой правки шейдеров или
+раскладок запускать `cargo test`**.
+
+**Связано:** [renderer.md](renderer.md) · [renderer-shadows.md](renderer-shadows.md) ·
+[renderer-atmosphere-post.md](renderer-atmosphere-post.md) · [lod.md](lod.md) · [world-meshing.md](world-meshing.md) · [ui.md](ui.md)
+
+## Список
+
+| Шейдер | Rust | Точки входа | Привязки |
+|--------|------|-------------|----------|
+| `block.wgsl` + `shadow.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`/`fs_main` (opaque, translucent), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения |
+| `lod.wgsl` + `shadow.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
+| `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
+| `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
+| `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: дробный сдвиг `drift` |
+| `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
+| `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |
+| `outline.wgsl` | `renderer/outline.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс) |
+| `bloom.wgsl` | `renderer/post.rs` (`Bloom`) | `vs_main`, `fs_prefilter`/`fs_downsample`/`fs_upsample` | 0: источник + сэмплер |
+| `shafts.wgsl` | `renderer/shafts.rs` | `vs_main`/`fs_main` | 0: глубина кадра + `Shafts` |
+| `post.wgsl` | `renderer/post.rs` | `vs_main`/`fs_main` (полноэкранный треугольник) | 0: HDR, настройки, bloom, сэмплер, лучи |
+| `ui.wgsl` | `renderer/ui.rs` | `vs_main`/`fs_main` | 0: `Screen`, атлас шрифта, texture array, сэмплер |
+| `map.wgsl` | `renderer/map_view.rs` | `vs_main`/`fs_main` | 0: прямоугольник NDC, текстура карты, сэмплер |
+| `crosshair.wgsl` | `renderer/crosshair.rs` | `vs_main`/`fs_main` | — |
+
+## Контракт `struct Frame` ↔ `FrameUniform`
+
+`FrameUniform` ([`renderer/mod.rs`](../src/renderer/mod.rs)) растёт **только дописыванием
+полей в конец**. Каждый шейдер объявляет префикс, который ему нужен:
+
+| Шейдер | Объявляет `Frame` до поля |
+|--------|---------------------------|
+| `block.wgsl` | `held_light` (полностью) |
+| `lod.wgsl` | `emissive_layers` (единственный, кому нужно `lod`) |
+| `models.wgsl` | `shadow_view_proj` |
+| `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl` | `time` |
+
+Добавляя поле: дописать в конец `FrameUniform` (с выравниванием WGSL — `vec4`/`mat4`
+удобнее всего), в `struct Frame` тех шейдеров, которым оно нужно (и всех полей до него), и
+заполнить в `encode_frame`. `min_binding_size` раскладки равен размеру `FrameUniform`.
+
+Свои uniform-структуры, которые должны совпадать с Rust: `Sky` ↔ `SkyUniform` (sky.rs),
+`Shafts` (shafts.rs), `Settings` (post.rs), `Screen` (ui.rs).
+
+## Вершины
+
+- `block.wgsl`: `position`, `uv`, `lighting` (`u32`, раскладка `BlockVertex` —
+  [world-meshing.md](world-meshing.md#вершина-blockvertex-12-байт)) + `chunk_origin`
+  (per-instance, location 3). `decode()` общий для основного прохода и теней.
+- `lod.wgsl`: `position: vec3<f32>`, `layer: u32`, `shade: f32` (`LodVertex`).
+- `models.wgsl`: позиция и уже освещённый цвет (CPU).
+
+## Константы, продублированные в WGSL
+
+| Константа WGSL | Источник истины | Сверяет тест |
+|----------------|-----------------|--------------|
+| `WATER_LAYER = 10u` (block, lod) | `TextureId::Water.layer()` | `water_layer_in_shader_matches_texture_table` |
+| `DECOR_FACE = 7u`, `DECOR_DISTANCE = 64.0` (block) | `meshing::DECOR_FACE`, `DECOR_DISTANCE` | `decor_constants_in_shader_match_mesher` |
+| `CASCADE_COUNT = 4`, `SHADOW_SIZE = 2048.0`, `array<mat4x4<f32>, 4>` | `shadows::CASCADE_COUNT`, `SHADOW_SIZE` | `shadow_constants_in_shader_match_cascades` |
+| `SUB = 16.0` (block) | `meshing::SUB` | — |
+| `TEXTURE_SIZE = 16.0` (block, sprites) | `BLOCK_TEXTURE_SIZE` | — |
+| `MAX_CLOUD_RADIUS = 512.0` (clouds) | `renderer::MAX_CLOUD_RADIUS` | — |
+| `FONT_LAYER = 0xffffffffu` (ui) | `ui::FONT_LAYER` | — |
+| `FACE_SHADE`, `FACE_NORMAL` порядок | `Face` + `CROSS_FACE`(6), `DECOR_FACE`(7) | — |
+
+Без теста — менять синхронно вручную.
+
+## Общие приёмы
+
+- **Reversed-Z:** основной проход сравнивает `Greater`, глубина очищается 0; карты теней —
+  обычная глубина (`LessEqual`, очистка 1).
+- `sample_crisp` (block, sprites) — пиксельная чёткость при линейном анизотропном сэмплере.
+- Туман — по горизонтальному расстоянию, `smoothstep(fog_start, fog_end, d)`.
+- Альфа-вырез `< 0.5 → discard` (листва, растения) и в проходе теней.
+- Маски слоёв (`tint_layers`, `emissive_layers`) — `vec4<u32>`, бит `layer % 32` в слове `layer / 32`.

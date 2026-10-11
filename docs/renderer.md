@@ -1,0 +1,167 @@
+# Рендерер: устройство кадра
+
+`Renderer` владеет всем GPU-состоянием: пайплайнами, общими буферами мешей, текстурами,
+тенями, небом, пост-обработкой и интерфейсом. Приложение только загружает меши и задаёт
+состояние кадра, затем вызывает `render(&camera)`.
+
+**Файлы:** [`src/renderer/mod.rs`](../src/renderer/mod.rs) (`Renderer`, `FrameUniform`, пайплайны мира, превью-тесты) ·
+[`camera.rs`](../src/renderer/camera.rs) (`Camera`, `Frustum`) ·
+[`chunk_pool.rs`](../src/renderer/chunk_pool.rs) (общие буферы, multi-draw) ·
+[`occlusion.rs`](../src/renderer/occlusion.rs) (отсечение пещер) ·
+[`gpu_timer.rs`](../src/renderer/gpu_timer.rs) (время GPU)
+
+**Связано:** [shaders.md](shaders.md) · [renderer-shadows.md](renderer-shadows.md) ·
+[renderer-atmosphere-post.md](renderer-atmosphere-post.md) · [renderer-textures.md](renderer-textures.md) ·
+[lod.md](lod.md) · [ui.md](ui.md) · [world-meshing.md](world-meshing.md)
+
+## API для приложения
+
+| Метод | Назначение |
+|-------|-----------|
+| `new(display, window, vsync)` | Адаптер HighPerformance, устройство с фичами `TIMESTAMP_QUERY` и `INDIRECT_FIRST_INSTANCE` (если есть) и **лимитами адаптера** (буферы мешей больше лимитов WebGPU по умолчанию) |
+| `resize`, `set_vsync` | Поверхность, глубина, HDR-цели, интерфейс |
+| `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
+| `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
+| `needs_decor(pos)` | Меш есть, но построен без травы |
+| `upload_lod_tile`, `remove_lod_tile`, `set_lod_clip` | Дальний рельеф ([lod.md](lod.md)) |
+| `set_atmosphere(Atmosphere)` | Небо, свет, время, вода, дымка, свет в руке |
+| `set_fog_range(start, end)`, `set_view_distance`, `set_occlusion_enabled` | Туман, радиус обхода отсечения, вкл/выкл отсечения |
+| `set_biome_tint(origin, pixels)` | Карта оттенков травы |
+| `set_sprites`, `set_models`, `set_outline`, `set_crosshair_visible` | Предметы на земле, мобы, контур блока, прицел |
+| `ui_begin()` → `UiBuilder`, `set_ui(&ui)`, `set_map_image`, `set_map_rect` | Интерфейс и карта ([ui.md](ui.md)) |
+| `clear_world()` | Выход из мира: меши, отсечение, LOD, оттенки, спрайты, модели (пайплайны остаются) |
+| `render(&camera) -> RenderStats` | Кадр; `outcome` (`Presented`/`Retry`/`Unavailable`), чанки, треугольники, ожидание поверхности, время GPU |
+
+## Порядок кадра (`encode_frame`)
+
+```
+подготовка (CPU):
+  frustum из view_proj; туман (под водой — свой синий, иначе × дымка биома)
+  direct_light(sun_angle) → направление, сила, цвет; prepare_shafts
+  shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
+  sky.prepare, sprites.prepare, models.prepare, clouds.prepare
+  occlusion.update(чанк камеры) → frustum ∩ reachable → visible
+  аргументы отрисовки: opaque, decor (ближние), translucent (от дальних к ближним), тени каскадов
+  lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
+проходы GPU:
+  shadow-pass × каскад (только обновляемые): чанки с casts_shadow, LOD (каскады ≥ 2), модели (каскады < 2)
+  world-pass → HDR (Rgba16Float), глубина очищается 0:
+      небо (без глубины; не под водой)
+      группы 0/1/2 = кадр / текстуры блоков / тени
+      opaque-пайплайн: чанки + декор
+      LOD
+      спрайты, модели
+      облака (не под водой)
+      translucent-пайплайн: вода, лёд
+      контур блока
+  post.encode_effects: bloom, солнечные лучи
+  post-pass → поверхность (sRGB): тональная кривая + bloom + лучи, прицел, карта, интерфейс
+```
+
+`render` получает текстуру поверхности (время ожидания — `surface_wait`), разрешает метки
+GPU прошлого кадра, отправляет команды и показывает кадр.
+
+## `FrameUniform` ↔ `struct Frame`
+
+Данные кадра (группа 0, binding 0) — одна структура для всех шейдеров мира:
+
+| Поле | Смысл |
+|------|-------|
+| `view_proj`, `camera_position` | Камера |
+| `fog_color`, `fog_start`, `fog_end` | Туман по горизонтальному расстоянию |
+| `daylight`, `time` | Множитель неба (1 днём, ~0.2 ночью); секунды по модулю `ANIMATION_PERIOD` = 3600 |
+| `lod` | Центр (x, z) и радиус круга чанков — только `lod.wgsl` |
+| `shadow_view_proj` | Матрица прохода теней (в буфере каскада — своя) |
+| `light_direction`, `light_color` | На светило + сила; цвет + радиус последнего каскада |
+| `tint_rect`, `tint_layers` | Карта оттенков и маска тонируемых слоёв |
+| `shadow_cascades`, `shadow_radii` | Матрицы и полуширины каскадов |
+| `emissive_layers` | Маска светящихся слоёв (`EMISSIVE_TEXTURES`) |
+| `held_light` | x — уровень света в руке |
+
+**Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
+(`min_binding_size` = размер `FrameUniform` — шейдер не может требовать больше).
+Таблица, какой шейдер что объявляет, — [shaders.md](shaders.md).
+
+Группы привязок пайплайнов мира: 0 — кадр + карта оттенков (`frame_layout`), 1 — texture
+array блоков, 2 — карты теней + сэмплер сравнения. Проходы теней — группы 0 и 1
+(`shadow_layout`). Спрайты используют `layout` мира.
+
+## Пайплайны мира (`WorldPipelines`)
+
+- Шейдер — `concat!(block.wgsl, shadow.wgsl)`.
+- Вершины: `BlockVertex` (3 × `Uint32`, locations 0–2) + per-instance смещение чанка
+  (`Float32x3`, location 3).
+- `opaque`: back-face culling, запись глубины, `Greater`. `translucent`: альфа-смешивание,
+  без отсечения граней (поверхность воды видна снизу), без записи глубины.
+- Цвет — `HDR_FORMAT` (`Rgba16Float`).
+
+## Камера и глубина (`camera.rs`)
+
+- `Camera { position, yaw, pitch, fov_y, z_near = 0.1, z_far }`; `yaw = 0` смотрит вдоль −Z;
+  `MAX_PITCH` чуть меньше 90°; `forward()`, `looking_at`.
+- **Reversed-Z:** `directx::perspective(fov, aspect, z_far, z_near)` (плоскости переставлены) —
+  ближняя 1, дальняя 0. Буфер `Depth32Float` очищается **0**, все пайплайны сравнивают
+  `Greater`/`GreaterEqual`. Точность почти равномерная до 4 км.
+- `sky_view_projection` — только поворот (небо не приближается).
+- `Frustum::from_view_projection` (Gribb–Hartmann для глубины `[0, w]`),
+  `intersects_aabb` — консервативно.
+
+## `ChunkPool`: общие буферы и multi-draw
+
+- Вершины и индексы **всех** чанков — в двух больших `GrowableBuffer` (рост удвоением с
+  копированием на GPU; начальная ёмкость ≈ мир с дальностью 12), места — `RangeAllocator`
+  (first-fit, слияние соседних свободных участков).
+- Смещение чанка — слот в буфере `chunk-origins` (`allocate_slot`/`release_slot`), он же
+  `first_instance` отрисовки.
+- `prepare_draws(Vec<DrawIndexedIndirectArgs>)` пишет аргументы кадра одним куском; проходы
+  рисуют диапазоны (`draw(pass, range)`) одним `multi_draw_indexed_indirect`. Без фичи
+  `INDIRECT_FIRST_INSTANCE` — по одному `draw_indexed`.
+- `ChunkPool::absolute` — вариант без буфера смещений для мировых координат (LOD).
+
+Стоимость CPU отрисовки — в числе команд прохода (wgpu проигрывает их в `encoder.finish()`),
+поэтому всё сведено к нескольким multi-draw.
+
+## `GpuChunkMesh`
+
+`pos`, `slot`, `origin`, диапазоны `opaque`/`translucent`/`decor`, `decor_built`,
+`casts_shadow` — есть ли небесный свет на непрозрачных гранях. Чанки без него (глубоко под
+землёй) в проходы теней не идут: без этого дальний каскад рисовал все пещеры мира.
+
+## Отсечение невидимого под землёй
+
+`OcclusionCuller` ([`occlusion.rs`](../src/renderer/occlusion.rs)):
+
+- Кольцевая сетка `GRID_SIDE` = 128 × 128 столбцов × 24 секции, `visibility: u16` на ячейку
+  (связность сторон чанка, неизвестное — `ALL`).
+- `update(camera_chunk, enabled)` — обход в ширину от чанка камеры: переход в соседа, только
+  если сторона входа соединена со стороной выхода, и никогда назад по уже пройденной оси
+  (луч зрения монотонен). Небо (открытые чанки над самым высоким закрытым в столбце)
+  помечается целиком. Пересчёт — при смене чанка камеры или изменении связности (не чаще
+  50 мс).
+- `is_reachable(pos)`; выключено (всё видно), если камера внутри непрозрачного блока (noclip)
+  или вне мира по высоте.
+- Тени не отсекаются; к LOD не применяется.
+
+## Время GPU (`gpu_timer.rs`)
+
+Timestamp queries вокруг прохода мира; 4 слота, у каждого свой query set; разрешение — только
+в **следующем** кадре: на тайловых GPU Apple отметка конца прохода записывается позже resolve
+того же кадра. Кадр никогда не ждёт GPU; результат запаздывает на 1–2 кадра.
+
+## Как сделать
+
+- **Новый проход/эффект** — в `encode_frame` на нужном месте; если нужен кадр — использовать
+  `frame_bind_group`; если новое поле — дописать `FrameUniform` и префиксы шейдеров.
+- **Новый объект мира** — свой `*Renderer` с `prepare`/`draw` по образцу `SpriteRenderer`/
+  `ModelRenderer`/`LodRenderer`, вызов в world-pass в правильном месте (непрозрачное до
+  облаков, полупрозрачное — после).
+- После любых правок шейдеров/раскладок — `cargo test` (`shaders_and_pipelines_pass_validation`).
+
+## Тесты и превью
+
+`chunk_pool_grows_and_draws` (рост пула и multi-draw на GPU), сверка констант WGSL
+(`water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`,
+`shadow_constants_in_shader_match_cascades`), `shaders_and_pipelines_pass_validation`,
+frustum, аллокатор, `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
+текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `hud_preview`,
+`textures_preview` ([testing-and-tools.md](testing-and-tools.md)).

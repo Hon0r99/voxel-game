@@ -1,0 +1,134 @@
+# Блоки, чанки и `World`
+
+Как хранятся блоки: компактные ID, таблица свойств, палитровый чанк 16³, загруженный мир с
+пометками «пересчитать меш/свет», формы неполных блоков и raycast.
+
+**Файлы:** [`src/world/block.rs`](../src/world/block.rs) · [`src/world/chunk.rs`](../src/world/chunk.rs) ·
+[`src/world/mod.rs`](../src/world/mod.rs) · [`src/world/shape.rs`](../src/world/shape.rs) ·
+[`src/world/raycast.rs`](../src/world/raycast.rs)
+
+**Связано:** [world-lighting.md](world-lighting.md) · [world-meshing.md](world-meshing.md) ·
+[streaming.md](streaming.md) · [storage.md](storage.md) · [renderer-textures.md](renderer-textures.md)
+
+## Высота мира (`world/mod.rs`)
+
+```rust
+WORLD_MIN_Y = -64; WORLD_MAX_Y = 320; WORLD_HEIGHT = 384
+MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
+```
+
+Циклы по высоте — только через эти константы. Блоки вне диапазона не хранятся
+(`set_block` их игнорирует).
+
+## Блоки (`block.rs`)
+
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 84]`. Константы `BlockId::STONE` и т. д.
+  **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
+  границу при чтении.
+- `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
+  `solid` (коллизии), `targetable` (прицел), `light_filter` (ослабление света сверх 1 за шаг;
+  ≥ 15 — непроницаем), `light_emission` (0–15), `layer` (`Opaque`/`Translucent`),
+  `textures: Option<[TextureId; 6]>` (по `Face::index`; `None` — невидим), `waves` (качается),
+  `wood` (к нему тянутся отростки брусьев).
+- Конструкторы-шаблоны: `invisible`, `uniform`, `column` (верх/бока/низ), `slab`, `post`
+  (тонкий ствол/ветвь), `log`, `foliage` (не opaque, `light_filter 1`, качается), `plant`
+  (крестик), `lava` (свет 15, не solid), `torch` (свет 14), `furnace_lit` (свет 13), `glass`,
+  `ice` (полупрозрачный), `liquid` (вода).
+- `slab_full()` — какой целый блок дают два одинаковых полублока.
+- `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
+  `normal()`, `opposite()`, `axis()`.
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 97]`. Включает и иконки
+  неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
+  [renderer-textures.md](renderer-textures.md).
+
+### Формы (`BlockShape`, `shape.rs`)
+
+| Форма | Геометрия | `covers(face)` |
+|-------|-----------|----------------|
+| `Cube` | целый блок | `opaque` |
+| `Cross` | две диагональные плоскости (растения) | нет |
+| `Slab` | нижняя половина `[0,16)×[0,8)×[0,16)` | только `NegY` |
+| `Post { radius }` | брус `2·radius`/16 + отростки к соседям | нет |
+
+Формы задаются параллелепипедами в 1/16 (`Cuboid`, `SUB = 16`), `cuboids(shape, arms)` —
+до 7 частей без аллокаций. `connections(block, cell, get)` — отростки бруса: к другому брусу —
+по более тонкому (`arm_toward`, ствол сужается в ветвь без ступеньки), к древесине — своей
+толщины, вниз к непрозрачной опоре — корень. Одна геометрия для меша (`push_cuboid`),
+коллизий (`solid_boxes`) и прицела (`target_boxes`; у растения — коробка вокруг стеблей,
+на полублоке ниже). Радиусы: ствол `TRUNK_RADIUS = 4`, ветвь `BRANCH_RADIUS = 2`.
+
+## Чанк (`chunk.rs`)
+
+`CHUNK_SIZE = 16`, `CHUNK_VOLUME = 4096`. `ChunkPos(IVec3)` — координаты в чанках;
+`split(block) -> (ChunkPos, local)`, `origin()`, `offset()`, `column()`.
+
+`Chunk` — палитровое сжатие:
+
+```rust
+pub struct Chunk { palette: Vec<BlockId>, bits: u32, words: Box<[u64]> }
+```
+
+- Индексы в палитре по `bits` ∈ {0, 1, 2, 4, 8, 16} — индекс не пересекает границу слова.
+- Однородная секция (весь воздух, весь камень) — `bits = 0`, `words` пуст.
+- Порядок блоков — `(y · 16 + z) · 16 + x` (`iter`, `for_each_index`).
+- `set` дописывает новый ID в палитру и удваивает `bits` (`grow`), если не хватает; ставшие
+  ненужными ID **остаются** до пересборки (`from_blocks`). Поэтому проверки по палитре
+  (`all`, `palette()`, `is_empty`) консервативны: `all` сначала смотрит палитру, затем блоки.
+- `from_blocks(&[BlockId])` — минимальная палитра (генерация пишет плоские массивы и сжимает
+  в конце). `uniform(block)`, `uniform_block()`.
+- Быстрый обход — `for_each_index(|i, palette_index|)`: слово распаковывается целиком;
+  свойства блоков удобно считать один раз на запись палитры.
+- `heap_bytes()` — для замера памяти (`World::memory_usage`, F3).
+
+## `World` (`world/mod.rs`)
+
+```rust
+pub struct World {
+    chunks: HashMap<ChunkPos, Arc<Chunk>>,   // источник истины
+    dirty: HashSet<ChunkPos>,                // меш пересчитать (отсутствующий чанк → убрать меш)
+    modified: HashSet<ChunkPos>,             // изменены игроком — писать на диск
+    light: HashMap<IVec2, Arc<ColumnLight>>, // свет столбцов (производное)
+    light_dirty: HashSet<IVec2>,
+}
+```
+
+`Arc` позволяет отдавать чанки рабочим потокам без копирования; запись — через
+`Arc::make_mut` (копия, только если на чанк ссылается задача).
+
+| Метод | Что делает |
+|-------|-----------|
+| `block(pos)` | Блок; в незагруженных чанках — воздух |
+| `set_block(pos, block)` | Изменение игроком: создаёт чанк при необходимости, помечает `modified`, `dirty` чанка и соседей, у которых блок попадает в рамку (по каждой оси 0 и ±1 на краю — включая диагонали для AO), свет 3×3 столбцов |
+| `insert_chunk(pos, chunk)` | Новый чанк из генерации: dirty весь куб 3×3×3 загруженных, свет 3×3 |
+| `insert_modified_chunk` | То же + `modified` (прочитан с диска — должен попасть в следующую запись) |
+| `remove_chunk(pos)` | Убрать (выгрузка); возвращает чанк и признак `modified`; помечает dirty (меш уберётся) |
+| `mark_column_dirty`, `mark_dirty_if_loaded` | Пометить меши (смена загруженности соседей, декор) |
+| `dirty_chunks_by_distance(center, limit)`, `light_dirty_by_distance` | Ближайшие помеченные (`nearest_first`: `select_nth_unstable` + сортировка только `limit` элементов) |
+| `light_at(pos)` | Упакованный свет (`lighting::pack`); без посчитанного света — полный день |
+| `set_column_light(column, light)` | Принять свет; помечает только секции, где свет, видимый мешу, изменился (`ColumnLight::section_equals`) |
+| `modified_chunks_in_column`, `modified_columns` | Что писать на диск |
+| `memory_usage()` | Блоки и свет, байт (обходит всё — не каждый кадр) |
+
+## Raycast (`raycast.rs`)
+
+`raycast(world, origin, direction, max_distance) -> Option<RayHit { block, normal }>` — обход
+сетки Amanatides–Woo; пропускает не-`targetable` блоки (воздух, вода, лава). Для неполных
+форм проверяется попадание в `target_boxes` (иначе луч идёт дальше). Нулевая нормаль — луч
+начался внутри блока (ставить некуда). `ray_box` — пересечение с AABB (мобы, сравнение с
+блоком в `attack_mob`).
+
+## Как сделать
+
+- **Новый блок**: строка в конец `BLOCKS` (размер массива +1), константа `BlockId::X = Self(N)`,
+  текстуры (возможно новые `TextureId`), предмет в `items.rs` (в конец `ITEMS`), добыча в
+  `gameplay::mining` и `items::block_drop`, звук в `audio::Material::of`. Светящийся — 
+  `light_emission`; светящаяся текстура — `EMISSIVE_TEXTURES` в renderer/mod.rs.
+- **Новая форма**: вариант `BlockShape`, ветки в `shape::cuboids`/`covers`, мешинг
+  (`build_chunk_mesh` — какой цикл её строит), коллизии и прицел работают через `shape`.
+
+## Тесты
+
+`world/mod.rs`: координаты с отрицательными чанками, создание чанка в `set_block`, какие
+соседи помечаются, `modified` при удалении, границы высоты. `chunk.rs`: однородный чанк без
+данных, круговая упаковка для всех ширин индекса, рост палитры, проверки через палитру.
+`raycast.rs`: грань входа, отрицательные координаты, сквозь воду, дальность. `shape.rs`: отростки.

@@ -1,0 +1,83 @@
+# Тесты, замеры и инструменты
+
+Как проверять изменения без запуска игры и как мерить производительность. Принятый порядок
+после каждого изменения: `cargo check` → `cargo clippy` → `cargo test` (и `cargo run --release`,
+если нужен живой запуск).
+
+**Связано:** [README.md](README.md) · [../CLAUDE.md](../CLAUDE.md) · [../README.md](../README.md) (таблица целей фазы B)
+
+## Обычные тесты
+
+```bash
+cargo test
+```
+
+Юнит-тесты лежат в `#[cfg(test)] mod tests` рядом с кодом. Важные «контрактные»:
+
+| Тест | Что ловит |
+|------|-----------|
+| `renderer::tests::shaders_and_pipelines_pass_validation` | Несовместимость шейдеров с раскладками (настоящий GPU без окна; без GPU пропускается) |
+| `renderer::tests::chunk_pool_grows_and_draws` | Рост общих буферов и multi-draw |
+| `water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`, `shadow_constants_in_shader_match_cascades` | Константы, продублированные в WGSL |
+| `meshing::tests::vertex_packing_round_trips`, `greedy_mesh_covers_same_area_as_naive_faces` | Упаковка вершины и корректность жадного мешера |
+| `lighting::tests::matches_reference_on_generated_terrain`, `bounded_height_matches_reference`, `region_of_three_columns_is_exact` | Оптимизации света против эталона |
+| `features::tests::point_cave_query_matches_column_field` | Точечный `is_cave` = `carve` по решётке |
+| `terrain::tests::lake_and_river_water_does_not_hang`, `features::tests::cave_lake_water_is_enclosed` | Вода не висит |
+| `generation::tests::same_seed_generates_identical_columns`, `trees_crossing_column_border_match_on_both_sides` | Детерминизм и независимость столбцов |
+| `streaming::tests::*` | Загрузка/выгрузка, правки через сессии, ревизии мешей, свет только с соседями |
+| `lod::tests::*`, `streaming::lod::tests::*` | Плитки LOD покрывают круг без перекрытий, индексы `u16` |
+| `menu::tests::every_button_of_every_page_is_clickable`, `hud::tests::*` | Раскладка совпадает с попаданием клика |
+
+## Замеры (`#[ignore]`)
+
+Цели и печать `✓`/`✗` — [`src/bench.rs`](../src/bench.rs) (`report`, `report_time`). Замеры не
+падают при превышении. Параллельные шумят, если машина занята, — сверять однопоточные:
+
+```bash
+cargo test --release bench_ -- --ignored --nocapture --test-threads=1
+```
+
+| Замер | Где | Цель |
+|-------|-----|------|
+| `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ |
+| `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам) |
+| `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец |
+| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности |
+| `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход |
+| `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня |
+
+## Картинки без запуска игры (`#[ignore]`)
+
+Рендер-превью используют настоящий рендерер без окна (`Renderer::headless`) и пишут PNG в `target/`.
+
+| Команда | Результат |
+|---------|-----------|
+| `cargo test world_preview -- --ignored` | `target/world-preview.png` (берег с мобами + ближний LOD), `-2` (лес утром, тени), `-3` (закат, блики на воде), `-4` (склон: полублоки, деревья), `-5` (экран карты), `-6` (ночь: лава, факелы, печь), `-7` (стена при факеле в руке) |
+| `LANDSCAPE=x,z LANDSCAPE_SUN=0.3 LANDSCAPE_DISTANCE=1 cargo test --release landscape_preview -- --ignored` | `target/landscape-preview.png`: чанки радиусом 16 + все уровни LOD (по умолчанию x,z = 224,1024, солнце 0.9) |
+| `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png`, `-2.png` — все породы деревьев |
+| `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-10..-13` — меню) |
+| `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур |
+| `cargo test --release relief_map -- --ignored` (`MAP_SCALE=n`, по умолчанию 8) | `target/relief-map.png` — гипсометрическая карта 1024² |
+| `cargo test --release world_map -- --ignored` (`MAP_CENTER=x,z`, `MAP_SCALE=n`) | `target/world-map.png` — карта мира как в игре |
+| `cargo test --release terrain_histogram -- --ignored --nocapture` | распределение высот 8×8 км |
+| `BIOME_SPOTS=1 cargo test --release terrain_zones -- --ignored --nocapture` | доли биомов и особых зон, ближайшие места каждого биома, ущелья, подземные озёра, месы |
+
+## Замеры в живой игре
+
+```bash
+cargo run --release -- --world perf-bench --log-frames --exit-after 40
+```
+
+Раз в секунду в лог: FPS, кадр (среднее и худшее), CPU (без ожидания поверхности), GPU
+(timestamp queries), разбивка CPU (симуляция, мир, интерфейс, отрисовка), чанки
+видимые/все/скрытые отсечением, время обхода, треугольники. Отдельный мир `perf-bench` — не
+трогать сохранения пользователя. `--vsync off` — реальный запас (в окне macOS FPS всё равно
+упирается в частоту монитора — смотреть CPU/GPU).
+
+В игре: F3 — оверлей ([app.md](app.md#отладочный-оверлей-f3)).
+
+## Сборка
+
+`Cargo.toml`: dev-профиль `opt-level = 1`, зависимости — `3` (без этого отладочная сборка
+давала 20–30 FPS). Пользователь может играть через обычный `cargo run` — FPS в отладочной
+сборке ниже release.
