@@ -24,6 +24,9 @@ var depth_texture: texture_depth_2d;
 var raw_occlusion: texture_2d<f32>;
 
 const SAMPLES: i32 = 12;
+// Наибольший радиус выборки на экране, доля высоты кадра: вплотную к стене радиус в блоках
+// накрыл бы пол-экрана, и выборки читали бы глубину по всему кадру.
+const MAX_SCREEN_RADIUS: f32 = 0.05;
 // Контактные тени: шаги и длина луча к светилу, блоки; дальше этого от камеры их нет.
 const CONTACT_STEPS: i32 = 10;
 const CONTACT_LENGTH: f32 = 0.7;
@@ -88,7 +91,9 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let tangent = normalize(cross(reference, normal));
     let bitangent = cross(normal, tangent);
     let rotation = hash(pixel.xy) * 6.2831853;
-    let radius = ssao.params.x;
+    let size = full_size();
+    let edge = (screen_of(center + tangent * ssao.params.x).xy - uv) * vec2<f32>(size.x / size.y, 1.0);
+    let radius = ssao.params.x * min(1.0, MAX_SCREEN_RADIUS / max(length(edge), 1e-5));
 
     var occluded = 0.0;
     for (var i = 0; i < SAMPLES; i += 1) {
