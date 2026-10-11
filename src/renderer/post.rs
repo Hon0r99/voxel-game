@@ -6,6 +6,7 @@ use super::shafts::{DirectLight, LightShafts};
 
 const SHADER: &str = include_str!("../../shaders/post.wgsl");
 const BLOOM_SHADER: &str = include_str!("../../shaders/bloom.wgsl");
+const FXAA_SHADER: &str = include_str!("../../shaders/fxaa.wgsl");
 
 /// Формат кадра мира до тональной кривой.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -83,6 +84,9 @@ pub struct PostProcess {
     /// Кадр мира в HDR: в него рисует основной проход.
     pub hdr_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    fxaa: Fxaa,
+    /// Сглаживание FXAA: финальный проход пишет в `fxaa.input`, FXAA — в поверхность.
+    pub antialiasing: bool,
 }
 
 impl PostProcess {
@@ -175,6 +179,7 @@ impl PostProcess {
         let bind_group = create_bind_group(
             device, &layout, &hdr_view, &settings, &bloom, &shafts, &sampler,
         );
+        let fxaa = Fxaa::new(device, output_format, &sampler, width, height);
         Self {
             pipeline,
             layout,
@@ -184,6 +189,8 @@ impl PostProcess {
             shafts,
             hdr_view,
             bind_group,
+            fxaa,
+            antialiasing: false,
         }
     }
 
@@ -198,6 +205,7 @@ impl PostProcess {
         self.bloom
             .resize(device, &self.sampler, &self.hdr_view, width, height);
         self.shafts.resize(device, depth_view, width, height);
+        self.fxaa.resize(device, &self.sampler, width, height);
         self.bind_group = create_bind_group(
             device,
             &self.layout,
@@ -242,11 +250,135 @@ impl PostProcess {
         self.shafts.encode(encoder, timestamps);
     }
 
-    /// Полноэкранный треугольник: кадр + свечение, тональная кривая.
+    /// С FXAA: тональная кривая отдельным проходом в промежуточную текстуру (её сгладит
+    /// `draw`). Без FXAA ничего не делает — кривая рисуется прямо в поверхность.
+    pub fn encode_tonemap(&self, encoder: &mut wgpu::CommandEncoder) {
+        if self.antialiasing {
+            fullscreen_pass(
+                encoder,
+                &self.fxaa.input,
+                true,
+                &self.pipeline,
+                &self.bind_group,
+                None,
+            );
+        }
+    }
+
+    /// Полноэкранный треугольник в поверхность: кадр + свечение, тональная кривая — или,
+    /// с FXAA, сглаженный готовый кадр.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        if self.antialiasing {
+            pass.set_pipeline(&self.fxaa.pipeline);
+            pass.set_bind_group(0, &self.fxaa.bind_group, &[]);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+        }
         pass.draw(0..3, 0..1);
+    }
+}
+
+/// Сглаживание FXAA (`fxaa.wgsl`): кадр после тональной кривой в текстуре формата
+/// поверхности, сглаженный — в поверхность.
+struct Fxaa {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    input: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+impl Fxaa {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fxaa-shader"),
+            source: wgpu::ShaderSource::Wgsl(FXAA_SHADER.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fxaa-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline =
+            fullscreen_pipeline(device, "fxaa", &layout, &shader, "fs_main", format, None);
+        let (input, bind_group) = Self::target(device, &layout, format, sampler, width, height);
+        Self {
+            pipeline,
+            layout,
+            format,
+            input,
+            bind_group,
+        }
+    }
+
+    fn resize(&mut self, device: &wgpu::Device, sampler: &wgpu::Sampler, width: u32, height: u32) {
+        (self.input, self.bind_group) =
+            Self::target(device, &self.layout, self.format, sampler, width, height);
+    }
+
+    fn target(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+    ) -> (wgpu::TextureView, wgpu::BindGroup) {
+        let input = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("fxaa-input"),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fxaa-bind-group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&input),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        (input, bind_group)
     }
 }
 

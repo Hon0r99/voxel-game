@@ -27,6 +27,8 @@ pub struct Settings {
     pub volumetric_clouds: bool,
     /// Цветокоррекция кадра по времени суток.
     pub color_grading: bool,
+    /// Сглаживание краёв (FXAA).
+    pub antialiasing: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             ssao: true,
             volumetric_clouds: true,
             color_grading: true,
+            antialiasing: false,
         }
     }
 }
@@ -61,6 +64,7 @@ pub enum SettingChange {
     ToggleSsao,
     ToggleClouds,
     ToggleGrading,
+    ToggleAntialiasing,
 }
 
 impl Settings {
@@ -104,7 +108,7 @@ impl Settings {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
              lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\n",
+             color_grading={}\nantialiasing={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -114,7 +118,8 @@ impl Settings {
             self.lod_blend,
             self.ssao,
             self.volumetric_clouds,
-            self.color_grading
+            self.color_grading,
+            self.antialiasing
         )
     }
 
@@ -176,6 +181,11 @@ impl Settings {
                         settings.color_grading = v;
                     }
                 }
+                "antialiasing" => {
+                    if let Ok(v) = value.parse() {
+                        settings.antialiasing = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -204,6 +214,7 @@ impl Settings {
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
+            SettingChange::ToggleAntialiasing => self.antialiasing = !self.antialiasing,
         }
         self.clamp();
     }
@@ -246,6 +257,7 @@ mod tests {
             ssao: false,
             volumetric_clouds: false,
             color_grading: false,
+            antialiasing: false,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 

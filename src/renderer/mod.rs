@@ -788,6 +788,11 @@ impl Renderer {
         self.volumetric_clouds = enabled;
     }
 
+    /// Сглаживание краёв FXAA после тональной кривой (до интерфейса).
+    pub fn set_antialiasing(&mut self, enabled: bool) {
+        self.post.antialiasing = enabled;
+    }
+
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
     pub fn set_color_grading(&mut self, enabled: bool) {
         self.color_grading = enabled;
@@ -1502,6 +1507,7 @@ impl Renderer {
 
         // Тональная кривая в цвета экрана, поверх — прицел и интерфейс (они уже в sRGB).
         {
+            self.post.encode_tonemap(&mut encoder);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post-pass"),
                 timestamp_writes: marks(None, Some(Mark::End)),
@@ -2771,11 +2777,11 @@ mod tests {
         renderer.set_debug_view(DebugView::Chunks);
         renderer.set_wireframe(true);
         let low = Vec3::new(4.0, 110.0, 4.0);
-        renderer.set_chunk_borders(Some(low.floor().as_ivec3().div_euclid(glam::IVec3::splat(16))));
-        let pixels = renderer.render_to_pixels(&Camera::looking_at(
-            low,
-            low + Vec3::new(1.0, -0.8, 0.6),
+        renderer.set_chunk_borders(Some(
+            low.floor().as_ivec3().div_euclid(glam::IVec3::splat(16)),
         ));
+        let pixels =
+            renderer.render_to_pixels(&Camera::looking_at(low, low + Vec3::new(1.0, -0.8, 0.6)));
         renderer.set_debug_view(DebugView::Normal);
         renderer.set_wireframe(false);
         renderer.set_chunk_borders(None);

@@ -232,6 +232,7 @@ impl Shell {
         renderer.set_ssao(settings.ssao);
         renderer.set_volumetric_clouds(settings.volumetric_clouds);
         renderer.set_color_grading(settings.color_grading);
+        renderer.set_antialiasing(settings.antialiasing);
 
         Self {
             window,
@@ -366,6 +367,10 @@ impl MenuMode {
                     SettingChange::ToggleGrading => {
                         let grading = self.shell.settings.color_grading;
                         self.shell.renderer.set_color_grading(grading);
+                    }
+                    SettingChange::ToggleAntialiasing => {
+                        let antialiasing = self.shell.settings.antialiasing;
+                        self.shell.renderer.set_antialiasing(antialiasing);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1136,6 +1141,9 @@ impl State {
                     }
                     SettingChange::ToggleGrading => {
                         self.renderer.set_color_grading(self.settings.color_grading);
+                    }
+                    SettingChange::ToggleAntialiasing => {
+                        self.renderer.set_antialiasing(self.settings.antialiasing);
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;

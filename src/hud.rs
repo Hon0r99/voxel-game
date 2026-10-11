@@ -935,6 +935,18 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleGrading)),
         ),
         (
+            format!(
+                "Сглаживание: {}",
+                if settings.antialiasing {
+                    "вкл"
+                } else {
+                    "выкл"
+                }
+            ),
+            None,
+            Some(wrap(SettingChange::ToggleAntialiasing)),
+        ),
+        (
             match settings.lod_horizon {
                 0 => "Горизонт: выкл".into(),
                 km => format!("Горизонт: {km} км"),
