@@ -1,17 +1,20 @@
 //! Дальний рельеф (LOD): грубые плитки поверхности за пределами загруженных чанков.
 //!
 //! Уровни детализации: плитка уровня `level` — квадрат из `CELLS × CELLS` клеток со стороной
-//! `4 << level` блоков (на уровне 0 — 4 × 4 столбца). Каждый следующий уровень вдвое грубее
-//! и лежит в своём кольце до `LEVEL_RADII` — клетка на экране остаётся примерно одного размера.
+//! `1 << level` блоков (на уровне 0 — столбец в столбец, как чанки). Каждый следующий уровень
+//! вдвое грубее и лежит в своём кольце (`LodRings`): радиус кольца растёт вместе с клеткой,
+//! поэтому клетка на экране остаётся примерно одного размера.
 //! Плитки уровня — узлы квадродерева (`streaming::lod`): они не перекрываются, а щели на
 //! стыке уровней закрывают «юбки» по краю плитки.
 //! Высота и верхний блок клетки берутся из чистых функций генератора, поэтому
 //! плитки не зависят от загруженных чанков (и не видят правок игрока — издалека их не видно).
-//! Клетка — «столбик»: верхняя грань и стенки к более низким соседям, как у блоков.
-//! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до двух коробок:
-//! ствол и крона по габаритам чертежа; на самом грубом уровне их нет — они мельче клетки.
+//! Клетка — «столбик»: верхняя грань и стенки к более низким соседям, как у блоков; стенки
+//! окрашены по слоям — верхний блок, почва под ним, камень. Соседние одинаковые грани
+//! сливаются: текстура в шейдере берётся по мировым координатам, а не по вершинам.
+//! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до коробок ствола и
+//! кроны по габаритам чертежа; на грубых уровнях их нет — они мельче клетки.
 
-use glam::{IVec2, IVec3};
+use glam::{IVec2, Vec3};
 
 use super::{
     block::{BlockId, Face},
@@ -19,18 +22,50 @@ use super::{
     generation::TerrainGenerator,
 };
 
-/// Число уровней детализации.
-pub const LEVELS: usize = 3;
-/// Внешний радиус кольца каждого уровня, в столбцах (чанках) от центра загрузки.
-pub const LEVEL_RADII: [i32; LEVELS] = [64, 128, 256];
+/// Наибольшее число уровней детализации (горизонт 8 км при низкой детализации).
+pub const MAX_LEVELS: usize = 8;
 /// Клеток вдоль стороны плитки (на любом уровне).
 const CELLS: i32 = 16;
-/// Сторона клетки нулевого уровня в блоках.
-const BASE_STEP: i32 = 4;
-/// Уровни, на которых рисуются деревья.
-const TREE_LEVELS: u8 = 2;
-/// Крона дерева вдали — коробка чуть меньше габаритов листвы: у настоящей кроны край рыхлый.
-const CROWN_SHRINK: f32 = 0.8;
+/// Уровни, на которых рисуются деревья (клетка до 8 блоков).
+const TREE_LEVELS: u8 = 4;
+/// Уровни, на которых крона — две коробки крестом (скруглённый силуэт), дальше — одна.
+const ROUND_CROWN_LEVELS: u8 = 2;
+/// Крона дерева вдали чуть меньше габаритов листвы: у настоящей кроны край рыхлый.
+const CROWN_SHRINK: f32 = 0.85;
+/// Толщина слоя почвы под верхним блоком на обрыве (как `SOIL_DEPTH` генератора).
+const SOIL_LAYERS: f32 = 3.0;
+/// Уровни, на которых у стенок отдельная полоса верхнего блока (клетка до 2 блоков).
+const FINE_WALL_LEVELS: u8 = 2;
+
+/// Кольца уровней детализации: уровень `k` лежит до `first << k` столбцов от центра,
+/// последний — до горизонта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LodRings {
+    /// Внешний радиус кольца нулевого уровня в столбцах: чем больше, тем подробнее вдали.
+    pub first: i32,
+    /// Горизонт — внешний радиус последнего уровня в столбцах.
+    pub horizon: i32,
+}
+
+impl LodRings {
+    /// Число уровней: последний доходит до горизонта.
+    pub fn levels(self) -> u8 {
+        let mut levels = 1;
+        while (self.first << (levels - 1)) < self.horizon && (levels as usize) < MAX_LEVELS {
+            levels += 1;
+        }
+        levels
+    }
+
+    /// Внешний радиус кольца уровня `level` в столбцах.
+    pub fn radius(self, level: u8) -> i32 {
+        if level + 1 >= self.levels() {
+            self.horizon
+        } else {
+            self.first << level
+        }
+    }
+}
 
 /// Плитка дальнего рельефа: уровень детализации и позиция в сетке плиток этого уровня.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +77,7 @@ pub struct LodTile {
 impl LodTile {
     /// Сторона клетки в блоках.
     pub fn step(self) -> i32 {
-        BASE_STEP << self.level
+        1 << self.level
     }
 
     /// Сторона плитки в блоках.
@@ -51,7 +86,7 @@ impl LodTile {
     }
 
     pub fn blocks_at(level: u8) -> i32 {
-        (CELLS * BASE_STEP) << level
+        CELLS << level
     }
 
     /// Угол плитки (x, z) в блоках.
@@ -61,7 +96,8 @@ impl LodTile {
 
     /// Столбец в середине плитки.
     pub fn center_column(self) -> IVec2 {
-        (self.origin() + IVec2::splat(self.blocks() / 2)).div_euclid(IVec2::splat(CHUNK_SIZE as i32))
+        (self.origin() + IVec2::splat(self.blocks() / 2))
+            .div_euclid(IVec2::splat(CHUNK_SIZE as i32))
     }
 
     /// Четыре плитки предыдущего (более подробного) уровня, из которых состоит эта.
@@ -86,24 +122,26 @@ impl LodTile {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LodVertex {
     pub position: [f32; 3],
-    /// Слой texture array: плитка берёт средний цвет текстуры блока.
-    pub layer: u32,
-    /// Затенение грани, как у блоков.
-    pub shade: f32,
+    /// Биты 0–7 — слой texture array, 8–10 — сторона (`Face`), 11–14 — уровень плитки.
+    pub data: u32,
 }
 
 #[derive(Default)]
 pub struct LodMesh {
     pub vertices: Vec<LodVertex>,
     pub indices: Vec<u16>,
+    /// Уровень плитки — пишется в вершины (подсветка уровней).
+    level: u8,
 }
 
-/// Верх клетки и блок, чьи текстуры её окрашивают.
-#[derive(Clone, Copy)]
+/// Верх клетки и блоки, чьи текстуры её окрашивают.
+#[derive(Clone, Copy, PartialEq)]
 struct Cell {
     /// Верх клетки в блоках (с полублоком — половинный).
     top: f32,
     block: BlockId,
+    below: BlockId,
+    deep: BlockId,
 }
 
 fn sample(generator: &TerrainGenerator, x: i32, z: i32) -> Cell {
@@ -112,11 +150,15 @@ fn sample(generator: &TerrainGenerator, x: i32, z: i32) -> Cell {
         return Cell {
             top: (surface.water + 1) as f32,
             block: BlockId::WATER,
+            below: BlockId::WATER,
+            deep: BlockId::WATER,
         };
     }
     Cell {
         top: surface.height as f32 + if surface.slab { 1.5 } else { 1.0 },
         block: surface.top,
+        below: surface.below,
+        deep: surface.deep,
     }
 }
 
@@ -125,6 +167,13 @@ fn face_layer(block: BlockId, face: Face) -> u32 {
         .def()
         .textures
         .map_or(0, |textures| textures[face.index()].layer())
+}
+
+/// Стенка клетки к более низкому соседу: от `bottom` до верха клетки.
+#[derive(Clone, Copy, PartialEq)]
+struct Wall {
+    cell: Cell,
+    bottom: f32,
 }
 
 pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
@@ -141,55 +190,96 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
         }
     }
     let cell = |cx: i32, cz: i32| cells[((cz + 1) as usize) * side + (cx + 1) as usize];
+    // Координата границы клетки `i` вдоль оси в блоках.
+    let (bx, bz) = (
+        |i: i32| (origin.x + i * step) as f32,
+        |i: i32| (origin.y + i * step) as f32,
+    );
 
-    let mut mesh = LodMesh::default();
+    let mut mesh = LodMesh {
+        level: tile.level,
+        ..LodMesh::default()
+    };
+
+    // Верхние грани: жадное слияние клеток с одинаковыми высотой и блоком в прямоугольники.
+    let mut done = [[false; CELLS as usize]; CELLS as usize];
     for cz in 0..CELLS {
         for cx in 0..CELLS {
+            if done[cz as usize][cx as usize] {
+                continue;
+            }
             let here = cell(cx, cz);
-            let min = IVec3::new(origin.x + cx * step, 0, origin.y + cz * step);
-            let max = min + IVec3::new(step, 0, step);
+            let same = |x: i32, z: i32, done: &[[bool; 16]; 16]| {
+                let other = cell(x, z);
+                !done[z as usize][x as usize] && other.top == here.top && other.block == here.block
+            };
+            let mut width = 1;
+            while cx + width < CELLS && same(cx + width, cz, &done) {
+                width += 1;
+            }
+            let mut depth = 1;
+            while cz + depth < CELLS && (0..width).all(|i| same(cx + i, cz + depth, &done)) {
+                depth += 1;
+            }
+            for row in &mut done[cz as usize..(cz + depth) as usize] {
+                row[cx as usize..(cx + width) as usize].fill(true);
+            }
+            let (x0, z0, x1, z1) = (bx(cx), bz(cz), bx(cx + width), bz(cz + depth));
             let top = here.top;
-            let (x0, z0, x1, z1) = (min.x as f32, min.z as f32, max.x as f32, max.z as f32);
-
-            push_quad(
-                &mut mesh,
+            mesh.quad(
                 [[x0, top, z0], [x0, top, z1], [x1, top, z1], [x1, top, z0]],
-                face_layer(here.block, Face::PosY),
-                1.0,
+                here.block,
+                Face::PosY,
             );
+        }
+    }
 
-            // Стенки к более низким соседям: от их верха до своего. На краю плитки — «юбка»
-            // глубже соседа на клетку: соседняя плитка другого уровня может лежать ниже.
-            let walls = [
-                (cx + 1 == CELLS, cell(cx + 1, cz), Face::PosX, [[x1, z1], [x1, z0]]),
-                (cx == 0, cell(cx - 1, cz), Face::NegX, [[x0, z0], [x0, z1]]),
-                (cz + 1 == CELLS, cell(cx, cz + 1), Face::PosZ, [[x0, z1], [x1, z1]]),
-                (cz == 0, cell(cx, cz - 1), Face::NegZ, [[x1, z0], [x0, z0]]),
-            ];
-            for (edge, neighbor, face, [[ax, az], [bx, bz]]) in walls {
-                let bottom = if edge {
-                    neighbor.top.min(top) - step as f32
-                } else if neighbor.top < top {
-                    neighbor.top
-                } else {
-                    continue;
-                };
-                let shade = if matches!(face, Face::PosX | Face::NegX) {
-                    0.6
-                } else {
-                    0.8
-                };
-                push_quad(
-                    &mut mesh,
-                    [
-                        [ax, top, az],
-                        [ax, bottom, az],
-                        [bx, bottom, bz],
-                        [bx, top, bz],
-                    ],
-                    face_layer(here.block, face),
-                    shade,
-                );
+    // Стенки к более низким соседям: от их верха до своего. На краю плитки — «юбка»
+    // глубже соседа: соседняя плитка другого уровня может лежать ниже. Одинаковые стенки
+    // вдоль линии сливаются в одну.
+    let skirt = (2 * step + 2) as f32;
+    let wall = |cx: i32, cz: i32, dx: i32, dz: i32| {
+        let here = cell(cx, cz);
+        let neighbor = cell(cx + dx, cz + dz).top;
+        let edge = !(0..CELLS).contains(&(cx + dx)) || !(0..CELLS).contains(&(cz + dz));
+        let bottom = if edge {
+            neighbor.min(here.top) - skirt
+        } else if neighbor < here.top {
+            neighbor
+        } else {
+            return None;
+        };
+        Some(Wall { cell: here, bottom })
+    };
+    for face in [Face::PosX, Face::NegX, Face::PosZ, Face::NegZ] {
+        let along_x = matches!(face, Face::PosZ | Face::NegZ);
+        let (dx, dz) = match face {
+            Face::PosX => (1, 0),
+            Face::NegX => (-1, 0),
+            Face::PosZ => (0, 1),
+            _ => (0, -1),
+        };
+        for line in 0..CELLS {
+            let mut run: Option<(i32, Wall)> = None;
+            for i in 0..=CELLS {
+                let (cx, cz) = if along_x { (i, line) } else { (line, i) };
+                let current = (i < CELLS).then(|| wall(cx, cz, dx, dz)).flatten();
+                if let Some((start, previous)) = run {
+                    if current == Some(previous) {
+                        continue;
+                    }
+                    // Граница стенки поперёк линии и её концы вдоль линии.
+                    let across = line + i32::from(dx > 0 || dz > 0);
+                    let ends = if along_x {
+                        let z = bz(across);
+                        [[bx(start), z], [bx(i), z]]
+                    } else {
+                        let x = bx(across);
+                        [[x, bz(start)], [x, bz(i)]]
+                    };
+                    mesh.wall(ends, previous, face);
+                }
+                run = current.map(|wall| (i, wall));
             }
         }
     }
@@ -197,79 +287,102 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
     if tile.level >= TREE_LEVELS {
         return mesh;
     }
+    let round = tile.level < ROUND_CROWN_LEVELS;
     for tree in generator.tree_boxes(origin, origin + IVec2::splat(tile.blocks())) {
         let (low, high) = tree.trunk;
-        push_box(
-            &mut mesh,
-            low.as_vec3().to_array(),
-            high.as_vec3().to_array(),
-            tree.wood,
-        );
-        if let Some((low, high, leaves)) = tree.crown {
-            let (low, high) = (low.as_vec3(), high.as_vec3());
-            let center = (low + high) * 0.5;
-            let half = ((high - low) * 0.5 * CROWN_SHRINK).max(glam::Vec3::splat(0.5));
-            push_box(
-                &mut mesh,
-                (center - half).to_array(),
-                (center + half).to_array(),
-                leaves,
-            );
+        mesh.cuboid(low.as_vec3(), high.as_vec3(), tree.wood);
+        let Some((low, high, leaves)) = tree.crown else {
+            continue;
+        };
+        let (low, high) = (low.as_vec3(), high.as_vec3());
+        let center = (low + high) * 0.5;
+        let half = ((high - low) * 0.5 * CROWN_SHRINK).max(Vec3::splat(0.5));
+        if round {
+            // Крест из широкой низкой и узкой высокой коробок — силуэт ближе к шару.
+            let wide = half * Vec3::new(1.0, 0.6, 1.0);
+            let narrow = half * Vec3::new(0.6, 1.0, 0.6);
+            let wide_center = center - Vec3::Y * half.y * 0.1;
+            mesh.cuboid(wide_center - wide, wide_center + wide, leaves);
+            mesh.cuboid(center - narrow, center + narrow, leaves);
+        } else {
+            mesh.cuboid(center - half, center + half, leaves);
         }
     }
     mesh
 }
 
-/// Коробка из шести граней с текстурами блока `block` (верх — его верхняя текстура).
-fn push_box(mesh: &mut LodMesh, min: [f32; 3], max: [f32; 3], block: BlockId) {
-    let [x0, y0, z0] = min;
-    let [x1, y1, z1] = max;
-    let faces = [
-        (
-            Face::PosY,
-            1.0,
-            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
-        ),
-        (
-            Face::NegY,
-            0.5,
-            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
-        ),
-        (
-            Face::PosX,
-            0.6,
-            [[x1, y1, z1], [x1, y0, z1], [x1, y0, z0], [x1, y1, z0]],
-        ),
-        (
-            Face::NegX,
-            0.6,
-            [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
-        ),
-        (
-            Face::PosZ,
-            0.8,
-            [[x0, y1, z1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1]],
-        ),
-        (
-            Face::NegZ,
-            0.8,
-            [[x1, y1, z0], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0]],
-        ),
-    ];
-    for (face, shade, corners) in faces {
-        push_quad(mesh, corners, face_layer(block, face), shade);
+impl LodMesh {
+    /// Стенка от `wall.bottom` до верха клетки между точками `ends` (x, z), окрашенная
+    /// слоями: верхний блок, почва под ним, глубже — камень. На грубых уровнях верхний блок
+    /// тоньше клетки и не рисуется отдельно.
+    fn wall(&mut self, ends: [[f32; 2]; 2], wall: Wall, face: Face) {
+        let [[ax, az], [bx, bz]] = ends;
+        let top = wall.cell.top;
+        let soil = if self.level < FINE_WALL_LEVELS {
+            (top - 1.0).max(wall.bottom)
+        } else {
+            top
+        };
+        let rock = (top - 1.0 - SOIL_LAYERS).max(wall.bottom);
+        for (high, low, block) in [
+            (top, soil, wall.cell.block),
+            (soil, rock, wall.cell.below),
+            (rock, wall.bottom, wall.cell.deep),
+        ] {
+            if high > low {
+                self.quad(
+                    [[ax, high, az], [ax, low, az], [bx, low, bz], [bx, high, bz]],
+                    block,
+                    face,
+                );
+            }
+        }
     }
-}
 
-fn push_quad(mesh: &mut LodMesh, corners: [[f32; 3]; 4], layer: u32, shade: f32) {
-    let base = mesh.vertices.len() as u16;
-    mesh.vertices.extend(corners.map(|position| LodVertex {
-        position,
-        layer,
-        shade,
-    }));
-    mesh.indices
-        .extend([0, 1, 2, 0, 2, 3].map(|offset| base + offset));
+    /// Коробка из шести граней с текстурами блока `block`.
+    fn cuboid(&mut self, min: Vec3, max: Vec3, block: BlockId) {
+        let [x0, y0, z0] = min.to_array();
+        let [x1, y1, z1] = max.to_array();
+        let faces = [
+            (
+                Face::PosY,
+                [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+            ),
+            (
+                Face::NegY,
+                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            ),
+            (
+                Face::PosX,
+                [[x1, y1, z1], [x1, y0, z1], [x1, y0, z0], [x1, y1, z0]],
+            ),
+            (
+                Face::NegX,
+                [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+            ),
+            (
+                Face::PosZ,
+                [[x0, y1, z1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1]],
+            ),
+            (
+                Face::NegZ,
+                [[x1, y1, z0], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0]],
+            ),
+        ];
+        for (face, corners) in faces {
+            self.quad(corners, block, face);
+        }
+    }
+
+    fn quad(&mut self, corners: [[f32; 3]; 4], block: BlockId, face: Face) {
+        let data =
+            face_layer(block, face) | (face.index() as u32) << 8 | u32::from(self.level) << 11;
+        let base = self.vertices.len() as u16;
+        self.vertices
+            .extend(corners.map(|position| LodVertex { position, data }));
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].map(|offset| base + offset));
+    }
 }
 
 #[cfg(test)]
@@ -279,13 +392,34 @@ mod tests {
     #[test]
     fn tile_covers_its_area_with_tops_and_fits_u16() {
         let generator = TerrainGenerator::new(42);
-        for level in 0..LEVELS as u8 {
+        for level in 0..MAX_LEVELS as u8 {
             for pos in [IVec2::ZERO, IVec2::new(-7, 12)] {
                 let tile = LodTile { level, pos };
                 let mesh = build_tile(&generator, tile);
                 assert!(mesh.vertices.len() < u16::MAX as usize);
-                // Каждая клетка даёт хотя бы верхнюю грань.
-                assert!(mesh.indices.len() >= (CELLS * CELLS * 6) as usize);
+                // Верх плитки закрыт целиком: площадь верхних граней — вся плитка.
+                let area: f32 = mesh
+                    .indices
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|quad| [quad[0], quad[2]].map(|i| mesh.vertices[i as usize]))
+                    .filter(|[corner, _]| {
+                        corner.data >> 8 & 7 == Face::PosY.index() as u32
+                            && corner.data >> 11 == u32::from(level)
+                    })
+                    .map(|[a, b]| {
+                        let ([x0, _, z0], [x1, _, z1]) = (a.position, b.position);
+                        ((x1 - x0) * (z1 - z0)).abs()
+                    })
+                    .sum();
+                let size = tile.blocks() as f32;
+                if level >= TREE_LEVELS {
+                    assert_eq!(area, size * size);
+                } else {
+                    // Верхние грани крон деревьев добавляют площадь.
+                    assert!(area >= size * size);
+                }
 
                 // Кроны деревьев у края выступают за плитку не дальше, чем деревья вблизи.
                 let origin = tile.origin().as_vec2();
@@ -297,9 +431,35 @@ mod tests {
                 }
             }
         }
-        let tile = LodTile::containing(1, IVec2::new(-1, 130));
+        let tile = LodTile::containing(3, IVec2::new(-1, 130));
         assert_eq!(tile.pos, IVec2::new(-1, 1));
         assert_eq!(tile.center_column(), IVec2::new(-4, 12));
+    }
+
+    #[test]
+    fn rings_reach_the_horizon() {
+        let rings = LodRings {
+            first: 16,
+            horizon: 256,
+        };
+        assert_eq!(rings.levels(), 5);
+        assert_eq!(
+            (0..5).map(|level| rings.radius(level)).collect::<Vec<_>>(),
+            [16, 32, 64, 128, 256]
+        );
+        // Горизонт не кратен кольцам — последний уровень обрезан по нему.
+        let rings = LodRings {
+            first: 32,
+            horizon: 100,
+        };
+        assert_eq!(rings.levels(), 3);
+        assert_eq!(rings.radius(2), 100);
+        // Горизонт ближе первого кольца — один уровень.
+        let rings = LodRings {
+            first: 32,
+            horizon: 16,
+        };
+        assert_eq!((rings.levels(), rings.radius(0)), (1, 16));
     }
 }
 
@@ -313,12 +473,14 @@ mod bench {
     #[ignore]
     fn bench_lod_tile() {
         let generator = TerrainGenerator::new(42);
-        for level in 0..LEVELS as u8 {
+        for level in 0..MAX_LEVELS as u8 {
             let started = std::time::Instant::now();
             let mut vertices = 0;
             for i in 0..32 {
                 let pos = IVec2::new(i % 8 - 4, i / 8 - 2);
-                vertices += build_tile(&generator, LodTile { level, pos }).vertices.len();
+                vertices += build_tile(&generator, LodTile { level, pos })
+                    .vertices
+                    .len();
             }
             crate::bench::report_time(
                 &format!("плитка дальнего рельефа, уровень {level}"),

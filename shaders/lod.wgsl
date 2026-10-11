@@ -1,5 +1,4 @@
-// Раскладка совпадает с `FrameUniform` в renderer/mod.rs. Другие шейдеры объявляют
-// только начало структуры — поле `lod` нужно лишь дальнему рельефу.
+// Раскладка совпадает с `FrameUniform` в renderer/mod.rs (как в block.wgsl, плюс `lod_view`).
 struct Frame {
     view_proj: mat4x4<f32>,
     camera_position: vec4<f32>,
@@ -8,7 +7,7 @@ struct Frame {
     fog_end: f32,
     daylight: f32,
     time: f32,
-    // xy — центр загруженного мира (x, z), z — радиус, внутри которого рисуют чанки.
+    // xy — центр загруженного мира (x, z), z — край чанков, w — ширина полосы перехода.
     lod: vec4<f32>,
     shadow_view_proj: mat4x4<f32>,
     // xyz — направление на светило, w — сила прямого света.
@@ -23,6 +22,9 @@ struct Frame {
     shadow_radii: vec4<f32>,
     // Слои светящихся текстур (как в block.wgsl).
     emissive_layers: vec4<u32>,
+    held_light: vec4<f32>,
+    // x = 1 — плитки окрашены по уровню детализации.
+    lod_view: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -40,60 +42,92 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
+// `LodVertex` (world/lod.rs): `data` — биты 0–7 слой текстуры, 8–10 сторона (`Face`),
+// 11–14 уровень плитки.
 struct VertexInput {
     @location(0) position: vec3<f32>,
-    @location(1) layer: u32,
-    @location(2) shade: f32,
+    @location(1) data: u32,
 };
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) layer: u32,
-    // Рассеянный свет неба и прямой свет светила (до теней).
-    @location(1) ambient: vec3<f32>,
-    @location(2) direct: vec3<f32>,
+    @location(1) @interpolate(flat) face: u32,
+    @location(2) @interpolate(flat) level: u32,
     @location(3) world_position: vec3<f32>,
 };
 
-// Самый мелкий мип текстуры 16×16 — 1×1, то есть её средний цвет.
-const AVERAGE_MIP: f32 = 4.0;
+// Как в block.wgsl: затенение сторон, их нормали и доли света.
+var<private> FACE_SHADE: array<f32, 6> = array<f32, 6>(0.6, 0.6, 1.0, 0.5, 0.8, 0.8);
+var<private> FACE_NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(1.0, 0.0, 0.0),
+    vec3<f32>(-1.0, 0.0, 0.0),
+    vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, -1.0, 0.0),
+    vec3<f32>(0.0, 0.0, 1.0),
+    vec3<f32>(0.0, 0.0, -1.0),
+);
 const MIN_BRIGHTNESS: f32 = 0.06;
-// Как в block.wgsl: доля рассеянного света неба.
 const SKY_AMBIENT: f32 = 0.45;
-// Плитки чуть ниже настоящего рельефа: там, где они заходят под чанки, побеждают чанки.
-const SINK: f32 = 0.75;
+const EMISSIVE_GLOW: f32 = 1.6;
 // Слой текстуры воды (`TextureId::Water`, как в block.wgsl).
 const WATER_LAYER: u32 = 10u;
+// Насколько темнее воды дно, просвечивающее сквозь неё: вблизи вода полупрозрачна.
+const WATER_FLOOR: f32 = 0.3;
+
+// Цвета уровней для подсветки (творческий режим, L).
+var<private> LEVEL_COLORS: array<vec3<f32>, 8> = array<vec3<f32>, 8>(
+    vec3<f32>(1.0, 0.2, 0.2),
+    vec3<f32>(1.0, 0.6, 0.1),
+    vec3<f32>(1.0, 1.0, 0.2),
+    vec3<f32>(0.3, 1.0, 0.3),
+    vec3<f32>(0.2, 0.9, 1.0),
+    vec3<f32>(0.3, 0.4, 1.0),
+    vec3<f32>(0.8, 0.3, 1.0),
+    vec3<f32>(1.0, 1.0, 1.0),
+);
 
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
-    let world_position = input.position - vec3<f32>(0.0, SINK, 0.0);
     var output: VertexOutput;
-    output.clip_position = frame.view_proj * vec4<f32>(world_position, 1.0);
-    output.layer = input.layer;
-    // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила (тени —
-    // во фрагментном шейдере). Сторону стенки знак не хранит: берётся модуль проекции света.
-    let toward = frame.light_direction.xyz;
-    let facing = select(select(abs(toward.z), abs(toward.x), input.shade < 0.7), max(toward.y, 0.0), input.shade > 0.9);
-    output.direct = frame.light_color.rgb * frame.light_direction.w * facing;
-    output.ambient = vec3<f32>(input.shade * frame.daylight * SKY_AMBIENT);
-    output.world_position = world_position;
+    output.clip_position = frame.view_proj * vec4<f32>(input.position, 1.0);
+    output.layer = input.data & 0xffu;
+    output.face = (input.data >> 8u) & 7u;
+    output.level = (input.data >> 11u) & 15u;
+    output.world_position = input.position;
     return output;
 }
 
 // Проход теней: только глубина из положения светила.
 @vertex
 fn vs_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
-    return frame.shadow_view_proj * vec4<f32>(input.position - vec3<f32>(0.0, SINK, 0.0), 1.0);
+    return frame.shadow_view_proj * vec4<f32>(input.position, 1.0);
+}
+
+// Текстурные координаты грани по мировым координатам — как у блоков вблизи: на каждый блок
+// своя копия текстуры, у стенок верх текстуры смотрит вверх.
+fn face_uv(position: vec3<f32>, face: u32) -> vec2<f32> {
+    switch face {
+        case 0u, 1u: {
+            return vec2<f32>(position.z, -position.y);
+        }
+        case 4u, 5u: {
+            return vec2<f32>(position.x, -position.y);
+        }
+        default: {
+            return position.xz;
+        }
+    }
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Внутри загруженного мира рисуют чанки.
-    if distance(input.world_position.xz, frame.lod.xy) < frame.lod.z {
+    // Ближе края рисуют чанки (в полосе перехода — вперемешку по шуму).
+    if !far_terrain_here(input.clip_position.xy, input.world_position.xz) {
         discard;
     }
-    let color = textureSampleLevel(block_textures, block_sampler, vec2<f32>(0.5), input.layer, AVERAGE_MIP);
+    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
+    let color = sample_crisp(face_uv(input.world_position, input.face) + flow, input.layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
     var tint = vec3<f32>(1.0);
     let tinted = ((frame.tint_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
@@ -101,24 +135,37 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
         tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
     }
-    // Нормаль стенки неизвестна (знак не хранится): сдвиг против самозатенения — к светилу.
-    var direct = input.direct;
-    if frame.light_direction.w > 0.0 && any(direct > vec3<f32>(0.0)) {
-        direct *= shadow(input.world_position, frame.light_direction.xyz);
+
+    // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила с тенями,
+    // как у блоков вблизи.
+    let normal = FACE_NORMAL[input.face];
+    let ambient = frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face];
+    let toward_light = frame.light_direction.xyz;
+    let facing = max(dot(normal, toward_light), 0.0);
+    var sunlit = 1.0;
+    if frame.light_direction.w > 0.0 && facing > 0.0 {
+        sunlit = shadow(input.world_position, normal);
     }
-    var brightness = max(input.ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
+    let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
+    var light = max(vec3<f32>(ambient) + direct, vec3<f32>(MIN_BRIGHTNESS));
     // Лава вдали светится и ночью, как вблизи (block.wgsl).
     let emissive = ((frame.emissive_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
     if emissive {
-        brightness = max(brightness, vec3<f32>(1.0)) * 1.8;
+        light = max(light, vec3<f32>(1.0));
     }
-    var rgb = color.rgb * tint * brightness;
-    // Вода вдали, как и вблизи (block.wgsl), отражает небо по Френелю: под скользящим
-    // углом — почти целиком.
-    if input.layer == WATER_LAYER {
-        let to_eye = normalize(frame.camera_position.xyz - input.world_position);
-        let fresnel = 0.03 + 0.97 * pow(1.0 - abs(to_eye.y), 5.0);
-        rgb = mix(rgb * vec3<f32>(0.75, 0.92, 1.0), frame.fog_color.rgb * 1.15, fresnel);
+    var rgb = color.rgb * tint * light;
+    if emissive {
+        let brightest = max(color.r, max(color.g, color.b));
+        rgb *= 1.0 + EMISSIVE_GLOW * smoothstep(0.45, 0.85, brightest);
+    }
+    // Вода — как вблизи (волны, отражение неба, блик), но непрозрачная: дно под ней не
+    // нарисовано, вместо него — затемнённый цвет самой воды.
+    if input.layer == WATER_LAYER && input.face == 2u {
+        let surface = water_surface(input.world_position, rgb, color.a, sunlit);
+        rgb = mix(rgb * WATER_FLOOR, surface.rgb, surface.a);
+    }
+    if frame.lod_view.x > 0.0 {
+        rgb = mix(rgb, LEVEL_COLORS[min(input.level, 7u)] * max(light, vec3<f32>(0.3)), 0.6);
     }
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);

@@ -19,7 +19,8 @@ use crate::world::{
 
 const SHADER: &str = concat!(
     include_str!("../../shaders/lod.wgsl"),
-    include_str!("../../shaders/shadow.wgsl")
+    include_str!("../../shaders/shadow.wgsl"),
+    include_str!("../../shaders/surface.wgsl")
 );
 
 struct GpuTile {
@@ -201,8 +202,8 @@ impl LodRenderer {
     }
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32];
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {

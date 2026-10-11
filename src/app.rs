@@ -49,7 +49,7 @@ use crate::{
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::TerrainGenerator,
-        lighting, lod,
+        lighting,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
@@ -72,8 +72,18 @@ const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 /// Время кадра на отправку столбцов на пересчёт света (сбор ссылок на чанки — дёшево).
 const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
-/// Радиус дальнего рельефа в столбцах (4 км): за чанками до него видна грубая поверхность.
-const FAR_TERRAIN_RADIUS: i32 = lod::LEVEL_RADII[lod::LEVELS - 1];
+/// Край нарисованных чанков в блоках от середины центрального столбца: дальше меши
+/// последних столбцов могут ещё не появиться (меш строится при загруженных соседях).
+fn chunk_edge(view_distance: i32) -> f32 {
+    (view_distance as f32 - 1.75) * CHUNK_SIZE as f32
+}
+
+/// Край чанков и ширина полосы перед ним, где чанки растворяются в дальнем рельефе (блоки).
+fn lod_blend(settings: &Settings) -> (f32, f32) {
+    let edge = chunk_edge(settings.view_distance);
+    let blend = (settings.lod_blend as f32 * CHUNK_SIZE as f32).min(edge - CHUNK_SIZE as f32);
+    (edge, blend.max(0.0))
+}
 
 /// Два нажатия пробела быстрее этого — включение и выключение полёта.
 const DOUBLE_TAP: Duration = Duration::from_millis(300);
@@ -424,6 +434,8 @@ struct State {
     last_jump_press: Option<Instant>,
     /// Время суток остановлено (творческий режим, G).
     time_frozen: bool,
+    /// Плитки дальнего рельефа окрашены по уровню детализации (творческий режим, L).
+    lod_highlight: bool,
     generator: Arc<TerrainGenerator>,
     /// Карта мира: масштаб, картинка на экране и её пиксели (для PNG), строящаяся картинка.
     map_scale: i32,
@@ -585,7 +597,7 @@ impl State {
             storage,
             seed,
             light_scheduler: LightScheduler::default(),
-            lod: LodStreamer::new(0),
+            lod: LodStreamer::new(),
             decor_center: None,
             mesh_scheduler: MeshScheduler::default(),
             tasks,
@@ -617,6 +629,7 @@ impl State {
             notice: None,
             last_jump_press: None,
             time_frozen: false,
+            lod_highlight: false,
             generator: generator.clone(),
             map_scale: 4,
             map_shown: None,
@@ -669,19 +682,31 @@ impl State {
         }
     }
 
-    /// Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
-    /// пока не загружены его соседи.
     fn apply_view_distance(&mut self) {
         let view_distance = self.settings.view_distance;
-        // Туман прячет край дальнего рельефа, а не чанков: за ними виден LOD. Начинается
-        // с четверти пути — ближний километр чистый, дальние хребты тонут в дымке.
-        let fog_end = (FAR_TERRAIN_RADIUS * CHUNK_SIZE as i32) as f32 * 0.95;
-        self.renderer.set_fog_range(fog_end * 0.25, fog_end);
-        self.camera.z_far = fog_end * 1.5;
         self.streamer.set_view_distance(view_distance);
         self.renderer.set_view_distance(view_distance);
-        // Плитки нужны там, где чанков уже нет; полоса перекрытия прячет ступенчатый край.
-        self.lod.set_inner_radius(view_distance - 2);
+        self.apply_lod();
+    }
+
+    /// Дальний рельеф по настройкам: кольца уровней, полоса перехода от чанков и туман.
+    fn apply_lod(&mut self) {
+        let (edge, blend) = lod_blend(&self.settings);
+        let rings = self.settings.lod_rings();
+        // Плитки нужны с начала полосы перехода (с запасом в полчанка).
+        let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
+        self.lod.configure(inner, rings);
+        // Туман прячет край дальнего рельефа, если он есть, иначе — край чанков. С LOD он
+        // начинается с четверти пути — ближний километр чистый, дальние хребты тонут в дымке.
+        let (fog_start, fog_end) = match rings {
+            Some(rings) => {
+                let end = (rings.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
+                (end * 0.25, end)
+            }
+            None => (edge * 0.6, edge + CHUNK_SIZE as f32 / 2.0),
+        };
+        self.renderer.set_fog_range(fog_start, fog_end);
+        self.camera.z_far = fog_end * 1.5;
     }
 
     /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.
@@ -1010,6 +1035,9 @@ impl State {
                 self.settings.save(SETTINGS_FILE.as_ref());
                 match change {
                     SettingChange::ViewDistance(_) => self.apply_view_distance(),
+                    SettingChange::LodHorizon(_)
+                    | SettingChange::LodDetail(_)
+                    | SettingChange::LodBlend(_) => self.apply_lod(),
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.settings.fov as f32).to_radians();
                     }
@@ -1092,6 +1120,16 @@ impl State {
                 self.notify(text);
             }
             KeyCode::KeyH => self.teleport_to_surface(),
+            KeyCode::KeyL => {
+                self.lod_highlight = !self.lod_highlight;
+                self.renderer.set_lod_highlight(self.lod_highlight);
+                let text = if self.lod_highlight {
+                    "Уровни дальнего рельефа: подсветка"
+                } else {
+                    "Уровни дальнего рельефа: обычный вид"
+                };
+                self.notify(text);
+            }
             _ => {}
         }
     }
@@ -1261,8 +1299,14 @@ impl State {
         }
         if let Some(center) = self.streamer.center() {
             let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
-            let radius = (self.settings.view_distance as f32 - 1.5) * CHUNK_SIZE as f32;
-            self.renderer.set_lod_clip(middle, radius);
+            let (edge, blend) = lod_blend(&self.settings);
+            // Без дальнего рельефа чанки не растворяются: за ними только туман.
+            let edge = if self.settings.lod_horizon > 0 {
+                edge
+            } else {
+                f32::MAX
+            };
+            self.renderer.set_lod_clip(middle, edge, blend);
         }
         self.apply_task_results();
 

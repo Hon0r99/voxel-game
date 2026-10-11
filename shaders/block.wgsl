@@ -48,19 +48,8 @@ var block_sampler: sampler;
 
 // Карты теней (группа 2) и `shadow()` — в shadow.wgsl, он дописывается к этому шейдеру.
 
-// Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
-const TEXTURE_SIZE: f32 = 16.0;
-
-// Выборка «чётких пикселей» при линейном анизотропном сэмплере: вблизи текстура остаётся
-// пиксельной (сглажен только шов между текселями шириной в пиксель экрана), вдали работают
-// мипмапы и анизотропия — без ряби и муара. Мип выбирается по исходным производным.
-fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
-    let texel = uv * TEXTURE_SIZE;
-    let seam = floor(texel + 0.5);
-    let width = max(fwidth(texel), vec2<f32>(1e-5));
-    let crisp = (seam + clamp((texel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / TEXTURE_SIZE;
-    return textureSampleGrad(block_textures, block_sampler, crisp, layer, dpdx(uv), dpdy(uv));
-}
+// `sample_crisp`, вода (`water_surface`) и переход к дальнему рельефу (`far_terrain_here`) —
+// в surface.wgsl, он тоже дописывается к этому шейдеру.
 
 // Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs), координаты в 1/16 блока:
 // `position`: биты 0–26 — x, y, z (по 9 бит); 27–29 — сторона. `uv`: по 10 бит u и v.
@@ -200,6 +189,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if color.a < 0.5 {
         discard;
     }
+    // У края загруженного мира чанки растворяются в дальнем рельефе.
+    if far_terrain_here(input.clip_position.xy, input.world_position.xz) {
+        discard;
+    }
     // Декор к краю своего радиуса растворяется пятнами, без резкой границы.
     if input.face == DECOR_FACE {
         let distance = length(input.world_position.xz - frame.camera_position.xz);
@@ -281,43 +274,6 @@ fn is_emissive(layer: u32) -> bool {
 fn emission(color: vec3<f32>) -> f32 {
     let brightest = max(color.r, max(color.g, color.b));
     return 1.0 + EMISSIVE_GLOW * smoothstep(0.45, 0.85, brightest);
-}
-
-// Нормаль поверхности воды: сумма трёх бегущих волн (только наклон, геометрия плоская).
-fn water_normal(position: vec2<f32>) -> vec3<f32> {
-    let t = frame.time;
-    var slope = vec2<f32>(0.0);
-    // Направление, частота, амплитуда, скорость.
-    let waves = array<vec4<f32>, 3>(
-        vec4<f32>(0.96, 0.29, 0.9, 0.05),
-        vec4<f32>(-0.37, 0.93, 1.4, 0.035),
-        vec4<f32>(0.66, -0.75, 2.3, 0.02),
-    );
-    let speeds = array<f32, 3>(1.1, 1.6, 2.2);
-    for (var i = 0; i < 3; i += 1) {
-        let wave = waves[i];
-        let phase = dot(wave.xy, position) * wave.z + t * speeds[i];
-        slope += wave.xy * (wave.w * wave.z * cos(phase));
-    }
-    return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
-}
-
-// Поверхность воды: своё тело цвета `body`, отражение неба по Френелю (у горизонта
-// вода почти зеркальная и плотнее) и блик светила там, где оно не в тени.
-fn water_surface(position: vec3<f32>, body: vec3<f32>, body_alpha: f32, sunlit: f32) -> vec4<f32> {
-    let to_eye = normalize(frame.camera_position.xyz - position);
-    let normal = water_normal(position.xz);
-    let cosine = clamp(abs(dot(to_eye, normal)), 0.0, 1.0);
-    let fresnel = 0.03 + 0.97 * pow(1.0 - cosine, 5.0);
-    // Небо в отражении светлее у горизонта; ночью тёмное — цвет неба уже это учитывает.
-    let sky = frame.fog_color.rgb * 1.15;
-    let reflected = reflect(-to_eye, normal);
-    let toward_light = frame.light_direction.xyz;
-    let highlight = pow(max(dot(reflected, toward_light), 0.0), 180.0) * 6.0;
-    let specular = frame.light_color.rgb * frame.light_direction.w * highlight * sunlit;
-    let tinted = body * vec3<f32>(0.75, 0.92, 1.0);
-    let rgb = mix(tinted, sky, fresnel) + specular;
-    return vec4<f32>(rgb, mix(body_alpha, 1.0, fresnel));
 }
 
 // Проход теней: только глубина из положения светила.

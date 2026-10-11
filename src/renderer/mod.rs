@@ -64,7 +64,8 @@ pub use ui::{Color, UiBuilder};
 
 const SHADER: &str = concat!(
     include_str!("../../shaders/block.wgsl"),
-    include_str!("../../shaders/shadow.wgsl")
+    include_str!("../../shaders/shadow.wgsl"),
+    include_str!("../../shaders/surface.wgsl")
 );
 
 /// Цвет и дальность тумана под водой.
@@ -151,8 +152,8 @@ struct FrameUniform {
     fog_end: f32,
     daylight: f32,
     time: f32,
-    /// Центр загруженного мира (x, z) и радиус, внутри которого дальний рельеф не рисуется.
-    /// Объявлено только в `lod.wgsl`; остальным шейдерам хватает начала структуры.
+    /// Центр загруженного мира (x, z), край чанков (z) и ширина полосы перед ним (w), где
+    /// чанки растворяются в дальнем рельефе (`block.wgsl`, `lod.wgsl`).
     lod: [f32; 4],
     /// Вид-проекция карты теней.
     shadow_view_proj: [[f32; 4]; 4],
@@ -173,6 +174,8 @@ struct FrameUniform {
     emissive_layers: [u32; 4],
     /// x — уровень света предмета в руке у камеры (0 — нет).
     held_light: [f32; 4],
+    /// x = 1 — плитки дальнего рельефа окрашены по уровню детализации (`lod.wgsl`).
+    lod_view: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -317,6 +320,7 @@ pub struct Renderer {
     occlusion_enabled: bool,
     lod: LodRenderer,
     lod_clip: [f32; 4],
+    lod_highlight: bool,
 }
 
 impl Renderer {
@@ -497,6 +501,7 @@ impl Renderer {
             occlusion_enabled: true,
             lod,
             lod_clip: [0.0; 4],
+            lod_highlight: false,
         }
     }
 
@@ -594,9 +599,15 @@ impl Renderer {
         self.lod.remove(tile);
     }
 
-    /// Круг, внутри которого мир нарисован чанками, а не дальним рельефом.
-    pub fn set_lod_clip(&mut self, center: glam::Vec2, radius: f32) {
-        self.lod_clip = [center.x, center.y, radius, 0.0];
+    /// Круг радиуса `edge`, внутри которого мир нарисован чанками, а не дальним рельефом;
+    /// в полосе шириной `blend` перед краем чанки растворяются в нём.
+    pub fn set_lod_clip(&mut self, center: glam::Vec2, edge: f32, blend: f32) {
+        self.lod_clip = [center.x, center.y, edge, blend];
+    }
+
+    /// Окрашивать плитки дальнего рельефа по уровню детализации.
+    pub fn set_lod_highlight(&mut self, highlight: bool) {
+        self.lod_highlight = highlight;
     }
 
     /// Карта оттенков травы и листвы с углом в `origin` (см. `biome_tint`).
@@ -651,6 +662,7 @@ impl Renderer {
         self.occlusion = OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1);
         self.lod.clear();
         self.lod_clip = [0.0; 4];
+        self.lod_highlight = false;
         self.biome_tint.clear();
         self.sprite_list.clear();
         self.model_list.clear();
@@ -837,6 +849,7 @@ impl Renderer {
             shadow_radii: CASCADE_RADII,
             emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
             held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
+            lod_view: [f32::from(u8::from(self.lod_highlight)), 0.0, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1493,16 +1506,28 @@ mod tests {
         }
     }
 
+    /// Кольца дальнего рельефа по умолчанию (как в игре).
+    const PREVIEW_RINGS: lod::LodRings = lod::LodRings {
+        first: 16,
+        horizon: 256,
+    };
+
     /// Плитки дальнего рельефа первых `levels` уровней вокруг столбца `center` (строятся
-    /// параллельно); `inner` — радиус чанков в столбцах.
+    /// параллельно) и граница с чанками, как в игре (`app::lod_blend`): чанки нарисованы
+    /// в квадрате `radius` столбцов.
     fn load_preview_lod(
         renderer: &mut Renderer,
         generator: &crate::world::generation::TerrainGenerator,
         center: glam::IVec2,
-        inner: i32,
+        radius: i32,
         levels: usize,
     ) {
-        let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner)
+        let edge = (radius as f32 - 1.75) * CHUNK_SIZE as f32;
+        let blend = 2.0 * CHUNK_SIZE as f32;
+        let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
+        renderer.set_lod_clip(middle, edge, blend);
+        let inner = edge - blend - CHUNK_SIZE as f32 / 2.0;
+        let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, PREVIEW_RINGS)
             .into_iter()
             .filter(|tile| (tile.level as usize) < levels)
             .collect();
@@ -1626,11 +1651,9 @@ mod tests {
         let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
         let radius = 16;
         load_preview_world(&mut renderer, &generator, center, radius, &[]);
-        load_preview_lod(&mut renderer, &generator, center, radius - 2, lod::LEVELS);
-        let middle = (center * CHUNK_SIZE as i32).as_vec2() + glam::Vec2::splat(8.0);
-        renderer.set_lod_clip(middle, (radius as f32 - 1.5) * 16.0);
-        // Туман как в игре: до края дальнего рельефа (app.rs, `apply_view_distance`).
-        let fog_end = (lod::LEVEL_RADII[lod::LEVELS - 1] * CHUNK_SIZE as i32) as f32 * 0.95;
+        load_preview_lod(&mut renderer, &generator, center, radius, lod::MAX_LEVELS);
+        // Туман как в игре: до края дальнего рельефа (app.rs, `apply_lod`).
+        let fog_end = (PREVIEW_RINGS.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
         renderer.set_fog_range(fog_end * 0.25, fog_end);
         let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
         let tint_origin = target - glam::IVec2::splat(side / 2);
@@ -1793,9 +1816,8 @@ mod tests {
         }
         load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, &edits);
 
-        // Дальний рельеф — ближний уровень (до километра).
-        load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius - 2, 1);
-        renderer.set_lod_clip(glam::Vec2::splat(8.0), (radius as f32 - 1.5) * 16.0);
+        // Дальний рельеф — ближние уровни (до километра).
+        load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius, 3);
 
         let ground = generator.height(8, 8) as f32;
         // Камера смотрит на берег и мобов на нём, за ними — дальний рельеф.
