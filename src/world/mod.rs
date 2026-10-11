@@ -17,7 +17,7 @@ use std::{
 
 use glam::{IVec2, IVec3};
 
-use block::BlockId;
+use block::{BlockId, BlockShape};
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 use lighting::ColumnLight;
 
@@ -88,6 +88,30 @@ impl World {
         self.chunks
             .get(&chunk_pos)
             .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+    }
+
+    /// Высота, до которой падают осадки в столбце: над верхним блоком, задерживающим их
+    /// (всё, кроме воздуха и растений-«крестиков»). `None` — у столбца ещё нет света, то есть
+    /// он не загружен целиком. Пустые секции пропускаются целиком.
+    pub fn precipitation_height(&self, x: i32, z: i32) -> Option<i32> {
+        let (column_pos, local) = ChunkPos::split(IVec3::new(x, 0, z));
+        self.light.get(&column_pos.column())?;
+        for cy in (MIN_CHUNK_Y..MAX_CHUNK_Y).rev() {
+            let pos = ChunkPos(IVec3::new(column_pos.0.x, cy, column_pos.0.z));
+            let Some(chunk) = self.chunk(pos) else {
+                continue;
+            };
+            if chunk.palette() == [BlockId::AIR] {
+                continue;
+            }
+            for ly in (0..CHUNK_SIZE).rev() {
+                let block = chunk.get(local.x as usize, ly, local.z as usize);
+                if block != BlockId::AIR && block.def().shape != BlockShape::Cross {
+                    return Some(cy * CHUNK_SIZE as i32 + ly as i32 + 1);
+                }
+            }
+        }
+        Some(WORLD_MIN_Y)
     }
 
     /// Добавляет чанк. Соседи тоже помечаются: их граничные грани и AO могли измениться.
@@ -289,6 +313,22 @@ fn nearest_first<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precipitation_stops_on_roofs_but_not_on_plants() {
+        let mut world = World::default();
+        assert_eq!(world.precipitation_height(3, 4), None, "столбец без света");
+        world.set_block(IVec3::new(3, 70, 4), BlockId::TALL_GRASS);
+        world.set_block(IVec3::new(3, 40, 4), BlockId::STONE);
+        world.set_block(IVec3::new(5, 90, 4), BlockId::OAK_LEAVES);
+        let light =
+            lighting::compute_column_light(&lighting::LightRegion::gather(&world, IVec2::ZERO));
+        world.set_column_light(IVec2::ZERO, light);
+
+        assert_eq!(world.precipitation_height(3, 4), Some(41));
+        assert_eq!(world.precipitation_height(5, 4), Some(91));
+        assert_eq!(world.precipitation_height(0, 0), Some(WORLD_MIN_Y));
+    }
 
     fn clean_world_with_chunks(positions: &[IVec3]) -> World {
         let mut world = World::default();

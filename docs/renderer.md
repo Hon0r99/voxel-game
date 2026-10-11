@@ -39,7 +39,7 @@
   frustum из view_proj; туман (под водой — свой синий, иначе × дымка биома)
   direct_light(sun_angle) → направление, сила, цвет; prepare_shafts
   shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
-  sky.prepare, sprites.prepare, models.prepare, clouds.prepare
+  sky.prepare, sprites.prepare, weather.prepare, models.prepare, clouds.prepare
   occlusion.update(чанк камеры) → frustum ∩ reachable → visible
   аргументы отрисовки: opaque, decor (ближние), translucent (от дальних к ближним), тени каскадов
   lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
@@ -53,6 +53,7 @@
       спрайты, модели
       облака (не под водой)
       translucent-пайплайн: вода, лёд
+      осадки и молнии (weather.rs, после воды, без записи глубины)
       контур блока
   post.encode_effects: bloom, солнечные лучи
   post-pass → поверхность (sRGB): тональная кривая + bloom + лучи, прицел, карта, интерфейс
@@ -78,6 +79,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `emissive_layers` | Маска светящихся слоёв (`EMISSIVE_TEXTURES`) |
 | `held_light` | x — уровень света в руке |
 | `lod_view` | x = 1 — подсветка уровней LOD (только `lod.wgsl`) |
+| `weather` | x — намокание открытых поверхностей, y — облачность ([weather.md](weather.md)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
 (`min_binding_size` = размер `FrameUniform` — шейдер не может требовать больше).

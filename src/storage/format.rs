@@ -335,11 +335,17 @@ pub(super) mod tests {
             let chunks = generator.generate_column(cx, cz);
             rle += legacy_column_file(&chunks).len();
             let data = compress_column(&chunks).unwrap();
-            assert_eq!(decompress_column(IVec2::new(cx, cz), &data).unwrap(), chunks);
+            assert_eq!(
+                decompress_column(IVec2::new(cx, cz), &data).unwrap(),
+                chunks
+            );
             compressed += data.len();
         }
         eprintln!("RLE {rle} байт, zstd {compressed} байт");
-        assert!(compressed * 3 < rle, "RLE {rle} байт, zstd {compressed} байт");
+        assert!(
+            compressed * 3 < rle,
+            "RLE {rle} байт, zstd {compressed} байт"
+        );
     }
 
     #[test]

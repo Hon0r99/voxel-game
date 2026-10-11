@@ -60,6 +60,7 @@
 | Документ | О чём |
 |----------|-------|
 | [simulation.md](simulation.md) | Физика игрока, время суток, здоровье/голод, выпавшие предметы, мобы, A*, модели мобов |
+| [weather.md](weather.md) | Погода: состояние, осадки по биому, молнии, намокание, шум дождя, отрисовка полос |
 | [gameplay.md](gameplay.md) | Режимы, добыча, предметы и инвентарь, крафт, сундуки и печи, звук |
 
 ## Где что лежит (файл → документ)
@@ -81,6 +82,7 @@
 | `src/renderer/texture.rs`, `texture_pack.rs`, `placeholder_textures.rs`, `biome_tint.rs`, `assets/textures/` | [renderer-textures.md](renderer-textures.md) |
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |
+| `src/simulation/weather.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
 | `src/simulation/*`, `src/mob_models.rs`, `src/renderer/models.rs`, `src/renderer/sprites.rs` | [simulation.md](simulation.md) |
 | `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs` | [gameplay.md](gameplay.md) |
 

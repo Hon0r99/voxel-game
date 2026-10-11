@@ -107,7 +107,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 Температура и влажность для выбора слегка дрожат мелким шумом (`jittered`) — границы
 биомов размыты полосой в несколько блоков.
 
-- `Biome::haze()` — дымка (цвет и плотность тумана) по биому; `freezes()` — вода замерзает.
+- `Biome::haze()` — дымка (цвет и плотность тумана) по биому; `freezes()` — вода замерзает;
+  `precipitation()` — что выпадает в непогоду (`None` / `Rain` / `Snow`, [weather.md](weather.md)).
 - `surface(x, z, biome, input) -> Surface` — из чего сложен верх по биому, высоте и уклону
   (`CLIFF_GRADIENT` 1.6, `ALPINE_CLIFF_GRADIENT` 1.3; камень выше `STONE_LEVEL` 150, снег выше
   `SNOW_LEVEL` 175 с дрожью).

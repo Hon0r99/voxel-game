@@ -6,3 +6,4 @@ pub mod pathfinding;
 pub mod player;
 pub mod time;
 pub mod vitals;
+pub mod weather;

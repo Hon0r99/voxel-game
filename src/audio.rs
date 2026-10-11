@@ -1,9 +1,9 @@
-//! Звуки, синтезированные на лету: шаги, ломание и установка блоков, всплеск.
+//! Звуки, синтезированные на лету: шаги, ломание и установка блоков, всплеск, дождь и гром.
 //! Без звуковых файлов — шум с огибающей и фильтром, тембр зависит от материала.
 
-use std::num::NonZero;
+use std::{num::NonZero, time::Duration};
 
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, buffer::SamplesBuffer};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, buffer::SamplesBuffer};
 
 use crate::world::{block::BlockId, noise::SplitMix64};
 
@@ -218,10 +218,119 @@ fn synthesize(sound: Sound, variant: u64) -> Vec<f32> {
         .collect()
 }
 
+/// Длина петли шума дождя, секунды.
+const RAIN_LOOP_SECONDS: f32 = 4.0;
+/// Скорость звука, блоков в секунду: гром отстаёт от вспышки.
+const SPEED_OF_SOUND: f32 = 343.0;
+
+/// Петля шума дождя: шелест (высокие частоты) и стук отдельных капель. Конец плавно
+/// перетекает в начало, поэтому повтор не слышен. `muffled` — дождь по крыше над головой:
+/// глуше и без шелеста.
+fn synthesize_rain(muffled: bool) -> Vec<f32> {
+    let length = (RAIN_LOOP_SECONDS * SAMPLE_RATE as f32) as usize;
+    let fade = SAMPLE_RATE as usize / 4;
+    let mut rng = SplitMix64(0x7261_696e ^ u64::from(muffled));
+    let dt = 1.0 / SAMPLE_RATE as f32;
+    let lowpass = |cutoff: f32| {
+        let rc = 1.0 / (std::f32::consts::TAU * cutoff);
+        dt / (rc + dt)
+    };
+    let (alpha_high, alpha_low) = if muffled {
+        (lowpass(700.0), lowpass(120.0))
+    } else {
+        (lowpass(6000.0), lowpass(500.0))
+    };
+    let (mut high, mut low) = (0.0f32, 0.0f32);
+    let mut drop_envelope = 0.0f32;
+    let mut samples: Vec<f32> = (0..length + fade)
+        .map(|_| {
+            let white = (rng.next() >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0;
+            // Полоса между срезами: без гула и без резкого свиста.
+            high += alpha_high * (white - high);
+            low += alpha_low * (high - low);
+            let hiss = high - low;
+            // Капли — короткие щелчки случайной громкости.
+            if rng.next().is_multiple_of(2000) {
+                drop_envelope = 0.4 + 0.6 * (rng.next() % 1000) as f32 / 1000.0;
+            }
+            drop_envelope *= 0.995;
+            let drop = white * drop_envelope * 0.25;
+            (hiss * 0.9 + drop) * if muffled { 1.6 } else { 0.6 }
+        })
+        .collect();
+    for i in 0..fade {
+        let t = i as f32 / fade as f32;
+        samples[i] = samples[i] * t + samples[length + i] * (1.0 - t);
+    }
+    samples.truncate(length);
+    samples.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+    samples
+}
+
+/// Гром: близкий — с резким треском в начале, дальний — только глухие раскаты.
+fn synthesize_thunder(distance: f32, variant: u64) -> Vec<f32> {
+    let near = 1.0 - (distance / 160.0).clamp(0.0, 1.0);
+    let duration = 3.0 + 2.0 * (1.0 - near);
+    let length = (duration * SAMPLE_RATE as f32) as usize;
+    let mut rng = SplitMix64(0x7468_756e ^ variant.wrapping_mul(0x9e37_79b9));
+    let dt = 1.0 / SAMPLE_RATE as f32;
+    let alpha = |cutoff: f32| {
+        let rc = 1.0 / (std::f32::consts::TAU * cutoff);
+        dt / (rc + dt)
+    };
+    let (crack_alpha, rumble_alpha) = (alpha(2500.0), alpha(90.0 + 120.0 * near));
+    let (mut crack, mut rumble) = (0.0f32, 0.0f32);
+    // Раскаты — несколько волн громкости.
+    let rolls: Vec<(f32, f32)> = (0..4)
+        .map(|i| {
+            let start = i as f32 * duration * 0.18 + (rng.next() % 1000) as f32 / 1000.0 * 0.3;
+            (start, 0.5 + 0.5 * (rng.next() % 1000) as f32 / 1000.0)
+        })
+        .collect();
+    (0..length)
+        .map(|i| {
+            let t = i as f32 * dt;
+            let white = (rng.next() >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0;
+            crack += crack_alpha * (white - crack);
+            rumble += rumble_alpha * (white - rumble);
+            let swell: f32 = rolls
+                .iter()
+                .map(|&(start, strength)| {
+                    let x = t - start;
+                    if x < 0.0 {
+                        0.0
+                    } else {
+                        strength * (x * 12.0).min(1.0) * (-x * 1.6).exp()
+                    }
+                })
+                .sum();
+            let crack_part = crack * near * (-t * 9.0).exp() * 1.5;
+            let fade_out = 1.0 - (t / duration).powi(3);
+            ((rumble * 9.0 * swell + crack_part) * fade_out * (0.35 + 0.45 * near)).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+fn mono_buffer(samples: Vec<f32>) -> SamplesBuffer {
+    SamplesBuffer::new(
+        NonZero::new(1).expect("1 канал"),
+        NonZero::new(SAMPLE_RATE).expect("ненулевая частота"),
+        samples,
+    )
+}
+
+/// Петли дождя под открытым небом и под крышей; громкости меняются каждый кадр.
+struct RainLoops {
+    open: Player,
+    muffled: Player,
+}
+
 pub struct Audio {
     /// `None`, если звукового устройства нет: игра работает без звука.
     sink: Option<MixerDeviceSink>,
     next_variant: u64,
+    /// Создаются при первом дожде.
+    rain: Option<RainLoops>,
 }
 
 impl Audio {
@@ -239,7 +348,44 @@ impl Audio {
         Self {
             sink,
             next_variant: 0,
+            rain: None,
         }
+    }
+
+    /// Громкость шума дождя под открытым небом и под крышей (0 — тишина).
+    pub fn set_rain(&mut self, open: f32, muffled: f32) {
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        if self.rain.is_none() {
+            if open <= 0.0 && muffled <= 0.0 {
+                return;
+            }
+            let start = |samples: Vec<f32>| {
+                let player = Player::connect_new(sink.mixer());
+                player.set_volume(0.0);
+                player.append(mono_buffer(samples).repeat_infinite());
+                player
+            };
+            self.rain = Some(RainLoops {
+                open: start(synthesize_rain(false)),
+                muffled: start(synthesize_rain(true)),
+            });
+        }
+        let rain = self.rain.as_ref().expect("петли созданы выше");
+        rain.open.set_volume(open.clamp(0.0, 1.0) as _);
+        rain.muffled.set_volume(muffled.clamp(0.0, 1.0) as _);
+    }
+
+    /// Гром удара молнии в `distance` блоках: доходит с задержкой, дальний тише и глуше.
+    pub fn play_thunder(&mut self, distance: f32) {
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        self.next_variant = (self.next_variant + 1) % VARIANTS as u64;
+        let samples = synthesize_thunder(distance, self.next_variant);
+        let delay = Duration::from_secs_f32(distance / SPEED_OF_SOUND);
+        sink.mixer().add(mono_buffer(samples).delay(delay));
     }
 
     pub fn play(&mut self, sound: Sound) {
@@ -248,12 +394,7 @@ impl Audio {
         };
         self.next_variant = (self.next_variant + 1) % VARIANTS as u64;
         let samples = synthesize(sound, self.next_variant);
-        let buffer = SamplesBuffer::new(
-            NonZero::new(1).expect("1 канал"),
-            NonZero::new(SAMPLE_RATE).expect("ненулевая частота"),
-            samples,
-        );
-        sink.mixer().add(buffer);
+        sink.mixer().add(mono_buffer(samples));
     }
 }
 
@@ -275,5 +416,23 @@ mod tests {
             let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
             assert!(peak > 0.01, "{sound:?} слишком тихий: {peak}");
         }
+    }
+
+    #[test]
+    fn rain_and_thunder_are_audible_and_bounded() {
+        for samples in [
+            synthesize_rain(false),
+            synthesize_rain(true),
+            synthesize_thunder(30.0, 1),
+            synthesize_thunder(150.0, 2),
+        ] {
+            assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)));
+            let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+            assert!(rms > 0.005, "слишком тихо: {rms}");
+        }
+        // Петля дождя без щелчка на стыке.
+        let rain = synthesize_rain(false);
+        let seam = (rain[rain.len() - 1] - rain[0]).abs();
+        assert!(seam < 0.3, "скачок на стыке петли {seam}");
     }
 }

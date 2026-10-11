@@ -19,6 +19,7 @@ mod terrain_lod;
 mod texture;
 mod texture_pack;
 mod ui;
+mod weather;
 
 use biome_tint::BiomeTint;
 pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
@@ -61,6 +62,8 @@ use terrain_lod::LodRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
+use weather::WeatherRenderer;
+pub use weather::{WeatherKind, WeatherStrip};
 
 const SHADER: &str = concat!(
     include_str!("../../shaders/block.wgsl"),
@@ -91,6 +94,11 @@ pub struct Atmosphere {
     /// Свет предмета в руке игрока (уровень 0–15, как у блока): факел освещает пещеру
     /// вокруг камеры.
     pub held_light: u8,
+    /// Облачность непогоды (0 — ясно, 1 — ливень): гасит прямой свет, солнце и звёзды,
+    /// сгущает облака.
+    pub overcast: f32,
+    /// Насколько намокли открытые небу поверхности (0..1): темнее и с бликами.
+    pub wetness: f32,
 }
 
 impl Default for Atmosphere {
@@ -103,6 +111,8 @@ impl Default for Atmosphere {
             underwater: false,
             haze_density: 1.0,
             held_light: 0,
+            overcast: 0.0,
+            wetness: 0.0,
         }
     }
 }
@@ -176,6 +186,8 @@ struct FrameUniform {
     held_light: [f32; 4],
     /// x = 1 — плитки дальнего рельефа окрашены по уровню детализации (`lod.wgsl`).
     lod_view: [f32; 4],
+    /// x — намокание открытых поверхностей, y — облачность непогоды.
+    weather: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -303,6 +315,8 @@ pub struct Renderer {
     clouds: CloudLayer,
     sprites: SpriteRenderer,
     sprite_list: Vec<Sprite>,
+    weather: WeatherRenderer,
+    weather_strips: Vec<WeatherStrip>,
     models: ModelRenderer,
     model_list: Vec<ModelBox>,
     gpu_timer: Option<GpuTimer>,
@@ -453,6 +467,7 @@ impl Renderer {
         let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
+        let weather = WeatherRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let models = ModelRenderer::new(
             &device,
             &pipelines.layout,
@@ -489,6 +504,8 @@ impl Renderer {
             clouds,
             sprites,
             sprite_list: Vec::new(),
+            weather,
+            weather_strips: Vec::new(),
             models,
             model_list: Vec::new(),
             gpu_timer,
@@ -583,6 +600,11 @@ impl Renderer {
         self.model_list = models;
     }
 
+    /// Полосы дождя, снега и молний для следующих кадров.
+    pub fn set_weather(&mut self, strips: Vec<WeatherStrip>) {
+        self.weather_strips = strips;
+    }
+
     pub fn set_atmosphere(&mut self, atmosphere: Atmosphere) {
         self.atmosphere = atmosphere;
     }
@@ -665,6 +687,7 @@ impl Renderer {
         self.lod_highlight = false;
         self.biome_tint.clear();
         self.sprite_list.clear();
+        self.weather_strips.clear();
         self.model_list.clear();
         self.set_outline(None);
         self.set_map_rect(None);
@@ -803,6 +826,8 @@ impl Renderer {
         };
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
+        // Тучи закрывают светило: тени и прямой свет почти пропадают.
+        let light_strength = light_strength * (1.0 - 0.85 * atmosphere.overcast);
         // Лучи солнца сквозь кроны и просветы; под водой их нет.
         let shaft_strength = if atmosphere.underwater {
             0.0
@@ -850,6 +875,7 @@ impl Renderer {
             emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
             held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
             lod_view: [f32::from(u8::from(self.lod_highlight)), 0.0, 0.0, 0.0],
+            weather: [atmosphere.wetness, atmosphere.overcast, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -876,6 +902,8 @@ impl Renderer {
         let up = right.cross(forward);
         self.sprites
             .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
+        self.weather
+            .prepare(&self.device, &self.queue, &self.weather_strips);
         self.models
             .prepare(&self.device, &self.queue, &self.model_list);
         // Облака пересчитываются каждый кадр на CPU: радиус слоя ограничен, дальше их скрывает туман.
@@ -1058,6 +1086,8 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
             self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
+            // Дождь и снег — поверх воды.
+            self.weather.draw(&mut pass);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
         }
@@ -1964,6 +1994,55 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-7.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
+
+        // Восьмой кадр: гроза над склоном четвёртого кадра — тучи, дождь, мокрая земля, молния.
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.9,
+            daylight: 0.4,
+            sky_color: [0.16, 0.18, 0.21],
+            haze_density: 0.6,
+            overcast: 1.0,
+            wetness: 1.0,
+            ..Atmosphere::default()
+        });
+        let eye = Vec3::new(22.0, slope + 5.0, 40.0);
+        let mut strips = Vec::new();
+        for dz in -10..=10 {
+            for dx in -10..=10 {
+                let (x, z) = (eye.x as i32 + dx, eye.z as i32 + dz);
+                let bottom = (generator.height(x, z) + 1) as f32;
+                strips.push(WeatherStrip::column(
+                    x,
+                    z,
+                    bottom.max(eye.y - 10.0),
+                    eye.y + 12.0,
+                    WeatherKind::Rain,
+                    1.0,
+                ));
+            }
+        }
+        let strike = Vec3::new(70.0, generator.height(70, -10) as f32, -10.0);
+        let mut point = strike + Vec3::Y * 110.0;
+        for step in 0..22 {
+            let next = if step == 21 {
+                strike
+            } else {
+                Vec3::new(
+                    strike.x + ((step * 7) % 5) as f32 - 2.0,
+                    point.y - 5.0,
+                    strike.z + ((step * 3) % 4) as f32 - 1.5,
+                )
+            };
+            strips.push(WeatherStrip::bolt(point, next, 0.35, 1.0));
+            point = next;
+        }
+        renderer.set_weather(strips);
+        let camera = Camera::looking_at(eye, Vec3::new(38.0, slope - 1.0, 22.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-8.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
@@ -1984,6 +2063,7 @@ mod tests {
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
+        let _weather = WeatherRenderer::new(&device, &pipelines.layout, format);
         let _models =
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);

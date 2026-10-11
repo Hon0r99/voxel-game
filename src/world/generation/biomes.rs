@@ -115,6 +115,26 @@ impl Biome {
                 | Biome::FrozenPeaks
         )
     }
+
+    /// Что выпадает здесь в непогоду: в пустынях и саваннах только тучи, в холодных
+    /// биомах — снег.
+    pub fn precipitation(self) -> Precipitation {
+        match self {
+            Biome::Desert | Biome::Badlands | Biome::Savanna | Biome::Volcanic => {
+                Precipitation::None
+            }
+            _ if self.freezes() => Precipitation::Snow,
+            _ => Precipitation::Rain,
+        }
+    }
+}
+
+/// Осадки в биоме.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precipitation {
+    None,
+    Rain,
+    Snow,
 }
 
 /// Из чего сложен верх столбца.

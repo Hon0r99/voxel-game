@@ -17,6 +17,7 @@ mod simulation;
 mod storage;
 mod streaming;
 mod tasks;
+mod weather_view;
 mod world;
 
 use std::path::PathBuf;

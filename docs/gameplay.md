@@ -88,6 +88,9 @@
 материалу. `Material::of(block)` — камень, земля, песок, дерево, растение (полублок — как
 полный). `Sound`: `Step`, `Break`, `Place`, `Splash`, `Pickup`, `Hurt`; 4 варианта каждого.
 `Audio::play(sound)`. Шаг — каждые 1.7 блока по земле (`App::play_footsteps`).
+Дождь — две бесконечные петли (`rodio::Player`, открытая и глухая), громкости ставит
+`Audio::set_rain` каждый кадр; гром — `Audio::play_thunder(distance)` с задержкой по
+расстоянию ([weather.md](weather.md)).
 
 ## Как сделать
 

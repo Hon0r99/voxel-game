@@ -105,6 +105,7 @@ pub struct World {
 | `mark_column_dirty`, `mark_dirty_if_loaded` | Пометить меши (смена загруженности соседей, декор) |
 | `dirty_chunks_by_distance(center, limit)`, `light_dirty_by_distance` | Ближайшие помеченные (`nearest_first`: `select_nth_unstable` + сортировка только `limit` элементов) |
 | `light_at(pos)` | Упакованный свет (`lighting::pack`); без посчитанного света — полный день |
+| `precipitation_height(x, z)` | Куда падают осадки: над верхним блоком, кроме воздуха и «крестиков»; `None` без света столбца ([weather.md](weather.md)) |
 | `set_column_light(column, light)` | Принять свет; помечает только секции, где свет, видимый мешу, изменился (`ColumnLight::section_equals`) |
 | `modified_chunks_in_column`, `modified_columns` | Что писать на диск |
 | `memory_usage()` | Блоки и свет, байт (обходит всё — не каждый кадр) |

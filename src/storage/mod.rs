@@ -23,6 +23,7 @@ use glam::{IVec2, Vec3};
 
 use crate::{
     items::Inventory,
+    simulation::weather::Weather,
     world::chunk::{Chunk, ChunkPos},
 };
 
@@ -53,6 +54,8 @@ pub struct WorldMeta {
     pub food: f32,
     /// Точка возрождения.
     pub spawn: Vec3,
+    /// Погода; `None` — мир сохранён до появления погоды.
+    pub weather: Option<Weather>,
 }
 
 /// Каталог одного мира. Делится между потоками: столбцы читает и пишет поток ввода-вывода,
@@ -238,6 +241,10 @@ impl WorldStorage {
             meta.spawn.y,
             meta.spawn.z,
         );
+        let text = match &meta.weather {
+            Some(weather) => format!("{text}weather={}\n", weather.serialize()),
+            None => text,
+        };
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
 }
@@ -368,6 +375,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     let mut world_time = None;
     let (mut health, mut food) = (20.0, 20.0);
     let mut spawn = None;
+    let mut weather = None;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
@@ -398,6 +406,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
                 [x, y, z] => spawn = Some(Vec3::new(x, y, z)),
                 _ => return Err(invalid(line)),
             },
+            "weather" => weather = Some(Weather::parse(value).ok_or_else(|| invalid(line))?),
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
         }
@@ -420,6 +429,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
         health,
         food,
         spawn: spawn.unwrap_or(player_position),
+        weather,
     })
 }
 
@@ -534,6 +544,11 @@ pub(crate) mod tests {
             health: 13.0,
             food: 7.5,
             spawn: Vec3::new(0.5, 70.0, 0.5),
+            weather: Some({
+                let mut weather = Weather::new(5);
+                weather.set(crate::simulation::weather::Sky::Thunder);
+                weather
+            }),
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta));
@@ -557,6 +572,7 @@ pub(crate) mod tests {
             health: 20.0,
             food: 20.0,
             spawn: Vec3::ZERO,
+            weather: None,
         };
         storage.save_meta(&meta).unwrap();
         fs::create_dir_all(saves.0.join("пустой")).unwrap();

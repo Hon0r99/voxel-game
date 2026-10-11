@@ -19,7 +19,8 @@ struct VertexOutput {
     @location(0) world_position: vec3<f32>,
 };
 
-// x — дробный сдвиг слоя по ветру в блоках (целые клетки уже в геометрии).
+// x — дробный сдвиг слоя по ветру в блоках (целые клетки уже в геометрии), y — облачность
+// непогоды: тучи темнее и плотнее.
 @group(1) @binding(0)
 var<uniform> drift: vec4<f32>;
 
@@ -34,11 +35,13 @@ fn vs_main(@location(0) position: vec3<f32>) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Белые днём, серые ночью; вдали растворяются в тумане, а не обрываются краем.
-    let color = vec3<f32>(1.0) * (0.15 + 0.85 * frame.daylight);
+    // Белые днём, серые ночью, свинцовые в непогоду; вдали растворяются в тумане, а не
+    // обрываются краем.
+    let overcast = drift.y;
+    let color = vec3<f32>(1.0 - 0.5 * overcast) * (0.15 + 0.85 * frame.daylight);
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     // Слой строится не дальше MAX_CLOUD_RADIUS (renderer/mod.rs) — к его краю облака тают.
     let reach = min(frame.fog_end * 1.4, MAX_CLOUD_RADIUS);
     let fade = 1.0 - smoothstep(reach * 0.45, reach, distance);
-    return vec4<f32>(color, 0.8 * fade);
+    return vec4<f32>(color, (0.8 + 0.15 * overcast) * fade);
 }

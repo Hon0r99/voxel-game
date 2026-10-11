@@ -29,6 +29,10 @@ struct Frame {
     emissive_layers: vec4<u32>,
     // x — уровень света предмета в руке у камеры (0 — нет).
     held_light: vec4<f32>,
+    // x = 1 — плитки дальнего рельефа окрашены по уровню детализации (lod.wgsl).
+    lod_view: vec4<f32>,
+    // x — намокание открытых небу поверхностей, y — облачность непогоды.
+    weather: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -232,6 +236,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if emissive {
         rgb *= emission(color.rgb);
     }
+    if !emissive && input.layer != WATER_LAYER {
+        rgb = wet_surface(rgb, input.world_position, input.face, openness);
+    }
     var alpha = color.a;
     if input.layer == WATER_LAYER && input.face == 2u {
         let surface = water_surface(input.world_position, rgb, color.a, sunlit);
@@ -243,6 +250,37 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(input.world_position.xz - frame.camera_position.xz);
     let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
     return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), alpha);
+}
+
+// Сглаженный шум значений — пятна луж.
+fn value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec2<f32>(127.1, 311.7);
+    let a = fract(sin(dot(cell, h)) * 43758.5453);
+    let b = fract(sin(dot(cell + vec2<f32>(1.0, 0.0), h)) * 43758.5453);
+    let c = fract(sin(dot(cell + vec2<f32>(0.0, 1.0), h)) * 43758.5453);
+    let d = fract(sin(dot(cell + vec2<f32>(1.0, 1.0), h)) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Намокшая под дождём поверхность (только открытая небу): темнее, а на верхних гранях —
+// пятна луж, отражающие небо, сильнее под скользящим взглядом.
+fn wet_surface(rgb: vec3<f32>, position: vec3<f32>, face: u32, openness: f32) -> vec3<f32> {
+    let wet = frame.weather.x * smoothstep(0.7, 0.95, openness);
+    if wet <= 0.0 || face >= 6u {
+        return rgb;
+    }
+    var result = rgb * (1.0 - 0.25 * wet);
+    if face == 2u {
+        let view = normalize(frame.camera_position.xyz - position);
+        let fresnel = pow(1.0 - max(view.y, 0.0), 3.0);
+        let puddle = smoothstep(0.45, 0.75, value_noise(position.xz * 0.35));
+        let reflection = wet * (0.05 + 0.5 * puddle) * (0.15 + 0.85 * fresnel);
+        result = mix(result, frame.fog_color.rgb, reflection);
+    }
+    return result;
 }
 
 // Свет предмета в руке: уровень падает на единицу за блок от камеры, как у блоков. Стен

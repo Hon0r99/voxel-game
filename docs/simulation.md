@@ -11,7 +11,8 @@ winit (ввод приходит как `MovementInput`).
 
 **Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
 [world-blocks-chunks.md](world-blocks-chunks.md) (формы и коллизии) ·
-[renderer-atmosphere-post.md](renderer-atmosphere-post.md#время-суток-worldclock)
+[renderer-atmosphere-post.md](renderer-atmosphere-post.md#время-суток-worldclock) ·
+[weather.md](weather.md) (погода, `simulation/weather.rs`)
 
 ## Игрок (`player.rs`)
 

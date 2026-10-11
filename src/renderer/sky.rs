@@ -186,6 +186,9 @@ impl SkyRenderer {
         let sunset = (-(sun.y / 0.25).powi(2)).exp();
         let day = sun.y.clamp(0.0, 1.0);
         let glow = Vec3::new(1.0, 0.5, 0.2) * sunset * 0.9 + Vec3::new(1.0, 0.95, 0.85) * day * 0.3;
+        // Тучи закрывают зарево, светила и звёзды.
+        let clear = 1.0 - atmosphere.overcast;
+        let glow = glow * clear;
         let [r, g, b] = atmosphere.sky_color;
         let uniform = SkyUniform {
             rotation_view_proj: rotation_view_projection.to_cols_array_2d(),
@@ -196,12 +199,13 @@ impl SkyRenderer {
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         // Звёзды проявляются по мере того, как гаснет день.
-        let night = ((1.0 - atmosphere.daylight) / 0.8).clamp(0.0, 1.0);
+        // Тучи гасят и день: без куба звёзды проступали бы днём сквозь редеющий дождь.
+        let night = ((1.0 - atmosphere.daylight) / 0.8).clamp(0.0, 1.0) * clear.powi(3);
 
         let mut vertices = Vec::with_capacity((STAR_COUNT + 2) * 6);
         // Диск солнца ярче белого — в HDR-кадре он светится; луна тоже чуть ярче.
-        push_billboard(&mut vertices, sun, SUN_SIZE, [6.0, 5.4, 3.8, 1.0]);
-        push_billboard(&mut vertices, -sun, MOON_SIZE, [1.3, 1.35, 1.5, 1.0]);
+        push_billboard(&mut vertices, sun, SUN_SIZE, [6.0, 5.4, 3.8, clear]);
+        push_billboard(&mut vertices, -sun, MOON_SIZE, [1.3, 1.35, 1.5, clear]);
         if night > 0.01 {
             let rotation = Mat4::from_rotation_z(angle);
             for &(direction, brightness) in &self.stars {

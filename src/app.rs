@@ -38,12 +38,14 @@ use crate::{
         player::Player,
         time::WorldClock,
         vitals::{Exposure, MAX_AIR, Vitals},
+        weather::Weather,
     },
     storage::{WorldMeta, WorldStorage},
     streaming::{
         ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJob, WorldJobResult,
         WorldTasks, column_of, spawn_world_tasks,
     },
+    weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::BlockId,
@@ -357,6 +359,7 @@ impl MenuMode {
             underwater: false,
             haze_density: 1.0,
             held_light: 0,
+            ..Atmosphere::default()
         });
         let mut ui = renderer.ui_begin();
         let mouse = self
@@ -398,6 +401,9 @@ struct State {
     input: InputState,
     gameplay: Gameplay,
     clock: WorldClock,
+    weather: Weather,
+    /// Погода у игрока: осадки по биому, намокание, молнии, шум дождя.
+    weather_view: WeatherView,
     vitals: Vitals,
     entities: Entities,
     /// Сундуки и печи мира.
@@ -552,6 +558,10 @@ impl State {
         let vitals = meta
             .as_ref()
             .map_or_else(Vitals::default, |meta| Vitals::new(meta.health, meta.food));
+        let weather = meta
+            .as_ref()
+            .and_then(|meta| meta.weather.clone())
+            .unwrap_or_else(|| Weather::new(seed));
         let saved_spawn = meta.as_ref().map(|meta| meta.spawn);
         let (player, mut camera, mut gameplay) = match meta {
             Some(meta) => {
@@ -606,6 +616,8 @@ impl State {
             input,
             gameplay,
             clock,
+            weather,
+            weather_view: WeatherView::new(seed),
             vitals,
             entities: Entities::default(),
             containers,
@@ -742,6 +754,7 @@ impl State {
             health: self.vitals.health,
             food: self.vitals.food,
             spawn: self.spawn,
+            weather: Some(self.weather.clone()),
         };
         if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
@@ -1120,6 +1133,10 @@ impl State {
                 self.notify(text);
             }
             KeyCode::KeyH => self.teleport_to_surface(),
+            KeyCode::KeyR => {
+                let sky = self.weather.cycle();
+                self.notify(format!("Погода: {}", sky.name()));
+            }
             KeyCode::KeyL => {
                 self.lod_highlight = !self.lod_highlight;
                 self.renderer.set_lod_highlight(self.lod_highlight);
@@ -1342,6 +1359,23 @@ impl State {
         }
     }
 
+    /// Множитель небесного света: время суток и тучи.
+    fn daylight(&self) -> f32 {
+        self.clock.daylight() * self.weather.daylight_factor()
+    }
+
+    /// Цвет неба: в непогоду — серый и темнее, во вспышку молнии — светлее.
+    fn sky_color(&self) -> [f32; 3] {
+        let sky = self.clock.sky_color();
+        let overcast = self.weather.rain();
+        let gray = (sky[0] * 0.3 + sky[1] * 0.55 + sky[2] * 0.15) * 0.8;
+        let dim = 1.0 - 0.25 * overcast - 0.3 * self.weather.thunder();
+        let flash = self.weather_view.flash() * 0.5;
+        std::array::from_fn(|i| {
+            (sky[i] + (gray - sky[i]) * overcast * 0.8) * dim + flash * [0.75, 0.8, 1.0][i]
+        })
+    }
+
     /// Уровень света предмета в руке: факел светит так же, как поставленный.
     fn held_light(&self) -> u8 {
         self.gameplay
@@ -1357,7 +1391,9 @@ impl State {
         if self.haze_sampled.elapsed() >= HAZE_SAMPLE_PERIOD {
             self.haze_sampled = Instant::now();
             let camera = self.camera.position.floor().as_ivec3();
-            self.haze_target = self.generator.biome_at(camera.x, camera.z).haze();
+            let biome = self.generator.biome_at(camera.x, camera.z);
+            self.haze_target = biome.haze();
+            self.weather_view.biome_precipitation = biome.precipitation();
         }
         let blend = 1.0 - (-dt * 0.7).exp();
         let ((color, density), (target_color, target_density)) = (&mut self.haze, self.haze_target);
@@ -1474,6 +1510,15 @@ impl State {
             if !self.time_frozen {
                 self.clock.advance(dt);
             }
+            let strike = self.weather.update(dt);
+            self.weather_view.update(
+                dt,
+                &self.weather,
+                strike,
+                &self.world,
+                self.player.eye_position(),
+                &mut self.audio,
+            );
             self.update_containers(dt);
             if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
@@ -1495,16 +1540,22 @@ impl State {
         self.was_underwater = underwater;
         self.update_haze(frame_time.as_secs_f32().min(MAX_FRAME_DT));
         let (haze, haze_density) = self.haze;
-        let sky = self.clock.sky_color();
+        let sky = self.sky_color();
+        let overcast = self.weather.rain();
         self.renderer.set_atmosphere(Atmosphere {
             sky_color: std::array::from_fn(|i| sky[i] * haze[i]),
-            daylight: self.clock.daylight(),
+            daylight: self.daylight() + self.weather_view.flash() * 0.6,
             time: self.clock.seconds,
             sun_angle: self.clock.sun_angle(),
             underwater,
-            haze_density,
+            // В дождь туман ближе.
+            haze_density: haze_density * (1.0 - 0.4 * overcast),
             held_light: self.held_light(),
+            overcast,
+            wetness: self.weather_view.wetness(),
         });
+        self.renderer
+            .set_weather(self.weather_view.strips(self.camera.position, underwater));
         self.update_world();
         self.autosave();
         let world_done = Instant::now();
@@ -1704,7 +1755,7 @@ impl State {
         let context = MobContext {
             target: alive.then_some(self.player.position),
             player: self.player.position,
-            daylight: self.clock.daylight(),
+            daylight: self.daylight(),
         };
         let events = self.mobs.update(&self.world, dt, context);
         for (damage, direction) in events.hits {
@@ -1721,7 +1772,7 @@ impl State {
     /// Освещённость точки с учётом времени суток — для спрайтов и моделей.
     fn brightness_at(&self, position: Vec3) -> f32 {
         let light = self.world.light_at(position.floor().as_ivec3());
-        let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * self.clock.daylight();
+        let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * self.daylight();
         let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
         sky.max(block).max(0.06)
     }
@@ -1939,6 +1990,12 @@ impl State {
         lines.push(format!(
             "XYZ {:.1} {:.1} {:.1}  {movement}, {mode}",
             position.x, position.y, position.z
+        ));
+        lines.push(format!(
+            "погода: {} (смена через {:.0} с), {}",
+            self.weather.sky.name(),
+            self.weather.remaining.max(0.0),
+            self.weather_view.describe()
         ));
         if let Some(hit) = &self.target {
             let block = self.world.block(hit.block);

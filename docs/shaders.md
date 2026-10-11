@@ -17,7 +17,8 @@
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
 | `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
 | `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
-| `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: дробный сдвиг `drift` |
+| `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: `drift` — x: дробный сдвиг, y: облачность |
+| `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
 | `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |
 | `outline.wgsl` | `renderer/outline.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс) |
@@ -35,10 +36,10 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `lod.wgsl` | `lod_view` (самый длинный) |
-| `block.wgsl` | `held_light` |
+| `block.wgsl` | `weather` (самый длинный) |
+| `lod.wgsl` | `lod_view` |
 | `models.wgsl` | `shadow_view_proj` |
-| `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl` | `time` |
+| `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
 
 Добавляя поле: дописать в конец `FrameUniform` (с выравниванием WGSL — `vec4`/`mat4`
 удобнее всего), в `struct Frame` тех шейдеров, которым оно нужно (и всех полей до него), и

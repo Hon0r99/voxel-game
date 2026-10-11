@@ -85,8 +85,8 @@ CPU/GPU-времени (F3 или `--log-frames`).
 
 | Фаза (`phases`) | Что происходит |
 |-----------------|----------------|
-| симуляция | `apply_mouse_look`; если не пауза: часы (`clock.advance`, кроме `time_frozen`), печи (`update_containers`); если столбец под игроком загружен и не смерть — `player.update`, шаги, `update_vitals`; `update_entities`, `update_mobs`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
-| мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere`; `update_world`; `autosave` |
+| симуляция | `apply_mouse_look`; если не пауза: часы (`clock.advance`, кроме `time_frozen`), погода (`weather.update` → `weather_view.update`: молнии, гром, шум дождя), печи (`update_containers`); если столбец под игроком загружен и не смерть — `player.update`, шаги, `update_vitals`; `update_entities`, `update_mobs`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
+| мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world`; `autosave` |
 | интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; спрайты предметов, модели мобов, контур; `build_ui` |
 | отрисовка | `set_occlusion_enabled` (выключено, если камера внутри непрозрачного блока); `renderer.render(&camera)` без ожидания поверхности |
 
@@ -154,7 +154,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 `creative_key` (только творческий): двойной пробел (`DOUBLE_TAP` 300 мс) — полёт, N — сквозь
 стены, T — следующая часть суток, G — остановить время, H — на поверхность, L — подсветка
-уровней дальнего рельефа (`renderer.set_lod_highlight`).
+уровней дальнего рельефа (`renderer.set_lod_highlight`), R — следующая погода (`Weather::cycle`).
 
 Мышь (`on_mouse_button`): в игре ЛКМ — удар моба (`attack_mob`, если моб ближе блока),
 в творческом — мгновенное ломание, в выживании — удержание добычи (`attack_held` →
@@ -174,6 +174,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 - `update_haze(dt)`: раз в `HAZE_SAMPLE_PERIOD` = 0.5 с берётся `generator.biome_at(камера)`,
   его `Biome::haze()` — цель; текущая дымка экспоненциально догоняет цель (несколько секунд).
+  Там же — `Biome::precipitation()` для осадков у игрока ([weather.md](weather.md)).
 - `Atmosphere`: цвет неба × цвет дымки, `daylight`, `time`, `sun_angle`, `underwater`,
   `haze_density`, `held_light` (свечение блока в руке). См.
   [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
@@ -209,7 +210,8 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 `State::overlay_lines`: мир и seed; `generator.describe` (биом, высота, вода, климат);
 FPS, кадр, CPU, GPU, ожидание поверхности (раз в секунду из `FrameSummary`); видимые/все
 чанки, скрытые отсечением, время обхода, треугольники; столбцы загружено/в очереди, плиток
-LOD; память блоков и света; координаты, режим; блок под прицелом.
+LOD; память блоков и света; координаты, режим; погода (вид, до смены, дождь/снег/намокание
+у игрока); блок под прицелом.
 
 ## Как сделать
 

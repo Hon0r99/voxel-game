@@ -132,6 +132,7 @@ fn grad3(hash: u8, x: f32, y: f32, z: f32) -> f32 {
 }
 
 /// Простой и быстрый генератор псевдослучайных чисел для инициализации из seed.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SplitMix64(pub u64);
 
 impl SplitMix64 {

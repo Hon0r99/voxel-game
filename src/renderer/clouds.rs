@@ -15,6 +15,10 @@ const CELL: f32 = 12.0;
 const DRIFT_SPEED: f32 = 1.2;
 /// Доля неба, занятая облаками, задаётся порогом шума.
 const COVERAGE_THRESHOLD: f32 = 0.12;
+/// В ливень порог ниже на столько — тучи затягивают почти всё небо.
+const OVERCAST_THRESHOLD_DROP: f32 = 0.55;
+/// Ступеней облачности: геометрия пересобирается при смене ступени, а не каждый кадр.
+const COVERAGE_STEPS: f32 = 12.0;
 
 pub struct CloudLayer {
     pipeline: wgpu::RenderPipeline,
@@ -37,10 +41,12 @@ struct CloudGrid {
     /// Целый сдвиг дрейфа в клетках.
     shift: i64,
     cells: i32,
+    /// Ступень облачности непогоды (0 — ясно, `COVERAGE_STEPS` — ливень).
+    coverage: u8,
 }
 
 /// Сетка облаков вокруг камеры и дробный сдвиг слоя в блоках.
-fn cloud_grid(camera: Vec3, radius: f32, time: f64) -> (CloudGrid, f32) {
+fn cloud_grid(camera: Vec3, radius: f32, time: f64, overcast: f32) -> (CloudGrid, f32) {
     // Сдвиг всего слоя: целая часть — в номерах клеток, дробная — в положении.
     let drift = time * DRIFT_SPEED as f64;
     let shift = (drift / CELL as f64).floor();
@@ -50,6 +56,7 @@ fn cloud_grid(camera: Vec3, radius: f32, time: f64) -> (CloudGrid, f32) {
         center_z: (camera.z / CELL).floor() as i32,
         shift: shift as i64,
         cells: (radius / CELL).ceil() as i32 + 1,
+        coverage: (overcast.clamp(0.0, 1.0) * COVERAGE_STEPS).round() as u8,
     };
     (grid, offset)
 }
@@ -69,7 +76,7 @@ impl CloudLayer {
             label: Some("clouds-offset-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -156,11 +163,11 @@ impl CloudLayer {
         radius: f32,
         atmosphere: &Atmosphere,
     ) {
-        let (grid, offset) = cloud_grid(camera, radius, atmosphere.time);
+        let (grid, offset) = cloud_grid(camera, radius, atmosphere.time, atmosphere.overcast);
         queue.write_buffer(
             &self.offset_buffer,
             0,
-            bytemuck::cast_slice(&[offset, 0.0, 0.0, 0.0]),
+            bytemuck::cast_slice(&[offset, atmosphere.overcast, 0.0, 0.0]),
         );
         if self.built == Some(grid) {
             return;
@@ -197,7 +204,10 @@ fn cloud_vertices(noise: &Perlin, grid: CloudGrid) -> Vec<[f32; 3]> {
         center_z,
         shift,
         cells,
+        coverage,
     } = grid;
+    let threshold =
+        COVERAGE_THRESHOLD - OVERCAST_THRESHOLD_DROP * f32::from(coverage) / COVERAGE_STEPS;
     // Шум берётся по номеру клетки относительно ветра; остаток по модулю периода
     // держит аргумент шума небольшим и точным в f32.
     let shift = shift.rem_euclid(1 << 16) as f32;
@@ -211,7 +221,7 @@ fn cloud_vertices(noise: &Perlin, grid: CloudGrid) -> Vec<[f32; 3]> {
             let (cx, cz) = (center_x + dx, center_z + dz);
             // Клетка облака «привязана» к ветру: номер для шума сдвигается вместе с дрейфом.
             let sample = noise.fbm2((cx as f32 - shift) / 5.0, cz as f32 / 5.0, 2);
-            if sample < COVERAGE_THRESHOLD {
+            if sample < threshold {
                 continue;
             }
             let x0 = cx as f32 * CELL;
@@ -247,13 +257,13 @@ mod tests {
     #[test]
     fn clouds_cover_part_of_the_sky_and_drift() {
         let noise = Perlin::new(0x00c1_00d5);
-        let (grid, _) = cloud_grid(Vec3::ZERO, 200.0, 0.0);
+        let (grid, _) = cloud_grid(Vec3::ZERO, 200.0, 0.0, 0.0);
         let before = cloud_vertices(&noise, grid);
         // Пока дрейф меньше клетки, геометрия та же — сдвигает шейдер.
-        let (same, offset) = cloud_grid(Vec3::ZERO, 200.0, 5.0);
+        let (same, offset) = cloud_grid(Vec3::ZERO, 200.0, 5.0, 0.0);
         assert_eq!(same, grid);
         assert!((offset - 5.0 * DRIFT_SPEED).abs() < 1e-4);
-        let (later, _) = cloud_grid(Vec3::ZERO, 200.0, 25.0);
+        let (later, _) = cloud_grid(Vec3::ZERO, 200.0, 25.0, 0.0);
         let after = cloud_vertices(&noise, later);
 
         let cells = before.len() / 6;
@@ -262,5 +272,10 @@ mod tests {
         assert!((0.1..0.7).contains(&share), "облачность {share}");
         // Слой дрейфует со временем.
         assert_ne!(before, after);
+
+        // В ливень тучи затягивают почти всё небо.
+        let (storm, _) = cloud_grid(Vec3::ZERO, 200.0, 0.0, 1.0);
+        let storm_share = cloud_vertices(&noise, storm).len() as f32 / 6.0 / total;
+        assert!(storm_share > 0.85, "облачность в ливень {storm_share}");
     }
 }
