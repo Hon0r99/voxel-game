@@ -11,10 +11,14 @@ var scene_depth: texture_depth_2d;
 
 // Поглощение света водой на блок толщины: красный гаснет первым — глубина синеет.
 const WATER_ABSORPTION: vec3<f32> = vec3<f32>(0.42, 0.13, 0.08);
-// Шаги луча отражения: первый шаг и рост каждого следующего (до ~300 блоков).
+// Шаги луча отражения: первый шаг и рост каждого следующего, дальность луча. У далёкой
+// воды первый шаг длиннее (пропорционально расстоянию, начиная с `SSR_NEAR` блоков): её
+// отражение занимает мало пикселей, и луч доходит до той же дальности за меньшее число шагов.
 const SSR_STEPS: i32 = 40;
 const SSR_FIRST_STEP: f32 = 0.35;
 const SSR_GROWTH: f32 = 1.12;
+const SSR_REACH: f32 = 270.0;
+const SSR_NEAR: f32 = 24.0;
 // Ниже этой глубины у берега — пена.
 const FOAM_DEPTH: f32 = 1.3;
 
@@ -74,12 +78,19 @@ fn rain_ripples(position: vec2<f32>, normal: vec3<f32>) -> vec3<f32> {
 // кадра; точка уточняется делением отрезка пополам. a — уверенность (0 — промах).
 fn trace_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
     let eye = frame.camera_position.xyz;
-    var step = SSR_FIRST_STEP;
+    var step = SSR_FIRST_STEP * max(distance(eye, origin) / SSR_NEAR, 1.0);
     var previous = origin;
     var position = origin + direction * 0.05;
+    var along = 0.0;
+    // Сколько шагов нужно до `SSR_REACH` (для уверенности у конца луча).
+    let steps = min(f32(SSR_STEPS), ceil(log(1.0 + SSR_REACH * (SSR_GROWTH - 1.0) / step) / log(SSR_GROWTH)));
     for (var i = 0; i < SSR_STEPS; i += 1) {
+        if along > SSR_REACH {
+            break;
+        }
         previous = position;
         position += direction * step;
+        along += step;
         step *= SSR_GROWTH;
         let screen = screen_of(position);
         if screen.w <= 0.0 || any(screen.xy < vec2<f32>(0.0)) || any(screen.xy > vec2<f32>(1.0)) {
@@ -110,7 +121,7 @@ fn trace_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
         let hit = screen_of(far);
         // У края экрана и в конце луча отражение растворяется в небе.
         let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-        let confidence = smoothstep(0.0, 0.08, edge) * (1.0 - smoothstep(0.75, 1.0, f32(i) / f32(SSR_STEPS)));
+        let confidence = smoothstep(0.0, 0.08, edge) * (1.0 - smoothstep(0.75, 1.0, f32(i) / steps));
         return vec4<f32>(textureLoad(scene_color, texel_of(hit.xy), 0).rgb, confidence);
     }
     return vec4<f32>(0.0);
