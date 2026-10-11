@@ -10,6 +10,8 @@ mod mesh_scheduler;
 pub use jobs::{WorldJob, WorldJobResult, WorldTasks, spawn_world_tasks};
 pub use light_scheduler::LightScheduler;
 pub use lod::LodStreamer;
+#[cfg(test)]
+pub use lod::tiles_around;
 pub use mesh_scheduler::MeshScheduler;
 
 use std::{

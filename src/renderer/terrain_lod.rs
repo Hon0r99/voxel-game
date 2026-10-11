@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use glam::{IVec2, Vec3};
+use glam::Vec3;
 
 use super::{
     camera::Frustum,
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::world::{
     WORLD_HEIGHT, WORLD_MIN_Y,
-    lod::{LodMesh, LodVertex, TILE_BLOCKS},
+    lod::{LodMesh, LodTile, LodVertex},
 };
 
 const SHADER: &str = concat!(
@@ -33,7 +33,7 @@ pub struct LodRenderer {
     /// Глубина плиток в дальние каскады теней: горы затеняют долины.
     shadow_pipeline: wgpu::RenderPipeline,
     pool: ChunkPool,
-    tiles: HashMap<IVec2, GpuTile>,
+    tiles: HashMap<LodTile, GpuTile>,
     /// Подготовленные в этом кадре отрисовки: видимые плитки и плитки каждого каскада.
     draws: Range<usize>,
     shadow_draws: [Range<usize>; CASCADE_COUNT],
@@ -113,7 +113,7 @@ impl LodRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        tile: IVec2,
+        tile: LodTile,
         mesh: &LodMesh,
     ) {
         self.remove(tile);
@@ -123,19 +123,19 @@ impl LodRenderer {
         else {
             return;
         };
-        let origin = tile * TILE_BLOCKS;
+        let (origin, size) = (tile.origin(), tile.blocks() as f32);
         let min = Vec3::new(origin.x as f32, WORLD_MIN_Y as f32, origin.y as f32);
         self.tiles.insert(
             tile,
             GpuTile {
                 range,
                 min,
-                max: min + Vec3::new(TILE_BLOCKS as f32, WORLD_HEIGHT as f32, TILE_BLOCKS as f32),
+                max: min + Vec3::new(size, WORLD_HEIGHT as f32, size),
             },
         );
     }
 
-    pub fn remove(&mut self, tile: IVec2) {
+    pub fn remove(&mut self, tile: LodTile) {
         if let Some(gpu) = self.tiles.remove(&tile) {
             self.pool.release(gpu.range);
         }

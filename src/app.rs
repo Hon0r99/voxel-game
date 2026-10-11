@@ -48,7 +48,7 @@ use crate::{
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::TerrainGenerator,
-        lighting,
+        lighting, lod,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
@@ -71,9 +71,8 @@ const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 /// Время кадра на отправку столбцов на пересчёт света (сбор ссылок на чанки — дёшево).
 const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
-/// Время кадра на встраивание готовых столбцов и загрузку мешей на GPU.
-/// Радиус дальнего рельефа в столбцах (1 км): за чанками до него видна грубая поверхность.
-const FAR_TERRAIN_RADIUS: i32 = 64;
+/// Радиус дальнего рельефа в столбцах (4 км): за чанками до него видна грубая поверхность.
+const FAR_TERRAIN_RADIUS: i32 = lod::LEVEL_RADII[lod::LEVELS - 1];
 
 /// Два нажатия пробела быстрее этого — включение и выключение полёта.
 const DOUBLE_TAP: Duration = Duration::from_millis(300);
@@ -343,7 +342,7 @@ impl State {
             storage,
             seed,
             light_scheduler: LightScheduler::default(),
-            lod: LodStreamer::new(0, FAR_TERRAIN_RADIUS),
+            lod: LodStreamer::new(0),
             decor_center: None,
             mesh_scheduler: MeshScheduler::default(),
             tasks,
@@ -406,14 +405,15 @@ impl State {
     /// пока не загружены его соседи.
     fn apply_view_distance(&mut self) {
         let view_distance = self.settings.view_distance;
-        // Туман прячет край дальнего рельефа, а не чанков: за ними виден LOD.
+        // Туман прячет край дальнего рельефа, а не чанков: за ними виден LOD. Начинается
+        // с четверти пути — ближний километр чистый, дальние хребты тонут в дымке.
         let fog_end = (FAR_TERRAIN_RADIUS * CHUNK_SIZE as i32) as f32 * 0.95;
-        self.renderer.set_fog_range(fog_end * 0.5, fog_end);
+        self.renderer.set_fog_range(fog_end * 0.25, fog_end);
         self.camera.z_far = fog_end * 1.5;
         self.streamer.set_view_distance(view_distance);
         self.renderer.set_view_distance(view_distance);
         // Плитки нужны там, где чанков уже нет; полоса перекрытия прячет ступенчатый край.
-        self.lod.set_radii(view_distance - 2, FAR_TERRAIN_RADIUS);
+        self.lod.set_inner_radius(view_distance - 2);
     }
 
     /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.

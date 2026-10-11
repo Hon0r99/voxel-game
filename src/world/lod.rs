@@ -1,11 +1,15 @@
 //! Дальний рельеф (LOD): грубые плитки поверхности за пределами загруженных чанков.
 //!
-//! Плитка — квадрат `TILE_COLUMNS × TILE_COLUMNS` столбцов, поделённый на клетки `STEP × STEP`
-//! блоков. Высота и верхний блок клетки берутся из чистых функций генератора, поэтому
+//! Уровни детализации: плитка уровня `level` — квадрат из `CELLS × CELLS` клеток со стороной
+//! `4 << level` блоков (на уровне 0 — 4 × 4 столбца). Каждый следующий уровень вдвое грубее
+//! и лежит в своём кольце до `LEVEL_RADII` — клетка на экране остаётся примерно одного размера.
+//! Плитки уровня — узлы квадродерева (`streaming::lod`): они не перекрываются, а щели на
+//! стыке уровней закрывают «юбки» по краю плитки.
+//! Высота и верхний блок клетки берутся из чистых функций генератора, поэтому
 //! плитки не зависят от загруженных чанков (и не видят правок игрока — издалека их не видно).
 //! Клетка — «столбик»: верхняя грань и стенки к более низким соседям, как у блоков.
 //! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до двух коробок:
-//! ствол и крона по габаритам чертежа.
+//! ствол и крона по габаритам чертежа; на самом грубом уровне их нет — они мельче клетки.
 
 use glam::{IVec2, IVec3};
 
@@ -15,13 +19,68 @@ use super::{
     generation::TerrainGenerator,
 };
 
-pub const TILE_COLUMNS: i32 = 4;
-pub const TILE_BLOCKS: i32 = TILE_COLUMNS * CHUNK_SIZE as i32;
-/// Сторона клетки в блоках.
-const STEP: i32 = 4;
-const CELLS: i32 = TILE_BLOCKS / STEP;
+/// Число уровней детализации.
+pub const LEVELS: usize = 3;
+/// Внешний радиус кольца каждого уровня, в столбцах (чанках) от центра загрузки.
+pub const LEVEL_RADII: [i32; LEVELS] = [64, 128, 256];
+/// Клеток вдоль стороны плитки (на любом уровне).
+const CELLS: i32 = 16;
+/// Сторона клетки нулевого уровня в блоках.
+const BASE_STEP: i32 = 4;
+/// Уровни, на которых рисуются деревья.
+const TREE_LEVELS: u8 = 2;
 /// Крона дерева вдали — коробка чуть меньше габаритов листвы: у настоящей кроны край рыхлый.
 const CROWN_SHRINK: f32 = 0.8;
+
+/// Плитка дальнего рельефа: уровень детализации и позиция в сетке плиток этого уровня.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LodTile {
+    pub level: u8,
+    pub pos: IVec2,
+}
+
+impl LodTile {
+    /// Сторона клетки в блоках.
+    pub fn step(self) -> i32 {
+        BASE_STEP << self.level
+    }
+
+    /// Сторона плитки в блоках.
+    pub fn blocks(self) -> i32 {
+        Self::blocks_at(self.level)
+    }
+
+    pub fn blocks_at(level: u8) -> i32 {
+        (CELLS * BASE_STEP) << level
+    }
+
+    /// Угол плитки (x, z) в блоках.
+    pub fn origin(self) -> IVec2 {
+        self.pos * self.blocks()
+    }
+
+    /// Столбец в середине плитки.
+    pub fn center_column(self) -> IVec2 {
+        (self.origin() + IVec2::splat(self.blocks() / 2)).div_euclid(IVec2::splat(CHUNK_SIZE as i32))
+    }
+
+    /// Четыре плитки предыдущего (более подробного) уровня, из которых состоит эта.
+    pub fn children(self) -> [Self; 4] {
+        let level = self.level - 1;
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, z)| Self {
+            level,
+            pos: self.pos * 2 + IVec2::new(x, z),
+        })
+    }
+
+    /// Плитка уровня `level`, в которой лежит блок (x, z).
+    pub fn containing(level: u8, block: IVec2) -> Self {
+        Self {
+            level,
+            pos: block.div_euclid(IVec2::splat(Self::blocks_at(level))),
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -37,11 +96,6 @@ pub struct LodVertex {
 pub struct LodMesh {
     pub vertices: Vec<LodVertex>,
     pub indices: Vec<u16>,
-}
-
-/// Плитка, в которой лежит столбец `column`.
-pub fn tile_of(column: IVec2) -> IVec2 {
-    column.div_euclid(IVec2::splat(TILE_COLUMNS))
 }
 
 /// Верх клетки и блок, чьи текстуры её окрашивают.
@@ -73,15 +127,16 @@ fn face_layer(block: BlockId, face: Face) -> u32 {
         .map_or(0, |textures| textures[face.index()].layer())
 }
 
-pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
-    let origin = tile * TILE_BLOCKS;
+pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
+    let origin = tile.origin();
+    let step = tile.step();
     // Клетки плитки с рамкой в одну клетку: стенки по краю смотрят на соседнюю плитку.
     let side = (CELLS + 2) as usize;
     let mut cells = Vec::with_capacity(side * side);
     for cz in -1..=CELLS {
         for cx in -1..=CELLS {
-            let x = origin.x + cx * STEP + STEP / 2;
-            let z = origin.y + cz * STEP + STEP / 2;
+            let x = origin.x + cx * step + step / 2;
+            let z = origin.y + cz * step + step / 2;
             cells.push(sample(generator, x, z));
         }
     }
@@ -91,8 +146,8 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
     for cz in 0..CELLS {
         for cx in 0..CELLS {
             let here = cell(cx, cz);
-            let min = IVec3::new(origin.x + cx * STEP, 0, origin.y + cz * STEP);
-            let max = min + IVec3::new(STEP, 0, STEP);
+            let min = IVec3::new(origin.x + cx * step, 0, origin.y + cz * step);
+            let max = min + IVec3::new(step, 0, step);
             let top = here.top;
             let (x0, z0, x1, z1) = (min.x as f32, min.z as f32, max.x as f32, max.z as f32);
 
@@ -103,18 +158,22 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
                 1.0,
             );
 
-            // Стенки к более низким соседям: от их верха до своего.
+            // Стенки к более низким соседям: от их верха до своего. На краю плитки — «юбка»
+            // глубже соседа на клетку: соседняя плитка другого уровня может лежать ниже.
             let walls = [
-                (cell(cx + 1, cz), Face::PosX, [[x1, z1], [x1, z0]]),
-                (cell(cx - 1, cz), Face::NegX, [[x0, z0], [x0, z1]]),
-                (cell(cx, cz + 1), Face::PosZ, [[x0, z1], [x1, z1]]),
-                (cell(cx, cz - 1), Face::NegZ, [[x1, z0], [x0, z0]]),
+                (cx + 1 == CELLS, cell(cx + 1, cz), Face::PosX, [[x1, z1], [x1, z0]]),
+                (cx == 0, cell(cx - 1, cz), Face::NegX, [[x0, z0], [x0, z1]]),
+                (cz + 1 == CELLS, cell(cx, cz + 1), Face::PosZ, [[x0, z1], [x1, z1]]),
+                (cz == 0, cell(cx, cz - 1), Face::NegZ, [[x1, z0], [x0, z0]]),
             ];
-            for (neighbor, face, [[ax, az], [bx, bz]]) in walls {
-                if neighbor.top >= here.top {
+            for (edge, neighbor, face, [[ax, az], [bx, bz]]) in walls {
+                let bottom = if edge {
+                    neighbor.top.min(top) - step as f32
+                } else if neighbor.top < top {
+                    neighbor.top
+                } else {
                     continue;
-                }
-                let bottom = neighbor.top;
+                };
                 let shade = if matches!(face, Face::PosX | Face::NegX) {
                     0.6
                 } else {
@@ -135,7 +194,10 @@ pub fn build_tile(generator: &TerrainGenerator, tile: IVec2) -> LodMesh {
         }
     }
 
-    for tree in generator.tree_boxes(origin, origin + IVec2::splat(TILE_BLOCKS)) {
+    if tile.level >= TREE_LEVELS {
+        return mesh;
+    }
+    for tree in generator.tree_boxes(origin, origin + IVec2::splat(tile.blocks())) {
         let (low, high) = tree.trunk;
         push_box(
             &mut mesh,
@@ -217,22 +279,27 @@ mod tests {
     #[test]
     fn tile_covers_its_area_with_tops_and_fits_u16() {
         let generator = TerrainGenerator::new(42);
-        for tile in [IVec2::ZERO, IVec2::new(-7, 12)] {
-            let mesh = build_tile(&generator, tile);
-            assert!(mesh.vertices.len() < u16::MAX as usize);
-            // Каждая клетка даёт хотя бы верхнюю грань.
-            assert!(mesh.indices.len() >= (CELLS * CELLS * 6) as usize);
+        for level in 0..LEVELS as u8 {
+            for pos in [IVec2::ZERO, IVec2::new(-7, 12)] {
+                let tile = LodTile { level, pos };
+                let mesh = build_tile(&generator, tile);
+                assert!(mesh.vertices.len() < u16::MAX as usize);
+                // Каждая клетка даёт хотя бы верхнюю грань.
+                assert!(mesh.indices.len() >= (CELLS * CELLS * 6) as usize);
 
-            // Кроны деревьев у края выступают за плитку не дальше, чем деревья вблизи.
-            let origin = (tile * TILE_BLOCKS).as_vec2();
-            let reach = 10.0;
-            for vertex in &mesh.vertices {
-                let [x, _, z] = vertex.position;
-                assert!((origin.x - reach..=origin.x + TILE_BLOCKS as f32 + reach).contains(&x));
-                assert!((origin.y - reach..=origin.y + TILE_BLOCKS as f32 + reach).contains(&z));
+                // Кроны деревьев у края выступают за плитку не дальше, чем деревья вблизи.
+                let origin = tile.origin().as_vec2();
+                let (reach, size) = (10.0, tile.blocks() as f32);
+                for vertex in &mesh.vertices {
+                    let [x, _, z] = vertex.position;
+                    assert!((origin.x - reach..=origin.x + size + reach).contains(&x));
+                    assert!((origin.y - reach..=origin.y + size + reach).contains(&z));
+                }
             }
         }
-        assert_eq!(tile_of(IVec2::new(-1, 4)), IVec2::new(-1, 1));
+        let tile = LodTile::containing(1, IVec2::new(-1, 130));
+        assert_eq!(tile.pos, IVec2::new(-1, 1));
+        assert_eq!(tile.center_column(), IVec2::new(-4, 12));
     }
 }
 
@@ -240,23 +307,25 @@ mod tests {
 mod bench {
     use super::*;
 
-    /// Время построения плитки с деревьями: `cargo test --release bench_lod_tile -- --ignored --nocapture`.
+    /// Время построения плитки каждого уровня:
+    /// `cargo test --release bench_lod_tile -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn bench_lod_tile() {
         let generator = TerrainGenerator::new(42);
-        let started = std::time::Instant::now();
-        let mut vertices = 0;
-        for i in 0..32 {
-            vertices += build_tile(&generator, IVec2::new(i % 8 - 4, i / 8 - 2))
-                .vertices
-                .len();
+        for level in 0..LEVELS as u8 {
+            let started = std::time::Instant::now();
+            let mut vertices = 0;
+            for i in 0..32 {
+                let pos = IVec2::new(i % 8 - 4, i / 8 - 2);
+                vertices += build_tile(&generator, LodTile { level, pos }).vertices.len();
+            }
+            crate::bench::report_time(
+                &format!("плитка дальнего рельефа, уровень {level}"),
+                started.elapsed() / 32,
+                std::time::Duration::from_millis(6),
+            );
+            println!("вершин на плитку в среднем {}", vertices / 32);
         }
-        crate::bench::report_time(
-            "плитка дальнего рельефа",
-            started.elapsed() / 32,
-            std::time::Duration::from_millis(6),
-        );
-        println!("вершин на плитку в среднем {}", vertices / 32);
     }
 }

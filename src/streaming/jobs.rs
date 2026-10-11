@@ -10,7 +10,7 @@ use crate::{
         chunk::{Chunk, ChunkPos},
         generation::TerrainGenerator,
         lighting::{self, ColumnLight, LightRegion},
-        lod::{self, LodMesh},
+        lod::{self, LodMesh, LodTile},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},
         visibility::ChunkVisibility,
     },
@@ -32,7 +32,7 @@ pub enum WorldJob {
         decor: bool,
     },
     /// Плитка дальнего рельефа.
-    Lod(IVec2),
+    Lod(LodTile),
     /// Карта оттенков травы и листвы с углом в этой точке (блоки x, z).
     FoliageTint(IVec2),
 }
@@ -55,7 +55,7 @@ pub enum WorldJobResult {
         decor: bool,
     },
     Lod {
-        tile: IVec2,
+        tile: LodTile,
         mesh: LodMesh,
     },
     FoliageTint {
@@ -128,10 +128,7 @@ pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
         WorldJob::Light { column, .. } => (*column, 0),
         WorldJob::Mesh { pos, .. } => (column_of(*pos), 1),
         WorldJob::Generate(column) => (*column, 2),
-        WorldJob::Lod(tile) => (
-            *tile * lod::TILE_COLUMNS + IVec2::splat(lod::TILE_COLUMNS / 2),
-            2,
-        ),
+        WorldJob::Lod(tile) => (tile.center_column(), 2),
         // Оттенки нужны сразу: без них трава нейтральная.
         WorldJob::FoliageTint(_) => (center, 0),
     };

@@ -36,7 +36,7 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
     chunk::{CHUNK_SIZE, ChunkPos},
-    lod::LodMesh,
+    lod::{LodMesh, LodTile},
     meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
     visibility::ChunkVisibility,
 };
@@ -549,11 +549,11 @@ impl Renderer {
         self.fog_range = (start, end);
     }
 
-    pub fn upload_lod_tile(&mut self, tile: glam::IVec2, mesh: &LodMesh) {
+    pub fn upload_lod_tile(&mut self, tile: LodTile, mesh: &LodMesh) {
         self.lod.upload(&self.device, &self.queue, tile, mesh);
     }
 
-    pub fn remove_lod_tile(&mut self, tile: glam::IVec2) {
+    pub fn remove_lod_tile(&mut self, tile: LodTile) {
         self.lod.remove(tile);
     }
 
@@ -1181,6 +1181,7 @@ fn create_block_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::lod;
 
     #[test]
     fn water_layer_in_shader_matches_texture_table() {
@@ -1412,6 +1413,40 @@ mod tests {
         }
     }
 
+    /// Плитки дальнего рельефа первых `levels` уровней вокруг столбца `center` (строятся
+    /// параллельно); `inner` — радиус чанков в столбцах.
+    fn load_preview_lod(
+        renderer: &mut Renderer,
+        generator: &crate::world::generation::TerrainGenerator,
+        center: glam::IVec2,
+        inner: i32,
+        levels: usize,
+    ) {
+        let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner)
+            .into_iter()
+            .filter(|tile| (tile.level as usize) < levels)
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+        let meshes: Vec<(LodTile, LodMesh)> = std::thread::scope(|scope| {
+            tiles
+                .chunks(tiles.len().div_ceil(threads).max(1))
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|&tile| (tile, lod::build_tile(generator, tile)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        for (tile, mesh) in &meshes {
+            renderer.upload_lod_tile(*tile, mesh);
+        }
+    }
+
     /// Мир превью: столбцы в квадрате `radius` вокруг `center` — генерация (в потоках),
     /// свет и меши; на GPU — меши всех столбцов, кроме крайних.
     fn load_preview_world(
@@ -1507,16 +1542,12 @@ mod tests {
         let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
         let radius = 16;
         load_preview_world(&mut renderer, &generator, center, radius);
-        let tile_center = center.div_euclid(glam::IVec2::splat(crate::world::lod::TILE_COLUMNS));
-        for z in -12..=12 {
-            for x in -12..=12 {
-                let tile = tile_center + glam::IVec2::new(x, z);
-                renderer.upload_lod_tile(tile, &crate::world::lod::build_tile(&generator, tile));
-            }
-        }
+        load_preview_lod(&mut renderer, &generator, center, radius - 2, lod::LEVELS);
         let middle = (center * CHUNK_SIZE as i32).as_vec2() + glam::Vec2::splat(8.0);
         renderer.set_lod_clip(middle, (radius as f32 - 1.5) * 16.0);
-        renderer.set_fog_range(500.0, 900.0);
+        // Туман как в игре: до края дальнего рельефа (app.rs, `apply_view_distance`).
+        let fog_end = (lod::LEVEL_RADII[lod::LEVELS - 1] * CHUNK_SIZE as i32) as f32 * 0.95;
+        renderer.set_fog_range(fog_end * 0.25, fog_end);
         let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
         let tint_origin = target - glam::IVec2::splat(side / 2);
         let pixels = generator.foliage_tint_map(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
@@ -1549,7 +1580,7 @@ mod tests {
         let eye = Vec3::new(eye_x as f32, eye_height, eye_z as f32);
         let mut camera =
             Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
-        camera.z_far = 2000.0;
+        camera.z_far = fog_end * 1.5;
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/landscape-preview.png");
@@ -1648,13 +1679,8 @@ mod tests {
         let generator = TerrainGenerator::new(42);
         load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius);
 
-        // Дальний рельеф до 40 столбцов вокруг загруженного квадрата.
-        for z in -10..10 {
-            for x in -10..10 {
-                let tile = glam::IVec2::new(x, z);
-                renderer.upload_lod_tile(tile, &crate::world::lod::build_tile(&generator, tile));
-            }
-        }
+        // Дальний рельеф — ближний уровень (до километра).
+        load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius - 2, 1);
         renderer.set_lod_clip(glam::Vec2::splat(8.0), (radius as f32 - 1.5) * 16.0);
 
         let ground = generator.height(8, 8) as f32;
