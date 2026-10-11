@@ -61,7 +61,8 @@ impl LodTile {
 
     /// Столбец в середине плитки.
     pub fn center_column(self) -> IVec2 {
-        (self.origin() + IVec2::splat(self.blocks() / 2)).div_euclid(IVec2::splat(CHUNK_SIZE as i32))
+        (self.origin() + IVec2::splat(self.blocks() / 2))
+            .div_euclid(IVec2::splat(CHUNK_SIZE as i32))
     }
 
     /// Четыре плитки предыдущего (более подробного) уровня, из которых состоит эта.
@@ -161,9 +162,19 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
             // Стенки к более низким соседям: от их верха до своего. На краю плитки — «юбка»
             // глубже соседа на клетку: соседняя плитка другого уровня может лежать ниже.
             let walls = [
-                (cx + 1 == CELLS, cell(cx + 1, cz), Face::PosX, [[x1, z1], [x1, z0]]),
+                (
+                    cx + 1 == CELLS,
+                    cell(cx + 1, cz),
+                    Face::PosX,
+                    [[x1, z1], [x1, z0]],
+                ),
                 (cx == 0, cell(cx - 1, cz), Face::NegX, [[x0, z0], [x0, z1]]),
-                (cz + 1 == CELLS, cell(cx, cz + 1), Face::PosZ, [[x0, z1], [x1, z1]]),
+                (
+                    cz + 1 == CELLS,
+                    cell(cx, cz + 1),
+                    Face::PosZ,
+                    [[x0, z1], [x1, z1]],
+                ),
                 (cz == 0, cell(cx, cz - 1), Face::NegZ, [[x1, z0], [x0, z0]]),
             ];
             for (edge, neighbor, face, [[ax, az], [bx, bz]]) in walls {
@@ -318,7 +329,9 @@ mod bench {
             let mut vertices = 0;
             for i in 0..32 {
                 let pos = IVec2::new(i % 8 - 4, i / 8 - 2);
-                vertices += build_tile(&generator, LodTile { level, pos }).vertices.len();
+                vertices += build_tile(&generator, LodTile { level, pos })
+                    .vertices
+                    .len();
             }
             crate::bench::report_time(
                 &format!("плитка дальнего рельефа, уровень {level}"),

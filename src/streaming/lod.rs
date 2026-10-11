@@ -157,7 +157,9 @@ mod tests {
             let cells = tile.blocks() / step;
             for z in 0..cells {
                 for x in 0..cells {
-                    *cover.entry(tile.origin() / step + IVec2::new(x, z)).or_default() += 1;
+                    *cover
+                        .entry(tile.origin() / step + IVec2::new(x, z))
+                        .or_default() += 1;
                 }
             }
         }
@@ -180,6 +182,10 @@ mod tests {
         assert_eq!(level_at(1600, 0), Some(1));
         assert_eq!(level_at(3500, 0), Some(2));
         // Чанки дальше ближнего кольца — плиток нулевого уровня нет.
-        assert!(tiles_around(IVec2::ZERO, 200).iter().all(|tile| tile.level > 0));
+        assert!(
+            tiles_around(IVec2::ZERO, 200)
+                .iter()
+                .all(|tile| tile.level > 0)
+        );
     }
 }

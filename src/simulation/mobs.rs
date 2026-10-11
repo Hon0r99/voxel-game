@@ -9,7 +9,8 @@ use super::{
 use crate::{
     items::{ItemId, ItemStack},
     world::{
-        World, block::BlockId, chunk::ChunkPos, lighting, noise::SplitMix64, raycast::ray_box,
+        WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, lighting,
+        noise::SplitMix64, raycast::ray_box,
     },
 };
 
@@ -286,7 +287,8 @@ impl Mobs {
                 return false;
             }
             // Выпавший из мира или ушедший далеко исчезает.
-            mob.position.y > -16.0 && mob.position.distance(context.player) < DESPAWN_DISTANCE
+            mob.position.y > (WORLD_MIN_Y - 16) as f32
+                && mob.position.distance(context.player) < DESPAWN_DISTANCE
         });
         events
     }
@@ -346,7 +348,11 @@ impl Mobs {
             return;
         }
         let y = around.y - 24 + (self.rng.next() % 48) as i32;
-        let start = IVec3::new(column.x, y.clamp(1, 120), column.y);
+        let start = IVec3::new(
+            column.x,
+            y.clamp(WORLD_MIN_Y + 1, WORLD_MAX_Y - 2),
+            column.y,
+        );
         let feet = (0..16)
             .map(|dy| start - IVec3::Y * dy)
             .find(|cell| pathable(world, *cell));
@@ -481,8 +487,7 @@ fn pathable(world: &World, cell: IVec3) -> bool {
 fn surface(world: &World, column: IVec2) -> Option<IVec3> {
     let chunk = ChunkPos::split(IVec3::new(column.x, 0, column.y)).0;
     world.chunk(chunk)?;
-    let top = crate::world::WORLD_MAX_Y - 2;
-    (crate::world::WORLD_MIN_Y + 1..top)
+    (WORLD_MIN_Y + 1..WORLD_MAX_Y - 2)
         .rev()
         .map(|y| IVec3::new(column.x, y, column.y))
         .find(|cell| world.block(*cell - IVec3::Y).is_solid())
