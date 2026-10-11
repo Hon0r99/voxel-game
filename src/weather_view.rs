@@ -256,6 +256,27 @@ impl WeatherView {
         );
     }
 
+    /// Сколько брызг капель в секунду разбивается вокруг игрока.
+    pub fn splash_rate(&self) -> f32 {
+        if self.rain > self.snow {
+            self.rain * 90.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Точка земли под открытым небом рядом с камерой для брызг по случайным `u`, `v` (0..1):
+    /// только там, где идёт дождь и земля видна (не глубоко под камерой).
+    pub fn splash_point(&self, camera: Vec3, u: f32, v: f32) -> Option<Vec3> {
+        const SPLASH_RADIUS: f32 = 8.0;
+        let x = (camera.x + (u * 2.0 - 1.0) * SPLASH_RADIUS).floor() as i32;
+        let z = (camera.z + (v * 2.0 - 1.0) * SPLASH_RADIUS).floor() as i32;
+        let height = self.height(x, z)?;
+        let y = height as f32;
+        let visible = y > camera.y - RAIN_BELOW && y < camera.y + RAIN_ABOVE;
+        (visible && height < SNOW_HEIGHT).then(|| Vec3::new(x as f32 + 0.5, y, z as f32 + 0.5))
+    }
+
     /// Полосы осадков вокруг камеры и молнии.
     pub fn strips(&self, camera: Vec3, underwater: bool) -> Vec<WeatherStrip> {
         let mut strips: Vec<WeatherStrip> = Vec::new();

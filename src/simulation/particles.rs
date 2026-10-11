@@ -1,0 +1,543 @@
+//! Частицы: крошки блоков, дым и искры, брызги, пыль. Только для вида — на диск не
+//! сохраняются, на игру не влияют. Физика простая: скорость, сопротивление воздуха,
+//! тяжесть и столкновение с твёрдыми блоками (как с целыми кубами).
+
+use std::time::{Duration, Instant};
+
+use glam::{IVec3, Vec3};
+
+use crate::world::{
+    MAX_CHUNK_Y, MIN_CHUNK_Y, World,
+    block::{BlockId, TextureId},
+    chunk::{CHUNK_SIZE, ChunkPos},
+    noise::SplitMix64,
+};
+
+/// Больше частиц не бывает: новые не появляются, пока старые не погаснут.
+pub const MAX_PARTICLES: usize = 4000;
+/// Источники (факелы, печи, лава) ищутся в стольких чанках от камеры.
+const EMITTER_CHUNK_RADIUS: i32 = 2;
+/// Как часто перечитываются источники вокруг камеры.
+const EMITTER_PERIOD: Duration = Duration::from_millis(500);
+/// Пыль видна, только когда небесный свет у камеры ниже этого (пещеры, глубокая тень).
+const DUST_MAX_SKY_LIGHT: u8 = 10;
+/// Больше стольких открытых блоков лавы искрами не стреляет.
+const MAX_LAVA_EMITTERS: usize = 96;
+
+/// Вид частицы — от него зависят физика и отрисовка.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParticleKind {
+    /// Кусочек текстуры блока: слой и угол квадратика 4×4 текселя (в долях текстуры).
+    Crumb { texture: TextureId, uv: [f32; 2] },
+    /// Дым факела и печи: поднимается, растёт и тает.
+    Smoke,
+    /// Огонёк или искра: светится сам.
+    Spark,
+    /// Капля воды: падает и исчезает при ударе.
+    Droplet,
+    /// Пылинка: медленно плывёт в воздухе.
+    Dust,
+    /// Белое облачко (гибель моба).
+    Puff,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Particle {
+    pub kind: ParticleKind,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub age: f32,
+    pub life: f32,
+    /// Половина стороны, блоки.
+    pub size: f32,
+}
+
+impl Particle {
+    /// Доля прожитого (0..1).
+    pub fn progress(&self) -> f32 {
+        (self.age / self.life).min(1.0)
+    }
+
+    /// Ускорение тяжести и сопротивление воздуха вида.
+    fn physics(&self) -> (f32, f32) {
+        match self.kind {
+            ParticleKind::Crumb { .. } => (20.0, 0.5),
+            ParticleKind::Smoke => (-0.4, 1.2),
+            ParticleKind::Spark => (6.0, 0.8),
+            ParticleKind::Droplet => (22.0, 0.3),
+            ParticleKind::Dust => (0.0, 0.6),
+            ParticleKind::Puff => (-0.8, 2.5),
+        }
+    }
+}
+
+/// Блок, который сам испускает частицы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Emitter {
+    Torch,
+    Furnace,
+    /// Лава с воздухом сверху.
+    Lava,
+}
+
+pub struct Particles {
+    pub list: Vec<Particle>,
+    rng: SplitMix64,
+    emitters: Vec<(IVec3, Emitter)>,
+    emitters_read: Option<Instant>,
+    /// Накопленные доли частиц пыли и брызг дождя между кадрами.
+    dust_debt: f32,
+    splash_debt: f32,
+}
+
+impl Particles {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            list: Vec::new(),
+            rng: SplitMix64(seed ^ 0x7061_7274),
+            emitters: Vec::new(),
+            emitters_read: None,
+            dust_debt: 0.0,
+            splash_debt: 0.0,
+        }
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.rng.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Случайный вектор в кубе [−1, 1]³.
+    fn spread(&mut self) -> Vec3 {
+        Vec3::new(self.unit(), self.unit(), self.unit()) * 2.0 - 1.0
+    }
+
+    fn push(&mut self, particle: Particle) {
+        if self.list.len() < MAX_PARTICLES {
+            self.list.push(particle);
+        }
+    }
+
+    /// Случайный кусочек текстуры блока; `None` — блок без текстуры.
+    fn crumb(&mut self, block: BlockId) -> Option<ParticleKind> {
+        let textures = block.def().textures?;
+        // Боковая сторона, у травы — с зелёной каймой.
+        let texture = textures[0];
+        let uv = [
+            (self.unit() * 12.0).floor() / 16.0,
+            (self.unit() * 12.0).floor() / 16.0,
+        ];
+        Some(ParticleKind::Crumb { texture, uv })
+    }
+
+    /// Блок разрушен: крошки разлетаются из всего объёма.
+    pub fn break_block(&mut self, pos: IVec3, block: BlockId) {
+        let center = pos.as_vec3() + Vec3::splat(0.5);
+        for _ in 0..24 {
+            let Some(kind) = self.crumb(block) else {
+                return;
+            };
+            let offset = self.spread() * 0.4;
+            let velocity = offset * 4.0 + Vec3::Y * (1.5 + self.unit() * 2.0);
+            let (life, size) = (0.5 + self.unit() * 0.7, 0.05 + self.unit() * 0.04);
+            self.push(Particle {
+                kind,
+                position: center + offset,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Блок добывается: редкие крошки с грани под прицелом.
+    pub fn mining(&mut self, pos: IVec3, block: BlockId, point: Vec3, normal: Vec3) {
+        let Some(kind) = self.crumb(block) else {
+            return;
+        };
+        let tangent = (self.spread() * (Vec3::ONE - normal.abs())) * 0.35;
+        let start =
+            (point + normal * 0.06 + tangent).clamp(pos.as_vec3() - 0.1, pos.as_vec3() + 1.1);
+        let velocity = normal * (1.0 + self.unit()) + Vec3::Y * self.unit() * 1.5;
+        let (life, size) = (0.4 + self.unit() * 0.4, 0.04 + self.unit() * 0.03);
+        self.push(Particle {
+            kind,
+            position: start,
+            velocity,
+            age: 0.0,
+            life,
+            size,
+        });
+    }
+
+    /// Приземление после падения: пыль из блока под ногами, больше — с большей высоты.
+    pub fn landing(&mut self, feet: Vec3, block: BlockId, fall: f32) {
+        let count = ((fall - 1.5) * 4.0).clamp(0.0, 30.0) as usize;
+        for _ in 0..count {
+            let Some(kind) = self.crumb(block) else {
+                return;
+            };
+            let angle = self.unit() * std::f32::consts::TAU;
+            let direction = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let position = feet + direction * 0.3 + Vec3::Y * 0.05;
+            let velocity =
+                direction * (1.5 + self.unit() * 2.0) + Vec3::Y * (1.0 + self.unit() * 1.5);
+            let (life, size) = (0.4 + self.unit() * 0.4, 0.04 + self.unit() * 0.03);
+            self.push(Particle {
+                kind,
+                position,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Всплеск при погружении в воду.
+    pub fn splash(&mut self, surface: Vec3) {
+        for _ in 0..28 {
+            let offset = self.spread() * Vec3::new(0.5, 0.0, 0.5);
+            let velocity = offset * 3.0 + Vec3::Y * (2.5 + self.unit() * 3.0);
+            let (life, size) = (0.6 + self.unit() * 0.5, 0.035 + self.unit() * 0.02);
+            self.push(Particle {
+                kind: ParticleKind::Droplet,
+                position: surface + offset,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Облачко на месте погибшего моба.
+    pub fn puff(&mut self, center: Vec3) {
+        for _ in 0..14 {
+            let offset = self.spread() * Vec3::new(0.4, 0.5, 0.4);
+            let velocity = offset * 1.5 + Vec3::Y * 0.4;
+            let (life, size) = (0.6 + self.unit() * 0.5, 0.12 + self.unit() * 0.1);
+            self.push(Particle {
+                kind: ParticleKind::Puff,
+                position: center + offset,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Брызги капель дождя: `rate` — сколько в секунду, `point` даёт случайную точку
+    /// земли под открытым небом рядом с игроком.
+    pub fn rain_splashes(
+        &mut self,
+        dt: f32,
+        rate: f32,
+        mut point: impl FnMut(f32, f32) -> Option<Vec3>,
+    ) {
+        self.splash_debt += rate * dt;
+        while self.splash_debt >= 1.0 {
+            self.splash_debt -= 1.0;
+            let (u, v) = (self.unit(), self.unit());
+            let Some(ground) = point(u, v) else {
+                continue;
+            };
+            for _ in 0..2 {
+                let offset = self.spread() * Vec3::new(0.3, 0.0, 0.3);
+                let velocity = offset * 2.0 + Vec3::Y * (1.2 + self.unit() * 1.2);
+                let life = 0.3 + self.unit() * 0.2;
+                self.push(Particle {
+                    kind: ParticleKind::Droplet,
+                    position: ground + offset + Vec3::Y * 0.02,
+                    velocity,
+                    age: 0.0,
+                    life,
+                    size: 0.025,
+                });
+            }
+        }
+    }
+
+    /// Частицы на кадр: источники вокруг камеры, пыль, физика и угасание.
+    pub fn update(&mut self, world: &World, camera: Vec3, dt: f32) {
+        self.read_emitters(world, camera);
+        self.emit(dt);
+        self.emit_dust(world, camera, dt);
+
+        for particle in &mut self.list {
+            particle.age += dt;
+            let (gravity, drag) = particle.physics();
+            particle.velocity.y -= gravity * dt;
+            particle.velocity *= (-drag * dt).exp();
+            if particle.kind == ParticleKind::Dust {
+                continue_dust(particle, dt);
+            }
+            let next = particle.position + particle.velocity * dt;
+            let solid = |p: Vec3| world.block(p.floor().as_ivec3()).is_solid();
+            if !solid(next) {
+                particle.position = next;
+                continue;
+            }
+            match particle.kind {
+                // Капли разбиваются, дым и пыль гаснут в стене.
+                ParticleKind::Droplet
+                | ParticleKind::Dust
+                | ParticleKind::Smoke
+                | ParticleKind::Puff => {
+                    particle.age = particle.life;
+                }
+                // Крошки и искры: по каждой оси отдельно — скользят по полу и стенам.
+                ParticleKind::Crumb { .. } | ParticleKind::Spark => {
+                    let mut position = particle.position;
+                    for axis in 0..3 {
+                        let mut moved = position;
+                        moved[axis] = next[axis];
+                        if solid(moved) {
+                            particle.velocity[axis] = 0.0;
+                            if axis == 1 {
+                                particle.velocity.x *= 0.6;
+                                particle.velocity.z *= 0.6;
+                            }
+                        } else {
+                            position = moved;
+                        }
+                    }
+                    particle.position = position;
+                }
+            }
+        }
+        self.list.retain(|particle| particle.age < particle.life);
+    }
+
+    /// Факелы, горящие печи и открытая лава в чанках вокруг камеры. Чанки без них в палитре
+    /// пропускаются целиком.
+    fn read_emitters(&mut self, world: &World, camera: Vec3) {
+        if self
+            .emitters_read
+            .is_some_and(|read| read.elapsed() < EMITTER_PERIOD)
+        {
+            return;
+        }
+        self.emitters_read = Some(Instant::now());
+        self.emitters.clear();
+        let (center, _) = ChunkPos::split(camera.floor().as_ivec3());
+        let r = EMITTER_CHUNK_RADIUS;
+        let mut lava = Vec::new();
+        for dy in -r..=r {
+            let cy = center.0.y + dy;
+            if !(MIN_CHUNK_Y..MAX_CHUNK_Y).contains(&cy) {
+                continue;
+            }
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let pos = ChunkPos(IVec3::new(center.0.x + dx, cy, center.0.z + dz));
+                    let Some(chunk) = world.chunk(pos) else {
+                        continue;
+                    };
+                    let palette = chunk.palette();
+                    let wanted = [BlockId::TORCH, BlockId::FURNACE_LIT, BlockId::LAVA];
+                    if !palette.iter().any(|block| wanted.contains(block)) {
+                        continue;
+                    }
+                    let origin = pos.0 * CHUNK_SIZE as i32;
+                    for y in 0..CHUNK_SIZE {
+                        for z in 0..CHUNK_SIZE {
+                            for x in 0..CHUNK_SIZE {
+                                let block = chunk.get(x, y, z);
+                                let world_pos = origin + IVec3::new(x as i32, y as i32, z as i32);
+                                match block {
+                                    BlockId::TORCH => {
+                                        self.emitters.push((world_pos, Emitter::Torch))
+                                    }
+                                    BlockId::FURNACE_LIT => {
+                                        self.emitters.push((world_pos, Emitter::Furnace))
+                                    }
+                                    BlockId::LAVA
+                                        if world.block(world_pos + IVec3::Y) == BlockId::AIR =>
+                                    {
+                                        lava.push(world_pos)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Ближняя лава важнее: дальние искры всё равно почти не видны.
+        let camera_block = camera.floor().as_ivec3();
+        lava.sort_by_key(|pos| (*pos - camera_block).length_squared());
+        lava.truncate(MAX_LAVA_EMITTERS);
+        self.emitters
+            .extend(lava.into_iter().map(|pos| (pos, Emitter::Lava)));
+    }
+
+    fn emit(&mut self, dt: f32) {
+        for index in 0..self.emitters.len() {
+            let (pos, emitter) = self.emitters[index];
+            let base = pos.as_vec3();
+            match emitter {
+                Emitter::Torch => {
+                    let flame = base + Vec3::new(0.5, 0.72, 0.5);
+                    if self.unit() < dt * 1.6 {
+                        let velocity = Vec3::new(0.0, 0.5, 0.0) + self.spread() * 0.05;
+                        let life = 1.6 + self.unit();
+                        self.push(Particle {
+                            kind: ParticleKind::Smoke,
+                            position: flame + Vec3::Y * 0.08,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size: 0.05,
+                        });
+                    }
+                    if self.unit() < dt * 0.8 {
+                        let velocity = Vec3::Y * 0.6 + self.spread() * 0.15;
+                        self.push(Particle {
+                            kind: ParticleKind::Spark,
+                            position: flame,
+                            velocity,
+                            age: 0.0,
+                            life: 0.5,
+                            size: 0.03,
+                        });
+                    }
+                }
+                Emitter::Furnace => {
+                    if self.unit() < dt * 2.0 {
+                        let offset = self.spread() * Vec3::new(0.3, 0.0, 0.3);
+                        let velocity = Vec3::Y * 0.7 + self.spread() * 0.05;
+                        let life = 2.0 + self.unit();
+                        self.push(Particle {
+                            kind: ParticleKind::Smoke,
+                            position: base + Vec3::new(0.5, 1.05, 0.5) + offset,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size: 0.08,
+                        });
+                    }
+                }
+                Emitter::Lava => {
+                    if self.unit() < dt * 0.12 {
+                        let position = base + Vec3::new(self.unit(), 1.0, self.unit());
+                        let velocity = self.spread() * Vec3::new(1.0, 0.0, 1.0)
+                            + Vec3::Y * (3.0 + self.unit() * 2.0);
+                        let life = 0.9 + self.unit() * 0.6;
+                        self.push(Particle {
+                            kind: ParticleKind::Spark,
+                            position,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size: 0.04,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Пылинки в воздухе вокруг камеры — только в пещерах и под толщей: на открытом месте
+    /// они выглядели бы как снег.
+    fn emit_dust(&mut self, world: &World, camera: Vec3, dt: f32) {
+        let sky = crate::world::lighting::sky_of(world.light_at(camera.floor().as_ivec3()));
+        if sky >= DUST_MAX_SKY_LIGHT {
+            return;
+        }
+        self.dust_debt += dt * 8.0;
+        while self.dust_debt >= 1.0 {
+            self.dust_debt -= 1.0;
+            let position = camera + self.spread() * 5.0;
+            if world.block(position.floor().as_ivec3()) != BlockId::AIR {
+                continue;
+            }
+            let velocity = self.spread() * 0.08;
+            let life = 4.0 + self.unit() * 3.0;
+            let size = 0.012 + self.unit() * 0.01;
+            self.push(Particle {
+                kind: ParticleKind::Dust,
+                position,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+}
+
+/// Пылинка блуждает: медленное случайное покачивание по фазе её возраста.
+fn continue_dust(particle: &mut Particle, dt: f32) {
+    let phase = particle.age * 0.7 + particle.position.x * 3.1;
+    particle.velocity +=
+        Vec3::new(phase.sin(), (phase * 1.3).cos() * 0.5, (phase * 0.8).cos()) * 0.02 * dt;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floor_world() -> World {
+        let mut world = World::default();
+        for z in -4..=4 {
+            for x in -4..=4 {
+                world.set_block(IVec3::new(x, 60, z), BlockId::STONE);
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn crumbs_fall_onto_the_floor_and_fade() {
+        let world = floor_world();
+        let mut particles = Particles::new(1);
+        particles.break_block(IVec3::new(0, 61, 0), BlockId::DIRT);
+        assert!(!particles.list.is_empty());
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        for _ in 0..30 {
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        let crumbs = particles
+            .list
+            .iter()
+            .filter(|p| matches!(p.kind, ParticleKind::Crumb { .. }));
+        for crumb in crumbs {
+            assert!(
+                crumb.position.y >= 61.0 - 1e-3,
+                "крошка провалилась: {crumb:?}"
+            );
+        }
+        for _ in 0..120 {
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        assert!(
+            particles
+                .list
+                .iter()
+                .all(|p| !matches!(p.kind, ParticleKind::Crumb { .. })),
+            "крошки должны погаснуть"
+        );
+    }
+
+    #[test]
+    fn torches_smoke_and_count_is_capped() {
+        let mut world = floor_world();
+        world.set_block(IVec3::new(1, 61, 1), BlockId::TORCH);
+        let mut particles = Particles::new(2);
+        let camera = Vec3::new(0.5, 62.0, 0.5);
+        for _ in 0..240 {
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        assert!(
+            particles.list.iter().any(|p| p.kind == ParticleKind::Smoke),
+            "факел должен дымить"
+        );
+        for _ in 0..400 {
+            particles.break_block(IVec3::new(0, 61, 0), BlockId::STONE);
+        }
+        assert_eq!(particles.list.len(), MAX_PARTICLES);
+    }
+}

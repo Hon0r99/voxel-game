@@ -28,13 +28,14 @@ use crate::{
     menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
     renderer::{
-        Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, RenderStats, Renderer, Sprite,
-        TINT_MAP_SIZE, TINT_TEXEL,
+        Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance, RenderStats,
+        Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL,
     },
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         entities::Entities,
         mobs::{MobContext, Mobs},
+        particles::Particles,
         player::Player,
         time::WorldClock,
         vitals::{Exposure, MAX_AIR, Vitals},
@@ -406,6 +407,7 @@ struct State {
     weather_view: WeatherView,
     vitals: Vitals,
     entities: Entities,
+    particles: Particles,
     /// Сундуки и печи мира.
     containers: Containers,
     /// Сундук или печь, открытые в окне инвентаря.
@@ -620,6 +622,7 @@ impl State {
             weather_view: WeatherView::new(seed),
             vitals,
             entities: Entities::default(),
+            particles: Particles::new(seed),
             containers,
             open_container: None,
             mobs: Mobs::new(seed),
@@ -814,6 +817,7 @@ impl State {
         }
         let pos = hit.block;
         self.world.set_block(pos, BlockId::AIR);
+        self.particles.break_block(pos, block);
         if let Some(stack) = self.gameplay.on_block_broken(block, pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
@@ -1529,6 +1533,7 @@ impl State {
             }
             self.update_entities(dt);
             self.update_mobs(dt);
+            self.update_particles(dt);
         }
         let simulated = Instant::now();
         self.camera.position = self.player.eye_position();
@@ -1536,6 +1541,12 @@ impl State {
         let underwater = eye_block == BlockId::WATER;
         if underwater && !self.was_underwater {
             self.audio.play(Sound::Splash);
+            let surface = self.camera.position.floor() + Vec3::new(0.0, 1.0, 0.0);
+            self.particles.splash(Vec3::new(
+                self.camera.position.x,
+                surface.y,
+                self.camera.position.z,
+            ));
         }
         self.was_underwater = underwater;
         self.update_haze(frame_time.as_secs_f32().min(MAX_FRAME_DT));
@@ -1572,6 +1583,7 @@ impl State {
             .flatten();
         self.update_mining(dt);
         self.renderer.set_sprites(self.item_sprites());
+        self.renderer.set_particles(self.particle_instances());
         self.renderer.set_models(self.mob_models());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
@@ -1652,6 +1664,11 @@ impl State {
     fn update_vitals(&mut self, dt: f32) {
         self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
         let fall = self.player.take_fall_distance();
+        if let Some(fall) = fall {
+            let feet = self.player.position;
+            let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
+            self.particles.landing(feet, below, fall);
+        }
         if self.gameplay.is_creative() {
             return;
         }
@@ -1764,7 +1781,12 @@ impl State {
             self.player.velocity += direction * 6.0 + Vec3::Y * 4.0;
             self.audio.play(Sound::Hurt);
         }
+        let mut puffs: Vec<Vec3> = Vec::new();
         for (position, stack) in events.drops {
+            if !puffs.contains(&position) {
+                puffs.push(position);
+                self.particles.puff(position + Vec3::Y * 0.5);
+            }
             self.drop_item(position, stack, Vec3::Y * 3.0);
         }
     }
@@ -1787,6 +1809,25 @@ impl State {
     }
 
     /// Спрайты выпавших предметов с освещением в их точке.
+    /// Частицы: физика, источники вокруг камеры, брызги дождя.
+    fn update_particles(&mut self, dt: f32) {
+        let camera = self.player.eye_position();
+        let rate = self.weather_view.splash_rate();
+        let view = &self.weather_view;
+        self.particles
+            .rain_splashes(dt, rate, |u, v| view.splash_point(camera, u, v));
+        self.particles.update(&self.world, camera, dt);
+    }
+
+    /// Частицы для отрисовки с освещением в их точке.
+    fn particle_instances(&self) -> Vec<ParticleInstance> {
+        self.particles
+            .list
+            .iter()
+            .map(|particle| ParticleInstance::of(particle, self.brightness_at(particle.position)))
+            .collect()
+    }
+
     fn item_sprites(&self) -> Vec<Sprite> {
         self.entities
             .items
@@ -1836,6 +1877,15 @@ impl State {
             self.mining = None;
         } else {
             self.mining = Some((pos, progress));
+            // Крошки с грани под прицелом, около десятка в секунду.
+            if self.rng.next() % 1000 < (dt * 12_000.0) as u64
+                && let Some(hit) = &self.target
+            {
+                let normal = hit.normal.as_vec3();
+                let point = pos.as_vec3() + Vec3::splat(0.5) + normal * 0.5;
+                self.particles
+                    .mining(pos, self.world.block(pos), point, normal);
+            }
         }
     }
 

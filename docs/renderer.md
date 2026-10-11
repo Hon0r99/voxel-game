@@ -39,7 +39,7 @@
   frustum из view_proj; туман (под водой — свой синий, иначе × дымка биома)
   direct_light(sun_angle) → направление, сила, цвет; prepare_shafts
   shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
-  sky.prepare, sprites.prepare, weather.prepare, models.prepare, clouds.prepare
+  sky.prepare, sprites.prepare, weather.prepare, particles.prepare, models.prepare, clouds.prepare
   occlusion.update(чанк камеры) → frustum ∩ reachable → visible
   аргументы отрисовки: opaque, decor (ближние), translucent (от дальних к ближним), тени каскадов
   lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
@@ -50,10 +50,11 @@
       группы 0/1/2 = кадр / текстуры блоков / тени
       opaque-пайплайн: чанки + декор
       LOD
-      спрайты, модели
+      спрайты, модели, крошки (particles.draw_solid)
       облака (не под водой)
       translucent-пайплайн: вода, лёд
       осадки и молнии (weather.rs, после воды, без записи глубины)
+      мягкие частицы: дым, искры, капли, пыль (particles.draw_soft)
       контур блока
   post.encode_effects: bloom, солнечные лучи
   post-pass → поверхность (sRGB): тональная кривая + bloom + лучи, прицел, карта, интерфейс

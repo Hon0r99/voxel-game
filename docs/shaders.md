@@ -18,6 +18,7 @@
 | `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
 | `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
 | `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: `drift` — x: дробный сдвиг, y: облачность |
+| `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
 | `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
 | `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |

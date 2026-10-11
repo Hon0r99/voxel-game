@@ -9,6 +9,7 @@ mod map_view;
 mod models;
 mod occlusion;
 mod outline;
+mod particles;
 mod placeholder_textures;
 mod post;
 mod shadows;
@@ -53,6 +54,8 @@ pub use models::ModelBox;
 use models::ModelRenderer;
 use occlusion::OcclusionCuller;
 use outline::BlockOutline;
+pub use particles::ParticleInstance;
+use particles::ParticleRenderer;
 use post::{HDR_FORMAT, PostProcess};
 use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
 use sky::SkyRenderer;
@@ -317,6 +320,8 @@ pub struct Renderer {
     sprite_list: Vec<Sprite>,
     weather: WeatherRenderer,
     weather_strips: Vec<WeatherStrip>,
+    particles: ParticleRenderer,
+    particle_list: Vec<ParticleInstance>,
     models: ModelRenderer,
     model_list: Vec<ModelBox>,
     gpu_timer: Option<GpuTimer>,
@@ -468,6 +473,7 @@ impl Renderer {
         let chunk_pool = ChunkPool::new(&device);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let weather = WeatherRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
+        let particles = ParticleRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let models = ModelRenderer::new(
             &device,
             &pipelines.layout,
@@ -506,6 +512,8 @@ impl Renderer {
             sprite_list: Vec::new(),
             weather,
             weather_strips: Vec::new(),
+            particles,
+            particle_list: Vec::new(),
             models,
             model_list: Vec::new(),
             gpu_timer,
@@ -600,6 +608,11 @@ impl Renderer {
         self.model_list = models;
     }
 
+    /// Частицы для следующих кадров.
+    pub fn set_particles(&mut self, particles: Vec<ParticleInstance>) {
+        self.particle_list = particles;
+    }
+
     /// Полосы дождя, снега и молний для следующих кадров.
     pub fn set_weather(&mut self, strips: Vec<WeatherStrip>) {
         self.weather_strips = strips;
@@ -688,6 +701,7 @@ impl Renderer {
         self.biome_tint.clear();
         self.sprite_list.clear();
         self.weather_strips.clear();
+        self.particle_list.clear();
         self.model_list.clear();
         self.set_outline(None);
         self.set_map_rect(None);
@@ -904,6 +918,8 @@ impl Renderer {
             .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
         self.weather
             .prepare(&self.device, &self.queue, &self.weather_strips);
+        self.particles
+            .prepare(&self.device, &self.queue, &self.particle_list);
         self.models
             .prepare(&self.device, &self.queue, &self.model_list);
         // Облака пересчитываются каждый кадр на CPU: радиус слоя ограничен, дальше их скрывает туман.
@@ -1075,6 +1091,7 @@ impl Renderer {
 
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
+            self.particles.draw_solid(&mut pass);
 
             // Облака — после непрозрачного мира (горы их закрывают), до воды.
             if !atmosphere.underwater {
@@ -1086,8 +1103,9 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
             self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
-            // Дождь и снег — поверх воды.
+            // Дождь и снег — поверх воды, за ними дым, искры и капли.
             self.weather.draw(&mut pass);
+            self.particles.draw_soft(&mut pass);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
         }
@@ -1590,7 +1608,7 @@ mod tests {
         center: glam::IVec2,
         radius: i32,
         edits: &[(glam::IVec3, crate::world::block::BlockId)],
-    ) {
+    ) -> crate::world::World {
         use crate::world::{
             World,
             lighting::{LightRegion, compute_column_light},
@@ -1650,6 +1668,7 @@ mod tests {
                 renderer.upload_chunk_mesh(pos, &mesh, true);
             }
         }
+        world
     }
 
     /// Пейзаж вокруг точки `LANDSCAPE=x,z` (по умолчанию — горы у начала мира; камера ближе
@@ -1844,7 +1863,8 @@ mod tests {
             let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
             edits.push((pos, block));
         }
-        load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, &edits);
+        let world =
+            load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, &edits);
 
         // Дальний рельеф — ближние уровни (до километра).
         load_preview_lod(&mut renderer, &generator, glam::IVec2::ZERO, radius, 3);
@@ -1978,6 +1998,29 @@ mod tests {
             Vec3::new(camp.x as f32 + 0.5, ground + 4.0, camp.y as f32 + 8.0),
             Vec3::new(camp.x as f32 + 0.5, ground, camp.y as f32),
         );
+        // Частицы: дым факелов и печи, искры лавы, крошки только что разбитого блока.
+        let mut particles = crate::simulation::particles::Particles::new(3);
+        for step in 0..240 {
+            if step == 228 {
+                let broken = glam::IVec3::new(camp.x + 2, camp_ground, camp.y + 4);
+                particles.break_block(broken, BlockId::STONE);
+            }
+            particles.update(&world, camera.position, 1.0 / 60.0);
+        }
+        renderer.set_particles(
+            particles
+                .list
+                .iter()
+                .map(|particle| {
+                    // Как `State::brightness_at`: ночь, свет от блоков.
+                    use crate::world::lighting;
+                    let light = world.light_at(particle.position.floor().as_ivec3());
+                    let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * 0.2;
+                    let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
+                    ParticleInstance::of(particle, sky.max(block).max(0.06))
+                })
+                .collect(),
+        );
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-6.png");
@@ -1985,6 +2028,7 @@ mod tests {
         println!("превью: {}", path.display());
 
         // Седьмой кадр: тёмная стена выемки вдали от лавы — её освещает только факел в руке.
+        renderer.set_particles(Vec::new());
         let camera = Camera::looking_at(
             Vec3::new(camp.x as f32 + 0.5, ground + 2.6, camp.y as f32 + 5.0),
             Vec3::new(camp.x as f32 + 0.5, ground + 2.0, camp.y as f32 + 11.0),
@@ -2064,6 +2108,7 @@ mod tests {
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let _weather = WeatherRenderer::new(&device, &pipelines.layout, format);
+        let _particles = ParticleRenderer::new(&device, &pipelines.layout, format);
         let _models =
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);

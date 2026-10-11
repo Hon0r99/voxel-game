@@ -53,7 +53,7 @@ cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 
 | Команда | Результат |
 |---------|-----------|
-| `cargo test world_preview -- --ignored` | `target/world-preview.png` (берег с мобами + три ближних уровня LOD), `-2` (лес утром, тени), `-3` (закат, блики на воде), `-4` (склон: полублоки, деревья), `-5` (экран карты), `-6` (ночь: лава, факелы, печь), `-7` (стена при факеле в руке), `-8` (гроза: дождь, молния, мокрая земля) |
+| `cargo test world_preview -- --ignored` | `target/world-preview.png` (берег с мобами + три ближних уровня LOD), `-2` (лес утром, тени), `-3` (закат, блики на воде), `-4` (склон: полублоки, деревья), `-5` (экран карты), `-6` (ночь: лава, факелы, печь, частицы — дым, искры, крошки), `-7` (стена при факеле в руке), `-8` (гроза: дождь, молния, мокрая земля) |
 | `LANDSCAPE=x,z LANDSCAPE_SUN=0.3 LANDSCAPE_DISTANCE=1 cargo test --release landscape_preview -- --ignored` | `target/landscape-preview.png`: чанки радиусом 16 + все уровни LOD с кольцами по умолчанию (по умолчанию x,z = 224,1024, солнце 0.9) |
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png`, `-2.png` — все породы деревьев |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-10..-13` — меню) |

@@ -2,6 +2,7 @@
 
 pub mod entities;
 pub mod mobs;
+pub mod particles;
 pub mod pathfinding;
 pub mod player;
 pub mod time;

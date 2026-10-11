@@ -75,7 +75,7 @@
 
 - **Сделать дождь чаще/реже** — `CLEAR_DURATION`, `STORM_DURATION`, `THUNDER_CHANCE`.
 - **Новый биом без осадков или со снегом** — `Biome::precipitation`.
-- **Брызги капель на земле** — частицы (фаза I) по верхним столбам `WeatherView::height`.
+- **Брызги капель на земле** — `WeatherView::splash_point` / `splash_rate` → `Particles::rain_splashes` ([particles.md](particles.md)).
 - **Новый вид полосы** — вариант `WeatherKind`, ветка в `fs_main` (`params.x`).
 
 ## Тесты
