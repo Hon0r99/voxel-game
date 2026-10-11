@@ -911,6 +911,18 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleSsao)),
         ),
         (
+            format!(
+                "Облака: {}",
+                if settings.volumetric_clouds {
+                    "объёмные"
+                } else {
+                    "простые"
+                }
+            ),
+            None,
+            Some(wrap(SettingChange::ToggleClouds)),
+        ),
+        (
             match settings.lod_horizon {
                 0 => "Горизонт: выкл".into(),
                 km => format!("Горизонт: {km} км"),

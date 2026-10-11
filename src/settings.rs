@@ -23,6 +23,8 @@ pub struct Settings {
     pub lod_blend: i32,
     /// Затенение углов (SSAO) и контактные тени.
     pub ssao: bool,
+    /// Объёмные облака с тенями на земле; иначе — плоский слой.
+    pub volumetric_clouds: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             lod_detail: 2,
             lod_blend: 2,
             ssao: true,
+            volumetric_clouds: true,
         }
     }
 }
@@ -53,6 +56,7 @@ pub enum SettingChange {
     LodDetail(i32),
     LodBlend(i32),
     ToggleSsao,
+    ToggleClouds,
 }
 
 impl Settings {
@@ -95,7 +99,7 @@ impl Settings {
     fn serialize(&self) -> String {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
-             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\n",
+             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -103,7 +107,8 @@ impl Settings {
             self.lod_horizon,
             self.lod_detail,
             self.lod_blend,
-            self.ssao
+            self.ssao,
+            self.volumetric_clouds
         )
     }
 
@@ -155,6 +160,11 @@ impl Settings {
                         settings.ssao = v;
                     }
                 }
+                "volumetric_clouds" => {
+                    if let Ok(v) = value.parse() {
+                        settings.volumetric_clouds = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -181,6 +191,7 @@ impl Settings {
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
+            SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
         }
         self.clamp();
     }
@@ -221,6 +232,7 @@ mod tests {
             lod_detail: 3,
             lod_blend: 0,
             ssao: false,
+            volumetric_clouds: false,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 

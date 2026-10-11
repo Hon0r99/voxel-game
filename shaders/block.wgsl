@@ -37,6 +37,8 @@ struct Frame {
     inverse_view_proj: mat4x4<f32>,
     // xy — размер кадра в пикселях, z = 1 — затенение SSAO посчитано (renderer/ssao.rs).
     screen: vec4<f32>,
+    // x — сдвиг ветра облаков, y — облачность, z = 1 — объёмные облака (тени на земле).
+    clouds: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -51,6 +53,18 @@ var tint_sampler: sampler;
 // Затенение SSAO половинного разрешения: r — рассеянный свет, g — прямой (контактные тени).
 @group(0) @binding(3)
 var screen_occlusion: texture_2d<f32>;
+
+// Шум объёмных облаков (renderer/cloud_volume.rs) и сэмплер с повтором — тени облаков.
+@group(0) @binding(4)
+var cloud_noise: texture_3d<f32>;
+
+@group(0) @binding(5)
+var cloud_sampler: sampler;
+
+// Слой облаков и масштаб их формы — как в cloud_volume.wgsl.
+const CLOUD_BOTTOM: f32 = 180.0;
+const CLOUD_TOP: f32 = 250.0;
+const CLOUD_SHAPE_SCALE: f32 = 768.0;
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -237,6 +251,24 @@ fn fs_depth(input: VertexOutput) {
     _ = surface_color(input);
 }
 
+// Тень облака: точка слоя облаков на луче к светилу и плотность формы в ней (как у
+// `density` в cloud_volume.wgsl, без мелкой эрозии).
+fn cloud_shadow(position: vec3<f32>) -> f32 {
+    let toward = frame.light_direction.xyz;
+    if frame.clouds.z < 0.5 || toward.y < 0.05 {
+        return 1.0;
+    }
+    let middle = (CLOUD_BOTTOM + CLOUD_TOP) * 0.5;
+    let along = (middle - position.y) / toward.y;
+    if along <= 0.0 {
+        return 1.0;
+    }
+    let point = position + toward * along + vec3<f32>(frame.clouds.x, 0.0, 0.0);
+    let shape = textureSampleLevel(cloud_noise, cloud_sampler, point / CLOUD_SHAPE_SCALE, 0.0).r;
+    let threshold = 1.0 - mix(0.42, 0.85, frame.clouds.y);
+    return 1.0 - 0.7 * smoothstep(threshold, threshold + 0.22, shape);
+}
+
 // Затенение SSAO в пикселе: (рассеянный, прямой); без него — (1, 1).
 fn occlusion_at(pixel: vec2<f32>) -> vec2<f32> {
     if frame.screen.z < 0.5 {
@@ -265,7 +297,7 @@ fn shade(input: VertexOutput, use_occlusion: bool) -> Shaded {
     if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {
         sunlit *= shadow(input.world_position, normal);
     }
-    sunlit *= screen.y;
+    sunlit *= screen.y * cloud_shadow(input.world_position);
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     let sky = (vec3<f32>(ambient) + direct) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —

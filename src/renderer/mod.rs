@@ -1,6 +1,7 @@
 mod biome_tint;
 mod camera;
 mod chunk_pool;
+mod cloud_volume;
 mod clouds;
 mod crosshair;
 mod font;
@@ -46,6 +47,7 @@ use crate::world::{
     meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
     visibility::ChunkVisibility,
 };
+use cloud_volume::{CloudLight, CloudVolume};
 use clouds::CloudLayer;
 use crosshair::Crosshair;
 pub use font::has_glyph;
@@ -203,6 +205,8 @@ struct FrameUniform {
     inverse_view_proj: [[f32; 4]; 4],
     /// xy — размер кадра в пикселях, z = 1 — затенение SSAO посчитано в этом кадре.
     screen: [f32; 4],
+    /// x — сдвиг ветра облаков, y — облачность, z = 1 — объёмные облака (и их тени).
+    clouds: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -324,6 +328,9 @@ pub struct Renderer {
     /// Затенение углов и контактные тени по проходу глубины.
     ssao: Ssao,
     ssao_enabled: bool,
+    /// Объёмные облака; без них — плоский слой `clouds`.
+    cloud_volume: CloudVolume,
+    volumetric_clouds: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -448,12 +455,15 @@ impl Renderer {
         let biome_tint = BiomeTint::new(&device);
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
+        let cloud_volume =
+            CloudVolume::new(&device, &queue, &depth.view, config.width, config.height);
         let frame_bind_group = frame_bind_group(
             &device,
             &pipelines.frame_layout,
             &frame_buffer,
             &biome_tint,
             ssao.output(),
+            &cloud_volume,
         );
         let cascade_buffers: [_; CASCADE_COUNT] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -470,6 +480,7 @@ impl Renderer {
                 &cascade_buffers[index],
                 &biome_tint,
                 ssao.output(),
+                &cloud_volume,
             )
         });
 
@@ -534,6 +545,8 @@ impl Renderer {
             scene,
             ssao,
             ssao_enabled: true,
+            cloud_volume,
+            volumetric_clouds: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -588,6 +601,8 @@ impl Renderer {
         );
         self.ssao
             .resize(&self.device, &self.depth.view, width, height);
+        self.cloud_volume
+            .resize(&self.device, &self.depth.view, width, height);
         self.rebuild_frame_bind_groups();
         self.crosshair
             .resize(&self.queue, width, height, scale_factor);
@@ -640,6 +655,7 @@ impl Renderer {
             &self.frame_buffer,
             &self.biome_tint,
             self.ssao.output(),
+            &self.cloud_volume,
         );
         for (group, buffer) in self
             .cascade_bind_groups
@@ -652,8 +668,14 @@ impl Renderer {
                 buffer,
                 &self.biome_tint,
                 self.ssao.output(),
+                &self.cloud_volume,
             );
         }
+    }
+
+    /// Объёмные облака с тенями на земле или прежний плоский слой.
+    pub fn set_volumetric_clouds(&mut self, enabled: bool) {
+        self.volumetric_clouds = enabled;
     }
 
     /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
@@ -929,6 +951,20 @@ impl Renderer {
             toward_light,
             light_strength,
         );
+        self.cloud_volume.prepare(
+            &self.queue,
+            view_projection,
+            camera.position,
+            atmosphere.time,
+            &CloudLight {
+                toward_light,
+                strength: light_strength,
+                color: light_color,
+                sky: atmosphere.sky_color,
+                daylight: atmosphere.daylight,
+                overcast: atmosphere.overcast,
+            },
+        );
         self.post.prepare_shafts(
             &self.queue,
             view_projection,
@@ -981,6 +1017,12 @@ impl Renderer {
                 self.config.width as f32,
                 self.config.height as f32,
                 f32::from(u8::from(self.ssao_enabled)),
+                0.0,
+            ],
+            clouds: [
+                CloudVolume::wind(atmosphere.time),
+                atmosphere.overcast,
+                f32::from(u8::from(self.volumetric_clouds)),
                 0.0,
             ],
         };
@@ -1228,9 +1270,32 @@ impl Renderer {
             self.particles.draw_solid(&mut pass);
 
             // Облака — после непрозрачного мира (горы их закрывают), до воды.
-            if !atmosphere.underwater {
+            if !atmosphere.underwater && !self.volumetric_clouds {
                 self.clouds.draw(&mut pass, &self.frame_bind_group);
             }
+        }
+
+        // Объёмные облака: луч по глубине кадра и наложение — до копии кадра, чтобы вода
+        // их отражала.
+        if self.volumetric_clouds && !atmosphere.underwater {
+            self.cloud_volume.encode_march(&mut encoder);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud-composite-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.post.hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.cloud_volume.draw_composite(&mut pass);
         }
 
         // Вода видит кадр под собой: копия цвета, глубина — только для чтения.
@@ -1313,7 +1378,9 @@ fn frame_bind_group(
     frame_buffer: &wgpu::Buffer,
     tint: &BiomeTint,
     occlusion: &wgpu::TextureView,
+    clouds: &CloudVolume,
 ) -> wgpu::BindGroup {
+    let (noise, noise_sampler) = clouds.noise();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("frame-bind-group"),
         layout,
@@ -1333,6 +1400,14 @@ fn frame_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(occlusion),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(noise),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(noise_sampler),
             },
         ],
     })
@@ -1402,6 +1477,23 @@ impl WorldPipelines {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                // Шум облаков и сэмплер с повтором — тени облаков (`cloud_volume.rs`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1621,12 +1713,14 @@ mod tests {
         });
         let occlusion_depth = DepthTexture::new(&device, 64, 64);
         let ssao = Ssao::new(&device, &occlusion_depth.view, 64, 64);
+        let cloud_volume = CloudVolume::new(&device, &queue, &occlusion_depth.view, 64, 64);
         let frame_bind_group = frame_bind_group(
             &device,
             &pipelines.frame_layout,
             &frame_buffer,
             &BiomeTint::new(&device),
             ssao.output(),
+            &cloud_volume,
         );
 
         let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
@@ -2386,6 +2480,8 @@ mod tests {
         let ssao = Ssao::new(&device, &ssao_depth.view, 64, 64);
         let mut ssao_encoder = device.create_command_encoder(&Default::default());
         ssao.encode(&mut ssao_encoder);
+        let clouds = CloudVolume::new(&device, &queue, &ssao_depth.view, 64, 64);
+        clouds.encode_march(&mut ssao_encoder);
         queue.submit([ssao_encoder.finish()]);
         let _models =
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);

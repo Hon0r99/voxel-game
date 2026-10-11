@@ -213,6 +213,7 @@ impl Shell {
             settings.vsync,
         ));
         renderer.set_ssao(settings.ssao);
+        renderer.set_volumetric_clouds(settings.volumetric_clouds);
 
         Self {
             window,
@@ -336,6 +337,10 @@ impl MenuMode {
                     }
                     SettingChange::ToggleSsao => {
                         self.shell.renderer.set_ssao(self.shell.settings.ssao);
+                    }
+                    SettingChange::ToggleClouds => {
+                        let volumetric = self.shell.settings.volumetric_clouds;
+                        self.shell.renderer.set_volumetric_clouds(volumetric);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1071,6 +1076,10 @@ impl State {
                         self.input.sensitivity = self.settings.sensitivity;
                     }
                     SettingChange::ToggleSsao => self.renderer.set_ssao(self.settings.ssao),
+                    SettingChange::ToggleClouds => {
+                        self.renderer
+                            .set_volumetric_clouds(self.settings.volumetric_clouds);
+                    }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
                         self.renderer.set_vsync(self.vsync);
