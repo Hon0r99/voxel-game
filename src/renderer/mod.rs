@@ -63,7 +63,7 @@ use occlusion::OcclusionCuller;
 use outline::BlockOutline;
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
-use post::{HDR_FORMAT, PostProcess};
+use post::{GradeInput, HDR_FORMAT, PostProcess};
 use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
@@ -336,6 +336,8 @@ pub struct Renderer {
     /// Объёмные облака; без них — плоский слой `clouds`.
     cloud_volume: CloudVolume,
     volumetric_clouds: bool,
+    /// Цветокоррекция в финальном проходе.
+    color_grading: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -552,6 +554,7 @@ impl Renderer {
             ssao_enabled: true,
             cloud_volume,
             volumetric_clouds: true,
+            color_grading: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -681,6 +684,11 @@ impl Renderer {
     /// Объёмные облака с тенями на земле или прежний плоский слой.
     pub fn set_volumetric_clouds(&mut self, enabled: bool) {
         self.volumetric_clouds = enabled;
+    }
+
+    /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
+    pub fn set_color_grading(&mut self, enabled: bool) {
+        self.color_grading = enabled;
     }
 
     /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
@@ -987,6 +995,16 @@ impl Renderer {
             camera,
             aspect,
             (toward_light, shaft_strength, light_color),
+        );
+        self.post.prepare_grade(
+            &self.queue,
+            GradeInput {
+                sun_height: atmosphere.sun_angle.sin(),
+                overcast: atmosphere.overcast,
+                underwater: atmosphere.underwater,
+                time: (atmosphere.time % ANIMATION_PERIOD) as f32,
+                enabled: self.color_grading,
+            },
         );
         // Какие каскады теней перерисовать в этом кадре (дальние — через кадр).
         let cascade_updates = self.pipelines.shadows.plan(

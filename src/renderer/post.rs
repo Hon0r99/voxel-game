@@ -16,6 +16,62 @@ const EXPOSURE: f32 = 1.0;
 const BLOOM_INTENSITY: f32 = 0.35;
 /// Уровней цепочки свечения (первый — половина разрешения).
 const BLOOM_LEVELS: u32 = 6;
+/// Размер `Settings` финального прохода (`post.wgsl`).
+const SETTINGS_SIZE: u64 = 64;
+
+/// Параметры финального прохода на кадр: время суток, погода, камера под водой.
+#[derive(Clone, Copy, Debug)]
+pub struct GradeInput {
+    /// Высота солнца: синус угла (`Atmosphere::sun_angle`), < 0 — ночь.
+    pub sun_height: f32,
+    pub overcast: f32,
+    pub underwater: bool,
+    /// Секунды по модулю часа.
+    pub time: f32,
+    pub enabled: bool,
+}
+
+/// `Settings` прохода: экспозиция и свечение, затем цветокоррекция. Ночью — холоднее и менее
+/// насыщенно, на восходе и закате — тёплые света, в непогоду — серее.
+fn post_settings(input: GradeInput) -> [f32; 16] {
+    let smoothstep = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let night = 1.0 - smoothstep(-0.15, 0.1, input.sun_height);
+    let twilight = (1.0 - smoothstep(0.0, 0.3, input.sun_height.abs())) * (1.0 - night);
+    let mix3 = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let saturation = 1.08 - 0.18 * night - 0.12 * input.overcast;
+    let contrast = 1.04;
+    let vignette = 0.06;
+    let shadow = mix3([0.97, 0.99, 1.04], [0.90, 0.96, 1.12], night);
+    let highlight = mix3([1.02, 1.0, 0.97], [1.08, 0.99, 0.88], twilight);
+    let flag = |on: bool| f32::from(u8::from(on));
+    [
+        EXPOSURE,
+        BLOOM_INTENSITY,
+        flag(input.enabled),
+        flag(input.underwater),
+        saturation,
+        contrast,
+        vignette,
+        input.time,
+        shadow[0],
+        shadow[1],
+        shadow[2],
+        0.25 + 0.15 * night,
+        highlight[0],
+        highlight[1],
+        highlight[2],
+        0.2 + 0.2 * twilight,
+    ]
+}
 
 pub struct PostProcess {
     pipeline: wgpu::RenderPipeline,
@@ -63,7 +119,7 @@ impl PostProcess {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(16),
+                        min_binding_size: wgpu::BufferSize::new(SETTINGS_SIZE),
                     },
                     count: None,
                 },
@@ -89,14 +145,20 @@ impl PostProcess {
         );
         let settings = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post-settings"),
-            size: 16,
+            size: SETTINGS_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         queue.write_buffer(
             &settings,
             0,
-            bytemuck::cast_slice(&[EXPOSURE, BLOOM_INTENSITY, 0.0, 0.0]),
+            bytemuck::cast_slice(&post_settings(GradeInput {
+                sun_height: 1.0,
+                overcast: 0.0,
+                underwater: false,
+                time: 0.0,
+                enabled: true,
+            })),
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("post-sampler"),
@@ -144,6 +206,15 @@ impl PostProcess {
             &self.bloom,
             &self.shafts,
             &self.sampler,
+        );
+    }
+
+    /// Цветокоррекция кадра (`post_settings`).
+    pub fn prepare_grade(&self, queue: &wgpu::Queue, input: GradeInput) {
+        queue.write_buffer(
+            &self.settings,
+            0,
+            bytemuck::cast_slice(&post_settings(input)),
         );
     }
 

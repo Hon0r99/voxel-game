@@ -197,10 +197,11 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | `lod_horizon` | 4 км | `LOD_HORIZONS` = 0 (выкл), 1, 2, 4, 8 |
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
+| `color_grading` | true | цветокоррекция кадра ([renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess)) |
 
 Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
 `clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao` (→ `renderer.set_ssao`), `ToggleClouds` (→ `renderer.set_volumetric_clouds`),
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao` (→ `renderer.set_ssao`), `ToggleClouds` (→ `renderer.set_volumetric_clouds`), `ToggleGrading` (→ `renderer.set_color_grading`),
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
 `apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.

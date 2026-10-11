@@ -923,6 +923,18 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleClouds)),
         ),
         (
+            format!(
+                "Цветокоррекция: {}",
+                if settings.color_grading {
+                    "вкл"
+                } else {
+                    "выкл"
+                }
+            ),
+            None,
+            Some(wrap(SettingChange::ToggleGrading)),
+        ),
+        (
             match settings.lod_horizon {
                 0 => "Горизонт: выкл".into(),
                 km => format!("Горизонт: {km} км"),

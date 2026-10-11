@@ -25,6 +25,8 @@ pub struct Settings {
     pub ssao: bool,
     /// Объёмные облака с тенями на земле; иначе — плоский слой.
     pub volumetric_clouds: bool,
+    /// Цветокоррекция кадра по времени суток.
+    pub color_grading: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             lod_blend: 2,
             ssao: true,
             volumetric_clouds: true,
+            color_grading: true,
         }
     }
 }
@@ -57,6 +60,7 @@ pub enum SettingChange {
     LodBlend(i32),
     ToggleSsao,
     ToggleClouds,
+    ToggleGrading,
 }
 
 impl Settings {
@@ -99,7 +103,8 @@ impl Settings {
     fn serialize(&self) -> String {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
-             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n",
+             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
+             color_grading={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -108,7 +113,8 @@ impl Settings {
             self.lod_detail,
             self.lod_blend,
             self.ssao,
-            self.volumetric_clouds
+            self.volumetric_clouds,
+            self.color_grading
         )
     }
 
@@ -165,6 +171,11 @@ impl Settings {
                         settings.volumetric_clouds = v;
                     }
                 }
+                "color_grading" => {
+                    if let Ok(v) = value.parse() {
+                        settings.color_grading = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -192,6 +203,7 @@ impl Settings {
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
+            SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
         }
         self.clamp();
     }
@@ -233,6 +245,7 @@ mod tests {
             lod_blend: 0,
             ssao: false,
             volumetric_clouds: false,
+            color_grading: false,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 

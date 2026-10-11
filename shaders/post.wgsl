@@ -5,8 +5,14 @@
 var hdr: texture_2d<f32>;
 
 struct Settings {
-    // x — экспозиция, y — сила свечения.
+    // x — экспозиция, y — сила свечения, z = 1 — цветокоррекция, w = 1 — камера под водой.
     exposure: vec4<f32>,
+    // x — насыщенность, y — контраст, z — сила виньетки, w — время (секунды, по модулю часа).
+    grade: vec4<f32>,
+    // rgb — оттенок теней, a — его сила.
+    shadow_tint: vec4<f32>,
+    // rgb — оттенок светов, a — его сила.
+    highlight_tint: vec4<f32>,
 };
 
 @group(0) @binding(1)
@@ -46,12 +52,72 @@ fn shoulder(x: vec3<f32>) -> vec3<f32> {
     return select(x, vec3<f32>(compressed), x > vec3<f32>(KNEE));
 }
 
+fn luminance(color: vec3<f32>) -> f32 {
+    return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Цветокоррекция после кривой (цвет в 0..1, линейный): насыщенность, контраст в
+// перцептивном пространстве (корень ≈ гамма), холодные тени и тёплые света по времени суток,
+// мягкая виньетка. По образцу `color_grade` из Minerust (composite.wgsl).
+fn color_grade(color_in: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let luma = luminance(color_in);
+    var color = mix(vec3<f32>(luma), color_in, settings.grade.x);
+    var perceptual = sqrt(max(color, vec3<f32>(0.0)));
+    perceptual = (perceptual - vec3<f32>(0.5)) * settings.grade.y + vec3<f32>(0.5);
+    color = max(perceptual, vec3<f32>(0.0));
+    color *= color;
+
+    let tone = sqrt(luma);
+    let shadows = 1.0 - smoothstep(0.08, 0.55, tone);
+    let highlights = smoothstep(0.55, 0.95, tone);
+    color *= mix(vec3<f32>(1.0), settings.shadow_tint.rgb, shadows * settings.shadow_tint.a);
+    color *= mix(vec3<f32>(1.0), settings.highlight_tint.rgb, highlights * settings.highlight_tint.a);
+
+    var centered = uv * 2.0 - 1.0;
+    let size = vec2<f32>(textureDimensions(hdr));
+    centered.x *= size.x / size.y;
+    let vignette = 1.0 - smoothstep(0.45, 1.9, dot(centered, centered)) * settings.grade.z;
+    return clamp(color * vignette, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Шум для дизеринга (interleaved gradient noise): равномерный, без узора, дёшев.
+fn dither_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Поверхность хранит 8 бит в sRGB: плавные градиенты неба и тумана распадаются на полосы.
+// Шум в полшага sRGB, пересчитанный в линейный цвет (производная кривой sRGB), их скрывает.
+fn dither(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let step_linear = max(vec3<f32>(1.0 / 12.92), 2.2 * pow(max(color, vec3<f32>(1e-5)), vec3<f32>(1.2 / 2.2))) / 255.0;
+    let noise = dither_noise(pixel) - dither_noise(pixel + vec2<f32>(19.0, 47.0));
+    return max(color + step_linear * noise * 0.5, vec3<f32>(0.0));
+}
+
+// Кадр мира с лёгким расхождением каналов к краям экрана — под водой.
+fn scene(pixel: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+    let base = textureLoad(hdr, pixel, 0).rgb;
+    if settings.exposure.w < 0.5 {
+        return base;
+    }
+    let size = vec2<i32>(textureDimensions(hdr));
+    let radial = (uv - vec2<f32>(0.5)) * 2.0;
+    let shift = vec2<i32>(round(radial * f32(size.y) * (0.0012 + 0.0003 * sin(settings.grade.w * 0.8))));
+    let limit = size - vec2<i32>(1);
+    let red = textureLoad(hdr, clamp(pixel + shift, vec2<i32>(0), limit), 0).r;
+    let blue = textureLoad(hdr, clamp(pixel - shift, vec2<i32>(0), limit), 0).b;
+    return vec3<f32>(red, base.g, blue);
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(input.position.xy);
     let uv = input.position.xy / vec2<f32>(textureDimensions(hdr));
     let glow = textureSampleLevel(bloom, linear_sampler, uv, 0.0).rgb;
     let rays = textureSampleLevel(shafts, linear_sampler, uv, 0.0).rgb;
-    let color = textureLoad(hdr, pixel, 0).rgb + glow * settings.exposure.y + rays;
-    return vec4<f32>(shoulder(max(color * settings.exposure.x, vec3<f32>(0.0))), 1.0);
+    let color = scene(pixel, uv) + glow * settings.exposure.y + rays;
+    var mapped = shoulder(max(color * settings.exposure.x, vec3<f32>(0.0)));
+    if settings.exposure.z > 0.5 {
+        mapped = color_grade(mapped, uv);
+    }
+    return vec4<f32>(dither(mapped, input.position.xy), 1.0);
 }

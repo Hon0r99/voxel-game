@@ -231,6 +231,7 @@ impl Shell {
         ));
         renderer.set_ssao(settings.ssao);
         renderer.set_volumetric_clouds(settings.volumetric_clouds);
+        renderer.set_color_grading(settings.color_grading);
 
         Self {
             window,
@@ -361,6 +362,10 @@ impl MenuMode {
                     SettingChange::ToggleClouds => {
                         let volumetric = self.shell.settings.volumetric_clouds;
                         self.shell.renderer.set_volumetric_clouds(volumetric);
+                    }
+                    SettingChange::ToggleGrading => {
+                        let grading = self.shell.settings.color_grading;
+                        self.shell.renderer.set_color_grading(grading);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1113,6 +1118,9 @@ impl State {
                     SettingChange::ToggleClouds => {
                         self.renderer
                             .set_volumetric_clouds(self.settings.volumetric_clouds);
+                    }
+                    SettingChange::ToggleGrading => {
+                        self.renderer.set_color_grading(self.settings.color_grading);
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
