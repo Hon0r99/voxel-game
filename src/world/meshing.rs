@@ -4,7 +4,7 @@ use glam::{IVec3, UVec3};
 
 use super::{
     MIN_CHUNK_Y, World,
-    block::{BlockId, BlockShape, Face, RenderLayer, TextureId},
+    block::{BlockId, BlockShape, Face, Facing, RenderLayer, TextureId},
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
     shape::{self, Cuboid},
@@ -530,7 +530,10 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                 let cell = IVec3::new(x, y, z);
                 let block = neighborhood.get(cell);
                 let def = block.def();
-                if !matches!(def.shape, BlockShape::Slab | BlockShape::Post { .. }) {
+                if !matches!(
+                    def.shape,
+                    BlockShape::Slab | BlockShape::Post { .. } | BlockShape::Bed { .. }
+                ) {
                     continue;
                 }
                 let Some(textures) = def.textures else {
@@ -592,14 +595,18 @@ enum CuboidRole {
     /// Центр бруса и его полутолщина.
     Center(u8),
     Arm(Face),
+    /// Ножка кровати: верх упирается в днище.
+    Leg,
 }
 
 impl CuboidRole {
     /// Роль части по её номеру в `shape::cuboids`: у бруса центр, затем отростки
     /// в порядке `Face::ALL`.
     fn of(block_shape: BlockShape, index: usize, arms: shape::Arms) -> Self {
-        let BlockShape::Post { radius } = block_shape else {
-            return Self::Whole;
+        let radius = match block_shape {
+            BlockShape::Post { radius } => radius,
+            BlockShape::Bed { .. } if index > 0 => return Self::Leg,
+            _ => return Self::Whole,
         };
         if index == 0 {
             return Self::Center(radius);
@@ -618,6 +625,7 @@ impl CuboidRole {
             // Грань центра закрыта, только если отросток той же толщины.
             Self::Center(radius) => arms[face.index()] >= radius,
             Self::Arm(direction) => face == direction || face == direction.opposite(),
+            Self::Leg => face == Face::PosY,
         }
     }
 }
@@ -705,6 +713,22 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
         }
     }
     mesh
+}
+
+/// Текстуры кровати повёрнуты к изголовью: у верха `v` — расстояние от изголовья, у боков
+/// `u` — тоже (на обоих боках подушка с одной стороны); торцы — как у куба.
+fn bed_uv(uv: &mut [u32; 2], face: Face, facing: Facing, local: [u32; 3]) {
+    let axis = facing.face().axis();
+    let from_head = if facing.face().normal()[axis] > 0 {
+        SUB - local[axis]
+    } else {
+        local[axis]
+    };
+    match face.axis() {
+        1 => *uv = [local[2 - axis], from_head],
+        side if side != axis => uv[0] = from_head,
+        _ => {}
+    }
 }
 
 /// Листва: качающийся полупрозрачный куб (листья, хвоя).
@@ -841,10 +865,15 @@ impl MeshData {
             let light_cell = if on_border {
                 let front = cell + IVec3::from(face.normal());
                 let neighbor = neighborhood.get(front);
-                // Соседние полублоки закрывают друг другу бока.
+                // Соседние полублоки (и половины кроватей) закрывают друг другу бока.
                 let same_slab =
                     neighbor == block && axis != 1 && block.def().shape == BlockShape::Slab;
-                if neighbor.is_opaque() || shape::covers(neighbor, face.opposite()) || same_slab {
+                let beds = axis != 1 && block.bed_part().is_some() && neighbor.bed_part().is_some();
+                if neighbor.is_opaque()
+                    || shape::covers(neighbor, face.opposite())
+                    || same_slab
+                    || beds
+                {
                     continue;
                 }
                 front
@@ -882,9 +911,13 @@ impl MeshData {
                 let along = |axis: usize, flip: bool| {
                     if flip { SUB - local[axis] } else { local[axis] }
                 };
+                let mut uv = [along(u_axis, flip_u), along(v_axis, flip_v)];
+                if let BlockShape::Bed { facing, .. } = block.def().shape {
+                    bed_uv(&mut uv, face, facing, local);
+                }
                 self.vertices.push(BlockVertex::new(
                     (origin + UVec3::from(local)).as_ivec3(),
-                    [along(u_axis, flip_u), along(v_axis, flip_v)],
+                    uv,
                     face.index() as u32,
                     textures[face.index()].layer(),
                     light,

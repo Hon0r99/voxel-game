@@ -6,7 +6,9 @@ winit (ввод приходит как `MovementInput`).
 **Файлы:** [`src/simulation/player.rs`](../src/simulation/player.rs) ·
 [`time.rs`](../src/simulation/time.rs) · [`vitals.rs`](../src/simulation/vitals.rs) ·
 [`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
-[`pathfinding.rs`](../src/simulation/pathfinding.rs) · [`src/mob_models.rs`](../src/mob_models.rs) ·
+[`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
+[`farming.rs`](../src/simulation/farming.rs) (рост пшеницы, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
+[`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
 отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/sprites.rs`](../src/renderer/sprites.rs)
 
 **Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
@@ -66,12 +68,21 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 - `Mob::hurt(damage, from)` — красная вспышка 0.5 с и неуязвимость; `Mobs::raycast` — удар
   игрока (сравнивается с расстоянием до блока).
 - `target: None` (творческий режим, смерть) — зомби не атакуют.
+- Моб в столбце без посчитанного света (`light_ready` — столбец не загружен) замирает.
+- Размножение: `Mobs::feed(index, WHEAT)` — взрослое мирное животное на `LOVE_TIME` = 30 с
+  ищет пару (`partners`: ближайший влюблённый того же вида в 8 блоках, идёт к нему по A*),
+  детёныш взрослеет на 10 % быстрее. Сошедшиеся ближе `BREED_DISTANCE` = 1.4 рождают
+  детёныша (`breed`, `MobEvents::births`), у родителей пауза `BREED_COOLDOWN` = 300 с.
+  Детёныш (`age < 0`, `BABY_TIME` = 1200 с) вдвое меньше (`Mob::scale`, `size`, модель),
+  добычи не роняет.
+- Прирученные (`persistent`: кормленые и рождённые) не исчезают вдали, не входят в предел
+  `MAX_ANIMALS` и сохраняются в `mobs.txt` (`serialize` / `load`, вызывает `App::save_meta`).
 
 ## Поиск пути (`pathfinding.rs`)
 
 `find_path(world, start, goal, max_nodes) -> Option<Vec<IVec3>>` — A* по клеткам ног для
 мобов ростом до 2 блоков: шаги по 4 направлениям, подъём на блок, спуск до `MAX_DROP` = 3;
-полублок — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
+полублок и кровать — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
 достигнутой клетке.
 
 ## Модели мобов (`mob_models.rs` → `renderer/models.rs`)
@@ -96,6 +107,11 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 - `vitals.rs`: падение сверх 3 блоков, утопление, регенерация и голод, лава.
 - `entities.rs`: падение и покой на земле, полёт к игроку после задержки.
 - `mobs.rs`: `zombies_spawn_only_in_darkness`, `zombie_walks_to_player_and_attacks`,
-  `killed_pig_drops_meat_and_disappears`.
+  `killed_pig_drops_meat_and_disappears`, `fed_animals_pair_up_and_have_a_baby_that_grows`,
+  `tamed_animals_stay_and_are_saved` (тестовый мир освещён — иначе мобы замирают).
 - `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели.
 - `time.rs`: сон до утра, полдень/полночь, тёплый закат.
+- `farming.rs`: вспашка и влажность, посадка только на пашню, рост от света и влаги до спелой,
+  высыхание без воды.
+- `sleep.rs`: две половины находятся по любой, у каждой половины свой блок, место и пол для
+  кровати, выход рядом или на кровать, монстры рядом, засыпание после затемнения.

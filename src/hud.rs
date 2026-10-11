@@ -67,6 +67,8 @@ pub struct HudView<'a> {
     pub air: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
+    /// Затемнение экрана во сне и после пробуждения (0–1).
+    pub sleep_fade: f32,
     /// Верх окна инвентаря: сетка крафта, сундук или печь; `None` — палитра творческого режима.
     pub station: Option<StationView>,
     /// Настройки погоды в меню паузы; `None` — не творческий режим.
@@ -253,6 +255,9 @@ impl Rect {
 pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     let size = ui.size();
 
+    if view.sleep_fade > 0.0 {
+        ui.rect(0.0, 0.0, size.0, size.1, [0.0, 0.0, 0.0, view.sleep_fade]);
+    }
     if view.damage_flash > 0.0 {
         ui.rect(0.0, 0.0, size.0, size.1, [0.8, 0.0, 0.0, view.damage_flash]);
     }
@@ -423,6 +428,13 @@ fn draw_slot(ui: &mut UiBuilder, slot: Rect, stack: Option<ItemStack>, show_coun
 
 fn draw_stack(ui: &mut UiBuilder, x: f32, y: f32, stack: ItemStack, show_count: bool) {
     ui.icon(x, y, ICON, stack.item.icon_layer());
+    if let Some(left) = stack.durability_left() {
+        // Полоска прочности под иконкой: от зелёного к красному.
+        let (bar_x, bar_y, width) = (x + 1.0, y + ICON - 2.0, ICON - 2.0);
+        ui.rect(bar_x, bar_y, width, 2.0, [0.0, 0.0, 0.0, 1.0]);
+        let color = [(1.0 - left) * 1.6, left * 1.2, 0.1, 1.0].map(|c: f32| c.min(1.0));
+        ui.rect(bar_x, bar_y, (width * left).max(1.0), 1.0, color);
+    }
     if show_count && stack.count > 1 {
         let text = stack.count.to_string();
         let width = UiBuilder::text_width(&text);
@@ -1197,6 +1209,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),
         damage_flash: 0.0,
+        sleep_fade: 0.0,
         weather: (variant == 6).then_some(WeatherHud {
             sky: "гроза",
             strength: 80,

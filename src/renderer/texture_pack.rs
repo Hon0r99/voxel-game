@@ -137,8 +137,15 @@ fn source(texture: TextureId) -> Option<Source> {
         FurnaceFront => file("furnace_front.png"),
         FurnaceFrontLit => file("furnace_front_lit.png"),
         Wool => file("wool.png"),
-        BedTop => file("bed_top.png"),
-        BedSide => file("bed_side.png"),
+        // Кровать в паке — одна половина в цельном стиле Luanti; две половины с ножками
+        // рисуются процедурно.
+        BedHeadTop | BedHeadSide | BedFootTop | BedFootSide | BedHeadEnd | BedFootEnd | BedItem => {
+            None
+        }
+        // Мотыг, пшеницы и пашни в паке нет — процедурные.
+        WoodenHoe | StoneHoe | IronHoe | DiamondHoe | Seeds | Wheat | Bread | FarmlandTop
+        | FarmlandWetTop | WheatStage0 | WheatStage1 | WheatStage2 | WheatStage3 | WheatStage4
+        | WheatStage5 | WheatStage6 | WheatStage7 => None,
         // Мяса в паке нет — из unused-textures (Malcolm Riley, CC BY 4.0).
         RawPorkchop => file("raw_porkchop.png"),
         CookedPorkchop => file("cooked_porkchop.png"),

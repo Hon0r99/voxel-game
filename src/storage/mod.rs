@@ -19,7 +19,7 @@ use std::{
     time::SystemTime,
 };
 
-use glam::{IVec2, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use crate::{
     items::Inventory,
@@ -34,6 +34,7 @@ type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 
 /// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
 const CONTAINERS_FILE: &str = "containers.txt";
+const MOBS_FILE: &str = "mobs.txt";
 const META_FILE: &str = "world.meta";
 const COLUMNS_DIR: &str = "columns";
 const REGIONS_DIR: &str = "regions";
@@ -52,8 +53,10 @@ pub struct WorldMeta {
     pub world_time: f64,
     pub health: f32,
     pub food: f32,
-    /// Точка возрождения.
+    /// Точка возрождения мира.
     pub spawn: Vec3,
+    /// Изголовье кровати, у которой игрок возрождается; `None` — у точки мира.
+    pub bed: Option<IVec3>,
     /// Погода; `None` — мир сохранён до появления погоды.
     pub weather: Option<Weather>,
 }
@@ -216,6 +219,18 @@ impl WorldStorage {
         write_atomically(&self.root.join(CONTAINERS_FILE), text.as_bytes())
     }
 
+    /// Прирученные животные (текст, см. `Mobs::serialize`); пусто, если файла нет.
+    pub fn load_mobs(&self) -> io::Result<String> {
+        match fs::read_to_string(self.root.join(MOBS_FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        }
+    }
+
+    pub fn save_mobs(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(MOBS_FILE), text.as_bytes())
+    }
+
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
         let p = meta.player_position;
         let text = format!(
@@ -241,10 +256,13 @@ impl WorldStorage {
             meta.spawn.y,
             meta.spawn.z,
         );
-        let text = match &meta.weather {
+        let mut text = match &meta.weather {
             Some(weather) => format!("{text}weather={}\n", weather.serialize()),
             None => text,
         };
+        if let Some(bed) = meta.bed {
+            text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
+        }
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
 }
@@ -375,6 +393,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     let mut world_time = None;
     let (mut health, mut food) = (20.0, 20.0);
     let mut spawn = None;
+    let mut bed = None;
     let mut weather = None;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
@@ -406,6 +425,16 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
                 [x, y, z] => spawn = Some(Vec3::new(x, y, z)),
                 _ => return Err(invalid(line)),
             },
+            "bed" => {
+                let parts: Vec<i32> = value
+                    .split(',')
+                    .map(|part| part.trim().parse().map_err(|_| invalid(line)))
+                    .collect::<io::Result<_>>()?;
+                match parts[..] {
+                    [x, y, z] => bed = Some(IVec3::new(x, y, z)),
+                    _ => return Err(invalid(line)),
+                }
+            }
             "weather" => weather = Some(Weather::parse(value).ok_or_else(|| invalid(line))?),
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
@@ -429,6 +458,7 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
         health,
         food,
         spawn: spawn.unwrap_or(player_position),
+        bed,
         weather,
     })
 }
@@ -544,6 +574,7 @@ pub(crate) mod tests {
             health: 13.0,
             food: 7.5,
             spawn: Vec3::new(0.5, 70.0, 0.5),
+            bed: Some(IVec3::new(-3, 64, 12)),
             weather: Some({
                 let mut weather = Weather::new(5);
                 weather.set(crate::simulation::weather::Sky::Thunder);
@@ -572,6 +603,7 @@ pub(crate) mod tests {
             health: 20.0,
             food: 20.0,
             spawn: Vec3::ZERO,
+            bed: None,
             weather: None,
         };
         storage.save_meta(&meta).unwrap();

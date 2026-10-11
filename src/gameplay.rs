@@ -7,7 +7,7 @@ use crate::{
     hud::InventoryTarget,
     items::{
         ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop,
-        click_slot,
+        bonus_drop, click_slot,
     },
     world::{block::BlockId, noise::hash2},
 };
@@ -41,11 +41,21 @@ fn mining(block: BlockId) -> Option<Mining> {
             ..full
         });
     }
+    // Все половины кровати — как один блок.
+    if block != BlockId::BED && block.bed_part().is_some() {
+        return mining(BlockId::BED);
+    }
+    if block.wheat_stage().is_some() {
+        return mining(BlockId::TALL_GRASS);
+    }
     let (hardness, tool, required) = match block {
         BlockId::DIRT | BlockId::SAND | BlockId::RED_SAND => (0.5, Some(Shovel), None),
-        BlockId::CLAY | BlockId::MUD | BlockId::PODZOL | BlockId::DRY_GRASS => {
-            (0.6, Some(Shovel), None)
-        }
+        BlockId::CLAY
+        | BlockId::MUD
+        | BlockId::PODZOL
+        | BlockId::DRY_GRASS
+        | BlockId::FARMLAND
+        | BlockId::FARMLAND_WET => (0.6, Some(Shovel), None),
         BlockId::GRANITE | BlockId::DIORITE | BlockId::ANDESITE => {
             (1.5, Some(Pickaxe), Some(ToolTier::Wood))
         }
@@ -174,6 +184,27 @@ pub fn attack_damage(held: Option<ItemId>) -> f32 {
     }
 }
 
+/// Износ инструмента `held` за сломанный блок: мгновенно ломаемые (трава, факел) не изнашивают,
+/// меч — вдвое быстрее, рука и прочие предметы не изнашиваются.
+pub fn block_wear(block: BlockId, held: Option<ItemId>) -> u16 {
+    let instant = mining(block).is_none_or(|mining| mining.hardness == 0.0);
+    match held.map(|item| item.def().kind) {
+        _ if instant => 0,
+        Some(ItemKind::Tool(ToolKind::Sword, _)) => 2,
+        Some(ItemKind::Tool(..)) => 1,
+        _ => 0,
+    }
+}
+
+/// Износ за удар по мобу: меч — на 1, другие инструменты — на 2.
+pub fn attack_wear(held: Option<ItemId>) -> u16 {
+    match held.map(|item| item.def().kind) {
+        Some(ItemKind::Tool(ToolKind::Sword, _)) => 1,
+        Some(ItemKind::Tool(..)) => 2,
+        _ => 0,
+    }
+}
+
 pub struct Gameplay {
     pub mode: GameMode,
     pub inventory: Inventory,
@@ -242,17 +273,21 @@ impl Gameplay {
     }
 
     /// Блок сломан игроком: в выживании возвращается его добыча (она выпадает в мир).
-    pub fn on_block_broken(&self, block: BlockId, pos: IVec3) -> Option<ItemStack> {
+    pub fn on_block_broken(&self, block: BlockId, pos: IVec3) -> Vec<ItemStack> {
         if self.is_creative() {
-            return None;
+            return Vec::new();
         }
         let held = self.inventory.selected_stack().map(|stack| stack.item);
         if !harvestable(block, held) {
-            return None;
+            return Vec::new();
         }
         // Случайность редкой добычи зависит от места — без отдельного генератора.
         let roll = hash2(pos.y as u64, pos.x, pos.z);
-        block_drop(block, roll).map(|(item, count)| ItemStack::new(item, count))
+        block_drop(block, roll)
+            .into_iter()
+            .chain(bonus_drop(block, roll))
+            .map(|(item, count)| ItemStack::new(item, count))
+            .collect()
     }
 
     /// Всё содержимое инвентаря, сетки крафта и руки — то, что рассыпается при смерти.
@@ -261,6 +296,19 @@ impl Gameplay {
         items.extend(self.craft_grid.iter_mut().filter_map(Option::take));
         items.extend(self.inventory.slots.iter_mut().filter_map(Option::take));
         items
+    }
+
+    /// Износ предмета в руке (только в выживании); `true` — инструмент сломался и исчез.
+    pub fn wear_held(&mut self, amount: u16) -> bool {
+        if self.is_creative() || amount == 0 {
+            return false;
+        }
+        let slot = &mut self.inventory.slots[self.inventory.selected];
+        let broken = slot.as_mut().is_some_and(|stack| stack.wear_out(amount));
+        if broken {
+            *slot = None;
+        }
+        broken
     }
 
     /// Блок, который поставит правая кнопка мыши.
@@ -321,7 +369,7 @@ impl Gameplay {
             .chain(self.craft_grid.iter_mut().filter_map(Option::take));
         for stack in leftovers {
             if !creative {
-                self.inventory.add(stack.item, stack.count);
+                self.inventory.add_stack(stack);
             }
         }
         self.craft_size = 2;
@@ -338,17 +386,18 @@ impl Gameplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::WHEAT_STAGES;
 
     #[test]
     fn survival_collects_drops_and_spends_blocks() {
         let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
         assert_eq!(
             gameplay.on_block_broken(BlockId::STONE, IVec3::new(1, 2, 3)),
-            None,
+            [],
             "камень руками не добывается"
         );
         let drop = gameplay.on_block_broken(BlockId::GRASS, IVec3::new(1, 2, 3));
-        assert_eq!(drop, Some(ItemStack::new(ItemId::DIRT, 1)));
+        assert_eq!(drop, [ItemStack::new(ItemId::DIRT, 1)]);
         gameplay.inventory.add(ItemId::DIRT, 1);
         assert_eq!(gameplay.block_to_place(), Some(BlockId::DIRT));
         gameplay.consume_placed();
@@ -358,7 +407,7 @@ mod tests {
     #[test]
     fn creative_has_infinite_blocks_and_palette() {
         let mut gameplay = Gameplay::new(GameMode::Creative, Inventory::default());
-        assert_eq!(gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO), None);
+        assert_eq!(gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO), []);
 
         gameplay.inventory_click(
             InventoryTarget::Palette(ItemId::PLANKS),
@@ -417,5 +466,45 @@ mod tests {
         assert_eq!(gameplay.inventory.selected, 8);
         gameplay.scroll_hotbar(2);
         assert_eq!(gameplay.inventory.selected, 1);
+    }
+
+    #[test]
+    fn tools_wear_out_in_survival_only() {
+        let sword = ItemId::tool(ToolKind::Sword, ToolTier::Wood);
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone);
+        assert_eq!(block_wear(BlockId::STONE, Some(pickaxe)), 1);
+        assert_eq!(block_wear(BlockId::STONE, Some(sword)), 2);
+        assert_eq!(block_wear(BlockId::TALL_GRASS, Some(pickaxe)), 0);
+        assert_eq!(block_wear(BlockId::STONE, Some(ItemId::DIRT)), 0);
+        assert_eq!(attack_wear(Some(sword)), 1);
+        assert_eq!(attack_wear(Some(pickaxe)), 2);
+
+        let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        gameplay.inventory.add(sword, 1);
+        for _ in 0..59 {
+            assert!(!gameplay.wear_held(1));
+        }
+        assert!(gameplay.wear_held(1));
+        assert_eq!(gameplay.inventory.slots[0], None);
+
+        let mut creative = Gameplay::new(GameMode::Creative, Inventory::default());
+        creative.inventory.add(sword, 1);
+        assert!(!creative.wear_held(1000));
+        assert_eq!(creative.inventory.slots[0].map(|stack| stack.wear), Some(0));
+    }
+
+    #[test]
+    fn ripe_wheat_gives_wheat_and_seeds() {
+        let gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        let ripe = gameplay.on_block_broken(BlockId::wheat(WHEAT_STAGES - 1), IVec3::ZERO);
+        assert_eq!(ripe[0], ItemStack::new(ItemId::WHEAT, 1));
+        assert_eq!(ripe[1].item, ItemId::SEEDS);
+        assert!((1..=3).contains(&ripe[1].count));
+        let young = gameplay.on_block_broken(BlockId::wheat(3), IVec3::ZERO);
+        assert_eq!(young, [ItemStack::new(ItemId::SEEDS, 1)]);
+        assert_eq!(
+            gameplay.on_block_broken(BlockId::FARMLAND_WET, IVec3::ZERO),
+            [ItemStack::new(ItemId::DIRT, 1)]
+        );
     }
 }

@@ -18,6 +18,7 @@ saves/
   <мир>/                     имя каталога = название мира
     world.meta               ключ=значение: seed, игрок, режим, инвентарь, время, здоровье, сытость, спавн
     containers.txt           сундуки и печи всего мира (текст)
+    mobs.txt                 прирученные животные: «вид x y z здоровье возраст» (Mobs::serialize)
     regions/r.<rx>.<rz>.bin  изменённые чанки столбцов региона 32×32 (формат VXRG, zstd)
     columns/<cx>_<cz>.bin    старый формат версии 1 (VXCL, файл на столбец) — только чтение
     map_<x>_<z>_x<scale>.png карты, сохранённые клавишей P
@@ -52,11 +53,12 @@ look=yaw,pitch
 flying=false
 mode=survival|creative
 selected=<слот>
-inventory=<items::serialize_slots>
+inventory=<items::serialize_slots: id:количество[:износ] через запятую, - — пусто>
 time=<секунды мира>
 health=20
 food=20
 spawn=x,y,z
+bed=x,y,z            (необязательно: изголовье кровати возрождения)
 weather=<Weather::serialize: погода, остаток, силы, пауза до молнии, генератор>
 ```
 

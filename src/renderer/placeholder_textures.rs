@@ -230,28 +230,29 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
             let curl = noise(x / 2, y / 2, 2300);
             opaque(tint([235, 235, 230], 0.82 + 0.18 * curl + 0.06 * n))
         }
-        TextureId::BedTop => {
-            // Подушка у изголовья, дальше красное одеяло с подогнутым краем.
-            let pillow = y < 5 && (2..=13).contains(&x);
-            opaque(if pillow {
-                tint([240, 240, 235], 0.95 + 0.05 * n)
-            } else if y >= 5 {
-                tint([180, 30, 35], if y == 5 { 0.75 } else { 0.9 + 0.12 * n })
-            } else {
-                planks(x, y, n)
-            })
+        TextureId::BedHeadTop
+        | TextureId::BedHeadSide
+        | TextureId::BedFootTop
+        | TextureId::BedFootSide
+        | TextureId::BedHeadEnd
+        | TextureId::BedFootEnd
+        | TextureId::BedItem => bed(texture, x * 16 / size, y * 16 / size, n),
+        TextureId::WoodenHoe | TextureId::StoneHoe | TextureId::IronHoe | TextureId::DiamondHoe => {
+            tool_icon(texture, x as i32, y as i32)
         }
-        TextureId::BedSide => {
-            // Сверху одеяло, ниже деревянная рама с ножками.
-            let leg = y >= 12 && !(3..=12).contains(&x);
-            opaque(if y < 6 {
-                tint([180, 30, 35], 0.85 + 0.12 * n)
-            } else if y < 12 || leg {
-                planks(x, y, n)
-            } else {
-                tint(BARK, 0.5)
-            })
-        }
+        TextureId::Seeds
+        | TextureId::Wheat
+        | TextureId::Bread
+        | TextureId::FarmlandTop
+        | TextureId::FarmlandWetTop
+        | TextureId::WheatStage0
+        | TextureId::WheatStage1
+        | TextureId::WheatStage2
+        | TextureId::WheatStage3
+        | TextureId::WheatStage4
+        | TextureId::WheatStage5
+        | TextureId::WheatStage6
+        | TextureId::WheatStage7 => farm(texture, x * 16 / size, y * 16 / size, n),
         TextureId::Granite => opaque(tint_rgb(stone(x, y), [1.25, 0.92, 0.82])),
         TextureId::Diorite => opaque(tint_rgb(stone(x, y), [1.45, 1.45, 1.42])),
         TextureId::Andesite => opaque(tint_rgb(stone(x, y), [0.86, 0.89, 0.95])),
@@ -386,6 +387,134 @@ fn plant_stalks(x: u32, y: u32, size: u32, flower: Option<[u8; 3]>) -> [u8; 4] {
     }
 }
 
+/// Кровать: красное одеяло, белая простыня с подушкой у изголовья, деревянная рама.
+/// Верх: `y` — расстояние от изголовья; бок: `x` — расстояние от изголовья, строки 7–9 —
+/// матрас, 10–12 — рама, ниже — ножки (см. `world::shape`, высота 9/16 на ножках 3/16).
+fn bed(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
+    const BLANKET: [u8; 3] = [168, 34, 38];
+    const SHEET: [u8; 3] = [230, 230, 222];
+    let blanket = |shade: f32| opaque(tint(BLANKET, shade * (0.92 + 0.1 * n)));
+    let sheet = |shade: f32| opaque(tint(SHEET, shade * (0.96 + 0.05 * n)));
+    let leg = opaque(tint(BARK, 0.65 + 0.1 * n));
+    let edge = if x == 0 || x == 15 { 0.85 } else { 1.0 };
+    // Бок и торцы: матрас сверху, рама, ножки.
+    let side = |mattress: [u8; 4]| match y {
+        0..=9 => mattress,
+        10..=12 => opaque(planks(x, y, n)),
+        _ => leg,
+    };
+    match texture {
+        TextureId::BedHeadTop => {
+            let pillow = (1..=6).contains(&y) && (2..=13).contains(&x);
+            if pillow {
+                let border = y == 6 || x == 2 || x == 13;
+                opaque(tint([248, 248, 244], if border { 0.85 } else { 1.0 }))
+            } else if y < 9 {
+                sheet(edge)
+            } else {
+                blanket(edge * if y == 9 { 0.7 } else { 1.0 })
+            }
+        }
+        TextureId::BedFootTop => blanket(edge * if y == 15 { 0.75 } else { 1.0 }),
+        TextureId::BedHeadSide => side(if x < 9 { sheet(1.0) } else { blanket(1.0) }),
+        TextureId::BedFootSide => side(blanket(if y == 9 { 0.75 } else { 1.0 })),
+        TextureId::BedHeadEnd => side(sheet(edge)),
+        TextureId::BedFootEnd => side(blanket(edge * if y == 9 { 0.75 } else { 1.0 })),
+        // Иконка — кровать сбоку: подушка слева, одеяло, рама, ножки по краям.
+        _ => match y {
+            5..=8 if x < 4 => sheet(1.0),
+            5..=8 => blanket(if y == 5 { 1.1 } else { 1.0 }),
+            9..=10 => opaque(planks(x, y, n)),
+            11..=13 if !(2..=13).contains(&x) => leg,
+            _ => CLEAR,
+        },
+    }
+}
+
+/// Пашня, стадии пшеницы и иконки семян, пшеницы и хлеба.
+fn farm(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
+    let (fx, fy) = (x as f32 - 7.5, y as f32 - 7.5);
+    match texture {
+        TextureId::FarmlandTop | TextureId::FarmlandWetTop => {
+            // Борозды: гребни светлее, канавки темнее; влажная — темнее целиком.
+            let furrow = if y % 4 < 2 { 1.08 } else { 0.72 };
+            let wet = if texture == TextureId::FarmlandWetTop {
+                [0.58, 0.55, 0.52]
+            } else {
+                [1.0; 3]
+            };
+            opaque(tint_rgb(tint(dirt(x, y), furrow), wet))
+        }
+        TextureId::Seeds => {
+            const SEEDS: [(f32, f32); 6] = [
+                (4.0, 5.0),
+                (9.0, 3.5),
+                (11.5, 8.0),
+                (6.0, 10.0),
+                (3.5, 13.0),
+                (10.0, 12.5),
+            ];
+            let seed = SEEDS
+                .iter()
+                .any(|&(sx, sy)| (x as f32 - sx).powi(2) / 2.2 + (y as f32 - sy).powi(2) < 1.3);
+            if seed {
+                opaque(tint([120, 150, 60], 0.85 + 0.3 * n))
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::Wheat => {
+            // Сноп: три стебля по диагонали, колосья вверху справа.
+            let along = x as i32 + y as i32 - 15;
+            let stalk = along.abs() <= 2 && along % 2 == 0;
+            if stalk && x >= 9 {
+                opaque(tint([200, 160, 60], 0.85 + 0.25 * n))
+            } else if stalk && x >= 2 {
+                opaque(tint([170, 150, 70], 0.9 + 0.1 * n))
+            } else {
+                CLEAR
+            }
+        }
+        TextureId::Bread => {
+            // Буханка: вытянутый овал, корка темнее по краю, надрезы сверху.
+            let (rx, ry) = (fx + fy * 0.3, fy - fx * 0.15 - 1.0);
+            let shape = rx * rx / 40.0 + ry * ry / 12.0;
+            if shape >= 1.0 {
+                CLEAR
+            } else if shape > 0.7 {
+                opaque(tint([140, 82, 36], 0.9 + 0.15 * n))
+            } else if ry < 0.0 && (rx as i32).rem_euclid(4) == 0 {
+                opaque([210, 170, 110])
+            } else {
+                opaque(tint([185, 120, 55], 0.92 + 0.12 * n))
+            }
+        }
+        _ => {
+            // Стадия роста: стебли растут и желтеют, к концу — колосья.
+            let stage = texture.layer() - TextureId::WheatStage0.layer();
+            let grown = stage as f32 / 7.0;
+            let column = x / 3;
+            let height = 4 + stage * 11 / 7 - hash(column, 0, 2400) % 3;
+            let top = 16u32.saturating_sub(height);
+            if x % 3 == 2 || y < top {
+                return CLEAR;
+            }
+            let green = [70.0, 150.0, 40.0];
+            let ripe = [205.0, 175.0, 70.0];
+            let color: [u8; 3] =
+                std::array::from_fn(|i| (green[i] + (ripe[i] - green[i]) * grown) as u8);
+            let head = stage >= 5 && y < top + 4;
+            if head {
+                opaque(tint(color, 0.8 + 0.2 * n))
+            } else if x.is_multiple_of(3) {
+                opaque(tint(color, 0.95 + 0.1 * n))
+            } else {
+                CLEAR
+            }
+        }
+    }
+}
+
 fn planks(x: u32, y: u32, n: f32) -> [u8; 3] {
     // Четыре доски по высоте со швами и смещёнными стыками.
     let seam_row = y % 4 == 3;
@@ -482,8 +611,13 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
 
 /// Иконки инструментов: рукоять по диагонали и навершие цвета материала.
 fn tool_icon(texture: TextureId, x: i32, y: i32) -> [u8; 4] {
-    let index = texture.layer() - TextureId::WoodenPickaxe.layer();
-    let (tier, kind) = (index / 4, index % 4);
+    // Мотыги — в конце таблицы текстур, вид 4.
+    let (tier, kind) = if texture.layer() >= TextureId::WoodenHoe.layer() {
+        (texture.layer() - TextureId::WoodenHoe.layer(), 4)
+    } else {
+        let index = texture.layer() - TextureId::WoodenPickaxe.layer();
+        (index / 4, index % 4)
+    };
     let head = match tier {
         0 => [160, 118, 64],
         1 => [132, 132, 132],
@@ -505,6 +639,8 @@ fn tool_icon(texture: TextureId, x: i32, y: i32) -> [u8; 4] {
             let (dx, dy) = (x as f32 - 11.5, y as f32 - 3.5);
             dx * dx + dy * dy < 7.0
         }
+        // Мотыга: узкое лезвие поперёк рукояти, в одну сторону.
+        4 => (8..=10).contains(&t) && (0..=5).contains(&s),
         // Меч: клинок вдоль рукояти и гарда поперёк.
         _ => ((0..=1).contains(&s) && (-3..=12).contains(&t)) || (t == -4 && s.abs() <= 3),
     };

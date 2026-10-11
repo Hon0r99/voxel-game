@@ -51,6 +51,8 @@ pub enum ParticleKind {
     Leaf { texture: TextureId, uv: [f32; 2] },
     /// Светлячок: ночью над травой, мигает и светится сам.
     Firefly,
+    /// Розовое сердечко над накормленным животным: медленно всплывает.
+    Heart,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +83,7 @@ impl Particle {
             ParticleKind::Puff => (-0.8, 2.5),
             ParticleKind::Leaf { .. } => (1.6, 2.6),
             ParticleKind::Firefly => (0.0, 1.0),
+            ParticleKind::Heart => (-1.0, 3.0),
         }
     }
 }
@@ -245,6 +248,22 @@ impl Particles {
         }
     }
 
+    /// Сердечки над головой животного, которое ищет пару или родилось.
+    pub fn hearts(&mut self, center: Vec3, count: usize) {
+        for _ in 0..count {
+            let offset = self.spread() * Vec3::new(0.4, 0.2, 0.4);
+            let life = 1.0 + self.unit() * 0.5;
+            self.push(Particle {
+                kind: ParticleKind::Heart,
+                position: center + offset,
+                velocity: Vec3::Y * 0.3,
+                age: 0.0,
+                life,
+                size: 0.08,
+            });
+        }
+    }
+
     /// Брызги капель дождя: `rate` — сколько в секунду, `point` даёт случайную точку
     /// земли под открытым небом рядом с игроком.
     pub fn rain_splashes(
@@ -304,7 +323,8 @@ impl Particles {
                 | ParticleKind::Dust
                 | ParticleKind::Smoke
                 | ParticleKind::Puff
-                | ParticleKind::Firefly => {
+                | ParticleKind::Firefly
+                | ParticleKind::Heart => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.

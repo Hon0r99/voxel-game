@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 84]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 101]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -30,14 +30,22 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   ≥ 15 — непроницаем), `light_emission` (0–15), `layer` (`Opaque`/`Translucent`),
   `textures: Option<[TextureId; 6]>` (по `Face::index`; `None` — невидим), `waves` (качается),
   `wood` (к нему тянутся отростки брусьев).
-- Конструкторы-шаблоны: `invisible`, `uniform`, `column` (верх/бока/низ), `slab`, `post`
+- Конструкторы-шаблоны: `invisible`, `uniform`, `column` (верх/бока/низ), `slab`, `bed`, `post`
   (тонкий ствол/ветвь), `log`, `foliage` (не opaque, `light_filter 1`, качается), `plant`
   (крестик), `lava` (свет 15, не solid), `torch` (свет 14), `furnace_lit` (свет 13), `glass`,
   `ice` (полупрозрачный), `liquid` (вода).
 - `slab_full()` — какой целый блок дают два одинаковых полублока.
+- Кровать — 8 блоков: `BlockId::bed(head, facing)` (изножье на север — старый `BED` = 34,
+  остальные 84–90), `bed_part()` → `(head, facing)`. Добыча, звук и прочность любой половины —
+  как у `BED`.
+- Фермерство: `FARMLAND` / `FARMLAND_WET` (91, 92; `is_farmland`), пшеница —
+  `WHEAT_STAGES` = 8 стадий подряд с 93 (`WHEAT_SEEDLING`, `BlockId::wheat(stage)`,
+  `wheat_stage()`), конструктор `crop` (растение-крестик).
+- `Facing` — `North` (−Z), `South`, `West`, `East`: `face()`, `opposite()`,
+  `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 97]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 119]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -49,6 +57,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `Cross` | две диагональные плоскости (растения) | нет |
 | `Slab` | нижняя половина `[0,16)×[0,8)×[0,16)` | только `NegY` |
 | `Post { radius }` | брус `2·radius`/16 + отростки к соседям | нет |
+| `Bed { head, facing }` | матрас `[3,9)/16` по высоте + две ножки 3×3 у внешнего торца | нет |
 
 Формы задаются параллелепипедами в 1/16 (`Cuboid`, `SUB = 16`), `cuboids(shape, arms)` —
 до 7 частей без аллокаций. `connections(block, cell, get)` — отростки бруса: к другому брусу —

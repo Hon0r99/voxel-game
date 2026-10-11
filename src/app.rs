@@ -25,7 +25,7 @@ use crate::{
         WeatherChange, WeatherHud,
     },
     input::InputState,
-    items::{ClickButton, Inventory, ItemKind, ItemStack},
+    items::{ClickButton, Inventory, ItemKind, ItemStack, ToolKind},
     menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
     renderer::{
@@ -35,12 +35,14 @@ use crate::{
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         entities::Entities,
+        farming::{self, Farming},
         mobs::{MobContext, Mobs},
         particles::Particles,
         player::Player,
+        sleep::{self, Sleep},
         time::WorldClock,
         vitals::{Exposure, MAX_AIR, Vitals},
-        weather::Weather,
+        weather::{Sky, Weather},
     },
     storage::{WorldMeta, WorldStorage},
     streaming::{
@@ -50,7 +52,7 @@ use crate::{
     weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
-        block::BlockId,
+        block::{BlockId, BlockShape, Facing},
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
         lighting,
@@ -453,10 +455,18 @@ struct State {
     /// Сундук или печь, открытые в окне инвентаря.
     open_container: Option<IVec3>,
     mobs: Mobs,
+    /// Влажность пашни и рост пшеницы.
+    farming: Farming,
     /// Случайность для разлёта выпавших предметов.
     rng: SplitMix64,
-    /// Точка возрождения.
+    /// Точка возрождения мира.
     spawn: Vec3,
+    /// Изголовье кровати, у которой возрождается игрок.
+    bed: Option<IVec3>,
+    /// Игрок лежит в кровати и засыпает.
+    sleep: Option<Sleep>,
+    /// Затемнение экрана после сна, гаснет со временем.
+    wake_fade: f32,
     /// Непрозрачность красной вспышки после урона, гаснет со временем.
     damage_flash: f32,
     audio: Audio,
@@ -591,6 +601,11 @@ impl State {
             None => launch.seed,
         };
         let restored = meta.is_some();
+        let mut mobs = Mobs::new(seed);
+        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать прирученных животных: {err}");
+            String::new()
+        }));
 
         let generator = Arc::new(TerrainGenerator::new(seed));
         let tasks = spawn_world_tasks(generator.clone());
@@ -616,6 +631,7 @@ impl State {
             .and_then(|meta| meta.weather.clone())
             .unwrap_or_else(|| Weather::new(seed));
         let saved_spawn = meta.as_ref().map(|meta| meta.spawn);
+        let bed = meta.as_ref().and_then(|meta| meta.bed);
         let (player, mut camera, mut gameplay) = match meta {
             Some(meta) => {
                 let mut player = Player::new(meta.player_position);
@@ -676,9 +692,13 @@ impl State {
             particles: Particles::new(seed),
             containers,
             open_container: None,
-            mobs: Mobs::new(seed),
+            mobs,
+            farming: Farming::new(seed),
             rng: SplitMix64(seed),
             spawn,
+            bed,
+            sleep: None,
+            wake_fade: 0.0,
             damage_flash: 0.0,
             audio,
             stride: 0.0,
@@ -816,10 +836,14 @@ impl State {
             health: self.vitals.health,
             food: self.vitals.food,
             spawn: self.spawn,
+            bed: self.bed,
             weather: Some(self.weather.clone()),
         };
         if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
+        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
+            tracing::error!("Не удалось сохранить прирученных животных: {err}");
         }
         match self.storage.save_meta(&meta) {
             Ok(()) => true,
@@ -879,16 +903,47 @@ impl State {
             return;
         }
         let pos = hit.block;
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        // Кровать ломается целиком, добыча — одна.
+        let bed = sleep::bed_at(&self.world, pos);
         self.world.set_block(pos, BlockId::AIR);
         self.particles.break_block(pos, block);
-        if let Some(stack) = self.gameplay.on_block_broken(block, pos) {
+        if let Some((head, foot, _)) = bed {
+            let other = if head == pos { foot } else { head };
+            self.particles.break_block(other, self.world.block(other));
+            self.world.set_block(other, BlockId::AIR);
+        }
+        for stack in self.gameplay.on_block_broken(block, pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
+        }
+        // Растение, пшеница или факел без опоры снизу ломаются вместе с ней.
+        let above = pos + IVec3::Y;
+        let plant = self.world.block(above);
+        if plant.def().shape == BlockShape::Cross {
+            self.world.set_block(above, BlockId::AIR);
+            self.particles.break_block(above, plant);
+            for stack in self.gameplay.on_block_broken(plant, above) {
+                self.drop_item(above.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
+            }
         }
         for stack in self.containers.remove(pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
+        }
+        self.wear_held(gameplay::block_wear(block, held));
+    }
+
+    /// Износ инструмента в руке; сломанный исчезает со звуком.
+    fn wear_held(&mut self, amount: u16) {
+        if self.gameplay.wear_held(amount) {
+            self.audio.play(Sound::ToolBreak);
+            self.selection_changed = Instant::now();
         }
     }
 
@@ -936,16 +991,50 @@ impl State {
         }
     }
 
-    /// Правая кнопка: сундук и печь открываются, верстак открывает крафт 3×3,
-    /// еда съедается (если голоден), иначе ставится блок.
+    /// Покормить пшеницей животное под прицелом, если оно ближе блока. `true` — съело.
+    fn feed_mob(&mut self) -> bool {
+        let Some(item) = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item)
+        else {
+            return false;
+        };
+        let (origin, direction) = (self.camera.position, self.camera.forward());
+        let Some((index, distance)) = self.mobs.raycast(origin, direction, REACH) else {
+            return false;
+        };
+        let block_distance = self.target.as_ref().and_then(|hit| {
+            ray_box(
+                origin,
+                direction,
+                hit.block.as_vec3(),
+                hit.block.as_vec3() + Vec3::ONE,
+            )
+        });
+        if block_distance.is_some_and(|block| block < distance) || !self.mobs.feed(index, item) {
+            return false;
+        }
+        self.gameplay.consume_placed();
+        self.audio.play(Sound::Eat);
+        let mob = &self.mobs.list[index];
+        self.particles
+            .hearts(mob.position + Vec3::Y * mob.size().1, 4);
+        true
+    }
+
+    /// Правая кнопка: животное ест пшеницу, кровать — сон, сундук и печь открываются,
+    /// верстак открывает крафт 3×3, еда съедается (если голоден), иначе ставится блок.
     fn use_item(&mut self) {
+        if self.feed_mob() {
+            return;
+        }
         let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
-        if let (Some(hit), Some(BlockId::BED)) = (&self.target, targeted) {
-            // Кровать — новая точка возрождения; ночью сон до утра.
-            self.spawn = hit.block.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
-            if self.clock.is_night() {
-                self.clock.sleep_until_morning();
-            }
+        if let Some(hit) = &self.target
+            && let Some((head, _, facing)) = sleep::bed_at(&self.world, hit.block)
+        {
+            self.use_bed(head, facing);
             return;
         }
         if let (Some(hit), Some(block)) = (&self.target, targeted)
@@ -962,6 +1051,30 @@ impl State {
             self.gameplay.open_crafting(3);
             return;
         }
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        let aimed = self.target.as_ref().map(|hit| (hit.block, hit.normal));
+        match (held.map(|item| item.def().kind), aimed) {
+            // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
+            (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
+                if normal != IVec3::NEG_Y && farming::till(&mut self.world, pos) {
+                    self.audio.play(Sound::Place(Material::Earth));
+                    self.wear_held(1);
+                }
+                return;
+            }
+            (Some(ItemKind::Seed(crop)), Some((pos, normal))) => {
+                if normal == IVec3::Y && farming::plant(&mut self.world, pos, crop) {
+                    self.gameplay.consume_placed();
+                    self.audio.play(Sound::Place(Material::Plant));
+                }
+                return;
+            }
+            _ => {}
+        }
         if let Some(stack) = self.gameplay.inventory.selected_stack()
             && let ItemKind::Food(nourishment) = stack.item.def().kind
         {
@@ -975,6 +1088,82 @@ impl State {
         self.place_block();
     }
 
+    /// Кровать — точка возрождения; ночью или в грозу, если рядом нет монстров, —
+    /// сон до утра.
+    fn use_bed(&mut self, head: IVec3, facing: Facing) {
+        let new_spawn = self.bed != Some(head);
+        self.bed = Some(head);
+        if !self.clock.is_night() && self.weather.thunder() <= 0.0 {
+            self.notify(if new_spawn {
+                "Точка возрождения установлена. Спать можно только ночью"
+            } else {
+                "Спать можно только ночью или в грозу"
+            });
+            return;
+        }
+        let monsters = self
+            .mobs
+            .list
+            .iter()
+            .filter(|mob| !mob.kind.is_passive())
+            .map(|mob| mob.position);
+        if !self.gameplay.is_creative() && sleep::monsters_near(head, monsters) {
+            self.notify("Рядом монстры — уснуть не получится");
+            return;
+        }
+        if new_spawn {
+            self.notify("Точка возрождения установлена");
+        }
+        self.sleep = Some(Sleep::new(head, facing));
+        self.player.velocity = Vec3::ZERO;
+        self.attack_held = false;
+        self.mining = None;
+    }
+
+    /// Встать с кровати: после сна — утро и ясная погода, иначе просто подъём.
+    fn wake_up(&mut self, slept: bool) {
+        let Some(sleep) = self.sleep.take() else {
+            return;
+        };
+        if slept {
+            let night_start = self.clock.seconds;
+            self.clock.sleep_until_morning();
+            // Пшеница растёт и пока игрок спит.
+            let slept_for = (self.clock.seconds - night_start) as f32;
+            self.farming
+                .catch_up(&mut self.world, sleep.head, slept_for);
+            if self.weather.rain() > 0.0 {
+                self.weather.set(Sky::Clear);
+            }
+        }
+        self.wake_fade = sleep.fade();
+        if sleep::bed_at(&self.world, sleep.head).is_some() {
+            self.player
+                .teleport(sleep::bed_exit(&self.world, sleep.head, sleep.facing));
+        }
+    }
+
+    /// Кровать ставится изножьем в `foot`, изголовьем от игрока.
+    fn place_bed(&mut self, foot: IVec3) {
+        let forward = self.camera.forward();
+        let facing = Facing::from_direction(forward.x, forward.z);
+        let head = foot + sleep::step(facing);
+        let loaded = [foot, head]
+            .into_iter()
+            .all(|cell| self.streamer.is_loaded(column_of(ChunkPos::split(cell).0)));
+        let blocks_player =
+            self.player.intersects_block(foot) || self.player.intersects_block(head);
+        if !loaded || blocks_player || !sleep::can_place_bed(&self.world, foot, facing) {
+            self.notify("Для кровати нужно два свободных блока на твёрдом полу");
+            return;
+        }
+        sleep::place_bed(&mut self.world, foot, facing);
+        self.gameplay.consume_placed();
+        if let Some(material) = Material::of(BlockId::BED) {
+            self.audio.play(Sound::Place(material));
+        }
+    }
+
     fn place_block(&mut self) {
         let Some(hit) = self.target.as_ref() else {
             return;
@@ -982,6 +1171,13 @@ impl State {
         let Some(block) = self.gameplay.block_to_place() else {
             return;
         };
+        if block.bed_part().is_some() {
+            // Нулевая нормаль — камера внутри блока; ставить некуда.
+            if hit.normal != IVec3::ZERO {
+                self.place_bed(hit.block + hit.normal);
+            }
+            return;
+        }
         // Полублок на верх такого же полублока — вместе целый блок.
         let (target, block) = match block.slab_full() {
             Some(full) if hit.normal == IVec3::Y && self.world.block(hit.block) == block => {
@@ -1655,7 +1851,15 @@ impl State {
                 &mut self.audio,
             );
             self.update_containers(dt);
-            if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
+            self.farming
+                .update(&mut self.world, self.player.position.floor().as_ivec3(), dt);
+            if let Some(sleep) = &mut self.sleep {
+                let movement = self.input.movement();
+                let leaving = movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump;
+                if sleep.update(dt) || leaving {
+                    self.wake_up(!leaving);
+                }
+            } else if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
                 let was_on_ground = self.player.on_ground;
                 self.player
@@ -1678,8 +1882,13 @@ impl State {
             self.update_particles(dt);
         }
         self.audio.update(dt);
+        if self.sleep.is_none() {
+            self.wake_fade = sleep::wake_fade(self.wake_fade, dt);
+        }
         let simulated = Instant::now();
-        self.camera.position = self.player.eye_position();
+        self.camera.position = self
+            .sleep
+            .map_or_else(|| self.player.eye_position(), |sleep| sleep.eye());
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
         let underwater = eye_block == BlockId::WATER;
         self.update_ambience(underwater);
@@ -1717,7 +1926,7 @@ impl State {
         self.autosave();
         let world_done = Instant::now();
 
-        self.target = (self.screen == Screen::Playing)
+        self.target = (self.screen == Screen::Playing && self.sleep.is_none())
             .then(|| {
                 raycast(
                     &self.world,
@@ -1897,7 +2106,7 @@ impl State {
         reachable.sort_unstable_by(|a, b| b.cmp(a));
         for index in reachable {
             let stack = self.entities.items[index].stack;
-            let leftover = self.gameplay.inventory.add(stack.item, stack.count);
+            let leftover = self.gameplay.inventory.add_stack(stack);
             if leftover < stack.count {
                 self.audio.play(Sound::Pickup);
             }
@@ -1933,6 +2142,7 @@ impl State {
             .map(|stack| stack.item);
         if self.mobs.list[index].hurt(gameplay::attack_damage(held), origin) {
             self.audio.play(Sound::Hurt);
+            self.wear_held(gameplay::attack_wear(held));
         }
         true
     }
@@ -1946,6 +2156,19 @@ impl State {
             daylight: self.daylight(),
         };
         let events = self.mobs.update(&self.world, dt, context);
+        if !events.hits.is_empty() {
+            self.wake_up(false);
+        }
+        for birth in &events.births {
+            self.particles.hearts(*birth + Vec3::Y * 0.6, 7);
+        }
+        // Над влюблёнными изредка всплывают сердечки.
+        for mob in self.mobs.list.iter().filter(|mob| mob.love > 0.0) {
+            if (self.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
+                let height = mob.size().1;
+                self.particles.hearts(mob.position + Vec3::Y * height, 1);
+            }
+        }
         for (damage, direction) in events.hits {
             self.vitals.health = (self.vitals.health - damage).max(0.0);
             self.damage_flash = 0.35;
@@ -2021,9 +2244,27 @@ impl State {
 
     fn respawn(&mut self) {
         self.vitals = Vitals::default();
-        self.player.teleport(self.spawn);
+        let position = self.bed_spawn().unwrap_or(self.spawn);
+        self.player.teleport(position);
         self.damage_flash = 0.0;
         self.set_screen(Screen::Playing);
+    }
+
+    /// Где возродиться у кровати; `None` — кровати нет (сломана), тогда у точки мира.
+    /// Пока столбец кровати не загружен, игрок появляется на ней — физика ждёт загрузки.
+    fn bed_spawn(&mut self) -> Option<Vec3> {
+        let head = self.bed?;
+        if !self.streamer.is_loaded(column_of(ChunkPos::split(head).0)) {
+            return Some(sleep::bed_top(head));
+        }
+        match sleep::bed_at(&self.world, head) {
+            Some((head, _, facing)) => Some(sleep::bed_exit(&self.world, head, facing)),
+            None => {
+                self.bed = None;
+                self.notify("Кровать не найдена — возрождение в начале мира");
+                None
+            }
+        }
     }
 
     /// Добыча в выживании: пока кнопка зажата и прицел на том же блоке, растёт прогресс;
@@ -2169,6 +2410,7 @@ impl State {
             )),
             air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
             damage_flash: self.damage_flash,
+            sleep_fade: self.sleep.map_or(self.wake_fade, |sleep| sleep.fade()),
             station: self.station_view(),
             break_progress: self.mining.map(|(_, progress)| progress),
             weather: self.weather_hud(),

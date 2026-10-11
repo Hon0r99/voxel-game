@@ -13,14 +13,18 @@ use crate::world::{World, block::BlockShape};
 const MAX_DROP: i32 = 3;
 const DIRECTIONS: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
 
-/// Клетка занята по всей высоте (полублок — это пол, а не стена).
+/// Клетка занята по всей высоте (полублок и кровать — это пол, а не стена).
 fn solid(world: &World, cell: IVec3) -> bool {
     let block = world.block(cell);
-    block.is_solid() && block.def().shape != BlockShape::Slab
+    block.is_solid() && !slab(world, cell)
 }
 
+/// Низкий блок, на который встают, как на полублок.
 fn slab(world: &World, cell: IVec3) -> bool {
-    world.block(cell).def().shape == BlockShape::Slab
+    matches!(
+        world.block(cell).def().shape,
+        BlockShape::Slab | BlockShape::Bed { .. }
+    )
 }
 
 /// В клетке можно стоять: два блока свободны, под ногами опора или сама клетка — полублок.

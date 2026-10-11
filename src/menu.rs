@@ -687,6 +687,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         health: 20.0,
         food: 20.0,
         spawn: Vec3::ZERO,
+        bed: None,
         weather: None,
     };
     let now = SystemTime::now();

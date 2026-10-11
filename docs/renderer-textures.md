@@ -45,6 +45,10 @@
 
 `load(dir, texture, size)` — RGBA; нет файла → `placeholder_textures::generate(texture, size)`.
 
+`source` → `None` — сразу процедурная. Так нарисованы стекло и кровать (`Bed*`: верх, бока и
+торцы изголовья и изножья, иконка `BedItem`; в паке кровать — одна половина в другом стиле).
+Текстуры кровати ориентированы от изголовья — см. `bed_uv` в [world-meshing.md](world-meshing.md).
+
 ## Карта оттенков травы и листвы
 
 Код — `biome_tint.rs`.
