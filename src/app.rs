@@ -852,6 +852,11 @@ impl State {
             return;
         }
         let pos = hit.block;
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
         // Кровать ломается целиком, добыча — одна.
         let bed = sleep::bed_at(&self.world, pos);
         self.world.set_block(pos, BlockId::AIR);
@@ -869,6 +874,15 @@ impl State {
         }
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
+        }
+        self.wear_held(gameplay::block_wear(block, held));
+    }
+
+    /// Износ инструмента в руке; сломанный исчезает со звуком.
+    fn wear_held(&mut self, amount: u16) {
+        if self.gameplay.wear_held(amount) {
+            self.audio.play(Sound::ToolBreak);
+            self.selection_changed = Instant::now();
         }
     }
 
@@ -1918,7 +1932,7 @@ impl State {
         reachable.sort_unstable_by(|a, b| b.cmp(a));
         for index in reachable {
             let stack = self.entities.items[index].stack;
-            let leftover = self.gameplay.inventory.add(stack.item, stack.count);
+            let leftover = self.gameplay.inventory.add_stack(stack);
             if leftover < stack.count {
                 self.audio.play(Sound::Pickup);
             }
@@ -1954,6 +1968,7 @@ impl State {
             .map(|stack| stack.item);
         if self.mobs.list[index].hurt(gameplay::attack_damage(held), origin) {
             self.audio.play(Sound::Hurt);
+            self.wear_held(gameplay::attack_wear(held));
         }
         true
     }

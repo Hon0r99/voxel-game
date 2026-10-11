@@ -44,7 +44,7 @@
   `Tool(ToolKind, ToolTier)`, `Food(nourishment)`. `ToolKind`: кирка, топор, лопата, меч;
   `ToolTier`: дерево < камень < железо < алмаз.
 - `ItemId::for_block`, `block()`, `icon_layer()` (у блока — его боковая текстура), `all()`.
-- `ItemStack { item, count }`; `Inventory` — 36 слотов (первые 9 — хотбар), `selected`;
+- `ItemStack { item, count, wear }`; `Inventory` — 36 слотов (первые 9 — хотбар), `selected`;
   `add` (сначала в существующие стеки), `selected_stack`, `take_selected`, `click`,
   `serialize`/`deserialize`.
 - `click_slot(slot, cursor, ClickButton)` — правила кликов как в Minecraft: ЛКМ — взять,
@@ -54,6 +54,18 @@
 (9 клеток) и `craft_size` (2 — инвентарь, 3 — верстак). `inventory_click(InventoryTarget, button)`
 разбирает клик (палитра, сетка, результат крафта); `close_inventory` возвращает руку и сетку
 в инвентарь; `take_all_items` — всё рассыпается при смерти.
+
+## Прочность инструментов
+
+- `ItemDef::durability()`: дерево 60, камень 132, железо 251, алмаз 1562 использований;
+  у прочих предметов `None`. Износ — `ItemStack::wear`, `wear_out(amount)` → сломался ли,
+  `durability_left()` — доля для полоски в слоте.
+- Тратится только в выживании (`Gameplay::wear_held`): за сломанный блок (`block_wear`) —
+  1, мечом 2, мгновенно ломаемые (трава, факел) — 0; за удар по мобу (`attack_wear`) — мечом 1,
+  другим инструментом 2. Сломанный исчезает со звуком `Sound::ToolBreak` (`App::wear_held`).
+- Износ сохраняется в слотах (`id:количество:износ`, старый формат читается), в выпавших
+  предметах и при перекладывании (`Inventory::add_stack`); одинаковые инструменты в слоте
+  не сливаются, а меняются местами.
 
 ## Крафт (`crafting.rs`)
 
@@ -113,7 +125,8 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
   `break_event` / `place_event` — события манифеста.
 - `Sound` → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
   добыче — шаг, у дерева свой), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения),
-  `Jump`, `Land`, `Throw`, `Eat`, `Click`, `InventoryOpen` / `InventoryClose`, `SlotSwitch`.
+  `Jump`, `Land`, `Throw`, `Eat`, `Click`, `InventoryOpen` / `InventoryClose`, `SlotSwitch`,
+`ToolBreak` (своего файла нет — треск стекла).
   Вариант — случайный, не повторяет предыдущий; у звуков мира разброс высоты ±6 %, у интерфейса — нет.
 - Где звучат: шаг — каждые 1.7 блока по земле (`App::play_footsteps`); удар — каждые
   `MINING_HIT_INTERVAL` = 0.25 с добычи (`update_mining`); прыжок — отрыв от земли со скоростью
@@ -141,7 +154,9 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 
 `gameplay.rs`: добыча и трата блоков в выживании, бесконечные блоки и палитра в творческом,
 инструменты ускоряют добычу и ограничивают выпадение, крафт тратит по одному, хотбар по кругу;
-`items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки;
+`items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки,
+износ (`tool_wear_survives_saving_moving_and_breaks_at_limit`); `gameplay.rs` — ещё
+`tools_wear_out_in_survival_only`;
 `crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь;
 `containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены,
 у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).

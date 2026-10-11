@@ -44,6 +44,19 @@ pub struct ItemDef {
 }
 
 impl ItemDef {
+    /// Сколько использований выдерживает инструмент; `None` — предмет не изнашивается.
+    pub fn durability(&self) -> Option<u16> {
+        match self.kind {
+            ItemKind::Tool(_, tier) => Some(match tier {
+                ToolTier::Wood => 60,
+                ToolTier::Stone => 132,
+                ToolTier::Iron => 251,
+                ToolTier::Diamond => 1562,
+            }),
+            _ => None,
+        }
+    }
+
     const fn block(name: &'static str, block: BlockId) -> Self {
         Self {
             name,
@@ -416,11 +429,32 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
 pub struct ItemStack {
     pub item: ItemId,
     pub count: u8,
+    /// Износ инструмента: сколько использований из `ItemDef::durability` потрачено.
+    pub wear: u16,
 }
 
 impl ItemStack {
     pub fn new(item: ItemId, count: u8) -> Self {
-        Self { item, count }
+        Self {
+            item,
+            count,
+            wear: 0,
+        }
+    }
+
+    /// Оставшаяся прочность (0–1); `None` — у предмета нет прочности или он новый.
+    pub fn durability_left(&self) -> Option<f32> {
+        let max = self.item.def().durability()?;
+        (self.wear > 0).then(|| 1.0 - self.wear as f32 / max as f32)
+    }
+
+    /// Износ на `amount` использований; `true` — инструмент сломался.
+    pub fn wear_out(&mut self, amount: u16) -> bool {
+        let Some(max) = self.item.def().durability() else {
+            return false;
+        };
+        self.wear = self.wear.saturating_add(amount);
+        self.wear >= max
     }
 }
 
@@ -428,11 +462,15 @@ pub const HOTBAR_SLOTS: usize = 9;
 pub const INVENTORY_SLOTS: usize = 36;
 
 /// Кнопка мыши в экране инвентаря.
-/// Слоты через запятую: `id:количество` или `-` для пустого.
+/// Слоты через запятую: `id:количество`, у изношенного инструмента `id:количество:износ`,
+/// или `-` для пустого.
 pub fn serialize_slots(slots: &[Option<ItemStack>]) -> String {
     slots
         .iter()
         .map(|slot| match slot {
+            Some(stack) if stack.wear > 0 => {
+                format!("{}:{}:{}", stack.item.0, stack.count, stack.wear)
+            }
             Some(stack) => format!("{}:{}", stack.item.0, stack.count),
             None => "-".to_string(),
         })
@@ -452,11 +490,16 @@ pub fn parse_slots(text: &str, len: usize) -> Option<Vec<Option<ItemStack>>> {
             if part == "-" {
                 return Some(None);
             }
-            let (id, count) = part.split_once(':')?;
-            let item = ItemId::from_raw(id.parse().ok()?)?;
-            let count: u8 = count.parse().ok()?;
-            (count > 0 && count <= item.def().max_stack)
-                .then_some(Some(ItemStack::new(item, count)))
+            let mut fields = part.split(':');
+            let item = ItemId::from_raw(fields.next()?.parse().ok()?)?;
+            let count: u8 = fields.next()?.parse().ok()?;
+            let wear: u16 = match fields.next() {
+                Some(wear) => wear.parse().ok()?,
+                None => 0,
+            };
+            let intact = item.def().durability().is_none_or(|max| wear < max);
+            (count > 0 && count <= item.def().max_stack && intact && fields.next().is_none())
+                .then_some(Some(ItemStack { item, count, wear }))
         })
         .collect()
 }
@@ -496,7 +539,9 @@ pub fn click_slot(
             held.count -= 1;
             *cursor = (held.count > 0).then_some(held);
         }
-        (button, Some(mut held), Some(mut stack)) if held.item == stack.item => {
+        (button, Some(mut held), Some(mut stack))
+            if held.item == stack.item && stack.item.def().max_stack > 1 =>
+        {
             let max = stack.item.def().max_stack;
             let wanted = if button == ClickButton::Primary {
                 held.count
@@ -533,6 +578,20 @@ impl Default for Inventory {
 }
 
 impl Inventory {
+    /// Кладёт стек целиком, сохраняя износ инструмента. Возвращает, сколько не поместилось.
+    pub fn add_stack(&mut self, stack: ItemStack) -> u8 {
+        if stack.wear == 0 {
+            return self.add(stack.item, stack.count);
+        }
+        match self.slots.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => {
+                *slot = Some(stack);
+                0
+            }
+            None => stack.count,
+        }
+    }
+
     /// Кладёт предметы: сначала в неполные стеки того же предмета, потом в пустые слоты
     /// (хотбар раньше рюкзака). Возвращает, сколько не поместилось.
     pub fn add(&mut self, item: ItemId, mut count: u8) -> u8 {
@@ -672,5 +731,35 @@ mod tests {
             Some((ItemId::COBBLESTONE, 1))
         );
         assert_eq!(block_drop(BlockId::TALL_GRASS, 1), None);
+    }
+
+    #[test]
+    fn tool_wear_survives_saving_moving_and_breaks_at_limit() {
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Wood);
+        let mut worn = ItemStack::new(pickaxe, 1);
+        assert_eq!(worn.durability_left(), None);
+        assert!(!worn.wear_out(10));
+        assert!(worn.durability_left().is_some_and(|left| left > 0.8 && left < 0.9));
+
+        // Износ сохраняется; старый формат без износа читается.
+        let slots = [Some(worn), Some(ItemStack::new(ItemId::DIRT, 5)), None];
+        let text = serialize_slots(&slots);
+        assert_eq!(parse_slots(&text, 3).unwrap(), slots.to_vec());
+        assert_eq!(
+            parse_slots("11:4", 1).unwrap(),
+            [Some(ItemStack::new(ItemId::PLANKS, 4))]
+        );
+        assert_eq!(parse_slots(&format!("{}:1:60", pickaxe.0), 1), None);
+
+        // В инвентарь — с износом; два инструмента меняются местами, а не сливаются.
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.add_stack(worn), 0);
+        assert_eq!(inventory.slots[0], Some(worn));
+        let mut cursor = Some(ItemStack::new(pickaxe, 1));
+        inventory.click(0, &mut cursor, ClickButton::Primary);
+        assert_eq!(cursor, Some(worn));
+
+        assert!(worn.wear_out(50));
+        assert!(!ItemStack::new(ItemId::DIRT, 1).wear_out(1000));
     }
 }

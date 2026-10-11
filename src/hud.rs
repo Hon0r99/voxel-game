@@ -428,6 +428,13 @@ fn draw_slot(ui: &mut UiBuilder, slot: Rect, stack: Option<ItemStack>, show_coun
 
 fn draw_stack(ui: &mut UiBuilder, x: f32, y: f32, stack: ItemStack, show_count: bool) {
     ui.icon(x, y, ICON, stack.item.icon_layer());
+    if let Some(left) = stack.durability_left() {
+        // Полоска прочности под иконкой: от зелёного к красному.
+        let (bar_x, bar_y, width) = (x + 1.0, y + ICON - 2.0, ICON - 2.0);
+        ui.rect(bar_x, bar_y, width, 2.0, [0.0, 0.0, 0.0, 1.0]);
+        let color = [(1.0 - left) * 1.6, left * 1.2, 0.1, 1.0].map(|c: f32| c.min(1.0));
+        ui.rect(bar_x, bar_y, (width * left).max(1.0), 1.0, color);
+    }
     if show_count && stack.count > 1 {
         let text = stack.count.to_string();
         let width = UiBuilder::text_width(&text);

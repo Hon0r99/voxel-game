@@ -201,6 +201,8 @@ pub enum Sound {
     InventoryClose,
     /// Выбор слота панели быстрого доступа.
     SlotSwitch,
+    /// Инструмент сломался от износа.
+    ToolBreak,
 }
 
 /// Параметры синтеза одного звука.
@@ -233,6 +235,8 @@ impl Sound {
             Sound::InventoryOpen => ("ui.inventory.open", 0.25),
             Sound::InventoryClose => ("ui.inventory.close", 0.25),
             Sound::SlotSwitch => ("ui.slot.switch", 0.3),
+            // Своего звука нет — хрупкий треск стекла.
+            Sound::ToolBreak => ("block.glass.break", 0.4),
         }
     }
 
@@ -271,6 +275,13 @@ impl Sound {
                 knock: material.knock().map(|tone| tone * 0.7),
             },
             Sound::Pickup | Sound::Throw | Sound::Eat => blip(1300.0, 0.15),
+            Sound::ToolBreak => Recipe {
+                duration: 0.2,
+                volume: 0.3,
+                attack: 0.002,
+                cutoff: Material::Glass.cutoff(),
+                knock: Material::Glass.knock(),
+            },
             Sound::Click | Sound::SlotSwitch => blip(2000.0, 0.08),
             Sound::InventoryOpen | Sound::InventoryClose => blip(900.0, 0.1),
             Sound::Hurt | Sound::HurtHeavy => Recipe {
@@ -802,6 +813,7 @@ mod tests {
             Sound::InventoryOpen,
             Sound::InventoryClose,
             Sound::SlotSwitch,
+            Sound::ToolBreak,
         ];
         for material in MATERIALS {
             sounds.extend([

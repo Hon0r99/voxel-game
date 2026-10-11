@@ -178,6 +178,27 @@ pub fn attack_damage(held: Option<ItemId>) -> f32 {
     }
 }
 
+/// Износ инструмента `held` за сломанный блок: мгновенно ломаемые (трава, факел) не изнашивают,
+/// меч — вдвое быстрее, рука и прочие предметы не изнашиваются.
+pub fn block_wear(block: BlockId, held: Option<ItemId>) -> u16 {
+    let instant = mining(block).is_none_or(|mining| mining.hardness == 0.0);
+    match held.map(|item| item.def().kind) {
+        _ if instant => 0,
+        Some(ItemKind::Tool(ToolKind::Sword, _)) => 2,
+        Some(ItemKind::Tool(..)) => 1,
+        _ => 0,
+    }
+}
+
+/// Износ за удар по мобу: меч — на 1, другие инструменты — на 2.
+pub fn attack_wear(held: Option<ItemId>) -> u16 {
+    match held.map(|item| item.def().kind) {
+        Some(ItemKind::Tool(ToolKind::Sword, _)) => 1,
+        Some(ItemKind::Tool(..)) => 2,
+        _ => 0,
+    }
+}
+
 pub struct Gameplay {
     pub mode: GameMode,
     pub inventory: Inventory,
@@ -267,6 +288,19 @@ impl Gameplay {
         items
     }
 
+    /// Износ предмета в руке (только в выживании); `true` — инструмент сломался и исчез.
+    pub fn wear_held(&mut self, amount: u16) -> bool {
+        if self.is_creative() || amount == 0 {
+            return false;
+        }
+        let slot = &mut self.inventory.slots[self.inventory.selected];
+        let broken = slot.as_mut().is_some_and(|stack| stack.wear_out(amount));
+        if broken {
+            *slot = None;
+        }
+        broken
+    }
+
     /// Блок, который поставит правая кнопка мыши.
     pub fn block_to_place(&self) -> Option<BlockId> {
         self.inventory.selected_stack()?.item.block()
@@ -325,7 +359,7 @@ impl Gameplay {
             .chain(self.craft_grid.iter_mut().filter_map(Option::take));
         for stack in leftovers {
             if !creative {
-                self.inventory.add(stack.item, stack.count);
+                self.inventory.add_stack(stack);
             }
         }
         self.craft_size = 2;
@@ -421,5 +455,30 @@ mod tests {
         assert_eq!(gameplay.inventory.selected, 8);
         gameplay.scroll_hotbar(2);
         assert_eq!(gameplay.inventory.selected, 1);
+    }
+
+    #[test]
+    fn tools_wear_out_in_survival_only() {
+        let sword = ItemId::tool(ToolKind::Sword, ToolTier::Wood);
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone);
+        assert_eq!(block_wear(BlockId::STONE, Some(pickaxe)), 1);
+        assert_eq!(block_wear(BlockId::STONE, Some(sword)), 2);
+        assert_eq!(block_wear(BlockId::TALL_GRASS, Some(pickaxe)), 0);
+        assert_eq!(block_wear(BlockId::STONE, Some(ItemId::DIRT)), 0);
+        assert_eq!(attack_wear(Some(sword)), 1);
+        assert_eq!(attack_wear(Some(pickaxe)), 2);
+
+        let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        gameplay.inventory.add(sword, 1);
+        for _ in 0..59 {
+            assert!(!gameplay.wear_held(1));
+        }
+        assert!(gameplay.wear_held(1));
+        assert_eq!(gameplay.inventory.slots[0], None);
+
+        let mut creative = Gameplay::new(GameMode::Creative, Inventory::default());
+        creative.inventory.add(sword, 1);
+        assert!(!creative.wear_held(1000));
+        assert_eq!(creative.inventory.slots[0].map(|stack| stack.wear), Some(0));
     }
 }
