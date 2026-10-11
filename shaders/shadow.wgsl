@@ -24,17 +24,16 @@ fn cascade_point(index: i32, world_position: vec3<f32>, normal: vec3<f32>) -> ve
     return vec4<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z, edge);
 }
 
-// PCF 3×3 по карте каскада: доля света.
+// PCF по карте каскада: доля света. Сэмплер сравнения билинейный — каждая выборка уже
+// сравнивает 2×2 текселя, четыре выборки по диагоналям через тексель накрывают окно 4×4.
 fn cascade_light(index: i32, point: vec4<f32>) -> f32 {
     let texel = 1.0 / SHADOW_SIZE;
     var lit = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            let shift = vec2<f32>(f32(dx), f32(dy)) * texel;
-            lit += textureSampleCompareLevel(shadow_maps, shadow_sampler, point.xy + shift, index, point.z);
-        }
+    for (var corner = 0; corner < 4; corner += 1) {
+        let shift = vec2<f32>(f32(corner & 1) * 2.0 - 1.0, f32(corner >> 1u) * 2.0 - 1.0) * texel;
+        lit += textureSampleCompareLevel(shadow_maps, shadow_sampler, point.xy + shift, index, point.z);
     }
-    return lit / 9.0;
+    return lit * 0.25;
 }
 
 // Доля прямого света (1 — освещено). Берётся первый каскад, в карту которого попала точка;
