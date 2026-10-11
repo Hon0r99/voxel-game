@@ -20,6 +20,7 @@ mod terrain_lod;
 mod texture;
 mod texture_pack;
 mod ui;
+mod water;
 mod weather;
 
 use biome_tint::BiomeTint;
@@ -65,13 +66,15 @@ use terrain_lod::LodRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
+use water::SceneCopy;
 use weather::WeatherRenderer;
 pub use weather::{WeatherKind, WeatherStrip};
 
 const SHADER: &str = concat!(
     include_str!("../../shaders/block.wgsl"),
     include_str!("../../shaders/shadow.wgsl"),
-    include_str!("../../shaders/surface.wgsl")
+    include_str!("../../shaders/surface.wgsl"),
+    include_str!("../../shaders/water.wgsl")
 );
 
 /// Цвет и дальность тумана под водой.
@@ -102,6 +105,8 @@ pub struct Atmosphere {
     pub overcast: f32,
     /// Насколько намокли открытые небу поверхности (0..1): темнее и с бликами.
     pub wetness: f32,
+    /// Сила дождя у игрока (0..1): круги от капель на воде.
+    pub rain: f32,
 }
 
 impl Default for Atmosphere {
@@ -116,6 +121,7 @@ impl Default for Atmosphere {
             held_light: 0,
             overcast: 0.0,
             wetness: 0.0,
+            rain: 0.0,
         }
     }
 }
@@ -189,8 +195,10 @@ struct FrameUniform {
     held_light: [f32; 4],
     /// x = 1 — плитки дальнего рельефа окрашены по уровню детализации (`lod.wgsl`).
     lod_view: [f32; 4],
-    /// x — намокание открытых поверхностей, y — облачность непогоды.
+    /// x — намокание открытых поверхностей, y — облачность непогоды, z — дождь у игрока.
     weather: [f32; 4],
+    /// Обратная к `view_proj`: мировая точка по пикселю и глубине (water.wgsl).
+    inverse_view_proj: [[f32; 4]; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -307,6 +315,8 @@ pub struct Renderer {
     biome_tint: BiomeTint,
     block_textures: BlockTextures,
     depth: DepthTexture,
+    /// Копия кадра непрозрачного мира для прохода воды.
+    scene: SceneCopy,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -454,6 +464,13 @@ impl Renderer {
         }
 
         let depth = DepthTexture::new(&device, config.width, config.height);
+        let scene = SceneCopy::new(
+            &device,
+            &pipelines.scene_layout,
+            &depth.view,
+            config.width,
+            config.height,
+        );
         let crosshair = Crosshair::new(&device, config.format);
         crosshair.resize(&queue, config.width, config.height, scale_factor);
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
@@ -500,6 +517,7 @@ impl Renderer {
             biome_tint,
             block_textures,
             depth,
+            scene,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -545,6 +563,13 @@ impl Renderer {
         self.depth = DepthTexture::new(&self.device, width, height);
         self.post
             .resize(&self.device, &self.depth.view, width, height);
+        self.scene = SceneCopy::new(
+            &self.device,
+            &self.pipelines.scene_layout,
+            &self.depth.view,
+            width,
+            height,
+        );
         self.crosshair
             .resize(&self.queue, width, height, scale_factor);
         self.ui.resize(&self.queue, width, height, scale_factor);
@@ -889,7 +914,13 @@ impl Renderer {
             emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
             held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
             lod_view: [f32::from(u8::from(self.lod_highlight)), 0.0, 0.0, 0.0],
-            weather: [atmosphere.wetness, atmosphere.overcast, 0.0, 0.0],
+            weather: [
+                atmosphere.wetness,
+                atmosphere.overcast,
+                atmosphere.rain,
+                0.0,
+            ],
+            inverse_view_proj: view_projection.inverse().to_cols_array_2d(),
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1070,7 +1101,10 @@ impl Renderer {
                 }),
                 timestamp_writes: timer_slot
                     .zip(self.gpu_timer.as_ref())
-                    .map(|(slot, timer)| timer.timestamp_writes(slot)),
+                    .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
+                        end_of_pass_write_index: None,
+                        ..timer.timestamp_writes(slot)
+                    }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1097,11 +1131,41 @@ impl Renderer {
             if !atmosphere.underwater {
                 self.clouds.draw(&mut pass, &self.frame_bind_group);
             }
+        }
 
+        // Вода видит кадр под собой: копия цвета, глубина — только для чтения.
+        self.scene.copy(&mut encoder, &self.post.hdr_view);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("world-translucent-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.post.hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timer_slot
+                    .zip(self.gpu_timer.as_ref())
+                    .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
+                        beginning_of_pass_write_index: None,
+                        ..timer.timestamp_writes(slot)
+                    }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             pass.set_pipeline(&self.pipelines.translucent);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
+            pass.set_bind_group(3, &self.scene.bind_group, &[]);
             self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
             // Дождь и снег — поверх воды, за ними дым, искры и капли.
             self.weather.draw(&mut pass);
@@ -1176,6 +1240,8 @@ struct WorldPipelines {
     shadow_layout: wgpu::PipelineLayout,
     /// Привязки мира (кадр + текстуры блоков) — общие и для спрайтов.
     layout: wgpu::PipelineLayout,
+    /// Группа 3 полупрозрачного прохода: копия кадра и глубина (`water.rs`).
+    scene_layout: wgpu::BindGroupLayout,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
 }
@@ -1245,10 +1311,34 @@ impl WorldPipelines {
             immediate_size: 0,
         });
 
-        let pipeline = |pass| create_block_pipeline(device, &layout, &shader, color_format, pass);
+        let scene_layout = water::scene_layout(device);
+        let translucent_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("block-translucent-pipeline-layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&block_textures.bind_group_layout),
+                Some(&shadows.bind_group_layout),
+                Some(&scene_layout),
+            ],
+            immediate_size: 0,
+        });
+
         Self {
-            opaque: pipeline(BlockPass::Opaque),
-            translucent: pipeline(BlockPass::Translucent),
+            opaque: create_block_pipeline(
+                device,
+                &layout,
+                &shader,
+                color_format,
+                BlockPass::Opaque,
+            ),
+            translucent: create_block_pipeline(
+                device,
+                &translucent_layout,
+                &shader,
+                color_format,
+                BlockPass::Translucent,
+            ),
+            scene_layout,
             frame_layout,
             shadows,
             shadow_layout,
@@ -1287,7 +1377,11 @@ fn create_block_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(if translucent {
+                "fs_translucent"
+            } else {
+                "fs_main"
+            }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
@@ -1444,6 +1538,9 @@ mod tests {
         });
         let view = target.create_view(&Default::default());
         let depth = DepthTexture::new(&device, 64, 64);
+        // Глубина для воды — своя: буфер этого прохода пишется.
+        let scene_depth = DepthTexture::new(&device, 64, 64);
+        let scene = SceneCopy::new(&device, &pipelines.scene_layout, &scene_depth.view, 64, 64);
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1474,6 +1571,7 @@ mod tests {
             pass.set_bind_group(2, &pipelines.shadows.bind_group, &[]);
             pass.set_pipeline(&pipelines.opaque);
             pool.draw(&mut pass, 0..6);
+            pass.set_bind_group(3, &scene.bind_group, &[]);
             pass.set_pipeline(&pipelines.translucent);
             pool.draw(&mut pass, 6..10);
         }
@@ -2047,6 +2145,7 @@ mod tests {
             haze_density: 0.6,
             overcast: 1.0,
             wetness: 1.0,
+            rain: 1.0,
             ..Atmosphere::default()
         });
         let eye = Vec3::new(22.0, slope + 5.0, 40.0);
@@ -2085,6 +2184,42 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-8.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Девятый кадр: вода у берега низко над ней — отражение холма, дно на мелководье,
+        // пена у кромки.
+        renderer.set_weather(Vec::new());
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 1.1,
+            ..Atmosphere::default()
+        });
+        let sea_level = crate::world::generation::SEA_LEVEL;
+        let sea = sea_level as f32;
+        // Точка над водой в загруженной области, откуда в 20–45 блоках виден берег.
+        let (eye, land) = (-90..=90)
+            .step_by(6)
+            .flat_map(|z| (-90..=90).step_by(6).map(move |x| glam::IVec2::new(x, z)))
+            .filter(|point| generator.height(point.x, point.y) < sea_level - 3)
+            .find_map(|point| {
+                (0..8).find_map(|direction| {
+                    let angle = direction as f32 * std::f32::consts::FRAC_PI_4;
+                    let step = glam::Vec2::new(angle.cos(), angle.sin());
+                    (20..=45).find_map(|distance| {
+                        let target = point.as_vec2() + step * distance as f32;
+                        let height = generator.height(target.x as i32, target.y as i32);
+                        (height > sea_level + 4).then_some((point, target.extend(height as f32)))
+                    })
+                })
+            })
+            .expect("в превью есть берег");
+        let camera = Camera::looking_at(
+            Vec3::new(eye.x as f32 + 0.5, sea + 2.0, eye.y as f32 + 0.5),
+            Vec3::new(land.x, sea + 2.0 + (land.z - sea) * 0.3, land.y),
+        );
+        let pixels = renderer.render_to_pixels(&camera);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-9.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
     }

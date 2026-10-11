@@ -31,8 +31,10 @@ struct Frame {
     held_light: vec4<f32>,
     // x = 1 — плитки дальнего рельефа окрашены по уровню детализации (lod.wgsl).
     lod_view: vec4<f32>,
-    // x — намокание открытых небу поверхностей, y — облачность непогоды.
+    // x — намокание открытых небу поверхностей, y — облачность непогоды, z — дождь у игрока.
     weather: vec4<f32>,
+    // Обратная к view_proj: мировая точка по пикселю и глубине (water.wgsl).
+    inverse_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0)
@@ -184,8 +186,18 @@ fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
 }
 
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+// Освещённый цвет грани без воды и тумана — общее для непрозрачного и полупрозрачного
+// проходов.
+struct Shaded {
+    rgb: vec3<f32>,
+    alpha: f32,
+    // Доля прямого света (открытость небу и тень).
+    sunlit: f32,
+    // Освещённость точки (для пены на воде).
+    light: vec3<f32>,
+};
+
+fn shade(input: VertexOutput) -> Shaded {
     // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
     let color = sample_crisp(input.uv + flow, input.layer);
@@ -239,17 +251,53 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if !emissive && input.layer != WATER_LAYER {
         rgb = wet_surface(rgb, input.world_position, input.face, openness);
     }
-    var alpha = color.a;
-    if input.layer == WATER_LAYER && input.face == 2u {
-        let surface = water_surface(input.world_position, rgb, color.a, sunlit);
+    return Shaded(rgb, color.a, sunlit, light);
+}
+
+// Туман по горизонтальному расстоянию, как в классическом Minecraft.
+fn apply_fog(rgb: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    let distance = length(position.xz - frame.camera_position.xz);
+    let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
+    return mix(rgb, frame.fog_color.rgb, fog);
+}
+
+fn is_water_top(input: VertexOutput) -> bool {
+    return input.layer == WATER_LAYER && input.face == 2u;
+}
+
+// Непрозрачный проход (и запасной для воды без кадра под ней).
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade(input);
+    var rgb = shaded.rgb;
+    var alpha = shaded.alpha;
+    if is_water_top(input) {
+        let surface = water_surface(input.world_position, rgb, alpha, shaded.sunlit);
         rgb = surface.rgb;
         alpha = surface.a;
     }
+    return vec4<f32>(apply_fog(rgb, input.world_position), alpha);
+}
 
-    // Туман по горизонтальному расстоянию, как в классическом Minecraft.
-    let distance = length(input.world_position.xz - frame.camera_position.xz);
-    let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), alpha);
+// Полупрозрачный проход: поверхность воды сверху видит кадр непрозрачного мира под собой
+// (water.wgsl) — преломление, цвет по глубине, пена, отражения в экранном пространстве.
+@fragment
+fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade(input);
+    var rgb = shaded.rgb;
+    var alpha = shaded.alpha;
+    if is_water_top(input) {
+        if frame.camera_position.y > input.world_position.y {
+            rgb = water_scene(input.world_position, input.clip_position.xy, shaded);
+            alpha = 1.0;
+        } else {
+            // Снизу — прежняя поверхность: кадра над водой в копии нет.
+            let surface = water_surface(input.world_position, rgb, alpha, shaded.sunlit);
+            rgb = surface.rgb;
+            alpha = surface.a;
+        }
+    }
+    return vec4<f32>(apply_fog(rgb, input.world_position), alpha);
 }
 
 // Сглаженный шум значений — пятна луж.

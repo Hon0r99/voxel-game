@@ -1598,6 +1598,7 @@ impl State {
             held_light: self.held_light(),
             overcast,
             wetness: self.weather_view.wetness(),
+            rain: self.weather_view.rain(),
         });
         self.renderer
             .set_weather(self.weather_view.strips(self.camera.position, underwater));

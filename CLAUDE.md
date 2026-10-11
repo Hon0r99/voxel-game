@@ -29,7 +29,7 @@
 
 ## Текущее состояние
 
-Этапы 2–16, фазы A–F плана Terralith и фазы G (сжатие сохранений), H (погода) и I (частицы) из README завершены. Устройство каждой подсистемы — в `docs/` (индекс — [docs/README.md](docs/README.md)). Правила, которые нарушить легче всего:
+Этапы 2–16, фазы A–F плана Terralith и фазы G (сжатие сохранений), H (погода), I (частицы) и J (вода) из README завершены. Устройство каждой подсистемы — в `docs/` (индекс — [docs/README.md](docs/README.md)). Правила, которые нарушить легче всего:
 
 - Высота мира 384: `WORLD_MIN_Y = -64` … `WORLD_MAX_Y = 320`; циклы по высоте — только через эти константы и `MIN_CHUNK_Y..MAX_CHUNK_Y`, не от 0 ([docs/world-blocks-chunks.md](docs/world-blocks-chunks.md)).
 - Блоки меняются только через `World::set_block` / `insert_chunk` / `insert_modified_chunk` — они сами помечают меши соседей и свет 3×3 столбцов.
@@ -38,11 +38,11 @@
 - Новые блоки, текстуры, предметы — только в конец таблиц (ID на диске); изменение формата столбца — новая `FORMAT_VERSION` и тест ([docs/storage.md](docs/storage.md)).
 - `FrameUniform` растёт только дописыванием в конец; упаковка `BlockVertex` совпадает с `block.wgsl`; после правок шейдеров — `cargo test` ([docs/shaders.md](docs/shaders.md)).
 - Цикл кадра: с vsync — `RedrawRequested` + `ControlFlow::Wait`, без vsync — из `about_to_wait`; не возвращать `ControlFlow::Poll` с безусловным `request_redraw` ([docs/app.md](docs/app.md)).
-- Глубина обратная (reversed-Z): очистка 0, сравнение `Greater` ([docs/renderer.md](docs/renderer.md)).
+- Глубина обратная (reversed-Z): очистка 0, сравнение `Greater` ([docs/renderer.md](docs/renderer.md)). Мир рисуется двумя проходами: полупрозрачное — после копии кадра, с глубиной только для чтения; ничто во втором проходе не пишет глубину ([docs/water.md](docs/water.md)).
 - Раскладка интерфейса — одни функции для отрисовки и попадания клика (`hud.rs`, `menu.rs`, [docs/ui.md](docs/ui.md)).
 - Текстуры — Pixel Perfection (CC BY-SA 4.0): `assets/textures/LICENSE.md` сохранять ([docs/renderer-textures.md](docs/renderer-textures.md)).
 - Производительность — по CPU/GPU-времени (F3, `--log-frames`), а не по FPS: в окне macOS он упирается в частоту монитора (у пользователя 60 Гц). Замеры, превью и цели — [docs/testing-and-tools.md](docs/testing-and-tools.md).
 
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).
 
-Следующее: план «сохранения, погода и графика» из README — фазы J (вода) → K (проход глубины, SSAO) → L (объёмные облака).
+Следующее: план «сохранения, погода и графика» из README — фазы K (проход глубины, SSAO) → L (объёмные облака).

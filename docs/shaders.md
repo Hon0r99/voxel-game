@@ -12,7 +12,7 @@
 
 | Шейдер | Rust | Точки входа | Привязки |
 |--------|------|-------------|----------|
-| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`/`fs_main` (opaque, translucent), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения |
+| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `fs_main` (opaque), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения; 3 (только translucent): копия кадра + глубина ([water.md](water.md)) |
 | `lod.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
 | `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
@@ -37,7 +37,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `weather` (самый длинный) |
+| `block.wgsl` | `inverse_view_proj` (самый длинный) |
 | `lod.wgsl` | `lod_view` |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |

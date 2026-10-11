@@ -135,6 +135,11 @@ impl WeatherView {
         self.wetness
     }
 
+    /// Сила дождя у игрока (не снега): круги от капель на воде.
+    pub fn rain(&self) -> f32 {
+        self.rain
+    }
+
     /// Вспышка молнии: подсвечивает небо и мир.
     pub fn flash(&self) -> f32 {
         self.flash
