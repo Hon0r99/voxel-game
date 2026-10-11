@@ -60,7 +60,7 @@ use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use occlusion::OcclusionCuller;
-use outline::BlockOutline;
+use outline::{BlockOutline, ChunkBorders};
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
 use post::{GradeInput, HDR_FORMAT, PostProcess};
@@ -219,6 +219,49 @@ struct FrameUniform {
     ambient_ground: [f32; 4],
     /// xyz — направление отскока от освещённой земли (от солнца по горизонтали).
     ambient_bounce: [f32; 4],
+    /// x — отладочный режим отображения чанков (`DebugView`).
+    debug_view: [f32; 4],
+}
+
+/// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugView {
+    #[default]
+    Normal,
+    Normals,
+    Occlusion,
+    SkyLight,
+    BlockLight,
+    Lighting,
+    Chunks,
+}
+
+impl DebugView {
+    const ALL: [Self; 7] = [
+        Self::Normal,
+        Self::Normals,
+        Self::Occlusion,
+        Self::SkyLight,
+        Self::BlockLight,
+        Self::Lighting,
+        Self::Chunks,
+    ];
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "обычный",
+            Self::Normals => "нормали",
+            Self::Occlusion => "AO",
+            Self::SkyLight => "свет неба",
+            Self::BlockLight => "свет блоков",
+            Self::Lighting => "освещение",
+            Self::Chunks => "чанки",
+        }
+    }
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -376,6 +419,10 @@ pub struct Renderer {
     crosshair_visible: bool,
     ui: UiRenderer,
     outline: BlockOutline,
+    /// Отладка: границы чанков (F7), режим отображения (F5), каркас (F6).
+    chunk_borders: ChunkBorders,
+    debug_view: DebugView,
+    wireframe: bool,
     sky: SkyRenderer,
     post: PostProcess,
     map: MapOverlay,
@@ -434,7 +481,9 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 // Замер времени GPU, если адаптер его поддерживает.
-                required_features: adapter.features() & (GpuTimer::FEATURES | ChunkPool::FEATURES),
+                // Каркас для отладки (F6), если есть линии вместо треугольников.
+                required_features: adapter.features()
+                    & (GpuTimer::FEATURES | ChunkPool::FEATURES | WorldPipelines::FEATURES),
                 // Общие буферы мешей при большой дальности больше лимитов WebGPU по умолчанию.
                 required_limits: adapter.limits(),
                 ..Default::default()
@@ -541,6 +590,7 @@ impl Renderer {
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
         ui.resize(&queue, config.width, config.height, scale_factor);
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, HDR_FORMAT);
+        let chunk_borders = ChunkBorders::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let sky = SkyRenderer::new(&device, HDR_FORMAT);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let post = PostProcess::new(
@@ -592,6 +642,9 @@ impl Renderer {
             crosshair_visible: true,
             ui,
             outline,
+            chunk_borders,
+            debug_view: DebugView::Normal,
+            wireframe: false,
             sky,
             post,
             map,
@@ -684,6 +737,22 @@ impl Renderer {
     /// Блок под прицелом, вокруг которого рисуется контур.
     pub fn set_outline(&mut self, target: Option<glam::IVec3>) {
         self.outline.set_target(&self.queue, target);
+    }
+
+    /// Отладка: границы чанков вокруг чанка камеры (`None` — выключены).
+    pub fn set_chunk_borders(&mut self, chunk: Option<glam::IVec3>) {
+        self.chunk_borders.set_chunk(&self.queue, chunk);
+    }
+
+    /// Отладка: режим отображения чанков.
+    pub fn set_debug_view(&mut self, view: DebugView) {
+        self.debug_view = view;
+    }
+
+    /// Отладка: каркас поверх чанков. `false`, если устройство не умеет рисовать линиями.
+    pub fn set_wireframe(&mut self, enabled: bool) -> bool {
+        self.wireframe = enabled && self.pipelines.wireframe.is_some();
+        self.wireframe || !enabled
     }
 
     /// Вертикальная синхронизация; применяется сразу, пересозданием поверхности.
@@ -1100,6 +1169,7 @@ impl Renderer {
             ambient_sky,
             ambient_ground,
             ambient_bounce,
+            debug_view: [self.debug_view as u32 as f32, 0.0, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1350,6 +1420,12 @@ impl Renderer {
             self.chunk_pool.draw(&mut pass, 0..opaque_draws);
             // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
             self.lod.draw(&mut pass);
+            if self.wireframe
+                && let Some(wireframe) = &self.pipelines.wireframe
+            {
+                pass.set_pipeline(wireframe);
+                self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+            }
 
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
@@ -1418,6 +1494,7 @@ impl Renderer {
             self.particles.draw_soft(&mut pass);
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
+            self.chunk_borders.draw(&mut pass, &self.frame_bind_group);
         }
 
         self.post
@@ -1508,9 +1585,14 @@ struct WorldPipelines {
     depth_prepass: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
+    /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
+    wireframe: Option<wgpu::RenderPipeline>,
 }
 
 impl WorldPipelines {
+    /// Необязательные возможности устройства: каркас для отладки.
+    pub const FEATURES: wgpu::Features = wgpu::Features::POLYGON_MODE_LINE;
+
     fn new(
         device: &wgpu::Device,
         block_textures: &BlockTextures,
@@ -1637,6 +1719,18 @@ impl WorldPipelines {
                 color_format,
                 BlockPass::Translucent,
             ),
+            wireframe: device
+                .features()
+                .contains(wgpu::Features::POLYGON_MODE_LINE)
+                .then(|| {
+                    create_block_pipeline(
+                        device,
+                        &layout,
+                        &shader,
+                        color_format,
+                        BlockPass::Wireframe,
+                    )
+                }),
             scene_layout,
             frame_layout,
             shadows,
@@ -1652,6 +1746,8 @@ enum BlockPass {
     Depth,
     Opaque,
     Translucent,
+    /// Отладочный каркас поверх непрозрачного: линии, без записи глубины.
+    Wireframe,
 }
 
 fn create_block_pipeline(
@@ -1675,7 +1771,9 @@ fn create_block_pipeline(
             "fs_translucent",
             &color_target,
         ),
+        BlockPass::Wireframe => ("block-wireframe-pipeline", "fs_wire", &color_target),
     };
+    let wireframe = pass == BlockPass::Wireframe;
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -1697,19 +1795,27 @@ fn create_block_pipeline(
             front_face: wgpu::FrontFace::Ccw,
             // Поверхность воды должна быть видна и снизу.
             cull_mode: (!translucent).then_some(wgpu::Face::Back),
+            polygon_mode: if wireframe {
+                wgpu::PolygonMode::Line
+            } else {
+                wgpu::PolygonMode::Fill
+            },
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга.
-            depth_write_enabled: Some(!translucent),
+            // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга; каркас —
+            // поверх готовой глубины.
+            depth_write_enabled: Some(!translucent && !wireframe),
             // Основной непрозрачный проход совпадает с глубиной прохода глубины (позиции
-            // `@invariant`) — сравнение с равенством.
-            depth_compare: Some(if pass == BlockPass::Opaque {
-                wgpu::CompareFunction::GreaterEqual
-            } else {
-                wgpu::CompareFunction::Greater
-            }),
+            // `@invariant`) — сравнение с равенством; каркас лежит на тех же гранях.
+            depth_compare: Some(
+                if matches!(pass, BlockPass::Opaque | BlockPass::Wireframe) {
+                    wgpu::CompareFunction::GreaterEqual
+                } else {
+                    wgpu::CompareFunction::Greater
+                },
+            ),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -1787,7 +1893,8 @@ mod tests {
         }))
         .ok()?;
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & ChunkPool::FEATURES,
+            required_features: adapter.features()
+                & (ChunkPool::FEATURES | WorldPipelines::FEATURES),
             ..Default::default()
         }))
         .ok()
@@ -2658,6 +2765,24 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-11.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
+
+        // Двенадцатый кадр: отладка — чанки разными цветами, каркас и границы чанков.
+        renderer.set_atmosphere(Atmosphere::default());
+        renderer.set_debug_view(DebugView::Chunks);
+        renderer.set_wireframe(true);
+        let low = Vec3::new(4.0, 110.0, 4.0);
+        renderer.set_chunk_borders(Some(low.floor().as_ivec3().div_euclid(glam::IVec3::splat(16))));
+        let pixels = renderer.render_to_pixels(&Camera::looking_at(
+            low,
+            low + Vec3::new(1.0, -0.8, 0.6),
+        ));
+        renderer.set_debug_view(DebugView::Normal);
+        renderer.set_wireframe(false);
+        renderer.set_chunk_borders(None);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-12.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
     }
 
     /// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
@@ -2695,6 +2820,8 @@ mod tests {
         let _map = MapOverlay::new(&device, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
+        let mut borders = ChunkBorders::new(&device, &pipelines.frame_layout, format);
+        borders.set_chunk(&queue, Some(glam::IVec3::new(-1, 2, 3)));
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
         ui.resize(&queue, 1280, 800, 2.0);
         let mut frame = ui.begin();

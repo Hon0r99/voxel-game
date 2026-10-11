@@ -45,6 +45,8 @@ struct Frame {
     ambient_ground: vec4<f32>,
     // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
     ambient_bounce: vec4<f32>,
+    // x — отладочный режим отображения чанков (`DebugView` в renderer/mod.rs, 0 — обычный).
+    debug_view: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -337,10 +339,50 @@ fn is_water_top(input: VertexOutput) -> bool {
     return input.layer == WATER_LAYER && input.face == 2u;
 }
 
+// Отладочные режимы (F5): нормали, AO, небесный свет, свет блоков, итоговое освещение,
+// чанки разными цветами. Без тумана и текстур (кроме режима чанков).
+fn debug_color(input: VertexOutput, shaded: Shaded) -> vec3<f32> {
+    let mode = u32(frame.debug_view.x + 0.5);
+    switch mode {
+        case 1u: {
+            return FACE_NORMAL[input.face] * 0.5 + vec3<f32>(0.5);
+        }
+        case 2u: {
+            return vec3<f32>(input.light.y);
+        }
+        case 3u: {
+            return vec3<f32>(0.25, 0.55, 1.0) * input.light.x;
+        }
+        case 4u: {
+            return vec3<f32>(1.0, 0.6, 0.2) * input.light.z;
+        }
+        case 5u: {
+            return min(shaded.light, vec3<f32>(1.0));
+        }
+        default: {
+            let chunk = vec3<i32>(floor(input.world_position / 16.0));
+            let h = bitcast<vec3<u32>>(chunk) * vec3<u32>(73856093u, 19349663u, 83492791u);
+            let hash = (h.x ^ h.y ^ h.z) * 2654435761u;
+            let tint = vec3<f32>(f32(hash & 255u), f32((hash >> 8u) & 255u), f32((hash >> 16u) & 255u)) / 255.0;
+            let gray = dot(shaded.rgb, vec3<f32>(0.3, 0.6, 0.1));
+            return mix(vec3<f32>(gray), tint, 0.6);
+        }
+    }
+}
+
+// Каркас (F6): рёбра треугольников чанков поверх мира, цвет — по стороне грани.
+@fragment
+fn fs_wire(input: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(FACE_NORMAL[input.face] * 0.4 + vec3<f32>(0.5), 1.0);
+}
+
 // Непрозрачный проход (и запасной для воды без кадра под ней).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let shaded = shade(input, true);
+    if frame.debug_view.x > 0.5 {
+        return vec4<f32>(debug_color(input, shaded), shaded.alpha);
+    }
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
     if is_water_top(input) {

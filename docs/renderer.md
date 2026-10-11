@@ -89,6 +89,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `inverse_view_proj` | Мировая точка по пикселю и глубине (вода, [water.md](water.md)) |
 | `screen` | Размер кадра; z = 1 — затенение SSAO посчитано ([ssao.md](ssao.md)) |
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
+| `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
@@ -105,6 +106,10 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   рисует дальний рельеф (`far_terrain_here`, [lod.md](lod.md#переход-чанки--lod-surfacewgslfar_terrain_here)).
 - Вершины: `BlockVertex` (3 × `Uint32`, locations 0–2) + per-instance смещение чанка
   (`Float32x3`, location 3).
+- `wireframe` (если есть `POLYGON_MODE_LINE`, запрашивается при создании устройства):
+  `PolygonMode::Line`, `fs_wire`, без записи глубины, `GreaterEqual` — рисуется в
+  world-pass после LOD при включённом каркасе (F6). Границы чанков (F7) — `ChunkBorders`
+  в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`).
 - `opaque`: back-face culling, запись глубины, `Greater`. `translucent`: альфа-смешивание,
   без отсечения граней (поверхность воды видна снизу), без записи глубины.
 - Цвет — `HDR_FORMAT` (`Rgba16Float`).

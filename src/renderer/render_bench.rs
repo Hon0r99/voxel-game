@@ -55,7 +55,8 @@ fn bench_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()?;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("bench-device"),
-        required_features: adapter.features() & (GpuTimer::FEATURES | ChunkPool::FEATURES),
+        required_features: adapter.features()
+            & (GpuTimer::FEATURES | ChunkPool::FEATURES | super::WorldPipelines::FEATURES),
         required_limits: adapter.limits(),
         ..Default::default()
     }))

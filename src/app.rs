@@ -29,8 +29,8 @@ use crate::{
     menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
     renderer::{
-        Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance, RenderStats,
-        Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL,
+        Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
+        RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL,
     },
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
@@ -493,6 +493,12 @@ struct State {
     occluded: bool,
     /// Отладочный оверлей со статистикой (переключается клавишей F3).
     overlay_visible: bool,
+    /// Отладка: режим отображения (F5), каркас (F6), границы чанков (F7), пауза загрузки
+    /// мира (F8) — смотреть отсечение и LOD со стороны.
+    debug_view: DebugView,
+    wireframe: bool,
+    chunk_borders: bool,
+    streaming_paused: bool,
     /// Когда повторить кадр, если поверхность была недоступна.
     retry_at: Option<Instant>,
 
@@ -691,6 +697,10 @@ impl State {
             map_job: None,
             occluded,
             overlay_visible: false,
+            debug_view: DebugView::Normal,
+            wireframe: false,
+            chunk_borders: false,
+            streaming_paused: false,
             retry_at: None,
             last_frame: Instant::now(),
             last_autosave: Instant::now(),
@@ -1372,6 +1382,19 @@ impl State {
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
                 (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
+                (KeyCode::F5, _) => {
+                    self.debug_view = self.debug_view.next();
+                    self.renderer.set_debug_view(self.debug_view);
+                }
+                (KeyCode::F6, _) => {
+                    self.wireframe = !self.wireframe;
+                    if !self.renderer.set_wireframe(self.wireframe) {
+                        tracing::warn!("Каркас недоступен: GPU не рисует линиями");
+                        self.wireframe = false;
+                    }
+                }
+                (KeyCode::F7, _) => self.chunk_borders = !self.chunk_borders,
+                (KeyCode::F8, _) => self.streaming_paused = !self.streaming_paused,
                 (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyP, Screen::Map) => return self.save_map(),
                 (KeyCode::KeyM, Screen::Playing) if self.gameplay.is_creative() => {
@@ -1406,12 +1429,14 @@ impl State {
     /// Шаг конвейера мира: заказать нужные столбцы, встроить готовые результаты рабочих потоков,
     /// отправить изменённые чанки на мешинг.
     fn update_world(&mut self) {
-        self.streamer
-            .update(&mut self.world, &self.tasks, self.camera.position);
-        self.request_decor();
-        self.request_foliage_tint();
-        for tile in self.lod.update(self.streamer.center(), &self.tasks) {
-            self.renderer.remove_lod_tile(tile);
+        if !self.streaming_paused {
+            self.streamer
+                .update(&mut self.world, &self.tasks, self.camera.position);
+            self.request_decor();
+            self.request_foliage_tint();
+            for tile in self.lod.update(self.streamer.center(), &self.tasks) {
+                self.renderer.remove_lod_tile(tile);
+            }
         }
         if let Some(center) = self.streamer.center() {
             let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
@@ -1700,6 +1725,14 @@ impl State {
         self.renderer.set_models(self.mob_models());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
+        let camera_chunk = self
+            .camera
+            .position
+            .floor()
+            .as_ivec3()
+            .div_euclid(IVec3::splat(CHUNK_SIZE as i32));
+        self.renderer
+            .set_chunk_borders(self.chunk_borders.then_some(camera_chunk));
         self.build_ui();
         let ui_done = Instant::now();
         let camera_block = self.camera.position.floor().as_ivec3();
@@ -2213,6 +2246,21 @@ impl State {
             self.world.chunk_count(),
             megabytes(self.world_memory.light),
         ));
+
+        if self.debug_view != DebugView::Normal
+            || self.wireframe
+            || self.chunk_borders
+            || self.streaming_paused
+        {
+            let on = |flag: bool| if flag { "вкл" } else { "выкл" };
+            lines.push(format!(
+                "отладка: F5 вид {}  F6 каркас {}  F7 чанки {}  F8 пауза загрузки {}",
+                self.debug_view.name(),
+                on(self.wireframe),
+                on(self.chunk_borders),
+                on(self.streaming_paused)
+            ));
+        }
 
         let position = self.player.position;
         let movement = if self.player.flying {
