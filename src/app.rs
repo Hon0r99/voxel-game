@@ -1946,6 +1946,10 @@ impl State {
         let view = &self.weather_view;
         self.particles
             .rain_splashes(dt, rate, |u, v| view.splash_point(camera, u, v));
+        let night = ((1.0 - self.daylight()) / 0.8).clamp(0.0, 1.0);
+        let rain = self.weather_view.rain();
+        self.particles
+            .emit_ambient(&self.world, camera, dt, night, rain);
         self.particles.update(&self.world, camera, dt);
     }
 

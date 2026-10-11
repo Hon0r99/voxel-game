@@ -1,4 +1,4 @@
-//! Частицы: крошки блоков, дым и искры, брызги, пыль. Только для вида — на диск не
+//! Частицы: крошки блоков, дым и искры, брызги, пыль, падающие листья, светлячки. Только для вида — на диск не
 //! сохраняются, на игру не влияют. Физика простая: скорость, сопротивление воздуха,
 //! тяжесть и столкновение с твёрдыми блоками (как с целыми кубами).
 
@@ -8,7 +8,7 @@ use glam::{IVec3, Vec3};
 
 use crate::world::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, World,
-    block::{BlockId, TextureId},
+    block::{BlockId, BlockShape, TextureId},
     chunk::{CHUNK_SIZE, ChunkPos},
     noise::SplitMix64,
 };
@@ -23,6 +23,14 @@ const EMITTER_PERIOD: Duration = Duration::from_millis(500);
 const DUST_MAX_SKY_LIGHT: u8 = 10;
 /// Больше стольких открытых блоков лавы искрами не стреляет.
 const MAX_LAVA_EMITTERS: usize = 96;
+/// Листья и светлячки: сколько случайных клеток вокруг камеры проверяется в секунду и в
+/// каком радиусе. Полного обхода чанков нет — выборка дешёвая и не зависит от леса вокруг.
+const AMBIENT_SAMPLES_PER_SECOND: f32 = 900.0;
+const AMBIENT_RADIUS: f32 = 14.0;
+/// Доля найденных листьев с воздухом снизу, с которых срывается лист (в дождь — втрое).
+const LEAF_CHANCE: f32 = 0.06;
+/// Светлячков одновременно не больше.
+const MAX_FIREFLIES: usize = 40;
 
 /// Вид частицы — от него зависят физика и отрисовка.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +47,10 @@ pub enum ParticleKind {
     Dust,
     /// Белое облачко (гибель моба).
     Puff,
+    /// Лист, сорвавшийся с кроны: кусочек текстуры листвы, кружится и медленно опускается.
+    Leaf { texture: TextureId, uv: [f32; 2] },
+    /// Светлячок: ночью над травой, мигает и светится сам.
+    Firefly,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +79,8 @@ impl Particle {
             ParticleKind::Droplet => (22.0, 0.3),
             ParticleKind::Dust => (0.0, 0.6),
             ParticleKind::Puff => (-0.8, 2.5),
+            ParticleKind::Leaf { .. } => (1.6, 2.6),
+            ParticleKind::Firefly => (0.0, 1.0),
         }
     }
 }
@@ -88,6 +102,8 @@ pub struct Particles {
     /// Накопленные доли частиц пыли и брызг дождя между кадрами.
     dust_debt: f32,
     splash_debt: f32,
+    /// Накопленные доли проверок клеток для листьев и светлячков.
+    ambient_debt: f32,
 }
 
 impl Particles {
@@ -99,6 +115,7 @@ impl Particles {
             emitters_read: None,
             dust_debt: 0.0,
             splash_debt: 0.0,
+            ambient_debt: 0.0,
         }
     }
 
@@ -270,8 +287,10 @@ impl Particles {
             let (gravity, drag) = particle.physics();
             particle.velocity.y -= gravity * dt;
             particle.velocity *= (-drag * dt).exp();
-            if particle.kind == ParticleKind::Dust {
-                continue_dust(particle, dt);
+            match particle.kind {
+                ParticleKind::Dust | ParticleKind::Firefly => continue_dust(particle, dt),
+                ParticleKind::Leaf { .. } => continue_leaf(particle, dt),
+                _ => {}
             }
             let next = particle.position + particle.velocity * dt;
             let solid = |p: Vec3| world.block(p.floor().as_ivec3()).is_solid();
@@ -284,8 +303,14 @@ impl Particles {
                 ParticleKind::Droplet
                 | ParticleKind::Dust
                 | ParticleKind::Smoke
-                | ParticleKind::Puff => {
+                | ParticleKind::Puff
+                | ParticleKind::Firefly => {
                     particle.age = particle.life;
+                }
+                // Лист ложится на землю и тает за пару секунд.
+                ParticleKind::Leaf { .. } => {
+                    particle.velocity = Vec3::ZERO;
+                    particle.age = particle.age.max(particle.life - 2.0);
                 }
                 // Крошки и искры: по каждой оси отдельно — скользят по полу и стенам.
                 ParticleKind::Crumb { .. } | ParticleKind::Spark => {
@@ -440,6 +465,78 @@ impl Particles {
         }
     }
 
+    /// Листья с крон и светлячки над травой. `night` — 0 днём, 1 глубокой ночью; `rain` —
+    /// сила дождя у игрока (листья срываются чаще, светлячков нет). Клетки вокруг камеры
+    /// выбираются случайно (`AMBIENT_SAMPLES_PER_SECOND`), источник — то, что нашлось.
+    pub fn emit_ambient(&mut self, world: &World, camera: Vec3, dt: f32, night: f32, rain: f32) {
+        self.ambient_debt += dt * AMBIENT_SAMPLES_PER_SECOND;
+        let fireflies_wanted = night > 0.6 && rain < 0.2;
+        let mut fireflies = if fireflies_wanted {
+            self.list
+                .iter()
+                .filter(|p| p.kind == ParticleKind::Firefly)
+                .count()
+        } else {
+            MAX_FIREFLIES
+        };
+        while self.ambient_debt >= 1.0 {
+            self.ambient_debt -= 1.0;
+            let offset = self.spread() * AMBIENT_RADIUS;
+            let cell = (camera + Vec3::new(offset.x, offset.y * 0.5, offset.z))
+                .floor()
+                .as_ivec3();
+            let block = world.block(cell);
+            let def = block.def();
+            if def.waves && def.shape == BlockShape::Cube {
+                if world.block(cell - IVec3::Y) != BlockId::AIR
+                    || self.unit() > LEAF_CHANCE * (1.0 + 2.0 * rain)
+                {
+                    continue;
+                }
+                let Some(textures) = def.textures else {
+                    continue;
+                };
+                let uv = [
+                    (self.unit() * 12.0).floor() / 16.0,
+                    (self.unit() * 12.0).floor() / 16.0,
+                ];
+                let position = cell.as_vec3() + Vec3::new(self.unit(), -0.05, self.unit());
+                let life = 7.0 + self.unit() * 4.0;
+                let velocity = Vec3::new(self.unit() - 0.5, 0.0, self.unit() - 0.5) * 0.6;
+                self.push(Particle {
+                    kind: ParticleKind::Leaf {
+                        texture: textures[0],
+                        uv,
+                    },
+                    position,
+                    velocity,
+                    age: 0.0,
+                    life,
+                    size: 0.06,
+                });
+            } else if fireflies < MAX_FIREFLIES
+                && block == BlockId::GRASS
+                && world.block(cell + IVec3::Y).def().shape != BlockShape::Cube
+                && crate::world::lighting::sky_of(world.light_at(cell + IVec3::Y)) >= 13
+                && self.unit() < 0.25
+            {
+                fireflies += 1;
+                let position =
+                    cell.as_vec3() + Vec3::new(self.unit(), 1.4 + self.unit() * 1.8, self.unit());
+                let life = 6.0 + self.unit() * 6.0;
+                let velocity = self.spread() * 0.3;
+                self.push(Particle {
+                    kind: ParticleKind::Firefly,
+                    position,
+                    velocity,
+                    age: 0.0,
+                    life,
+                    size: 0.035,
+                });
+            }
+        }
+    }
+
     /// Пылинки в воздухе вокруг камеры — только в пещерах и под толщей: на открытом месте
     /// они выглядели бы как снег.
     fn emit_dust(&mut self, world: &World, camera: Vec3, dt: f32) {
@@ -467,6 +564,12 @@ impl Particles {
             });
         }
     }
+}
+
+/// Лист кружится: покачивание из стороны в сторону, сильнее при падении.
+fn continue_leaf(particle: &mut Particle, dt: f32) {
+    let phase = particle.age * 2.3 + particle.position.z * 1.7;
+    particle.velocity += Vec3::new(phase.cos(), 0.0, (phase * 0.7).sin()) * 2.2 * dt;
 }
 
 /// Пылинка блуждает: медленное случайное покачивание по фазе её возраста.
@@ -520,6 +623,46 @@ mod tests {
                 .all(|p| !matches!(p.kind, ParticleKind::Crumb { .. })),
             "крошки должны погаснуть"
         );
+    }
+
+    #[test]
+    fn leaves_fall_from_canopy_and_fireflies_glow_only_at_night() {
+        let mut world = World::default();
+        for z in -12..=12 {
+            for x in -12..=12 {
+                world.set_block(IVec3::new(x, 60, z), BlockId::GRASS);
+                world.set_block(IVec3::new(x, 66, z), BlockId::OAK_LEAVES);
+            }
+        }
+        let camera = Vec3::new(0.5, 62.0, 0.5);
+        let count = |particles: &Particles, kind: fn(&ParticleKind) -> bool| {
+            particles.list.iter().filter(|p| kind(&p.kind)).count()
+        };
+        let is_leaf = |kind: &ParticleKind| matches!(kind, ParticleKind::Leaf { .. });
+        let is_firefly = |kind: &ParticleKind| *kind == ParticleKind::Firefly;
+
+        let mut day = Particles::new(3);
+        for _ in 0..300 {
+            day.emit_ambient(&world, camera, 1.0 / 60.0, 0.0, 0.0);
+            day.update(&world, camera, 1.0 / 60.0);
+        }
+        assert!(count(&day, is_leaf) > 0, "с кроны должны падать листья");
+        assert_eq!(count(&day, is_firefly), 0, "днём светлячков нет");
+        for leaf in day.list.iter().filter(|p| is_leaf(&p.kind)) {
+            assert!(
+                leaf.position.y < 66.0 && leaf.position.y >= 61.0 - 1e-3,
+                "{leaf:?}"
+            );
+        }
+
+        // Ночью под кроной небесного света мало (в пустом мире без расчёта света он 0),
+        // поэтому проверяем только предел числа светлячков.
+        let mut night = Particles::new(4);
+        for _ in 0..600 {
+            night.emit_ambient(&world, camera, 1.0 / 60.0, 1.0, 0.0);
+            night.update(&world, camera, 1.0 / 60.0);
+        }
+        assert!(count(&night, is_firefly) <= MAX_FIREFLIES);
     }
 
     #[test]

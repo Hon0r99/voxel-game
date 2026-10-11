@@ -105,6 +105,25 @@ impl ParticleInstance {
                     [white, white, white, 0.7 * fade],
                 )
             }
+            ParticleKind::Leaf { texture, uv } => Self::textured(
+                position,
+                particle.size * (fade * 3.0).min(1.0),
+                texture.layer(),
+                uv,
+                0.25,
+                light,
+            ),
+            // Светлячок светится сам и мигает: вспышка раз в ~2 с со своей фазой.
+            ParticleKind::Firefly => {
+                let phase = particle.age * 3.1 + position.x * 7.0 + position.z * 3.0;
+                let blink = (phase.sin() * 0.5 + 0.5).powi(3);
+                let alpha = blink * (t * 6.0).min(1.0) * (fade * 4.0).min(1.0);
+                Self::soft(
+                    position,
+                    particle.size * (0.7 + 0.6 * blink),
+                    [2.2 * blink + 0.2, 2.8 * blink + 0.3, 0.6 * blink, alpha],
+                )
+            }
         }
     }
 
