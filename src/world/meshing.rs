@@ -37,6 +37,11 @@ pub struct BlockVertex {
 }
 
 impl BlockVertex {
+    /// Небесный свет вершины (0–15).
+    pub fn sky_light(self) -> u32 {
+        (self.lighting >> 8) & 15
+    }
+
     /// `position` и `uv` — в 1/16 блока.
     fn new(
         position: IVec3,

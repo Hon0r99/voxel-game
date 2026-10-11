@@ -218,6 +218,9 @@ struct GpuChunkMesh {
     decor: Option<MeshRange>,
     /// Меш строился с декором (даже если травы в чанке нет).
     decor_built: bool,
+    /// У непрозрачных граней есть небесный свет. Чанк без него (глубоко под землёй)
+    /// не может затенить освещённую солнцем поверхность и в проходы теней не идёт.
+    casts_shadow: bool,
 }
 
 impl GpuChunkMesh {
@@ -671,6 +674,7 @@ impl Renderer {
             translucent,
             decor,
             decor_built: with_decor,
+            casts_shadow: mesh.opaque.vertices.iter().any(|vertex| vertex.sky_light() > 0),
         });
     }
 
@@ -888,14 +892,15 @@ impl Renderer {
         );
         stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
         let draw_count = draws.len();
-        // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения.
+        // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения,
+        // кроме подземных без небесного света.
         let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
             let frustum = frustum.as_ref()?;
             let start = draws.len();
             draws.extend(
                 self.chunk_meshes
                     .iter()
-                    .filter(|chunk| chunk.is_visible(frustum))
+                    .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum))
                     .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
             );
             Some(start..draws.len())
