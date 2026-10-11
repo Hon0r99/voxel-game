@@ -1,7 +1,8 @@
 # Текстуры
 
 Все текстуры блоков и иконки предметов — слои одного `texture_2d_array` 16×16 с мипмапами.
-Источник — PNG текстурного пака (Pixel Perfection), чего нет — процедурные заглушки.
+Источник — PNG текстурного пака (Pixel Perfection), отдельные текстуры — из unused-textures
+(CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки.
 Отдельно — карта оттенков травы и листвы по климату.
 
 **Файлы:** [`src/renderer/texture.rs`](../src/renderer/texture.rs) (`BlockTextures`, `DepthTexture`, `layer_mask`) ·
@@ -9,7 +10,8 @@
 [`src/renderer/placeholder_textures.rs`](../src/renderer/placeholder_textures.rs) (заглушки) ·
 [`src/renderer/biome_tint.rs`](../src/renderer/biome_tint.rs) (карта оттенков) ·
 `TextureId` — [`src/world/block.rs`](../src/world/block.rs) ·
-[`assets/textures/`](../assets/textures) (PNG и `LICENSE.md` — **CC BY-SA 4.0, авторство сохранять**)
+[`assets/textures/`](../assets/textures) (PNG и `LICENSE.md` — **CC BY-SA 4.0 / CC BY 4.0 / CC0, авторство
+сохранять; у каждого файла не из пака — строка в `LICENSE.md`**)
 
 **Связано:** [world-blocks-chunks.md](world-blocks-chunks.md) · [renderer.md](renderer.md) ·
 [renderer-atmosphere-post.md](renderer-atmosphere-post.md) · [lod.md](lod.md) · [ui.md](ui.md)
@@ -64,6 +66,9 @@
   строка в `texture_pack::source`, запасная процедурная в `placeholder_textures::generate`.
   Если тонируется по климату — в `TINTED_TEXTURES`; если светится — в `EMISSIVE_TEXTURES`.
   Проверка — тест `every_listed_texture_file_loads` и превью `textures_preview`.
+- **Текстура из другого набора**: только CC0 / CC BY / CC BY-SA (не NC — например, Futureazoo
+  TextureRepository под CC BY-NC-SA не подходит); файл 16×16 под игровым именем, строка в
+  `assets/textures/LICENSE.md` (автор, репозиторий, коммит, оригинальный путь) и в `CREDITS.md`.
 - **Заменить пак** — заменить файлы в `assets/textures` с теми же именами (и лицензию).
 
 ## Тесты и превью

@@ -2,7 +2,13 @@
 
 ## Текстуры
 
-Pixel Perfection (CC BY-SA 4.0) — подробности в [assets/textures/LICENSE.md](assets/textures/LICENSE.md).
+Подробности и соответствие файлов — в [assets/textures/LICENSE.md](assets/textures/LICENSE.md).
+
+| Набор | Автор | Страница | Лицензия |
+|---|---|---|---|
+| Pixel Perfection | Hugh "XSSheep" Rutland; порт для Luanti — Toby109tt, tacotexmex, devurandom | https://github.com/minetest-texture-packs/Pixel-Perfection | CC BY-SA 4.0 |
+| unused-textures | Malcolm Riley | https://github.com/malcolmriley/unused-textures | CC BY 4.0 |
+| Minecraft-Textures | Auseawesome | https://github.com/Auseawesome/Minecraft-Textures | CC0 1.0 |
 
 ## Звуки — `assets/sounds/`
 

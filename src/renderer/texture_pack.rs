@@ -1,5 +1,5 @@
-//! Текстуры блоков и предметов из PNG в `assets/textures` (сейчас — Pixel Perfection,
-//! см. `assets/textures/LICENSE.md`). У каждой текстуры игры своё имя файла: пак меняется
+//! Текстуры блоков и предметов из PNG в `assets/textures` (Pixel Perfection и отдельные файлы
+//! других наборов, см. `assets/textures/LICENSE.md`). У каждой текстуры игры своё имя файла: пак меняется
 //! заменой файлов. Чего нет на диске, рисует `placeholder_textures`.
 
 use std::{io::Cursor, path::Path};
@@ -139,17 +139,20 @@ fn source(texture: TextureId) -> Option<Source> {
         Wool => file("wool.png"),
         BedTop => file("bed_top.png"),
         BedSide => file("bed_side.png"),
-        // Мяса в паке нет — остаётся процедурным.
-        RawPorkchop | CookedPorkchop | RawBeef | CookedBeef => None,
+        // Мяса в паке нет — из unused-textures (Malcolm Riley, CC BY 4.0).
+        RawPorkchop => file("raw_porkchop.png"),
+        CookedPorkchop => file("cooked_porkchop.png"),
+        RawBeef => file("raw_beef.png"),
+        CookedBeef => file("cooked_beef.png"),
         // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
         Glass => None,
-        // Пород и поверхностей биомов в паке нет — они получены тонированием близких
-        // текстур пака (гладкий снег — основа для глины и терракоты, кора ели — для
+        // Пород и поверхностей биомов в паке нет — они взяты из других CC-наборов
+        // (см. `assets/textures/LICENSE.md`) или получены тонированием близких текстур пака (гладкий снег — основа для глины и терракоты, кора ели — для
         // столбчатого базальта).
         Granite => tinted("stone.png", [1.25, 0.92, 0.82]),
         Diorite => tinted("stone.png", [1.45, 1.45, 1.42]),
         Andesite => tinted("stone.png", [0.86, 0.89, 0.95]),
-        Deepslate => tinted("stone.png", [0.48, 0.5, 0.56]),
+        Deepslate => file("deepslate.png"),
         Clay => tinted("snow.png", [0.62, 0.66, 0.74]),
         Terracotta => tinted("snow.png", [0.63, 0.39, 0.27]),
         WhiteTerracotta => tinted("snow.png", [0.87, 0.73, 0.65]),
@@ -163,10 +166,10 @@ fn source(texture: TextureId) -> Option<Source> {
         Ice => tinted_at_least("water.png", [3.0, 1.9, 1.6], 170),
         PackedIce => tinted("snow.png", [0.72, 0.85, 1.0]),
         PodzolTop => tinted("dirt.png", [0.72, 0.56, 0.42]),
-        Mud => tinted("dirt.png", [0.55, 0.5, 0.52]),
+        Mud => file("mud.png"),
         DryGrassTop => tinted("grass_top.png", [2.2, 1.15, 1.3]),
         DryGrassSide => tinted_over("grass_side.png", "dirt.png", [2.2, 1.15, 1.3]),
-        AcaciaLogSide => tinted("log_side.png", [1.05, 1.0, 0.95]),
+        AcaciaLogSide => file("acacia_log.png"),
         AcaciaLeaves => tinted("leaves.png", [1.6, 1.2, 0.45]),
         DarkOakLogSide => tinted("log_side.png", [0.6, 0.52, 0.45]),
         DarkOakLeaves => tinted("leaves.png", [0.7, 0.85, 0.65]),
@@ -175,7 +178,7 @@ fn source(texture: TextureId) -> Option<Source> {
         PalmLeaves => tinted("leaves.png", [1.1, 1.35, 0.8]),
         MossyCobblestone => tinted("cobblestone.png", [0.85, 1.12, 0.78]),
         Fern => tinted("tall_grass.png", [0.75, 1.0, 0.8]),
-        DeadBush => tinted("tall_grass.png", [2.2, 1.0, 0.4]),
+        DeadBush => file("dead_bush.png"),
     }
 }
 

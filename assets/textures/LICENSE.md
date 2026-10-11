@@ -1,6 +1,6 @@
 # Текстуры
 
-Файлы PNG в этой папке взяты из текстурного пака **Pixel Perfection**
+Файлы PNG в этой папке, кроме перечисленных ниже, взяты из текстурного пака **Pixel Perfection**
 (автор — Hugh "XSSheep" Rutland; участники порта для Luanti: Toby109tt, tacotexmex,
 devurandom), переименованы под имена текстур игры.
 
@@ -12,3 +12,30 @@ devurandom), переименованы под имена текстур игр�
 
 Изменённые версии этих текстур распространяются под той же лицензией.
 Код игры под эту лицензию не подпадает.
+
+## Другие источники
+
+Эти файлы взяты из других наборов без изменения пикселей и переименованы под имена
+текстур игры.
+
+**unused-textures** — Malcolm Riley, https://github.com/malcolmriley/unused-textures
+(коммит 9218cb8997bf1dc83617bd7748acf44a16c19c42). Лицензия: Creative Commons Attribution
+4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+
+| Файл | Оригинал |
+|---|---|
+| `raw_porkchop.png` | `items/food_slab_pork_raw.png` |
+| `cooked_porkchop.png` | `items/food_slab_pork_cooked.png` |
+| `raw_beef.png` | `items/food_slab_beef_raw.png` |
+| `cooked_beef.png` | `items/food_slab_beef_cooked.png` |
+| `deepslate.png` | `blocks/slade_normal.png` |
+| `mud.png` | `blocks/earth_loam.png` |
+| `dead_bush.png` | `blocks/plant_dead_bush_3.png` |
+
+**Minecraft-Textures** — Auseawesome, https://github.com/Auseawesome/Minecraft-Textures
+(коммит 149e1b2a852de778841d85b0acc0fef9562538ba). Лицензия: CC0 1.0 Universal,
+https://creativecommons.org/publicdomain/zero/1.0/
+
+| Файл | Оригинал |
+|---|---|
+| `acacia_log.png` | `blocks/wood/baobab/log.png` |
