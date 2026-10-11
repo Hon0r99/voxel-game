@@ -7,6 +7,7 @@ winit (ввод приходит как `MovementInput`).
 [`time.rs`](../src/simulation/time.rs) · [`vitals.rs`](../src/simulation/vitals.rs) ·
 [`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
 [`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
+[`farming.rs`](../src/simulation/farming.rs) (рост пшеницы, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
 [`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
 отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/sprites.rs`](../src/renderer/sprites.rs)
 
@@ -100,5 +101,7 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
   `killed_pig_drops_meat_and_disappears`.
 - `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели.
 - `time.rs`: сон до утра, полдень/полночь, тёплый закат.
+- `farming.rs`: вспашка и влажность, посадка только на пашню, рост от света и влаги до спелой,
+  высыхание без воды.
 - `sleep.rs`: две половины находятся по любой, у каждой половины свой блок, место и пол для
   кровати, выход рядом или на кровать, монстры рядом, засыпание после затемнения.

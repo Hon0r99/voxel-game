@@ -166,11 +166,29 @@ pub enum TextureId {
     BedHeadEnd,
     BedFootEnd,
     BedItem,
+    // Фермерство.
+    WoodenHoe,
+    StoneHoe,
+    IronHoe,
+    DiamondHoe,
+    Seeds,
+    Wheat,
+    Bread,
+    FarmlandTop,
+    FarmlandWetTop,
+    WheatStage0,
+    WheatStage1,
+    WheatStage2,
+    WheatStage3,
+    WheatStage4,
+    WheatStage5,
+    WheatStage6,
+    WheatStage7,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 102] = [
+    pub const ALL: [TextureId; 119] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -273,6 +291,23 @@ impl TextureId {
         TextureId::BedHeadEnd,
         TextureId::BedFootEnd,
         TextureId::BedItem,
+        TextureId::WoodenHoe,
+        TextureId::StoneHoe,
+        TextureId::IronHoe,
+        TextureId::DiamondHoe,
+        TextureId::Seeds,
+        TextureId::Wheat,
+        TextureId::Bread,
+        TextureId::FarmlandTop,
+        TextureId::FarmlandWetTop,
+        TextureId::WheatStage0,
+        TextureId::WheatStage1,
+        TextureId::WheatStage2,
+        TextureId::WheatStage3,
+        TextureId::WheatStage4,
+        TextureId::WheatStage5,
+        TextureId::WheatStage6,
+        TextureId::WheatStage7,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -375,6 +410,12 @@ impl BlockId {
     pub const MOSSY_COBBLESTONE: Self = Self(81);
     pub const FERN: Self = Self(82);
     pub const DEAD_BUSH: Self = Self(83);
+    /// Вспаханная земля: сухая и влажная (вода в 4 блоках) — на ней растёт пшеница.
+    pub const FARMLAND: Self = Self(91);
+    pub const FARMLAND_WET: Self = Self(92);
+    /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (ID подряд).
+    pub const WHEAT_SEEDLING: Self = Self(93);
+    const FIRST_WHEAT: u16 = 93;
     /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
     /// восток, затем изголовья на север, юг, запад, восток.
     const FIRST_BED: u16 = 84;
@@ -387,6 +428,20 @@ impl BlockId {
         } else {
             Self(Self::FIRST_BED + index - 1)
         }
+    }
+
+    /// Пшеница на стадии роста `stage` (0 — росток, `WHEAT_STAGES - 1` — спелая).
+    pub fn wheat(stage: u8) -> Self {
+        Self(Self::FIRST_WHEAT + stage.min(WHEAT_STAGES - 1) as u16)
+    }
+
+    pub fn wheat_stage(self) -> Option<u8> {
+        let stage = self.0.checked_sub(Self::FIRST_WHEAT)?;
+        (stage < WHEAT_STAGES as u16).then_some(stage as u8)
+    }
+
+    pub fn is_farmland(self) -> bool {
+        self == Self::FARMLAND || self == Self::FARMLAND_WET
     }
 
     /// Половина кровати: изголовье ли это и куда оно смотрит.
@@ -430,6 +485,9 @@ impl BlockId {
         })
     }
 }
+
+/// Стадий роста пшеницы.
+pub const WHEAT_STAGES: u8 = 8;
 
 /// В каком проходе рисуется блок.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -595,9 +653,17 @@ impl BlockDef {
     /// с краем одеяла — у изножья; грань между половинами не видна.
     const fn bed(head: bool, facing: Facing) -> Self {
         let (top, side, end) = if head {
-            (TextureId::BedHeadTop, TextureId::BedHeadSide, TextureId::BedHeadEnd)
+            (
+                TextureId::BedHeadTop,
+                TextureId::BedHeadSide,
+                TextureId::BedHeadEnd,
+            )
         } else {
-            (TextureId::BedFootTop, TextureId::BedFootSide, TextureId::BedFootEnd)
+            (
+                TextureId::BedFootTop,
+                TextureId::BedFootSide,
+                TextureId::BedFootEnd,
+            )
         };
         let outer = if head { facing } else { facing.opposite() };
         let mut textures = [side; 6];
@@ -653,6 +719,11 @@ impl BlockDef {
             waves: true,
             wood: false,
         }
+    }
+
+    /// Стадия пшеницы: растение-«крестик», которое не качается целиком — только верхушкой.
+    const fn crop(texture: TextureId) -> Self {
+        Self::plant("Пшеница", texture)
     }
 
     /// Лава: непрозрачная на вид, но сквозь неё можно провалиться; светится.
@@ -719,7 +790,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 91] = [
+static BLOCKS: [BlockDef; 101] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -917,6 +988,26 @@ static BLOCKS: [BlockDef; 91] = [
     BlockDef::bed(true, Facing::South),
     BlockDef::bed(true, Facing::West),
     BlockDef::bed(true, Facing::East),
+    BlockDef::column(
+        "Пашня",
+        TextureId::FarmlandTop,
+        TextureId::Dirt,
+        TextureId::Dirt,
+    ),
+    BlockDef::column(
+        "Влажная пашня",
+        TextureId::FarmlandWetTop,
+        TextureId::Dirt,
+        TextureId::Dirt,
+    ),
+    BlockDef::crop(TextureId::WheatStage0),
+    BlockDef::crop(TextureId::WheatStage1),
+    BlockDef::crop(TextureId::WheatStage2),
+    BlockDef::crop(TextureId::WheatStage3),
+    BlockDef::crop(TextureId::WheatStage4),
+    BlockDef::crop(TextureId::WheatStage5),
+    BlockDef::crop(TextureId::WheatStage6),
+    BlockDef::crop(TextureId::WheatStage7),
 ];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.

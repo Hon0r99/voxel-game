@@ -7,7 +7,7 @@ use crate::{
     hud::InventoryTarget,
     items::{
         ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop,
-        click_slot,
+        bonus_drop, click_slot,
     },
     world::{block::BlockId, noise::hash2},
 };
@@ -45,11 +45,17 @@ fn mining(block: BlockId) -> Option<Mining> {
     if block != BlockId::BED && block.bed_part().is_some() {
         return mining(BlockId::BED);
     }
+    if block.wheat_stage().is_some() {
+        return mining(BlockId::TALL_GRASS);
+    }
     let (hardness, tool, required) = match block {
         BlockId::DIRT | BlockId::SAND | BlockId::RED_SAND => (0.5, Some(Shovel), None),
-        BlockId::CLAY | BlockId::MUD | BlockId::PODZOL | BlockId::DRY_GRASS => {
-            (0.6, Some(Shovel), None)
-        }
+        BlockId::CLAY
+        | BlockId::MUD
+        | BlockId::PODZOL
+        | BlockId::DRY_GRASS
+        | BlockId::FARMLAND
+        | BlockId::FARMLAND_WET => (0.6, Some(Shovel), None),
         BlockId::GRANITE | BlockId::DIORITE | BlockId::ANDESITE => {
             (1.5, Some(Pickaxe), Some(ToolTier::Wood))
         }
@@ -267,17 +273,21 @@ impl Gameplay {
     }
 
     /// Блок сломан игроком: в выживании возвращается его добыча (она выпадает в мир).
-    pub fn on_block_broken(&self, block: BlockId, pos: IVec3) -> Option<ItemStack> {
+    pub fn on_block_broken(&self, block: BlockId, pos: IVec3) -> Vec<ItemStack> {
         if self.is_creative() {
-            return None;
+            return Vec::new();
         }
         let held = self.inventory.selected_stack().map(|stack| stack.item);
         if !harvestable(block, held) {
-            return None;
+            return Vec::new();
         }
         // Случайность редкой добычи зависит от места — без отдельного генератора.
         let roll = hash2(pos.y as u64, pos.x, pos.z);
-        block_drop(block, roll).map(|(item, count)| ItemStack::new(item, count))
+        block_drop(block, roll)
+            .into_iter()
+            .chain(bonus_drop(block, roll))
+            .map(|(item, count)| ItemStack::new(item, count))
+            .collect()
     }
 
     /// Всё содержимое инвентаря, сетки крафта и руки — то, что рассыпается при смерти.
@@ -376,17 +386,18 @@ impl Gameplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::WHEAT_STAGES;
 
     #[test]
     fn survival_collects_drops_and_spends_blocks() {
         let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
         assert_eq!(
             gameplay.on_block_broken(BlockId::STONE, IVec3::new(1, 2, 3)),
-            None,
+            [],
             "камень руками не добывается"
         );
         let drop = gameplay.on_block_broken(BlockId::GRASS, IVec3::new(1, 2, 3));
-        assert_eq!(drop, Some(ItemStack::new(ItemId::DIRT, 1)));
+        assert_eq!(drop, [ItemStack::new(ItemId::DIRT, 1)]);
         gameplay.inventory.add(ItemId::DIRT, 1);
         assert_eq!(gameplay.block_to_place(), Some(BlockId::DIRT));
         gameplay.consume_placed();
@@ -396,7 +407,7 @@ mod tests {
     #[test]
     fn creative_has_infinite_blocks_and_palette() {
         let mut gameplay = Gameplay::new(GameMode::Creative, Inventory::default());
-        assert_eq!(gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO), None);
+        assert_eq!(gameplay.on_block_broken(BlockId::STONE, IVec3::ZERO), []);
 
         gameplay.inventory_click(
             InventoryTarget::Palette(ItemId::PLANKS),
@@ -480,5 +491,20 @@ mod tests {
         creative.inventory.add(sword, 1);
         assert!(!creative.wear_held(1000));
         assert_eq!(creative.inventory.slots[0].map(|stack| stack.wear), Some(0));
+    }
+
+    #[test]
+    fn ripe_wheat_gives_wheat_and_seeds() {
+        let gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        let ripe = gameplay.on_block_broken(BlockId::wheat(WHEAT_STAGES - 1), IVec3::ZERO);
+        assert_eq!(ripe[0], ItemStack::new(ItemId::WHEAT, 1));
+        assert_eq!(ripe[1].item, ItemId::SEEDS);
+        assert!((1..=3).contains(&ripe[1].count));
+        let young = gameplay.on_block_broken(BlockId::wheat(3), IVec3::ZERO);
+        assert_eq!(young, [ItemStack::new(ItemId::SEEDS, 1)]);
+        assert_eq!(
+            gameplay.on_block_broken(BlockId::FARMLAND_WET, IVec3::ZERO),
+            [ItemStack::new(ItemId::DIRT, 1)]
+        );
     }
 }

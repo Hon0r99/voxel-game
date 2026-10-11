@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 91]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 101]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -38,11 +38,14 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 - Кровать — 8 блоков: `BlockId::bed(head, facing)` (изножье на север — старый `BED` = 34,
   остальные 84–90), `bed_part()` → `(head, facing)`. Добыча, звук и прочность любой половины —
   как у `BED`.
+- Фермерство: `FARMLAND` / `FARMLAND_WET` (91, 92; `is_farmland`), пшеница —
+  `WHEAT_STAGES` = 8 стадий подряд с 93 (`WHEAT_SEEDLING`, `BlockId::wheat(stage)`,
+  `wheat_stage()`), конструктор `crop` (растение-крестик).
 - `Facing` — `North` (−Z), `South`, `West`, `East`: `face()`, `opposite()`,
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 102]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 119]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 

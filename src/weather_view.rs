@@ -273,7 +273,8 @@ impl WeatherView {
         );
         // Пещера — когда над головой толща породы и вокруг нет открытого неба; ветер — на
         // открытом месте, тем сильнее, чем выше над равнинами.
-        let cave = ((roof - CAVE_ROOF_MIN) as f32 / CAVE_ROOF_FADE).clamp(0.0, 1.0) * (1.0 - open_share);
+        let cave =
+            ((roof - CAVE_ROOF_MIN) as f32 / CAVE_ROOF_FADE).clamp(0.0, 1.0) * (1.0 - open_share);
         let altitude = ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
         audio.set_ambience(cave, open_share * altitude.max(self.rain * 0.5));
     }

@@ -25,7 +25,7 @@ use crate::{
         WeatherChange, WeatherHud,
     },
     input::InputState,
-    items::{ClickButton, Inventory, ItemKind, ItemStack},
+    items::{ClickButton, Inventory, ItemKind, ItemStack, ToolKind},
     menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
     renderer::{
@@ -35,6 +35,7 @@ use crate::{
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         entities::Entities,
+        farming::{self, Farming},
         mobs::{MobContext, Mobs},
         particles::Particles,
         player::Player,
@@ -51,7 +52,7 @@ use crate::{
     weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
-        block::{BlockId, Facing},
+        block::{BlockId, BlockShape, Facing},
         chunk::{CHUNK_SIZE, ChunkPos},
         generation::{Precipitation, TerrainGenerator},
         lighting,
@@ -433,6 +434,8 @@ struct State {
     /// Сундук или печь, открытые в окне инвентаря.
     open_container: Option<IVec3>,
     mobs: Mobs,
+    /// Влажность пашни и рост пшеницы.
+    farming: Farming,
     /// Случайность для разлёта выпавших предметов.
     rng: SplitMix64,
     /// Точка возрождения мира.
@@ -653,6 +656,7 @@ impl State {
             containers,
             open_container: None,
             mobs: Mobs::new(seed),
+            farming: Farming::new(seed),
             rng: SplitMix64(seed),
             spawn,
             bed,
@@ -866,8 +870,18 @@ impl State {
             self.particles.break_block(other, self.world.block(other));
             self.world.set_block(other, BlockId::AIR);
         }
-        if let Some(stack) = self.gameplay.on_block_broken(block, pos) {
+        for stack in self.gameplay.on_block_broken(block, pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
+        }
+        // Растение, пшеница или факел без опоры снизу ломаются вместе с ней.
+        let above = pos + IVec3::Y;
+        let plant = self.world.block(above);
+        if plant.def().shape == BlockShape::Cross {
+            self.world.set_block(above, BlockId::AIR);
+            self.particles.break_block(above, plant);
+            for stack in self.gameplay.on_block_broken(plant, above) {
+                self.drop_item(above.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
+            }
         }
         for stack in self.containers.remove(pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
@@ -954,6 +968,26 @@ impl State {
             self.gameplay.open_crafting(3);
             return;
         }
+        let held = self.gameplay.inventory.selected_stack().map(|stack| stack.item);
+        let aimed = self.target.as_ref().map(|hit| (hit.block, hit.normal));
+        match (held.map(|item| item.def().kind), aimed) {
+            // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
+            (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
+                if normal != IVec3::NEG_Y && farming::till(&mut self.world, pos) {
+                    self.audio.play(Sound::Place(Material::Earth));
+                    self.wear_held(1);
+                }
+                return;
+            }
+            (Some(ItemKind::Seed(crop)), Some((pos, normal))) => {
+                if normal == IVec3::Y && farming::plant(&mut self.world, pos, crop) {
+                    self.gameplay.consume_placed();
+                    self.audio.play(Sound::Place(Material::Plant));
+                }
+                return;
+            }
+            _ => {}
+        }
         if let Some(stack) = self.gameplay.inventory.selected_stack()
             && let ItemKind::Food(nourishment) = stack.item.def().kind
         {
@@ -1005,7 +1039,12 @@ impl State {
             return;
         };
         if slept {
+            let night_start = self.clock.seconds;
             self.clock.sleep_until_morning();
+            // Пшеница растёт и пока игрок спит.
+            let slept_for = (self.clock.seconds - night_start) as f32;
+            self.farming
+                .catch_up(&mut self.world, sleep.head, slept_for);
             if self.weather.rain() > 0.0 {
                 self.weather.set(Sky::Clear);
             }
@@ -1025,7 +1064,8 @@ impl State {
         let loaded = [foot, head]
             .into_iter()
             .all(|cell| self.streamer.is_loaded(column_of(ChunkPos::split(cell).0)));
-        let blocks_player = self.player.intersects_block(foot) || self.player.intersects_block(head);
+        let blocks_player =
+            self.player.intersects_block(foot) || self.player.intersects_block(head);
         if !loaded || blocks_player || !sleep::can_place_bed(&self.world, foot, facing) {
             self.notify("Для кровати нужно два свободных блока на твёрдом полу");
             return;
@@ -1700,6 +1740,8 @@ impl State {
                 &mut self.audio,
             );
             self.update_containers(dt);
+            self.farming
+                .update(&mut self.world, self.player.position.floor().as_ivec3(), dt);
             if let Some(sleep) = &mut self.sleep {
                 let movement = self.input.movement();
                 let leaving = movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump;

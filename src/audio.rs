@@ -48,6 +48,12 @@ impl Material {
         if block != BlockId::BED && block.bed_part().is_some() {
             return Self::of(BlockId::BED);
         }
+        if block.wheat_stage().is_some() {
+            return Some(Self::Plant);
+        }
+        if block.is_farmland() {
+            return Some(Self::Earth);
+        }
         Some(match block {
             BlockId::STONE
             | BlockId::COBBLESTONE
@@ -302,7 +308,6 @@ impl Sound {
     }
 }
 
-
 /// Моно-семплы звука: фильтрованный шум и, для твёрдых материалов, затухающий тон.
 fn synthesize(sound: Sound, variant: u64) -> Vec<f32> {
     let recipe = sound.recipe();
@@ -430,7 +435,6 @@ fn mono_buffer(samples: Vec<f32>) -> SamplesBuffer {
         samples,
     )
 }
-
 
 /// Звук из файла: семплы с уже применённой поправкой громкости `gain_db` из манифеста.
 #[derive(Clone)]
@@ -594,12 +598,14 @@ impl Audio {
             let (sender, receiver) = mpsc::channel();
             let spawned = std::thread::Builder::new()
                 .name("sound-loader".into())
-                .spawn(move || match load_bank(Path::new("."), Path::new(SOUND_MANIFEST)) {
-                    Ok(bank) => {
-                        let _ = sender.send(bank);
-                    }
-                    Err(err) => tracing::warn!("Звуки не загружены, будет синтез: {err}"),
-                });
+                .spawn(
+                    move || match load_bank(Path::new("."), Path::new(SOUND_MANIFEST)) {
+                        Ok(bank) => {
+                            let _ = sender.send(bank);
+                        }
+                        Err(err) => tracing::warn!("Звуки не загружены, будет синтез: {err}"),
+                    },
+                );
             if let Err(err) = spawned {
                 tracing::warn!("Поток загрузки звуков не запущен: {err}");
             }
@@ -627,7 +633,10 @@ impl Audio {
             let step = AMBIENT_FADE * dt;
             state.level += (state.target - state.level).clamp(-step, step);
             if state.player.is_none() && state.level > 0.0 {
-                let Some(clip) = self.bank.get(ambient.event()).and_then(|clips| clips.first())
+                let Some(clip) = self
+                    .bank
+                    .get(ambient.event())
+                    .and_then(|clips| clips.first())
                 else {
                     continue;
                 };
@@ -835,10 +844,15 @@ mod tests {
             .map(|sound| sound.event().0)
             .chain(Ambient::ALL.map(Ambient::event));
         for event in events {
-            let clips = bank.get(event).unwrap_or_else(|| panic!("нет события {event}"));
+            let clips = bank
+                .get(event)
+                .unwrap_or_else(|| panic!("нет события {event}"));
             assert!(!clips.is_empty(), "у {event} нет файлов");
             for clip in clips {
-                let peak = clip.samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+                let peak = clip
+                    .samples
+                    .iter()
+                    .fold(0.0f32, |peak, s| peak.max(s.abs()));
                 assert!((0.01..=1.0).contains(&peak), "{event}: пик {peak}");
             }
         }
@@ -848,7 +862,10 @@ mod tests {
     fn every_sound_has_a_synthesized_fallback() {
         for sound in every_sound() {
             let samples = synthesize(sound, 1);
-            assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)), "{sound:?}");
+            assert!(
+                samples.iter().all(|s| (-1.0..=1.0).contains(s)),
+                "{sound:?}"
+            );
             let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
             assert!(peak > 0.005, "{sound:?} слишком тихий: {peak}");
         }

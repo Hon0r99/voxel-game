@@ -79,6 +79,7 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::BED,
                 1,
             ),
+            shaped(&["WWW"], &[('W', Item(ItemId::WHEAT))], ItemId::BREAD, 1),
             shaped(
                 &["CCC", "C C", "CCC"],
                 &[('C', Item(ItemId::COBBLESTONE))],
@@ -105,11 +106,12 @@ fn recipes() -> &'static [Recipe] {
             (ItemId::DIAMOND, ToolTier::Diamond),
         ] {
             let key = [('M', Item(material)), ('S', stick)];
-            let tools: [(&[&'static str], ToolKind); 4] = [
+            let tools: [(&[&'static str], ToolKind); 5] = [
                 (&["MMM", " S ", " S "], ToolKind::Pickaxe),
                 (&["MM", "MS", " S"], ToolKind::Axe),
                 (&["M", "S", "S"], ToolKind::Shovel),
                 (&["M", "M", "S"], ToolKind::Sword),
+                (&["MM", " S", " S"], ToolKind::Hoe),
             ];
             for (pattern, kind) in tools {
                 recipes.push(shaped(pattern, &key, ItemId::tool(kind, tier), 1));

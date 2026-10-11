@@ -3,7 +3,7 @@
 //! Предмет — не блок: блоки ставятся в мир, а предметы лежат в инвентаре. Блочный предмет
 //! ссылается на блок, остальные (материалы, инструменты, еда) существуют только в инвентаре.
 
-use crate::world::block::{BlockId, Face, TextureId};
+use crate::world::block::{BlockId, Face, TextureId, WHEAT_STAGES};
 
 /// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +16,8 @@ pub enum ToolKind {
     Axe,
     Shovel,
     Sword,
+    /// Мотыга вспахивает землю; ID — отдельно от остальных инструментов, в конце таблицы.
+    Hoe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +35,8 @@ pub enum ItemKind {
     Tool(ToolKind, ToolTier),
     /// Сколько единиц голода восстанавливает.
     Food(u8),
+    /// Семена: сажаются на пашню и становятся этим блоком.
+    Seed(BlockId),
 }
 
 pub struct ItemDef {
@@ -88,6 +92,15 @@ impl ItemDef {
             name,
             kind: ItemKind::Tool(kind, tier),
             max_stack: 1,
+            icon: Some(icon),
+        }
+    }
+
+    const fn seed(name: &'static str, crop: BlockId, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Seed(crop),
+            max_stack: 64,
             icon: Some(icon),
         }
     }
@@ -157,11 +170,19 @@ impl ItemId {
     pub const ACACIA_LOG: Self = Self(83);
     pub const DARK_OAK_LOG: Self = Self(84);
     pub const JUNGLE_LOG: Self = Self(85);
+    pub const SEEDS: Self = Self(97);
+    pub const WHEAT: Self = Self(98);
+    pub const BREAD: Self = Self(99);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
+    /// Первая из 4 мотыг (по материалам).
+    const FIRST_HOE: u16 = 93;
 
     pub fn tool(kind: ToolKind, tier: ToolTier) -> Self {
-        Self(Self::FIRST_TOOL + tier as u16 * 4 + kind as u16)
+        match kind {
+            ToolKind::Hoe => Self(Self::FIRST_HOE + tier as u16),
+            _ => Self(Self::FIRST_TOOL + tier as u16 * 4 + kind as u16),
+        }
     }
 
     pub fn def(self) -> &'static ItemDef {
@@ -204,7 +225,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 93] = [
+static ITEMS: [ItemDef; 100] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -378,6 +399,33 @@ static ITEMS: [ItemDef; 93] = [
     ItemDef::block("Замшелый булыжник", BlockId::MOSSY_COBBLESTONE),
     ItemDef::block("Папоротник", BlockId::FERN),
     ItemDef::block("Сухой куст", BlockId::DEAD_BUSH),
+    ItemDef::tool(
+        "Деревянная мотыга",
+        ToolKind::Hoe,
+        ToolTier::Wood,
+        TextureId::WoodenHoe,
+    ),
+    ItemDef::tool(
+        "Каменная мотыга",
+        ToolKind::Hoe,
+        ToolTier::Stone,
+        TextureId::StoneHoe,
+    ),
+    ItemDef::tool(
+        "Железная мотыга",
+        ToolKind::Hoe,
+        ToolTier::Iron,
+        TextureId::IronHoe,
+    ),
+    ItemDef::tool(
+        "Алмазная мотыга",
+        ToolKind::Hoe,
+        ToolTier::Diamond,
+        TextureId::DiamondHoe,
+    ),
+    ItemDef::seed("Семена пшеницы", BlockId::WHEAT_SEEDLING, TextureId::Seeds),
+    ItemDef::material("Пшеница", TextureId::Wheat),
+    ItemDef::food("Хлеб", 5, TextureId::Bread),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -406,6 +454,11 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         }
         BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
         _ if block.bed_part().is_some() => ItemId::BED,
+        BlockId::FARMLAND | BlockId::FARMLAND_WET => ItemId::DIRT,
+        _ if block.wheat_stage() == Some(WHEAT_STAGES - 1) => ItemId::WHEAT,
+        _ if block.wheat_stage().is_some() => ItemId::SEEDS,
+        // Семена — из каждой восьмой травы.
+        BlockId::TALL_GRASS | BlockId::FERN if roll.is_multiple_of(8) => ItemId::SEEDS,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
@@ -423,6 +476,12 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         other => ItemId::for_block(other)?,
     };
     Some((item, 1))
+}
+
+/// Вторая добыча вдобавок к `block_drop`: спелая пшеница роняет ещё 1–3 семени.
+pub fn bonus_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
+    (block.wheat_stage() == Some(WHEAT_STAGES - 1))
+        .then(|| (ItemId::SEEDS, 1 + (roll / 8 % 3) as u8))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -739,7 +798,10 @@ mod tests {
         let mut worn = ItemStack::new(pickaxe, 1);
         assert_eq!(worn.durability_left(), None);
         assert!(!worn.wear_out(10));
-        assert!(worn.durability_left().is_some_and(|left| left > 0.8 && left < 0.9));
+        assert!(
+            worn.durability_left()
+                .is_some_and(|left| left > 0.8 && left < 0.9)
+        );
 
         // Износ сохраняется; старый формат без износа читается.
         let slots = [Some(worn), Some(ItemStack::new(ItemId::DIRT, 5)), None];
