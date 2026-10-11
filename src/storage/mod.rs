@@ -13,6 +13,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use glam::{IVec2, Vec3};
@@ -143,6 +144,79 @@ impl WorldStorage {
         );
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
+}
+
+/// Мир в каталоге сохранений — для списка в главном меню.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldSummary {
+    /// Имя каталога; оно же название мира.
+    pub name: String,
+    pub dir: PathBuf,
+    /// `None` — метаданных нет или они повреждены.
+    pub meta: Option<WorldMeta>,
+    /// Когда мир последний раз сохранялся.
+    pub last_played: Option<SystemTime>,
+}
+
+/// Миры в каталоге сохранений, недавние первыми. Нет каталога — пустой список.
+pub fn list_worlds(saves: &Path) -> Vec<WorldSummary> {
+    let Ok(entries) = fs::read_dir(saves) else {
+        return Vec::new();
+    };
+    let mut worlds: Vec<WorldSummary> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
+            let dir = entry.path();
+            let meta_path = dir.join(META_FILE);
+            let meta = fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|text| parse_meta(&text).ok());
+            let last_played = fs::metadata(&meta_path)
+                .or_else(|_| fs::metadata(&dir))
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            Some(WorldSummary {
+                name,
+                dir,
+                meta,
+                last_played,
+            })
+        })
+        .collect();
+    worlds.sort_by(|a, b| {
+        b.last_played
+            .cmp(&a.last_played)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    worlds
+}
+
+/// Имя каталога для нового мира: название без недопустимых в путях символов; если такой
+/// каталог уже есть (macOS не различает регистр — это учитывает `exists`), добавляется номер.
+pub fn new_world_dir_name(saves: &Path, title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
+        .collect();
+    let base = cleaned.trim().trim_matches('.').trim();
+    let base = if base.is_empty() { "Мир" } else { base };
+    let mut name = base.to_string();
+    let mut number = 2;
+    while saves.join(&name).exists() {
+        name = format!("{base} {number}");
+        number += 1;
+    }
+    name
+}
+
+/// Удаляет мир целиком, со всеми изменениями игрока.
+pub fn delete_world(dir: &Path) -> io::Result<()> {
+    fs::remove_dir_all(dir)
 }
 
 /// Запись во временный файл и переименование: при сбое на диске остаётся либо старая,
@@ -299,6 +373,44 @@ pub(crate) mod tests {
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta));
+    }
+
+    #[test]
+    fn worlds_are_listed_and_new_names_do_not_collide() {
+        let saves = TempDir::new();
+        assert!(list_worlds(&saves.0).is_empty());
+
+        let storage = WorldStorage::open(saves.0.join("Мир")).unwrap();
+        let meta = WorldMeta {
+            seed: 7,
+            player_position: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            flying: false,
+            creative: true,
+            inventory: Inventory::default(),
+            world_time: 0.0,
+            health: 20.0,
+            food: 20.0,
+            spawn: Vec3::ZERO,
+        };
+        storage.save_meta(&meta).unwrap();
+        fs::create_dir_all(saves.0.join("пустой")).unwrap();
+        fs::create_dir_all(saves.0.join(".скрытый")).unwrap();
+
+        let worlds = list_worlds(&saves.0);
+        let mut names: Vec<_> = worlds.iter().map(|world| world.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Мир", "пустой"]);
+        let world = worlds.iter().find(|world| world.name == "Мир").unwrap();
+        assert_eq!(world.meta.as_ref().map(|meta| meta.seed), Some(7));
+
+        assert_eq!(new_world_dir_name(&saves.0, "Мир"), "Мир 2");
+        assert_eq!(new_world_dir_name(&saves.0, " a/b:c. "), "abc");
+        assert_eq!(new_world_dir_name(&saves.0, "../.."), "Мир 2");
+
+        delete_world(&world.dir).unwrap();
+        assert_eq!(list_worlds(&saves.0).len(), 1);
     }
 
     #[test]

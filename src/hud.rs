@@ -7,7 +7,7 @@ use crate::{
     containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
     items::{HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
     renderer::{Color, UiBuilder},
-    settings::Settings,
+    settings::{SettingChange, Settings},
 };
 
 const SLOT: f32 = 20.0;
@@ -17,16 +17,18 @@ const TITLE_HEIGHT: f32 = 12.0;
 /// Зазор между основной сеткой и хотбаром в окне инвентаря.
 const HOTBAR_GAP: f32 = 6.0;
 
-const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
-const GRAY: Color = [0.75, 0.75, 0.78, 1.0];
-const YELLOW: Color = [1.0, 0.9, 0.4, 1.0];
-const PANEL: Color = [0.1, 0.1, 0.12, 0.85];
+pub const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+pub const GRAY: Color = [0.75, 0.75, 0.78, 1.0];
+pub const YELLOW: Color = [1.0, 0.9, 0.4, 1.0];
+pub const PANEL: Color = [0.1, 0.1, 0.12, 0.85];
 const SLOT_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.35];
 const SLOT_BORDER: Color = [0.55, 0.55, 0.6, 0.9];
-const DIM: Color = [0.0, 0.0, 0.0, 0.5];
+pub const DIM: Color = [0.0, 0.0, 0.0, 0.5];
 const HOVER: Color = [1.0, 1.0, 1.0, 0.25];
 const BUTTON: Color = [0.25, 0.25, 0.3, 0.95];
 const BUTTON_HOVER: Color = [0.4, 0.4, 0.5, 0.95];
+const BUTTON_DISABLED: Color = [0.18, 0.18, 0.21, 0.8];
+const DISABLED_TEXT: Color = [0.45, 0.45, 0.48, 1.0];
 const FLAME: Color = [1.0, 0.6, 0.15, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,23 +198,21 @@ pub enum InventoryTarget {
 pub enum PauseAction {
     Resume,
     ToggleMode,
-    ViewDistance(i32),
-    Fov(i32),
-    Sensitivity(i32),
-    ToggleVsync,
-    SaveAndQuit,
+    Setting(SettingChange),
+    /// Сохранить мир и вернуться в главное меню.
+    ToMenu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl Rect {
-    fn contains(&self, (px, py): (f32, f32)) -> bool {
+    pub fn contains(&self, (px, py): (f32, f32)) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
 }
@@ -761,112 +761,182 @@ fn draw_tooltip(ui: &mut UiBuilder, (x, y): (f32, f32), text: &str) {
     ui.text(x + 3.0, y + 3.0, text, WHITE);
 }
 
-/// Строка меню: подпись, пара кнопок «−»/«+» или действие всей строки.
-type PauseRow = (
-    String,
-    Option<(PauseAction, PauseAction)>,
-    Option<PauseAction>,
-);
+/// Строка колонки кнопок: подпись, пара кнопок «−»/«+» или действие всей строки.
+pub type ButtonRow<A> = (String, Option<(A, A)>, Option<A>);
 
-struct Button {
-    rect: Rect,
-    action: Option<PauseAction>,
-    label: String,
+pub struct Button<A> {
+    pub rect: Rect,
+    pub action: Option<A>,
+    pub label: String,
+    /// Недоступная кнопка видна, но не нажимается.
+    pub enabled: bool,
 }
 
-fn pause_buttons(size: (f32, f32), settings: &Settings, creative: bool) -> Vec<Button> {
-    const WIDTH: f32 = 180.0;
-    const HEIGHT: f32 = 16.0;
-    const GAP: f32 = 4.0;
-    const SMALL: f32 = 16.0;
+impl<A> Button<A> {
+    pub fn new(rect: Rect, label: impl Into<String>, action: A) -> Self {
+        Self {
+            rect,
+            action: Some(action),
+            label: label.into(),
+            enabled: true,
+        }
+    }
 
-    let rows: [PauseRow; 7] = [
-        ("Продолжить".into(), None, Some(PauseAction::Resume)),
-        (
-            format!(
-                "Режим: {}",
-                if creative {
-                    "творческий"
-                } else {
-                    "выживание"
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+pub const BUTTON_HEIGHT: f32 = 16.0;
+pub const BUTTON_GAP: f32 = 4.0;
+
+/// Высота колонки из `rows` строк.
+pub fn column_height(rows: usize) -> f32 {
+    rows as f32 * (BUTTON_HEIGHT + BUTTON_GAP) - BUTTON_GAP
+}
+
+/// Колонка кнопок шириной `width` с левым верхним углом в (`x`, `top`).
+pub fn button_column<A: Copy>(
+    rows: Vec<ButtonRow<A>>,
+    x: f32,
+    top: f32,
+    width: f32,
+) -> Vec<Button<A>> {
+    const SMALL: f32 = 16.0;
+    let mut y = top;
+    let mut buttons = Vec::new();
+    for (label, adjust, action) in rows {
+        let row = |x, w| Rect {
+            x,
+            y,
+            w,
+            h: BUTTON_HEIGHT,
+        };
+        match adjust {
+            // Значение и кнопки «−» / «+» справа.
+            Some((minus, plus)) => {
+                let label_width = width - 2.0 * (SMALL + BUTTON_GAP);
+                buttons.push(Button {
+                    rect: row(x, label_width),
+                    action: None,
+                    label,
+                    enabled: true,
+                });
+                for (offset, action, text) in [(0.0, minus, "-"), (1.0, plus, "+")] {
+                    let left = x + label_width + BUTTON_GAP + offset * (SMALL + BUTTON_GAP);
+                    buttons.push(Button::new(row(left, SMALL), text, action));
                 }
-            ),
-            None,
-            Some(PauseAction::ToggleMode),
-        ),
+            }
+            None => buttons.push(Button {
+                rect: row(x, width),
+                action,
+                label,
+                enabled: true,
+            }),
+        }
+        y += BUTTON_HEIGHT + BUTTON_GAP;
+    }
+    buttons
+}
+
+/// Строки настроек — общие для паузы и главного меню.
+pub fn settings_rows<A>(
+    settings: &Settings,
+    wrap: impl Fn(SettingChange) -> A,
+) -> Vec<ButtonRow<A>> {
+    vec![
         (
             format!("Дальность: {}", settings.view_distance),
-            Some((PauseAction::ViewDistance(-2), PauseAction::ViewDistance(2))),
+            Some((
+                wrap(SettingChange::ViewDistance(-2)),
+                wrap(SettingChange::ViewDistance(2)),
+            )),
             None,
         ),
         (
             format!("Обзор: {}°", settings.fov),
-            Some((PauseAction::Fov(-5), PauseAction::Fov(5))),
+            Some((wrap(SettingChange::Fov(-5)), wrap(SettingChange::Fov(5)))),
             None,
         ),
         (
             format!("Мышь: {:.2}", settings.sensitivity),
-            Some((PauseAction::Sensitivity(-1), PauseAction::Sensitivity(1))),
+            Some((
+                wrap(SettingChange::Sensitivity(-1)),
+                wrap(SettingChange::Sensitivity(1)),
+            )),
             None,
         ),
         (
             format!("Vsync: {}", if settings.vsync { "вкл" } else { "выкл" }),
             None,
-            Some(PauseAction::ToggleVsync),
+            Some(wrap(SettingChange::ToggleVsync)),
         ),
+    ]
+}
+
+/// Действие доступной кнопки под точкой.
+pub fn button_at<A: Copy>(buttons: &[Button<A>], point: (f32, f32)) -> Option<A> {
+    buttons
+        .iter()
+        .find(|button| button.enabled && button.rect.contains(point))
+        .and_then(|button| button.action)
+}
+
+pub fn draw_buttons<A>(ui: &mut UiBuilder, buttons: &[Button<A>], mouse: Option<(f32, f32)>) {
+    for button in buttons {
+        let rect = button.rect;
+        let hovered = button.enabled && mouse.is_some_and(|mouse| rect.contains(mouse));
+        let (background, text) = match (button.action.is_some(), button.enabled, hovered) {
+            (false, _, _) => ([0.0, 0.0, 0.0, 0.0], GRAY),
+            (true, false, _) => (BUTTON_DISABLED, DISABLED_TEXT),
+            (true, true, true) => (BUTTON_HOVER, YELLOW),
+            (true, true, false) => (BUTTON, WHITE),
+        };
+        ui.rect(rect.x, rect.y, rect.w, rect.h, background);
+        let width = UiBuilder::text_width(&button.label);
+        let tx = (rect.x + (rect.w - width) / 2.0).floor();
+        let ty = (rect.y + (rect.h - UiBuilder::LINE_HEIGHT) / 2.0).floor();
+        ui.text(tx, ty, &button.label, text);
+    }
+}
+
+/// Строка текста по центру экрана по горизонтали.
+pub fn draw_centered(ui: &mut UiBuilder, y: f32, text: &str, color: Color) {
+    let x = ((ui.size().0 - UiBuilder::text_width(text)) / 2.0).floor();
+    ui.text(x, y.floor(), text, color);
+}
+
+fn pause_buttons(
+    size: (f32, f32),
+    settings: &Settings,
+    creative: bool,
+) -> Vec<Button<PauseAction>> {
+    const WIDTH: f32 = 180.0;
+    let mode = if creative {
+        "творческий"
+    } else {
+        "выживание"
+    };
+    let mut rows: Vec<ButtonRow<PauseAction>> = vec![
+        ("Продолжить".into(), None, Some(PauseAction::Resume)),
         (
-            "Сохранить и выйти".into(),
+            format!("Режим: {mode}"),
             None,
-            Some(PauseAction::SaveAndQuit),
+            Some(PauseAction::ToggleMode),
         ),
     ];
+    rows.extend(settings_rows(settings, PauseAction::Setting));
+    rows.push((
+        "Сохранить и выйти в меню".into(),
+        None,
+        Some(PauseAction::ToMenu),
+    ));
 
-    let total = rows.len() as f32 * (HEIGHT + GAP) - GAP;
+    let total = column_height(rows.len());
     let x = ((size.0 - WIDTH) / 2.0).floor();
-    let mut y = ((size.1 - total) / 2.0).floor() + 10.0;
-    let mut buttons = Vec::new();
-    for (label, adjust, action) in rows {
-        match adjust {
-            // Значение и кнопки «−» / «+» справа.
-            Some((minus, plus)) => {
-                let label_width = WIDTH - 2.0 * (SMALL + GAP);
-                buttons.push(Button {
-                    rect: Rect {
-                        x,
-                        y,
-                        w: label_width,
-                        h: HEIGHT,
-                    },
-                    action: None,
-                    label,
-                });
-                for (offset, action, text) in [(0.0, minus, "-"), (1.0, plus, "+")] {
-                    buttons.push(Button {
-                        rect: Rect {
-                            x: x + label_width + GAP + offset * (SMALL + GAP),
-                            y,
-                            w: SMALL,
-                            h: HEIGHT,
-                        },
-                        action: Some(action),
-                        label: text.into(),
-                    });
-                }
-            }
-            None => buttons.push(Button {
-                rect: Rect {
-                    x,
-                    y,
-                    w: WIDTH,
-                    h: HEIGHT,
-                },
-                action,
-                label,
-            }),
-        }
-        y += HEIGHT + GAP;
-    }
-    buttons
+    let top = ((size.1 - total) / 2.0).floor() + 10.0;
+    button_column(rows, x, top, WIDTH)
 }
 
 pub fn pause_action(
@@ -875,35 +945,16 @@ pub fn pause_action(
     creative: bool,
     point: (f32, f32),
 ) -> Option<PauseAction> {
-    pause_buttons(size, settings, creative)
-        .into_iter()
-        .find(|button| button.rect.contains(point))
-        .and_then(|button| button.action)
+    button_at(&pause_buttons(size, settings, creative), point)
 }
 
 fn draw_pause(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     ui.rect(0.0, 0.0, size.0, size.1, DIM);
     let buttons = pause_buttons(size, view.settings, view.creative);
     if let Some(first) = buttons.first() {
-        let title = "Пауза";
-        let x = ((size.0 - UiBuilder::text_width(title)) / 2.0).floor();
-        ui.text(x, first.rect.y - 16.0, title, WHITE);
+        draw_centered(ui, first.rect.y - 16.0, "Пауза", WHITE);
     }
-
-    for button in &buttons {
-        let rect = button.rect;
-        let hovered = view.mouse.is_some_and(|mouse| rect.contains(mouse));
-        let (background, text) = match (button.action, hovered) {
-            (None, _) => ([0.0, 0.0, 0.0, 0.0], GRAY),
-            (Some(_), true) => (BUTTON_HOVER, YELLOW),
-            (Some(_), false) => (BUTTON, WHITE),
-        };
-        ui.rect(rect.x, rect.y, rect.w, rect.h, background);
-        let width = UiBuilder::text_width(&button.label);
-        let tx = (rect.x + (rect.w - width) / 2.0).floor();
-        let ty = (rect.y + (rect.h - UiBuilder::LINE_HEIGHT) / 2.0).floor();
-        ui.text(tx, ty, &button.label, text);
-    }
+    draw_buttons(ui, &buttons, view.mouse);
 }
 
 /// Пример интерфейса для PNG-превью в тестах рендерера.
@@ -1077,7 +1128,7 @@ mod tests {
         assert!(
             buttons
                 .iter()
-                .any(|button| button.action == Some(PauseAction::SaveAndQuit))
+                .any(|button| button.action == Some(PauseAction::ToMenu))
         );
     }
 }

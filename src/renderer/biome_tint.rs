@@ -94,6 +94,11 @@ impl BiomeTint {
         self.origin = Some(origin);
     }
 
+    /// Карты больше нет — оттенок нейтральный до следующей загрузки.
+    pub fn clear(&mut self) {
+        self.origin = None;
+    }
+
     /// Для шейдера: угол карты (x, z), её сторона в блоках; сторона 0 — карты нет.
     pub fn rect(&self) -> [f32; 4] {
         match self.origin {

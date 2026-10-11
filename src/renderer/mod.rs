@@ -44,6 +44,7 @@ use crate::world::{
 };
 use clouds::CloudLayer;
 use crosshair::Crosshair;
+pub use font::has_glyph;
 use gpu_timer::GpuTimer;
 pub use map_view::MAP_SIZE;
 use map_view::MapOverlay;
@@ -176,8 +177,11 @@ struct FrameUniform {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
-const EMISSIVE_TEXTURES: [TextureId; 3] =
-    [TextureId::Lava, TextureId::Torch, TextureId::FurnaceFrontLit];
+const EMISSIVE_TEXTURES: [TextureId; 3] = [
+    TextureId::Lava,
+    TextureId::Torch,
+    TextureId::FurnaceFrontLit,
+];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
 /// не шли строго вдоль осей блоков. Общее для неба и прямого света.
@@ -286,6 +290,8 @@ pub struct Renderer {
     block_textures: BlockTextures,
     depth: DepthTexture,
     crosshair: Crosshair,
+    /// Прицел рисуется только в мире, в главном меню его нет.
+    crosshair_visible: bool,
     ui: UiRenderer,
     outline: BlockOutline,
     sky: SkyRenderer,
@@ -470,6 +476,7 @@ impl Renderer {
             block_textures,
             depth,
             crosshair,
+            crosshair_visible: true,
             ui,
             outline,
             sky,
@@ -538,6 +545,10 @@ impl Renderer {
             )
         });
         self.map.set_rect(&self.queue, ndc);
+    }
+
+    pub fn set_crosshair_visible(&mut self, visible: bool) {
+        self.crosshair_visible = visible;
     }
 
     /// Блок под прицелом, вокруг которого рисуется контур.
@@ -630,6 +641,23 @@ impl Renderer {
         self.chunk_pool.release_slot(chunk.slot);
     }
 
+    /// Забывает всё, что относится к миру: меши чанков, дальний рельеф, оттенки, спрайты,
+    /// модели, карту. Пайплайны и текстуры остаются — следующий мир открывается без них.
+    pub fn clear_world(&mut self) {
+        for chunk in std::mem::take(&mut self.chunk_meshes) {
+            self.release(chunk);
+        }
+        self.chunk_index.clear();
+        self.occlusion = OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1);
+        self.lod.clear();
+        self.lod_clip = [0.0; 4];
+        self.biome_tint.clear();
+        self.sprite_list.clear();
+        self.model_list.clear();
+        self.set_outline(None);
+        self.set_map_rect(None);
+    }
+
     /// Нужно ли перестроить меш чанка с травяным декором: он есть на GPU, но без декора.
     pub fn needs_decor(&self, pos: ChunkPos) -> bool {
         self.chunk_index
@@ -674,7 +702,11 @@ impl Renderer {
             translucent,
             decor,
             decor_built: with_decor,
-            casts_shadow: mesh.opaque.vertices.iter().any(|vertex| vertex.sky_light() > 0),
+            casts_shadow: mesh
+                .opaque
+                .vertices
+                .iter()
+                .any(|vertex| vertex.sky_light() > 0),
         });
     }
 
@@ -760,7 +792,11 @@ impl Renderer {
         let [r, g, b] = fog_color;
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
         // Лучи солнца сквозь кроны и просветы; под водой их нет.
-        let shaft_strength = if atmosphere.underwater { 0.0 } else { light_strength };
+        let shaft_strength = if atmosphere.underwater {
+            0.0
+        } else {
+            light_strength
+        };
         self.post.prepare_shafts(
             &self.queue,
             view_projection,
@@ -905,9 +941,9 @@ impl Renderer {
             );
             Some(start..draws.len())
         });
-        stats.triangles +=
-            self.lod
-                .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);
+        stats.triangles += self
+            .lod
+            .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
 
@@ -1034,7 +1070,9 @@ impl Renderer {
                 multiview_mask: None,
             });
             self.post.draw(&mut pass);
-            self.crosshair.draw(&mut pass);
+            if self.crosshair_visible {
+                self.crosshair.draw(&mut pass);
+            }
             self.map.draw(&mut pass);
             self.ui.draw(&mut pass);
         }
@@ -1245,7 +1283,10 @@ mod tests {
     #[test]
     fn shadow_constants_in_shader_match_cascades() {
         let count = format!("const CASCADE_COUNT: i32 = {CASCADE_COUNT};");
-        let size = format!("const SHADOW_SIZE: f32 = {:.1};", shadows::SHADOW_SIZE as f32);
+        let size = format!(
+            "const SHADOW_SIZE: f32 = {:.1};",
+            shadows::SHADOW_SIZE as f32
+        );
         assert!(SHADER.contains(&count), "{count}");
         assert!(SHADER.contains(&size), "{size}");
         assert!(SHADER.contains(&format!("array<mat4x4<f32>, {CASCADE_COUNT}>")));
@@ -1950,7 +1991,8 @@ mod tests {
             eprintln!("GPU недоступен — превью не построено");
             return;
         };
-        for variant in 0..5 {
+        // 10 и дальше — экраны главного меню.
+        for variant in (0..5).chain(10..14) {
             render_hud_preview(&device, &queue, variant);
         }
     }
@@ -1982,7 +2024,11 @@ mod tests {
         let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
         ui.resize(&queue, width, height, 2.0);
         let mut frame = ui.begin();
-        crate::hud::draw_preview(&mut frame, variant);
+        if variant >= 10 {
+            crate::menu::draw_preview(&mut frame, variant - 10);
+        } else {
+            crate::hud::draw_preview(&mut frame, variant);
+        }
         ui.upload(&device, &queue, &frame);
 
         let mut encoder = device.create_command_encoder(&Default::default());

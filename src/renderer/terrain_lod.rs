@@ -135,6 +135,13 @@ impl LodRenderer {
         );
     }
 
+    /// Убирает все плитки (выход из мира).
+    pub fn clear(&mut self) {
+        for (_, gpu) in self.tiles.drain() {
+            self.pool.release(gpu.range);
+        }
+    }
+
     pub fn remove(&mut self, tile: LodTile) {
         if let Some(gpu) = self.tiles.remove(&tile) {
             self.pool.release(gpu.range);
@@ -194,7 +201,8 @@ impl LodRenderer {
     }
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32];
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {

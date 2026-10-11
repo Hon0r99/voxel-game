@@ -9,6 +9,7 @@ mod gameplay;
 mod hud;
 mod input;
 mod items;
+mod menu;
 mod mob_models;
 mod renderer;
 mod settings;
@@ -22,7 +23,8 @@ use std::path::PathBuf;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 
-/// Seed по умолчанию: один и тот же мир при каждом запуске, удобно сравнивать производительность.
+/// Seed для `--world` без `--seed`: один и тот же мир при каждом запуске, удобно сравнивать
+/// производительность.
 const DEFAULT_SEED: u64 = 42;
 
 /// Каталог сохранений относительно рабочего каталога.
@@ -36,14 +38,21 @@ fn main() {
             .parse()
             .expect("Seed должен быть неотрицательным целым числом")
     });
+    let world_name = arg_value("--world");
+    let creative = std::env::args().any(|arg| arg == "--creative");
+    // `--world` или `--seed` открывают мир сразу; без них игра начинается с главного меню.
     // Без явного имени у каждого seed свой мир.
-    let world_name =
-        arg_value("--world").unwrap_or_else(|| format!("seed-{}", seed.unwrap_or(DEFAULT_SEED)));
-
-    let options = app::AppOptions {
-        world_dir: PathBuf::from(SAVES_DIR).join(world_name),
+    let world = (world_name.is_some() || seed.is_some()).then(|| app::WorldLaunch {
+        dir: PathBuf::from(SAVES_DIR)
+            .join(world_name.unwrap_or_else(|| format!("seed-{}", seed.unwrap_or(DEFAULT_SEED)))),
         seed: seed.unwrap_or(DEFAULT_SEED),
         seed_explicit: seed.is_some(),
+        creative,
+    });
+
+    let options = app::AppOptions {
+        saves_dir: PathBuf::from(SAVES_DIR),
+        world,
         vsync: match arg_value("--vsync").as_deref() {
             None => None,
             Some("on") => Some(true),
@@ -51,7 +60,6 @@ fn main() {
             Some(other) => panic!("--vsync принимает on или off, а не {other}"),
         },
         log_frames: std::env::args().any(|arg| arg == "--log-frames"),
-        creative: std::env::args().any(|arg| arg == "--creative"),
         exit_after: arg_value("--exit-after").map(|value| {
             std::time::Duration::from_secs_f64(
                 value.parse().expect("--exit-after принимает число секунд"),

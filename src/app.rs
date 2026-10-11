@@ -25,12 +25,13 @@ use crate::{
     },
     input::InputState,
     items::{ClickButton, Inventory, ItemKind, ItemStack},
+    menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
     renderer::{
         Atmosphere, Camera, FrameOutcome, MAP_SIZE, ModelBox, RenderStats, Renderer, Sprite,
         TINT_MAP_SIZE, TINT_TEXEL,
     },
-    settings::{SETTINGS_FILE, Settings},
+    settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         entities::Entities,
         mobs::{MobContext, Mobs},
@@ -91,17 +92,26 @@ const REACH: f32 = 6.0;
 /// Сколько показывается название выбранного предмета над хотбаром (последняя секунда — затухание).
 const SELECTION_LABEL_TIME: f32 = 2.0;
 
-pub struct AppOptions {
+/// Какой мир открыть.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldLaunch {
     /// Каталог сохранения мира.
-    pub world_dir: PathBuf,
+    pub dir: PathBuf,
     /// Seed для нового мира. У существующего мира seed берётся из его сохранения.
     pub seed: u64,
-    /// Seed указан явно в командной строке.
+    /// Seed задан явно (командная строка, экран создания) — предупредить, если у мира другой.
     pub seed_explicit: bool,
+    /// Начать (или продолжить мир) в творческом режиме.
+    pub creative: bool,
+}
+
+pub struct AppOptions {
+    /// Каталог со всеми мирами.
+    pub saves_dir: PathBuf,
+    /// Мир из командной строки (`--world`, `--seed`) — открывается сразу, без меню.
+    pub world: Option<WorldLaunch>,
     /// `--vsync`, если указан: важнее значения из настроек.
     pub vsync: Option<bool>,
-    /// `--creative`: начать (или продолжить мир) в творческом режиме.
-    pub creative: bool,
     /// `--log-frames`: раз в секунду писать в лог сводку кадров и разбивку CPU по фазам.
     pub log_frames: bool,
     /// `--exit-after`: выйти (с сохранением) через столько времени — для автоматических замеров.
@@ -110,16 +120,250 @@ pub struct AppOptions {
 
 pub struct App {
     options: AppOptions,
-    state: Option<State>,
+    mode: Option<Mode>,
     started: Instant,
+}
+
+/// Главное меню или открытый мир; окно и рендерер переходят между ними в `Shell`.
+enum Mode {
+    Menu(Box<MenuMode>),
+    Game(Box<State>),
 }
 
 impl App {
     pub fn new(options: AppOptions) -> Self {
         Self {
             options,
-            state: None,
+            mode: None,
             started: Instant::now(),
+        }
+    }
+
+    /// Открывает мир: меню отдаёт окно и рендерер.
+    fn enter_world(&mut self, launch: &WorldLaunch) {
+        let Some(Mode::Menu(menu)) = self.mode.take() else {
+            return;
+        };
+        let mut state = State::new(menu.shell, launch, self.options.log_frames);
+        state.set_cursor_grab(true);
+        state.window.request_redraw();
+        self.mode = Some(Mode::Game(Box::new(state)));
+    }
+
+    /// Сохраняет мир, останавливает его потоки и возвращается в меню.
+    fn leave_world(&mut self) {
+        let Some(Mode::Game(mut state)) = self.mode.take() else {
+            return;
+        };
+        state.save();
+        state.set_cursor_grab(false);
+        let shell = state.into_shell();
+        let menu = MenuMode::new(shell, self.options.saves_dir.clone());
+        menu.shell.window.request_redraw();
+        self.mode = Some(Mode::Menu(Box::new(menu)));
+    }
+}
+
+/// То, что живёт всё время работы игры — и в меню, и в мире.
+struct Shell {
+    window: Arc<Window>,
+    renderer: Renderer,
+    settings: Settings,
+    audio: Audio,
+    /// Положение курсора в физических пикселях окна.
+    cursor_position: Option<(f64, f64)>,
+    /// Окно полностью закрыто другими окнами или свёрнуто — кадры не рисуются.
+    occluded: bool,
+}
+
+impl Shell {
+    fn new(event_loop: &ActiveEventLoop, vsync: Option<bool>) -> Self {
+        let mut settings = Settings::load(SETTINGS_FILE.as_ref());
+        if let Some(vsync) = vsync {
+            settings.vsync = vsync;
+        }
+
+        let window = Arc::new(
+            event_loop
+                .create_window(
+                    Window::default_attributes()
+                        .with_title(WINDOW_TITLE)
+                        .with_inner_size(winit::dpi::LogicalSize::new(1280, 800)),
+                )
+                .expect("Не удалось создать окно"),
+        );
+
+        let renderer = pollster::block_on(Renderer::new(
+            event_loop.owned_display_handle(),
+            window.clone(),
+            settings.vsync,
+        ));
+
+        Self {
+            window,
+            renderer,
+            settings,
+            audio: Audio::new(),
+            cursor_position: None,
+            occluded: false,
+        }
+    }
+}
+
+/// Главное меню поверх неба: камера медленно поворачивается, облака плывут.
+struct MenuMode {
+    shell: Shell,
+    menu: Menu,
+    camera: Camera,
+    /// Часы неба: время суток стоит (предзакатное солнце), идёт только время анимаций.
+    clock: WorldClock,
+    opened: Instant,
+    last_frame: Instant,
+    retry_at: Option<Instant>,
+}
+
+impl MenuMode {
+    fn new(mut shell: Shell, saves: PathBuf) -> Self {
+        shell.renderer.clear_world();
+        shell.renderer.set_crosshair_visible(false);
+        shell.window.set_title(WINDOW_TITLE);
+        let mut camera = Camera::looking_at(Vec3::new(0.0, 90.0, 0.0), Vec3::new(-1.0, 90.15, 0.3));
+        camera.fov_y = (shell.settings.fov as f32).to_radians();
+        Self {
+            shell,
+            menu: Menu::new(saves),
+            camera,
+            clock: WorldClock {
+                seconds: crate::simulation::time::DAY_LENGTH * 0.43,
+            },
+            opened: Instant::now(),
+            last_frame: Instant::now(),
+            retry_at: None,
+        }
+    }
+
+    fn ui_size(&self) -> (f32, f32) {
+        self.shell.renderer.ui_begin().size()
+    }
+
+    fn window_event(&mut self, event: WindowEvent) -> MenuRequest {
+        let request = match event {
+            WindowEvent::CloseRequested => MenuRequest::Quit,
+            WindowEvent::Resized(size) => {
+                self.shell.renderer.resize(size.width, size.height);
+                MenuRequest::None
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.shell.occluded = occluded;
+                if !occluded {
+                    self.last_frame = Instant::now();
+                    self.shell.window.request_redraw();
+                }
+                MenuRequest::None
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.shell.cursor_position = Some((position.x, position.y));
+                MenuRequest::None
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.shell.cursor_position = None;
+                MenuRequest::None
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let ui = self.shell.renderer.ui_begin();
+                match self.shell.cursor_position {
+                    Some((x, y)) => {
+                        let point = ui.physical_to_ui(x, y);
+                        self.menu.click(ui.size(), &self.shell.settings, point)
+                    }
+                    None => MenuRequest::None,
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
+                    MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
+                };
+                let size = self.ui_size();
+                self.menu.scroll(size, steps);
+                MenuRequest::None
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state: ElementState::Pressed,
+                        text,
+                        ..
+                    },
+                ..
+            } => {
+                let size = self.ui_size();
+                self.menu.key(size, code, text.as_deref())
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+                MenuRequest::None
+            }
+            _ => MenuRequest::None,
+        };
+        match request {
+            MenuRequest::Setting(change) => {
+                self.shell.settings.change(change);
+                self.shell.settings.save(SETTINGS_FILE.as_ref());
+                match change {
+                    SettingChange::ToggleVsync => {
+                        self.shell.renderer.set_vsync(self.shell.settings.vsync);
+                    }
+                    SettingChange::Fov(_) => {
+                        self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
+                    }
+                    _ => {}
+                }
+                MenuRequest::None
+            }
+            request => request,
+        }
+    }
+
+    /// Кадры меню всегда идут по `RedrawRequested` — с частотой монитора, без холостого цикла.
+    fn redraw(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(MAX_FRAME_DT);
+        self.last_frame = now;
+        self.retry_at = None;
+        self.camera.yaw += dt * 0.02;
+
+        let renderer = &mut self.shell.renderer;
+        renderer.set_atmosphere(Atmosphere {
+            sky_color: self.clock.sky_color(),
+            daylight: self.clock.daylight(),
+            time: self.clock.seconds + self.opened.elapsed().as_secs_f64(),
+            sun_angle: self.clock.sun_angle(),
+            underwater: false,
+            haze_density: 1.0,
+            held_light: 0,
+        });
+        let mut ui = renderer.ui_begin();
+        let mouse = self
+            .shell
+            .cursor_position
+            .map(|(x, y)| ui.physical_to_ui(x, y));
+        self.menu.draw(&mut ui, &self.shell.settings, mouse);
+        renderer.set_ui(&ui);
+        match renderer.render(&self.camera).outcome {
+            FrameOutcome::Presented | FrameOutcome::Retry => {
+                if !self.shell.occluded {
+                    self.shell.window.request_redraw();
+                }
+            }
+            FrameOutcome::Unavailable => {
+                self.retry_at = Some(Instant::now() + UNAVAILABLE_RETRY);
+            }
         }
     }
 }
@@ -128,6 +372,8 @@ struct State {
     window: Arc<Window>,
     renderer: Renderer,
     world: World,
+    /// Название мира (имя каталога) — для заголовка окна.
+    name: String,
     storage: Arc<WorldStorage>,
     seed: u64,
     streamer: ChunkStreamer,
@@ -221,40 +467,35 @@ struct State {
 /// Что сделать с циклом событий после обработки ввода.
 enum Request {
     None,
-    Quit,
+    /// Сохранить мир и выйти в главное меню.
+    ToMenu,
+    /// Закрыть игру (мир сохраняется в `exiting`).
+    Exit,
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop, options: &AppOptions) -> Self {
-        let mut settings = Settings::load(SETTINGS_FILE.as_ref());
-        if let Some(vsync) = options.vsync {
-            settings.vsync = vsync;
-        }
+    fn new(shell: Shell, launch: &WorldLaunch, log_frames: bool) -> Self {
+        let Shell {
+            window,
+            mut renderer,
+            settings,
+            audio,
+            cursor_position,
+            occluded,
+        } = shell;
+        renderer.set_crosshair_visible(true);
 
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title(WINDOW_TITLE)
-                        .with_inner_size(winit::dpi::LogicalSize::new(1280, 800)),
-                )
-                .expect("Не удалось создать окно"),
-        );
-
-        let renderer = pollster::block_on(Renderer::new(
-            event_loop.owned_display_handle(),
-            window.clone(),
-            settings.vsync,
-        ));
-
-        let storage = Arc::new(
-            WorldStorage::open(&options.world_dir).unwrap_or_else(|err| {
-                panic!(
-                    "Не удалось открыть каталог мира {}: {err}",
-                    options.world_dir.display()
-                )
-            }),
-        );
+        let storage = Arc::new(WorldStorage::open(&launch.dir).unwrap_or_else(|err| {
+            panic!(
+                "Не удалось открыть каталог мира {}: {err}",
+                launch.dir.display()
+            )
+        }));
+        let name = launch
+            .dir
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        window.set_title(&format!("{WINDOW_TITLE} - {name}"));
         let containers =
             Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
                 tracing::error!("Не удалось прочитать сундуки и печи: {err}");
@@ -267,24 +508,25 @@ impl State {
 
         let seed = match &meta {
             Some(meta) => {
-                if options.seed_explicit && options.seed != meta.seed {
+                if launch.seed_explicit && launch.seed != meta.seed {
                     tracing::warn!(
                         saved = meta.seed,
-                        requested = options.seed,
+                        requested = launch.seed,
                         "У сохранённого мира свой seed, --seed игнорируется"
                     );
                 }
                 meta.seed
             }
-            None => options.seed,
+            None => launch.seed,
         };
+        let restored = meta.is_some();
 
         let generator = Arc::new(TerrainGenerator::new(seed));
         let tasks = spawn_world_tasks(generator.clone());
         tracing::info!(
             seed,
             world = %storage.root().display(),
-            restored = meta.is_some(),
+            restored,
             view_distance = settings.view_distance,
             worker_threads = tasks.thread_count(),
             "Мир открыт"
@@ -325,7 +567,7 @@ impl State {
                 )
             }
         };
-        if options.creative {
+        if launch.creative {
             gameplay.mode = GameMode::Creative;
         }
         camera.fov_y = (settings.fov as f32).to_radians();
@@ -338,6 +580,7 @@ impl State {
             window,
             renderer,
             world: World::default(),
+            name,
             streamer: ChunkStreamer::new(settings.view_distance, storage.clone()),
             storage,
             seed,
@@ -359,14 +602,14 @@ impl State {
             rng: SplitMix64(seed),
             spawn,
             damage_flash: 0.0,
-            audio: Audio::new(),
+            audio,
             stride: 0.0,
             was_underwater: false,
             vsync: settings.vsync,
             settings,
             screen: Screen::Playing,
             cursor_grabbed: false,
-            cursor_position: None,
+            cursor_position,
             target: None,
             attack_held: false,
             mining: None,
@@ -378,7 +621,7 @@ impl State {
             map_scale: 4,
             map_shown: None,
             map_job: None,
-            occluded: false,
+            occluded,
             overlay_visible: false,
             retry_at: None,
             last_frame: Instant::now(),
@@ -391,14 +634,39 @@ impl State {
             haze: ([1.0; 3], 1.0),
             haze_target: ([1.0; 3], 1.0),
             haze_sampled: Instant::now(),
-            log_frames: options.log_frames,
+            log_frames,
             phases: [Duration::ZERO; 4],
             phase_frames: 0,
             render_stats: RenderStats::default(),
             initial_loading: Some(Instant::now()),
         };
         state.apply_view_distance();
+        // Новый мир сразу получает метаданные: в списке миров виден его seed и режим.
+        if !restored {
+            state.save_meta();
+        }
         state
+    }
+
+    /// Окно, рендерер и настройки возвращаются в меню; мир, его потоки и задачи закрываются.
+    fn into_shell(self) -> Shell {
+        let State {
+            window,
+            renderer,
+            settings,
+            audio,
+            cursor_position,
+            occluded,
+            ..
+        } = self;
+        Shell {
+            window,
+            renderer,
+            settings,
+            audio,
+            cursor_position,
+            occluded,
+        }
     }
 
     /// Туман сгущается к краю отрисовываемой области: последний столбец радиуса не рисуется,
@@ -735,31 +1003,27 @@ impl State {
     fn apply_pause_action(&mut self, action: PauseAction) -> Request {
         match action {
             PauseAction::Resume => self.set_screen(Screen::Playing),
-            PauseAction::SaveAndQuit => return Request::Quit,
+            PauseAction::ToMenu => return Request::ToMenu,
             PauseAction::ToggleMode => self.toggle_mode(),
-            PauseAction::ViewDistance(delta) => {
-                self.settings.view_distance += delta;
-                self.settings.clamp();
-                self.apply_view_distance();
-            }
-            PauseAction::Fov(delta) => {
-                self.settings.fov += delta;
-                self.settings.clamp();
-                self.camera.fov_y = (self.settings.fov as f32).to_radians();
-            }
-            PauseAction::Sensitivity(delta) => {
-                self.settings.sensitivity += delta as f32 * 0.25;
-                self.settings.clamp();
-                self.input.sensitivity = self.settings.sensitivity;
-            }
-            PauseAction::ToggleVsync => {
-                self.settings.vsync = !self.settings.vsync;
-                self.vsync = self.settings.vsync;
-                self.renderer.set_vsync(self.vsync);
-                self.window.request_redraw();
+            PauseAction::Setting(change) => {
+                self.settings.change(change);
+                self.settings.save(SETTINGS_FILE.as_ref());
+                match change {
+                    SettingChange::ViewDistance(_) => self.apply_view_distance(),
+                    SettingChange::Fov(_) => {
+                        self.camera.fov_y = (self.settings.fov as f32).to_radians();
+                    }
+                    SettingChange::Sensitivity(_) => {
+                        self.input.sensitivity = self.settings.sensitivity;
+                    }
+                    SettingChange::ToggleVsync => {
+                        self.vsync = self.settings.vsync;
+                        self.renderer.set_vsync(self.vsync);
+                        self.window.request_redraw();
+                    }
+                }
             }
         }
-        self.settings.save(SETTINGS_FILE.as_ref());
         Request::None
     }
 
@@ -1563,7 +1827,10 @@ impl State {
     /// Строки отладочного оверлея. Статистика кадра обновляется раз в секунду,
     /// остальное — каждый кадр.
     fn overlay_lines(&self) -> Vec<String> {
-        let mut lines = vec![WINDOW_TITLE.to_string()];
+        let mut lines = vec![format!(
+            "{WINDOW_TITLE}  мир {}  seed {}",
+            self.name, self.seed
+        )];
         let feet = self.player.position.floor().as_ivec3();
         lines.push(self.generator.describe(feet.x, feet.z));
 
@@ -1643,130 +1910,71 @@ impl State {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_some() {
-            return;
-        }
-
-        let state = State::new(event_loop, &self.options);
-        state.window.request_redraw();
-        self.state = Some(state);
-    }
-
-    /// С vsync кадры идут по запросам перерисовки, между ними цикл спит. Без vsync кадр рисуется
-    /// здесь же, сразу после разбора событий. Если поверхность была недоступна, цикл просыпается
-    /// по таймеру и пробует снова; пока окно закрыто, цикл просто спит.
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
-        if self
-            .options
-            .exit_after
-            .is_some_and(|limit| self.started.elapsed() >= limit)
-        {
-            event_loop.exit();
-            return;
-        }
-        if state.occluded {
-            event_loop.set_control_flow(ControlFlow::Wait);
-            return;
-        }
-
-        match state.retry_at {
-            Some(retry_at) if Instant::now() < retry_at => {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(retry_at));
-            }
-            Some(_) => {
-                state.retry_at = None;
-                state.window.request_redraw();
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
-            None if !state.vsync => {
-                state.redraw();
-                event_loop.set_control_flow(ControlFlow::Poll);
-            }
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
-
+impl State {
+    /// События окна в мире.
+    fn window_event(&mut self, event: WindowEvent) -> Request {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => return Request::Exit,
 
             WindowEvent::Resized(size) => {
-                state.renderer.resize(size.width, size.height);
+                self.renderer.resize(size.width, size.height);
             }
 
-            WindowEvent::Occluded(occluded) => state.set_occluded(occluded),
+            WindowEvent::Occluded(occluded) => self.set_occluded(occluded),
 
             WindowEvent::Focused(false) => {
-                if state.screen == Screen::Playing {
-                    state.set_screen(Screen::Paused);
+                if self.screen == Screen::Playing {
+                    self.set_screen(Screen::Paused);
                 } else {
-                    state.input.reset();
+                    self.input.reset();
                 }
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                state.cursor_position = Some((position.x, position.y));
+                self.cursor_position = Some((position.x, position.y));
             }
 
-            WindowEvent::CursorLeft { .. } => state.cursor_position = None,
+            WindowEvent::CursorLeft { .. } => self.cursor_position = None,
 
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } => {
-                if let Request::Quit = state.on_mouse_button(button) {
-                    event_loop.exit();
-                }
-            }
+            } => return self.on_mouse_button(button),
 
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
             } => {
-                state.attack_held = false;
-                state.mining = None;
+                self.attack_held = false;
+                self.mining = None;
             }
 
-            WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Map => {
+            WindowEvent::MouseWheel { delta, .. } if self.screen == Screen::Map => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
                     MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
                 };
                 if steps != 0 {
-                    state.zoom_map(steps);
+                    self.zoom_map(steps);
                 }
             }
 
-            WindowEvent::MouseWheel { delta, .. } if state.screen == Screen::Playing => {
+            WindowEvent::MouseWheel { delta, .. } if self.screen == Screen::Playing => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32,
                     MouseScrollDelta::PixelDelta(position) => -position.y.signum() as i32,
                 };
-                if steps != 0 && state.player.flying && state.input.sprinting() {
+                if steps != 0 && self.player.flying && self.input.sprinting() {
                     // Control + колесо в полёте — скорость полёта.
-                    let speed = state.player.fly_speed * 1.25f32.powi(-steps);
-                    state.player.fly_speed = speed.clamp(2.0, 200.0);
-                    let text = format!("Скорость полёта: {:.0}", state.player.fly_speed);
-                    state.notify(text);
+                    let speed = self.player.fly_speed * 1.25f32.powi(-steps);
+                    self.player.fly_speed = speed.clamp(2.0, 200.0);
+                    let text = format!("Скорость полёта: {:.0}", self.player.fly_speed);
+                    self.notify(text);
                 } else if steps != 0 {
-                    state.gameplay.scroll_hotbar(steps);
-                    state.selection_changed = Instant::now();
+                    self.gameplay.scroll_hotbar(steps);
+                    self.selection_changed = Instant::now();
                 }
             }
 
@@ -1779,16 +1987,105 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => state.on_key(code, key_state == ElementState::Pressed, repeat),
+            } => self.on_key(code, key_state == ElementState::Pressed, repeat),
 
-            WindowEvent::RedrawRequested => state.redraw(),
+            WindowEvent::RedrawRequested => self.redraw(),
 
             _ => {}
+        }
+        Request::None
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.mode.is_some() {
+            return;
+        }
+
+        let shell = Shell::new(event_loop, self.options.vsync);
+        shell.window.request_redraw();
+        self.mode = Some(match &self.options.world {
+            Some(launch) => {
+                Mode::Game(Box::new(State::new(shell, launch, self.options.log_frames)))
+            }
+            None => Mode::Menu(Box::new(MenuMode::new(
+                shell,
+                self.options.saves_dir.clone(),
+            ))),
+        });
+    }
+
+    /// С vsync кадры идут по запросам перерисовки, между ними цикл спит. Без vsync кадр мира
+    /// рисуется здесь же, сразу после разбора событий. Если поверхность была недоступна, цикл
+    /// просыпается по таймеру и пробует снова; пока окно закрыто, цикл просто спит.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .options
+            .exit_after
+            .is_some_and(|limit| self.started.elapsed() >= limit)
+        {
+            event_loop.exit();
+            return;
+        }
+        let (window, retry_at) = match self.mode.as_mut() {
+            None => return,
+            Some(Mode::Menu(menu)) => {
+                if menu.shell.occluded {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
+                (&menu.shell.window, &mut menu.retry_at)
+            }
+            Some(Mode::Game(state)) => {
+                if state.occluded {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
+                if state.retry_at.is_none() && !state.vsync {
+                    state.redraw();
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    return;
+                }
+                (&state.window, &mut state.retry_at)
+            }
+        };
+        match *retry_at {
+            Some(at) if Instant::now() < at => {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+            }
+            Some(_) => {
+                *retry_at = None;
+                window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match self.mode.as_mut() {
+            None => {}
+            Some(Mode::Game(state)) => match state.window_event(event) {
+                Request::None => {}
+                Request::ToMenu => self.leave_world(),
+                Request::Exit => event_loop.exit(),
+            },
+            Some(Mode::Menu(menu)) => match menu.window_event(event) {
+                MenuRequest::Play(launch) => self.enter_world(&launch),
+                MenuRequest::Quit => event_loop.exit(),
+                MenuRequest::None | MenuRequest::Setting(_) => {}
+            },
         }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(state) = self.state.as_mut() {
+        if let Some(Mode::Game(state)) = self.mode.as_mut() {
             state.save();
         }
     }
@@ -1799,7 +2096,7 @@ impl ApplicationHandler for App {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        let Some(state) = self.state.as_mut() else {
+        let Some(Mode::Game(state)) = self.mode.as_mut() else {
             return;
         };
 

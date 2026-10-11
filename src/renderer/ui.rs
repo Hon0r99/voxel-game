@@ -131,15 +131,31 @@ impl UiBuilder {
         self.glyphs(x, y, text, color);
     }
 
+    /// Текст, увеличенный в `scale` раз (заголовки); ширина — `text_width * scale`.
+    pub fn text_scaled(&mut self, x: f32, y: f32, text: &str, color: Color, scale: f32) {
+        let shadow = [0.0, 0.0, 0.0, color[3] * 0.8];
+        self.glyphs_scaled(x + scale, y + scale, text, shadow, scale);
+        self.glyphs_scaled(x, y, text, color, scale);
+    }
+
     fn glyphs(&mut self, x: f32, y: f32, text: &str, color: Color) {
+        self.glyphs_scaled(x, y, text, color, 1.0);
+    }
+
+    fn glyphs_scaled(&mut self, x: f32, y: f32, text: &str, color: Color, scale: f32) {
         for (column, c) in text.chars().enumerate() {
             if c == ' ' {
                 continue;
             }
             let uv = self.atlas_uv(font::glyph_index(c), GLYPH_WIDTH, GLYPH_HEIGHT);
-            let gx = x + column as f32 * CELL_WIDTH as f32;
+            let gx = x + column as f32 * CELL_WIDTH as f32 * scale;
             self.quad(
-                (gx, y, GLYPH_WIDTH as f32, GLYPH_HEIGHT as f32),
+                (
+                    gx,
+                    y,
+                    GLYPH_WIDTH as f32 * scale,
+                    GLYPH_HEIGHT as f32 * scale,
+                ),
                 uv,
                 color,
                 FONT_LAYER,

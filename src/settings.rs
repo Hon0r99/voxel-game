@@ -26,6 +26,16 @@ impl Default for Settings {
     }
 }
 
+/// Изменение одной настройки кнопкой «−»/«+» или переключателем — в паузе и в главном меню.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingChange {
+    ViewDistance(i32),
+    Fov(i32),
+    /// Шаг 0.25.
+    Sensitivity(i32),
+    ToggleVsync,
+}
+
 impl Settings {
     pub const VIEW_DISTANCE_RANGE: (i32, i32) = (4, 32);
     pub const FOV_RANGE: (i32, i32) = (50, 110);
@@ -90,6 +100,17 @@ impl Settings {
         }
         settings.clamp();
         settings
+    }
+
+    /// Применяет изменение в пределах допустимых диапазонов.
+    pub fn change(&mut self, change: SettingChange) {
+        match change {
+            SettingChange::ViewDistance(delta) => self.view_distance += delta,
+            SettingChange::Fov(delta) => self.fov += delta,
+            SettingChange::Sensitivity(delta) => self.sensitivity += delta as f32 * 0.25,
+            SettingChange::ToggleVsync => self.vsync = !self.vsync,
+        }
+        self.clamp();
     }
 
     /// Приводит значения к допустимым диапазонам (файл можно править руками).
