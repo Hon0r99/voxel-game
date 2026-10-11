@@ -1613,8 +1613,11 @@ impl Renderer {
             self.cloud_volume.draw_composite(&mut pass);
         }
 
-        // Вода видит кадр под собой: копия цвета, глубина — только для чтения.
-        self.scene.copy(&mut encoder, &self.post.hdr_view);
+        // Вода видит кадр под собой: копия цвета, глубина — только для чтения. Копия нужна,
+        // только если в кадре есть полупрозрачные чанки.
+        if !translucent_draws.is_empty() {
+            self.scene.copy(&mut encoder, &self.post.hdr_view);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world-translucent-pass"),
