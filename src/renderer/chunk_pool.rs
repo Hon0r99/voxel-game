@@ -51,12 +51,31 @@ impl RangeAllocator {
         self.free.insert(start, size);
     }
 
+    /// Свободно элементов всего, число свободных участков и самый большой из них.
+    pub fn free_space(&self) -> (u64, usize, u32) {
+        let total = self.free.values().map(|&length| u64::from(length)).sum();
+        let largest = self.free.values().copied().max().unwrap_or(0);
+        (total, self.free.len(), largest)
+    }
+
     /// Добавляет в конец свободное место до новой ёмкости.
     pub fn grow(&mut self, capacity: u32) {
         let added = capacity - self.capacity;
         self.release(self.capacity, added);
         self.capacity = capacity;
     }
+}
+
+/// Занятость общих буферов пула (вершины + индексы) — для F3 и замеров: нужна ли
+/// дефрагментация (много мелких дыр при большой ёмкости).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PoolMemory {
+    pub used_bytes: u64,
+    pub capacity_bytes: u64,
+    /// Свободных участков в буфере вершин (между мешами и хвост).
+    pub holes: usize,
+    /// Доля свободного места, которое не помещается в самый большой свободный участок.
+    pub fragmentation: f32,
 }
 
 /// GPU-буфер, который при нехватке места пересоздаётся вдвое больше с копированием содержимого.
@@ -258,6 +277,26 @@ impl ChunkPool {
         }
     }
 
+    pub fn memory(&self) -> PoolMemory {
+        let (vertex_free, holes, largest) = self.vertex_space.free_space();
+        let (index_free, _, _) = self.index_space.free_space();
+        let vertex_bytes = self.vertices.element_size;
+        let index_bytes = self.indices.element_size;
+        let capacity_bytes = u64::from(self.vertices.capacity) * vertex_bytes
+            + u64::from(self.indices.capacity) * index_bytes;
+        let free_bytes = vertex_free * vertex_bytes + index_free * index_bytes;
+        PoolMemory {
+            used_bytes: capacity_bytes - free_bytes,
+            capacity_bytes,
+            holes,
+            fragmentation: if vertex_free == 0 {
+                0.0
+            } else {
+                1.0 - largest as f32 / vertex_free as f32
+            },
+        }
+    }
+
     /// Кладёт меш в общие буферы. `None` — меш пуст или для него нет места.
     pub fn upload<V: bytemuck::Pod>(
         &mut self,
@@ -411,6 +450,16 @@ fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_space_counts_holes() {
+        let mut space = RangeAllocator::new(100);
+        let a = space.allocate(10).unwrap();
+        let _b = space.allocate(10).unwrap();
+        assert_eq!(space.free_space(), (80, 1, 80));
+        space.release(a, 10);
+        assert_eq!(space.free_space(), (90, 2, 80));
+    }
 
     #[test]
     fn allocator_reuses_and_merges_freed_ranges() {

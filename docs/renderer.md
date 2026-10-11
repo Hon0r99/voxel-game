@@ -135,6 +135,9 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 - `prepare_draws(Vec<DrawIndexedIndirectArgs>)` пишет аргументы кадра одним куском; проходы
   рисуют диапазоны (`draw(pass, range)`) одним `multi_draw_indexed_indirect`. Без фичи
   `INDIRECT_FIRST_INSTANCE` — по одному `draw_indexed`.
+- `memory()` → `PoolMemory`: занято/ёмкость байт, свободные участки, фрагментация (доля
+  свободного вне самого большого участка) — в F3 и `bench_render`. Дальность 32 после
+  загрузки: 410/576 МБ.
 - `ChunkPool::absolute` — вариант без буфера смещений для мировых координат (LOD).
 
 Стоимость CPU отрисовки — в числе команд прохода (wgpu проигрывает их в `encoder.finish()`),

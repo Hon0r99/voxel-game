@@ -2254,6 +2254,14 @@ impl State {
             self.world.chunk_count(),
             megabytes(self.world_memory.light),
         ));
+        let mesh = self.render_stats.mesh_memory;
+        lines.push(format!(
+            "меши GPU {:.0}/{:.0} МБ  дыр {}  фрагментация {:.0}%",
+            megabytes(mesh.used_bytes as usize),
+            megabytes(mesh.capacity_bytes as usize),
+            mesh.holes,
+            mesh.fragmentation * 100.0
+        ));
 
         if self.debug_view != DebugView::Normal
             || self.wireframe

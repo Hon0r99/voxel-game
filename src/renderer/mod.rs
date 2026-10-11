@@ -31,6 +31,7 @@ use biome_tint::BiomeTint;
 pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
 use camera::Frustum;
+pub use chunk_pool::PoolMemory;
 use chunk_pool::{ChunkPool, MeshRange};
 
 use std::{
@@ -380,6 +381,8 @@ pub struct RenderStats {
     pub surface_wait: Duration,
     /// Время кадра на GPU и его участков по последнему готовому замеру (запаздывает на 1–2 кадра).
     pub gpu_time: Option<GpuFrameTime>,
+    /// Занятость общих буферов мешей чанков.
+    pub mesh_memory: PoolMemory,
 }
 
 /// Окно и его поверхность. Без них (в тестах) рендерер рисует в текстуру.
@@ -1284,6 +1287,7 @@ impl Renderer {
             Some(start..draws.len())
         });
         stats.shadow_draws = (draws.len() - draw_count) as u32;
+        stats.mesh_memory = self.chunk_pool.memory();
         stats.triangles += self
             .lod
             .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);

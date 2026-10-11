@@ -342,6 +342,17 @@ fn bench_render() {
                 view_formats: &[],
             });
             let view = target.create_view(&Default::default());
+            let memory = renderer.chunk_pool.memory();
+            let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+            let line = format!(
+                "{width}x{height} {variant:<9} меши чанков на GPU {:.0}/{:.0} МБ, дыр {}, фрагментация {:.0}%",
+                mb(memory.used_bytes),
+                mb(memory.capacity_bytes),
+                memory.holes,
+                memory.fragmentation * 100.0
+            );
+            println!("{line}");
+            writeln!(report, "{line}").unwrap();
             for scene in &scenes {
                 let mut camera = Camera::looking_at(scene.eye, scene.target);
                 camera.fov_y = (settings.fov as f32).to_radians();
