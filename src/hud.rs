@@ -67,6 +67,8 @@ pub struct HudView<'a> {
     pub air: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
+    /// Затемнение экрана во сне и после пробуждения (0–1).
+    pub sleep_fade: f32,
     /// Верх окна инвентаря: сетка крафта, сундук или печь; `None` — палитра творческого режима.
     pub station: Option<StationView>,
     /// Настройки погоды в меню паузы; `None` — не творческий режим.
@@ -253,6 +255,9 @@ impl Rect {
 pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     let size = ui.size();
 
+    if view.sleep_fade > 0.0 {
+        ui.rect(0.0, 0.0, size.0, size.1, [0.0, 0.0, 0.0, view.sleep_fade]);
+    }
     if view.damage_flash > 0.0 {
         ui.rect(0.0, 0.0, size.0, size.1, [0.8, 0.0, 0.0, view.damage_flash]);
     }
@@ -1173,6 +1178,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),
         damage_flash: 0.0,
+        sleep_fade: 0.0,
         weather: (variant == 6).then_some(WeatherHud {
             sky: "гроза",
             strength: 80,

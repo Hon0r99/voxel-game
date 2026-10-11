@@ -124,8 +124,8 @@ pub enum TextureId {
     Glass,
     CookedPorkchop,
     Wool,
-    BedTop,
-    BedSide,
+    BedHeadTop,
+    BedHeadSide,
     RawBeef,
     CookedBeef,
     // Породы и поверхности биомов (фаза D).
@@ -160,11 +160,17 @@ pub enum TextureId {
     MossyCobblestone,
     Fern,
     DeadBush,
+    // Кровать из двух половин: изголовье (`BedHead*`, с подушкой) и изножье.
+    BedFootTop,
+    BedFootSide,
+    BedHeadEnd,
+    BedFootEnd,
+    BedItem,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 97] = [
+    pub const ALL: [TextureId; 102] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -228,8 +234,8 @@ impl TextureId {
         TextureId::Glass,
         TextureId::CookedPorkchop,
         TextureId::Wool,
-        TextureId::BedTop,
-        TextureId::BedSide,
+        TextureId::BedHeadTop,
+        TextureId::BedHeadSide,
         TextureId::RawBeef,
         TextureId::CookedBeef,
         TextureId::Granite,
@@ -262,6 +268,11 @@ impl TextureId {
         TextureId::MossyCobblestone,
         TextureId::Fern,
         TextureId::DeadBush,
+        TextureId::BedFootTop,
+        TextureId::BedFootSide,
+        TextureId::BedHeadEnd,
+        TextureId::BedFootEnd,
+        TextureId::BedItem,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -310,6 +321,7 @@ impl BlockId {
     pub const FURNACE_LIT: Self = Self(31);
     pub const GLASS: Self = Self(32);
     pub const WOOL: Self = Self(33);
+    /// Изножье кровати изголовьем на север; остальные половины — `BlockId::bed`.
     pub const BED: Self = Self(34);
     pub const GRASS_SLAB: Self = Self(35);
     pub const DIRT_SLAB: Self = Self(36);
@@ -363,6 +375,27 @@ impl BlockId {
     pub const MOSSY_COBBLESTONE: Self = Self(81);
     pub const FERN: Self = Self(82);
     pub const DEAD_BUSH: Self = Self(83);
+    /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
+    /// восток, затем изголовья на север, юг, запад, восток.
+    const FIRST_BED: u16 = 84;
+
+    /// Половина кровати с изголовьем в сторону `facing`.
+    pub fn bed(head: bool, facing: Facing) -> Self {
+        let index = head as u16 * 4 + facing as u16;
+        if index == 0 {
+            Self::BED
+        } else {
+            Self(Self::FIRST_BED + index - 1)
+        }
+    }
+
+    /// Половина кровати: изголовье ли это и куда оно смотрит.
+    pub fn bed_part(self) -> Option<(bool, Facing)> {
+        match self.def().shape {
+            BlockShape::Bed { head, facing } => Some((head, facing)),
+            _ => None,
+        }
+    }
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
@@ -419,6 +452,53 @@ pub enum BlockShape {
     Post {
         radius: u8,
     },
+    /// Половина кровати высотой 9/16 на ножках; `facing` — куда смотрит изголовье
+    /// (от изножья к изголовью), см. `world::shape`.
+    Bed {
+        head: bool,
+        facing: Facing,
+    },
+}
+
+/// Горизонтальное направление блока (изголовье кровати).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facing {
+    North,
+    South,
+    West,
+    East,
+}
+
+impl Facing {
+    /// Сторона блока, в которую смотрит направление: север — −Z, восток — +X.
+    pub const fn face(self) -> Face {
+        match self {
+            Facing::North => Face::NegZ,
+            Facing::South => Face::PosZ,
+            Facing::West => Face::NegX,
+            Facing::East => Face::PosX,
+        }
+    }
+
+    pub const fn opposite(self) -> Facing {
+        match self {
+            Facing::North => Facing::South,
+            Facing::South => Facing::North,
+            Facing::West => Facing::East,
+            Facing::East => Facing::West,
+        }
+    }
+
+    /// Ближайшее направление к горизонтальной проекции вектора `(x, z)`.
+    pub fn from_direction(x: f32, z: f32) -> Facing {
+        if x.abs() > z.abs() {
+            if x > 0.0 { Facing::East } else { Facing::West }
+        } else if z > 0.0 {
+            Facing::South
+        } else {
+            Facing::North
+        }
+    }
 }
 
 /// Описание типа блока.
@@ -508,6 +588,27 @@ impl BlockDef {
         def.shape = BlockShape::Slab;
         def.opaque = false;
         def.light_filter = 0;
+        def
+    }
+
+    /// Половина кровати: низкая, свет пропускает. Торец с подушкой — у изголовья, торец
+    /// с краем одеяла — у изножья; грань между половинами не видна.
+    const fn bed(head: bool, facing: Facing) -> Self {
+        let (top, side, end) = if head {
+            (TextureId::BedHeadTop, TextureId::BedHeadSide, TextureId::BedHeadEnd)
+        } else {
+            (TextureId::BedFootTop, TextureId::BedFootSide, TextureId::BedFootEnd)
+        };
+        let outer = if head { facing } else { facing.opposite() };
+        let mut textures = [side; 6];
+        textures[Face::PosY.index()] = top;
+        textures[Face::NegY.index()] = TextureId::Planks;
+        textures[outer.face().index()] = end;
+        let mut def = Self::column("Кровать", top, side, TextureId::Planks);
+        def.shape = BlockShape::Bed { head, facing };
+        def.opaque = false;
+        def.light_filter = 0;
+        def.textures = Some(textures);
         def
     }
 
@@ -618,7 +719,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 84] = [
+static BLOCKS: [BlockDef; 91] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -683,12 +784,7 @@ static BLOCKS: [BlockDef; 84] = [
     BlockDef::furnace_lit("Горящая печь"),
     BlockDef::glass("Стекло"),
     BlockDef::uniform("Шерсть", TextureId::Wool),
-    BlockDef::column(
-        "Кровать",
-        TextureId::BedTop,
-        TextureId::BedSide,
-        TextureId::Planks,
-    ),
+    BlockDef::bed(false, Facing::North),
     BlockDef::slab(
         "Полублок травы",
         TextureId::GrassTop,
@@ -814,6 +910,13 @@ static BLOCKS: [BlockDef; 84] = [
     BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone),
     BlockDef::plant("Папоротник", TextureId::Fern),
     BlockDef::plant("Сухой куст", TextureId::DeadBush),
+    BlockDef::bed(false, Facing::South),
+    BlockDef::bed(false, Facing::West),
+    BlockDef::bed(false, Facing::East),
+    BlockDef::bed(true, Facing::North),
+    BlockDef::bed(true, Facing::South),
+    BlockDef::bed(true, Facing::West),
+    BlockDef::bed(true, Facing::East),
 ];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.

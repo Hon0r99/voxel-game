@@ -230,28 +230,13 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
             let curl = noise(x / 2, y / 2, 2300);
             opaque(tint([235, 235, 230], 0.82 + 0.18 * curl + 0.06 * n))
         }
-        TextureId::BedTop => {
-            // Подушка у изголовья, дальше красное одеяло с подогнутым краем.
-            let pillow = y < 5 && (2..=13).contains(&x);
-            opaque(if pillow {
-                tint([240, 240, 235], 0.95 + 0.05 * n)
-            } else if y >= 5 {
-                tint([180, 30, 35], if y == 5 { 0.75 } else { 0.9 + 0.12 * n })
-            } else {
-                planks(x, y, n)
-            })
-        }
-        TextureId::BedSide => {
-            // Сверху одеяло, ниже деревянная рама с ножками.
-            let leg = y >= 12 && !(3..=12).contains(&x);
-            opaque(if y < 6 {
-                tint([180, 30, 35], 0.85 + 0.12 * n)
-            } else if y < 12 || leg {
-                planks(x, y, n)
-            } else {
-                tint(BARK, 0.5)
-            })
-        }
+        TextureId::BedHeadTop
+        | TextureId::BedHeadSide
+        | TextureId::BedFootTop
+        | TextureId::BedFootSide
+        | TextureId::BedHeadEnd
+        | TextureId::BedFootEnd
+        | TextureId::BedItem => bed(texture, x * 16 / size, y * 16 / size, n),
         TextureId::Granite => opaque(tint_rgb(stone(x, y), [1.25, 0.92, 0.82])),
         TextureId::Diorite => opaque(tint_rgb(stone(x, y), [1.45, 1.45, 1.42])),
         TextureId::Andesite => opaque(tint_rgb(stone(x, y), [0.86, 0.89, 0.95])),
@@ -383,6 +368,50 @@ fn plant_stalks(x: u32, y: u32, size: u32, flower: Option<[u8; 3]>) -> [u8; 4] {
         opaque(tint(GRASS, 0.7 + 0.35 * noise(x, y, 1600)))
     } else {
         CLEAR
+    }
+}
+
+/// Кровать: красное одеяло, белая простыня с подушкой у изголовья, деревянная рама.
+/// Верх: `y` — расстояние от изголовья; бок: `x` — расстояние от изголовья, строки 7–9 —
+/// матрас, 10–12 — рама, ниже — ножки (см. `world::shape`, высота 9/16 на ножках 3/16).
+fn bed(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
+    const BLANKET: [u8; 3] = [168, 34, 38];
+    const SHEET: [u8; 3] = [230, 230, 222];
+    let blanket = |shade: f32| opaque(tint(BLANKET, shade * (0.92 + 0.1 * n)));
+    let sheet = |shade: f32| opaque(tint(SHEET, shade * (0.96 + 0.05 * n)));
+    let leg = opaque(tint(BARK, 0.65 + 0.1 * n));
+    let edge = if x == 0 || x == 15 { 0.85 } else { 1.0 };
+    // Бок и торцы: матрас сверху, рама, ножки.
+    let side = |mattress: [u8; 4]| match y {
+        0..=9 => mattress,
+        10..=12 => opaque(planks(x, y, n)),
+        _ => leg,
+    };
+    match texture {
+        TextureId::BedHeadTop => {
+            let pillow = (1..=6).contains(&y) && (2..=13).contains(&x);
+            if pillow {
+                let border = y == 6 || x == 2 || x == 13;
+                opaque(tint([248, 248, 244], if border { 0.85 } else { 1.0 }))
+            } else if y < 9 {
+                sheet(edge)
+            } else {
+                blanket(edge * if y == 9 { 0.7 } else { 1.0 })
+            }
+        }
+        TextureId::BedFootTop => blanket(edge * if y == 15 { 0.75 } else { 1.0 }),
+        TextureId::BedHeadSide => side(if x < 9 { sheet(1.0) } else { blanket(1.0) }),
+        TextureId::BedFootSide => side(blanket(if y == 9 { 0.75 } else { 1.0 })),
+        TextureId::BedHeadEnd => side(sheet(edge)),
+        TextureId::BedFootEnd => side(blanket(edge * if y == 9 { 0.75 } else { 1.0 })),
+        // Иконка — кровать сбоку: подушка слева, одеяло, рама, ножки по краям.
+        _ => match y {
+            5..=8 if x < 4 => sheet(1.0),
+            5..=8 => blanket(if y == 5 { 1.1 } else { 1.0 }),
+            9..=10 => opaque(planks(x, y, n)),
+            11..=13 if !(2..=13).contains(&x) => leg,
+            _ => CLEAR,
+        },
     }
 }
 

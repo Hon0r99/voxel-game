@@ -5,6 +5,7 @@ pub mod mobs;
 pub mod particles;
 pub mod pathfinding;
 pub mod player;
+pub mod sleep;
 pub mod time;
 pub mod vitals;
 pub mod weather;

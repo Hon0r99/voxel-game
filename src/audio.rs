@@ -45,6 +45,9 @@ impl Material {
         if let Some(full) = block.slab_full() {
             return Self::of(full);
         }
+        if block != BlockId::BED && block.bed_part().is_some() {
+            return Self::of(BlockId::BED);
+        }
         Some(match block {
             BlockId::STONE
             | BlockId::COBBLESTONE

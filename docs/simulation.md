@@ -6,7 +6,8 @@ winit (ввод приходит как `MovementInput`).
 **Файлы:** [`src/simulation/player.rs`](../src/simulation/player.rs) ·
 [`time.rs`](../src/simulation/time.rs) · [`vitals.rs`](../src/simulation/vitals.rs) ·
 [`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
-[`pathfinding.rs`](../src/simulation/pathfinding.rs) · [`src/mob_models.rs`](../src/mob_models.rs) ·
+[`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
+[`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
 отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/sprites.rs`](../src/renderer/sprites.rs)
 
 **Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
@@ -71,7 +72,7 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 
 `find_path(world, start, goal, max_nodes) -> Option<Vec<IVec3>>` — A* по клеткам ног для
 мобов ростом до 2 блоков: шаги по 4 направлениям, подъём на блок, спуск до `MAX_DROP` = 3;
-полублок — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
+полублок и кровать — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
 достигнутой клетке.
 
 ## Модели мобов (`mob_models.rs` → `renderer/models.rs`)
@@ -99,3 +100,5 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
   `killed_pig_drops_meat_and_disappears`.
 - `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели.
 - `time.rs`: сон до утра, полдень/полночь, тёплый закат.
+- `sleep.rs`: две половины находятся по любой, у каждой половины свой блок, место и пол для
+  кровати, выход рядом или на кровать, монстры рядом, засыпание после затемнения.

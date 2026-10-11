@@ -39,7 +39,7 @@ pub struct ItemDef {
     pub name: &'static str,
     pub kind: ItemKind,
     pub max_stack: u8,
-    /// Иконка для неблочных предметов; у блоков берётся боковая текстура блока.
+    /// Иконка предмета; `None` у блоков — берётся боковая текстура блока.
     icon: Option<TextureId>,
 }
 
@@ -51,6 +51,14 @@ impl ItemDef {
             max_stack: 64,
             icon: None,
         }
+    }
+
+    /// Блочный предмет со своей иконкой (кровать — не боковая грань половины).
+    const fn block_with_icon(name: &'static str, block: BlockId, icon: TextureId) -> Self {
+        let mut def = Self::block(name, block);
+        def.icon = Some(icon);
+        def.max_stack = 1;
+        def
     }
 
     const fn material(name: &'static str, icon: TextureId) -> Self {
@@ -318,7 +326,7 @@ static ITEMS: [ItemDef; 93] = [
     ItemDef::block("Стекло", BlockId::GLASS),
     ItemDef::food("Жареная свинина", 8, TextureId::CookedPorkchop),
     ItemDef::block("Шерсть", BlockId::WOOL),
-    ItemDef::block("Кровать", BlockId::BED),
+    ItemDef::block_with_icon("Кровать", BlockId::BED, TextureId::BedItem),
     ItemDef::food("Сырая говядина", 3, TextureId::RawBeef),
     ItemDef::food("Стейк", 8, TextureId::CookedBeef),
     ItemDef::block("Полублок земли", BlockId::DIRT_SLAB),
@@ -384,6 +392,7 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
             return Some((ItemId::STICK, 2));
         }
         BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
+        _ if block.bed_part().is_some() => ItemId::BED,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES

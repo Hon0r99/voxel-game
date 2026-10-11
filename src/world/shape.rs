@@ -104,9 +104,37 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
                 parts.push(arm);
             }
         }
+        BlockShape::Bed { head, facing } => {
+            parts.push(Cuboid {
+                min: [0, BED_LEG, 0],
+                max: [SUB, BED_HEIGHT, SUB],
+            });
+            // Ножки — по углам у внешнего торца половины.
+            let outer = if head { facing } else { facing.opposite() }.face();
+            let along = outer.axis();
+            let across = 2 - along;
+            let end = if outer.normal()[along] > 0 {
+                SUB - BED_LEG..SUB
+            } else {
+                0..BED_LEG
+            };
+            for side in [0..BED_LEG, SUB - BED_LEG..SUB] {
+                let mut leg = Cuboid {
+                    min: [0; 3],
+                    max: [BED_LEG; 3],
+                };
+                (leg.min[along], leg.max[along]) = (end.start, end.end);
+                (leg.min[across], leg.max[across]) = (side.start, side.end);
+                parts.push(leg);
+            }
+        }
     }
     parts
 }
+
+/// Высота кровати и её ножек в 1/16.
+pub const BED_HEIGHT: u8 = 9;
+const BED_LEG: u8 = 3;
 
 /// Толщина отростка к соседу: к брусу — по более тонкому из двух, к бревну и к твёрдой
 /// опоре снизу (корень в землю) — своя; к остальному отростка нет.
@@ -134,7 +162,7 @@ pub fn covers(block: BlockId, face: Face) -> bool {
     match def.shape {
         BlockShape::Cube => def.opaque,
         BlockShape::Slab => face == Face::NegY,
-        BlockShape::Cross | BlockShape::Post { .. } => false,
+        BlockShape::Cross | BlockShape::Post { .. } | BlockShape::Bed { .. } => false,
     }
 }
 

@@ -41,6 +41,10 @@ fn mining(block: BlockId) -> Option<Mining> {
             ..full
         });
     }
+    // Все половины кровати — как один блок.
+    if block != BlockId::BED && block.bed_part().is_some() {
+        return mining(BlockId::BED);
+    }
     let (hardness, tool, required) = match block {
         BlockId::DIRT | BlockId::SAND | BlockId::RED_SAND => (0.5, Some(Shovel), None),
         BlockId::CLAY | BlockId::MUD | BlockId::PODZOL | BlockId::DRY_GRASS => {
