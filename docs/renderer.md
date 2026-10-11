@@ -41,16 +41,20 @@
   shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
   sky.prepare, sprites.prepare, weather.prepare, particles.prepare, models.prepare, clouds.prepare
   occlusion.update(чанк камеры) → frustum ∩ reachable → visible
-  аргументы отрисовки: opaque, decor (ближние), translucent (от дальних к ближним), тени каскадов
+  аргументы отрисовки (подряд в одном буфере): основной проход (видимые стороны + вырезанное,
+  декор), проход глубины (сплошное вне полосы LOD | остальное), translucent (от дальних к
+  ближним), тени каскадов (стороны к светилу | вырезанное)
   lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
 проходы GPU:
-  shadow-pass × каскад (только обновляемые): чанки с casts_shadow, LOD (каскады ≥ 2), модели (каскады < 2)
-  depth-prepass (если SSAO включено): непрозрачные чанки только в глубину (fs_depth)
+  shadow-pass × каскад (только обновляемые): чанки с casts_shadow (сплошное — shadow-solid без
+      фрагментного шейдера, вырезанное — fs_shadow), LOD (каскады ≥ 2), модели (каскады < 2)
+  depth-prepass (если SSAO включено): непрозрачные чанки только в глубину — сплошное вне полосы
+      перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth
   ssao + ssao-blur: затенение и контактные тени в половинном разрешении ([ssao.md](ssao.md))
-  world-pass → HDR (Rgba16Float), глубина очищается 0 (с SSAO — Load, чанки GreaterEqual):
+  world-pass → HDR (Rgba16Float), глубина очищается 0 (с SSAO — Load, чанки Equal без записи):
       небо (без глубины; не под водой)
       группы 0/1/2 = кадр / текстуры блоков / тени
-      opaque-пайплайн: чанки + декор
+      opaque-пайплайн (с SSAO — opaque_prepassed): чанки + декор
       LOD
       спрайты, модели, крошки (particles.draw_solid)
       плоские облака (не под водой, если объёмные выключены)
@@ -110,8 +114,17 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   `PolygonMode::Line`, `fs_wire`, без записи глубины, `GreaterEqual` — рисуется в
   world-pass после LOD при включённом каркасе (F6). Границы чанков (F7) — `ChunkBorders`
   в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`).
-- `opaque`: back-face culling, запись глубины, `Greater`. `translucent`: альфа-смешивание,
-  без отсечения граней (поверхность воды видна снизу), без записи глубины.
+- `opaque` (без прохода глубины): back-face culling, запись глубины, `GreaterEqual`, `fs_main`.
+- `depth_prepass` (`fs_depth`) и `depth_plain` (без фрагментного шейдера — только для
+  сплошных граней чанков вне полосы перехода к LOD, где `surface_color` ничего не отбрасывает):
+  запись глубины, `Greater`.
+- `opaque_prepassed` (после прохода глубины): `Equal`, **без записи глубины**,
+  `fs_main_prepassed` — та же `opaque_color`, но цвет текстуры без `discard`: пиксели,
+  отброшенные в проходе глубины, не совпадут с готовой глубиной, а перекрытое тайловый GPU
+  отбрасывает до шейдера. Равенство держится на `@invariant` позиции в `vs_main` (общем для
+  всех трёх пайплайнов).
+- `translucent`: альфа-смешивание, без отсечения граней (поверхность воды видна снизу), без
+  записи глубины.
 - Цвет — `HDR_FORMAT` (`Rgba16Float`).
 
 ## Камера и глубина (`camera.rs`)
@@ -123,7 +136,8 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   `Greater`/`GreaterEqual`. Точность почти равномерная до 4 км.
 - `sky_view_projection` — только поворот (небо не приближается).
 - `Frustum::from_view_projection` (Gribb–Hartmann для глубины `[0, w]`),
-  `intersects_aabb` — консервативно.
+  `intersects_aabb` — консервативно. `without_near_plane` — для каскадов теней: затеняющее
+  перед коробкой света тоже рисуется (его глубина прижата, `shadows::primitive`).
 
 ## `ChunkPool`: общие буферы и multi-draw
 
@@ -145,9 +159,25 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 
 ## `GpuChunkMesh`
 
-`pos`, `slot`, `origin`, диапазоны `opaque`/`translucent`/`decor`, `decor_built`,
-`casts_shadow` — есть ли небесный свет на непрозрачных гранях. Чанки без него (глубоко под
-землёй) в проходы теней не идут: без этого дальний каскад рисовал все пещеры мира.
+`pos`, `slot`, `origin`, диапазоны `opaque`/`translucent`/`decor`, `opaque_parts` (концы
+порций непрозрачного меша, [world-meshing.md](world-meshing.md#порции-непрозрачного-меша)),
+`decor_built`, `casts_shadow` — есть ли небесный свет на непрозрачных гранях. Чанки без него
+(глубоко под землёй) в проходы теней не идут: без этого дальний каскад рисовал все пещеры мира.
+
+## Отрисовки чанков по порциям
+
+- `sides_seen_from(eye)` — маска порций, видимых из точки: сторона +X — если `eye.x` больше
+  левой стенки чанка (хоть одна грань +X повёрнута к камере), и так по всем осям; вырезанное —
+  всегда. Камера в пределах чанка по оси — видны обе стороны этой оси.
+- `sides_toward_light(toward_light)` — стороны с `normal · toward_light > 0`. Ближайшая к
+  светилу поверхность замкнутого тела — всегда такая сторона, поэтому карта глубины та же,
+  что со всеми гранями, а вершин вдвое меньше. Исключение — край мешей мира (в игре — за
+  полосой LOD, там тень дают плитки; в превью с маленьким радиусом видно у края).
+- `inside_lod_clip(lod_clip)` — чанк целиком ближе начала полосы перехода к дальнему рельефу:
+  его сплошные грани идут в проход глубины без фрагментного шейдера.
+- `MeshRange::push_parts(draws, slot, ends, mask)` — отрисовки отмеченных порций: подряд
+  идущие сливаются, невыбранные между ними — тоже, если в них не больше `MERGE_GAP` = 192
+  индексов (32 квада): лишняя отрисовка дороже.
 
 ## Отсечение невидимого под землёй
 
@@ -194,6 +224,8 @@ Apple отметка конца прохода записывается позж
 `chunk_pool_grows_and_draws` (рост пула и multi-draw на GPU), сверка констант WGSL
 (`water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`,
 `shadow_constants_in_shader_match_cascades`), `shaders_and_pipelines_pass_validation`,
-frustum, аллокатор, `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
+frustum (`without_near_plane_keeps_boxes_before_it`), аллокатор, слияние порций
+(`parts_merge_across_small_gaps_only`), выбор сторон (`chunk_sides_face_the_viewer_and_the_light`),
+`bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
 текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `hud_preview`,
 `textures_preview` ([testing-and-tools.md](testing-and-tools.md)).

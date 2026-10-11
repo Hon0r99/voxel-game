@@ -92,7 +92,7 @@ impl ModelRenderer {
                 buffers: &[Some(vertex_layout())],
             },
             fragment: None,
-            primitive: Default::default(),
+            primitive: shadows::primitive(device),
             depth_stencil: Some(shadows::depth_state()),
             multisample: Default::default(),
             multiview_mask: None,

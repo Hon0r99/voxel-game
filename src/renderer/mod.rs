@@ -44,10 +44,11 @@ use glam::Vec3;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
+    block::Face,
     block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
     lod::{LodMesh, LodTile},
-    meshing::{BlockVertex, ChunkMesh, DECOR_DISTANCE},
+    meshing::{BlockVertex, CUTOUT_PART, ChunkMesh, DECOR_DISTANCE, OPAQUE_PARTS, SIDE_ORDER},
     visibility::ChunkVisibility,
 };
 use cloud_volume::{CloudLight, CloudVolume};
@@ -332,6 +333,8 @@ struct GpuChunkMesh {
     slot: u32,
     origin: Vec3,
     opaque: Option<MeshRange>,
+    /// Концы порций непрозрачного меша: стороны (`SIDE_ORDER`) и вырезанное.
+    opaque_parts: [u32; OPAQUE_PARTS],
     translucent: Option<MeshRange>,
     decor: Option<MeshRange>,
     /// Меш строился с декором (даже если травы в чанке нет).
@@ -349,7 +352,53 @@ impl GpuChunkMesh {
     fn is_visible(&self, frustum: &Frustum) -> bool {
         frustum.intersects_aabb(self.origin, self.origin + Vec3::splat(CHUNK_SIZE as f32))
     }
+
+    /// Порции непрозрачного меша, видимые из точки `eye`: стороны, повёрнутые к ней хотя бы
+    /// у части граней чанка, и вырезанное (оно рисуется с обеих сторон).
+    fn sides_seen_from(&self, eye: Vec3) -> u32 {
+        let min = self.origin;
+        let max = self.origin + Vec3::splat(CHUNK_SIZE as f32);
+        SIDE_ORDER
+            .iter()
+            .enumerate()
+            .fold(1 << CUTOUT_PART, |mask, (part, face)| {
+                let seen = match face {
+                    Face::PosX => eye.x > min.x,
+                    Face::NegX => eye.x < max.x,
+                    Face::PosY => eye.y > min.y,
+                    Face::NegY => eye.y < max.y,
+                    Face::PosZ => eye.z > min.z,
+                    Face::NegZ => eye.z < max.z,
+                };
+                mask | (seen as u32) << part
+            })
+    }
+
+    /// Чанк целиком ближе полосы перехода к дальнему рельефу: `far_terrain_here` в нём
+    /// ничего не отбрасывает (`lod_clip` — как в `Renderer::set_lod_clip`).
+    fn inside_lod_clip(&self, lod_clip: [f32; 4]) -> bool {
+        let [x, z, edge, blend] = lod_clip;
+        let size = CHUNK_SIZE as f32;
+        let dx = (self.origin.x - x)
+            .abs()
+            .max((self.origin.x + size - x).abs());
+        let dz = (self.origin.z - z)
+            .abs()
+            .max((self.origin.z + size - z).abs());
+        dx * dx + dz * dz < (edge - blend).max(0.0).powi(2)
+    }
 }
+
+/// Порции сплошных граней, повёрнутых к светилу (`toward_light`).
+fn sides_toward_light(toward_light: Vec3) -> u32 {
+    SIDE_ORDER.iter().enumerate().fold(0, |mask, (part, face)| {
+        let normal = Vec3::from(face.normal().map(|c| c as f32));
+        mask | ((normal.dot(toward_light) > 0.0) as u32) << part
+    })
+}
+
+/// Все порции сплошных граней (без вырезанного).
+const SOLID_PARTS: u32 = (1 << CUTOUT_PART) - 1;
 
 /// Чем закончилась попытка нарисовать кадр.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -967,6 +1016,7 @@ impl Renderer {
             slot,
             origin,
             opaque,
+            opaque_parts: mesh.opaque_parts,
             translucent,
             decor,
             decor_built: with_decor,
@@ -1127,7 +1177,9 @@ impl Renderer {
         let cascade_frustums: [Option<Frustum>; CASCADE_COUNT] = std::array::from_fn(|index| {
             cascade_updates
                 .is_some_and(|updates| updates[index])
-                .then(|| Frustum::from_view_projection(cascade_matrices[index]))
+                .then(|| {
+                    Frustum::from_view_projection(cascade_matrices[index]).without_near_plane()
+                })
         });
         let [ambient_sky, ambient_ground, ambient_bounce] = ambient_tints(
             atmosphere.sky_color,
@@ -1238,26 +1290,63 @@ impl Renderer {
         stats.visible_chunks = visible.len() as u32;
         stats.occluded_chunks = (in_frustum.len() - visible.len()) as u32;
 
-        // Сначала все непрозрачные, затем полупрозрачные от дальних к ближним,
-        // чтобы смешивание было корректным.
-        let mut draws: Vec<_> = visible
-            .iter()
-            .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot)))
-            .collect();
+        // Списки отрисовок кадра подряд в одном буфере: основной проход, проход глубины,
+        // полупрозрачное, тени. Непрозрачное — только стороны, видимые из камеры.
+        let mut draws = Vec::new();
+        let push_opaque = |draws: &mut Vec<_>, chunk: &GpuChunkMesh, mask: u32| {
+            if let Some(range) = chunk.opaque {
+                range.push_parts(draws, chunk.slot, &chunk.opaque_parts, mask);
+            }
+        };
         // Травяной декор — тем же непрозрачным пайплайном, только у ближних чанков.
         let decor_reach = (DECOR_DISTANCE + CHUNK_SIZE as f32).powi(2);
-        draws.extend(
-            visible
+        let decor_draws = |draws: &mut Vec<_>| {
+            draws.extend(
+                visible
+                    .iter()
+                    .filter(|chunk| {
+                        (chunk.center() - camera.position)
+                            .with_y(0.0)
+                            .length_squared()
+                            < decor_reach
+                    })
+                    .filter_map(|chunk| Some(chunk.decor?.draw_args(chunk.slot))),
+            );
+        };
+        for chunk in &visible {
+            push_opaque(&mut draws, chunk, chunk.sides_seen_from(camera.position));
+        }
+        decor_draws(&mut draws);
+        let opaque_draws = 0..draws.len();
+
+        // Проход глубины: сплошные грани чанков вне полосы перехода к LOD — без фрагментного
+        // шейдера, остальное (вырезанное, полоса, декор) — с `fs_depth`.
+        let (depth_plain, depth_shaded) = if self.ssao_enabled {
+            let plain: Vec<bool> = visible
                 .iter()
-                .filter(|chunk| {
-                    (chunk.center() - camera.position)
-                        .with_y(0.0)
-                        .length_squared()
-                        < decor_reach
-                })
-                .filter_map(|chunk| Some(chunk.decor?.draw_args(chunk.slot))),
-        );
-        let opaque_draws = draws.len();
+                .map(|chunk| chunk.inside_lod_clip(self.lod_clip))
+                .collect();
+            let start = draws.len();
+            for (chunk, _) in visible.iter().zip(&plain).filter(|(_, plain)| **plain) {
+                let sides = chunk.sides_seen_from(camera.position) & SOLID_PARTS;
+                push_opaque(&mut draws, chunk, sides);
+            }
+            let middle = draws.len();
+            for (chunk, &plain) in visible.iter().zip(&plain) {
+                let sides = chunk.sides_seen_from(camera.position);
+                push_opaque(
+                    &mut draws,
+                    chunk,
+                    if plain { sides & !SOLID_PARTS } else { sides },
+                );
+            }
+            decor_draws(&mut draws);
+            (start..middle, middle..draws.len())
+        } else {
+            (0..0, 0..0)
+        };
+
+        // Полупрозрачные — от дальних к ближним, чтобы смешивание было корректным.
         let mut translucent: Vec<_> = visible
             .iter()
             .filter_map(|chunk| Some((*chunk, chunk.translucent?)))
@@ -1266,25 +1355,39 @@ impl Renderer {
             let distance = |chunk: &GpuChunkMesh| chunk.center().distance_squared(camera.position);
             distance(b).total_cmp(&distance(a))
         });
+        let translucent_start = draws.len();
         draws.extend(
             translucent
                 .iter()
                 .map(|(chunk, range)| range.draw_args(chunk.slot)),
         );
-        stats.triangles = draws.iter().map(|args| args.index_count / 3).sum();
+        let translucent_draws = translucent_start..draws.len();
+        stats.triangles = draws[opaque_draws.clone()]
+            .iter()
+            .chain(&draws[translucent_draws.clone()])
+            .map(|args| args.index_count / 3)
+            .sum();
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения,
-        // кроме подземных без небесного света.
+        // кроме подземных без небесного света. Сплошные грани — только повёрнутые к светилу
+        // (ближайшая к нему поверхность замкнутого тела всегда такая), вырезанное — отдельно.
+        let light_sides = sides_toward_light(toward_light);
         let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
             let frustum = frustum.as_ref()?;
+            let casters: Vec<&GpuChunkMesh> = self
+                .chunk_meshes
+                .iter()
+                .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum))
+                .collect();
             let start = draws.len();
-            draws.extend(
-                self.chunk_meshes
-                    .iter()
-                    .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum))
-                    .filter_map(|chunk| Some(chunk.opaque?.draw_args(chunk.slot))),
-            );
-            Some(start..draws.len())
+            for chunk in &casters {
+                push_opaque(&mut draws, chunk, light_sides);
+            }
+            let middle = draws.len();
+            for chunk in &casters {
+                push_opaque(&mut draws, chunk, 1 << CUTOUT_PART);
+            }
+            Some((start..middle, middle..draws.len()))
         });
         stats.shadow_draws = (draws.len() - draw_count) as u32;
         stats.mesh_memory = self.chunk_pool.memory();
@@ -1334,10 +1437,13 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(self.pipelines.shadows.pipeline());
+            let (solid, cutout) = draws;
             pass.set_bind_group(0, &self.cascade_bind_groups[cascade], &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
-            self.chunk_pool.draw(&mut pass, draws);
+            pass.set_pipeline(self.pipelines.shadows.solid_pipeline());
+            self.chunk_pool.draw(&mut pass, solid);
+            pass.set_pipeline(self.pipelines.shadows.pipeline());
+            self.chunk_pool.draw(&mut pass, cutout);
             if cascade >= shadows::FIRST_LOD_CASCADE {
                 self.lod.draw_shadow(&mut pass, cascade);
             }
@@ -1372,8 +1478,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
+            pass.set_pipeline(&self.pipelines.depth_plain);
+            self.chunk_pool.draw(&mut pass, depth_plain);
             pass.set_pipeline(&self.pipelines.depth_prepass);
-            self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+            self.chunk_pool.draw(&mut pass, depth_shaded);
             drop(pass);
             self.ssao
                 .encode(&mut encoder, marks(None, Some(Mark::SsaoEnd)));
@@ -1425,15 +1533,19 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
 
-            pass.set_pipeline(&self.pipelines.opaque);
-            self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+            pass.set_pipeline(if self.ssao_enabled {
+                &self.pipelines.opaque_prepassed
+            } else {
+                &self.pipelines.opaque
+            });
+            self.chunk_pool.draw(&mut pass, opaque_draws.clone());
             // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
             self.lod.draw(&mut pass);
             if self.wireframe
                 && let Some(wireframe) = &self.pipelines.wireframe
             {
                 pass.set_pipeline(wireframe);
-                self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+                self.chunk_pool.draw(&mut pass, opaque_draws);
             }
 
             self.sprites.draw(&mut pass);
@@ -1497,7 +1609,7 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
             pass.set_bind_group(3, &self.scene.bind_group, &[]);
-            self.chunk_pool.draw(&mut pass, opaque_draws..draw_count);
+            self.chunk_pool.draw(&mut pass, translucent_draws);
             // Дождь и снег — поверх воды, за ними дым, искры и капли.
             self.weather.draw(&mut pass);
             self.particles.draw_soft(&mut pass);
@@ -1593,15 +1705,22 @@ struct WorldPipelines {
     scene_layout: wgpu::BindGroupLayout,
     /// Проход глубины непрозрачных чанков (для SSAO): без цвета.
     depth_prepass: wgpu::RenderPipeline,
+    /// Проход глубины сплошных граней, где отбрасывать нечего: без фрагментного шейдера.
+    depth_plain: wgpu::RenderPipeline,
+    /// Основной проход без прохода глубины: сам решает перекрытия и пишет глубину.
     opaque: wgpu::RenderPipeline,
+    /// Основной проход по готовой глубине: сравнение на равенство, без записи и `discard`.
+    opaque_prepassed: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
     /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
     wireframe: Option<wgpu::RenderPipeline>,
 }
 
 impl WorldPipelines {
-    /// Необязательные возможности устройства: каркас для отладки.
-    pub const FEATURES: wgpu::Features = wgpu::Features::POLYGON_MODE_LINE;
+    /// Необязательные возможности устройства: каркас для отладки и тени без отсечения по
+    /// глубине (`shadows::primitive`).
+    pub const FEATURES: wgpu::Features =
+        wgpu::Features::POLYGON_MODE_LINE.union(wgpu::Features::DEPTH_CLIP_CONTROL);
 
     fn new(
         device: &wgpu::Device,
@@ -1715,12 +1834,26 @@ impl WorldPipelines {
                 color_format,
                 BlockPass::Depth,
             ),
+            depth_plain: create_block_pipeline(
+                device,
+                &layout,
+                &shader,
+                color_format,
+                BlockPass::DepthPlain,
+            ),
             opaque: create_block_pipeline(
                 device,
                 &layout,
                 &shader,
                 color_format,
                 BlockPass::Opaque,
+            ),
+            opaque_prepassed: create_block_pipeline(
+                device,
+                &layout,
+                &shader,
+                color_format,
+                BlockPass::OpaquePrepassed,
             ),
             translucent: create_block_pipeline(
                 device,
@@ -1754,7 +1887,11 @@ impl WorldPipelines {
 enum BlockPass {
     /// Только глубина (проход глубины перед основным).
     Depth,
+    /// Только глубина без фрагментного шейдера — для граней, где отбрасывать нечего.
+    DepthPlain,
     Opaque,
+    /// Основной проход после прохода глубины.
+    OpaquePrepassed,
     Translucent,
     /// Отладочный каркас поверх непрозрачного: линии, без записи глубины.
     Wireframe,
@@ -1775,7 +1912,13 @@ fn create_block_pipeline(
     })];
     let (label, entry, targets): (_, _, &[Option<wgpu::ColorTargetState>]) = match pass {
         BlockPass::Depth => ("block-depth-pipeline", "fs_depth", &[]),
+        BlockPass::DepthPlain => ("block-depth-plain-pipeline", "", &[]),
         BlockPass::Opaque => ("block-opaque-pipeline", "fs_main", &color_target),
+        BlockPass::OpaquePrepassed => (
+            "block-opaque-prepassed-pipeline",
+            "fs_main_prepassed",
+            &color_target,
+        ),
         BlockPass::Translucent => (
             "block-translucent-pipeline",
             "fs_translucent",
@@ -1794,7 +1937,7 @@ fn create_block_pipeline(
             compilation_options: Default::default(),
             buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: (pass != BlockPass::DepthPlain).then_some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
@@ -1814,18 +1957,19 @@ fn create_block_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга; каркас —
-            // поверх готовой глубины.
-            depth_write_enabled: Some(!translucent && !wireframe),
-            // Основной непрозрачный проход совпадает с глубиной прохода глубины (позиции
-            // `@invariant`) — сравнение с равенством; каркас лежит на тех же гранях.
-            depth_compare: Some(
-                if matches!(pass, BlockPass::Opaque | BlockPass::Wireframe) {
-                    wgpu::CompareFunction::GreaterEqual
-                } else {
-                    wgpu::CompareFunction::Greater
-                },
-            ),
+            // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга; каркас и
+            // основной проход после прохода глубины — поверх готовой глубины.
+            depth_write_enabled: Some(matches!(
+                pass,
+                BlockPass::Depth | BlockPass::DepthPlain | BlockPass::Opaque
+            )),
+            // Основной проход по готовой глубине совпадает с ней до бита (позиции
+            // `@invariant`) — сравнение на равенство; каркас лежит на тех же гранях.
+            depth_compare: Some(match pass {
+                BlockPass::OpaquePrepassed => wgpu::CompareFunction::Equal,
+                BlockPass::Opaque | BlockPass::Wireframe => wgpu::CompareFunction::GreaterEqual,
+                _ => wgpu::CompareFunction::Greater,
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -1871,6 +2015,43 @@ mod tests {
                 assert!(bounce[1] == 0.0 && (0.0..=0.5).contains(&bottom[3]));
             }
         }
+    }
+
+    #[test]
+    fn chunk_sides_face_the_viewer_and_the_light() {
+        use crate::world::meshing::side_part;
+        let bit = |face: Face| 1 << side_part(face);
+        // Солнце сверху-сбоку: верх, +X и −Z.
+        let light = Vec3::new(0.6, 0.7, -0.2);
+        assert_eq!(
+            sides_toward_light(light),
+            bit(Face::PosY) | bit(Face::PosX) | bit(Face::NegZ)
+        );
+        let chunk = GpuChunkMesh {
+            pos: ChunkPos(glam::IVec3::ZERO),
+            slot: 0,
+            origin: Vec3::ZERO,
+            opaque: None,
+            opaque_parts: [0; OPAQUE_PARTS],
+            translucent: None,
+            decor: None,
+            decor_built: false,
+            casts_shadow: false,
+        };
+        // Камера выше и правее чанка, по Z — в его пределах: обе стороны по Z.
+        let seen = chunk.sides_seen_from(Vec3::new(30.0, 40.0, 8.0));
+        assert_eq!(
+            seen,
+            bit(Face::PosX)
+                | bit(Face::PosY)
+                | bit(Face::PosZ)
+                | bit(Face::NegZ)
+                | 1 << CUTOUT_PART
+        );
+        assert!(chunk.inside_lod_clip([0.0, 0.0, 40.0, 10.0]));
+        assert!(!chunk.inside_lod_clip([0.0, 0.0, 30.0, 10.0]));
+        assert!(chunk.inside_lod_clip([0.0, 0.0, f32::INFINITY, 0.0]));
+        assert!(!chunk.inside_lod_clip([0.0; 4]));
     }
 
     #[test]

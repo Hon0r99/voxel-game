@@ -313,6 +313,38 @@ impl TextureId {
     pub const fn layer(self) -> u32 {
         self as u32
     }
+
+    /// В текстуре блока есть прозрачные пиксели (альфа-вырез): листва, растения, факел,
+    /// стекло. Грани с остальными текстурами рисуются в тени и проход глубины без
+    /// фрагментного шейдера (`renderer/texture.rs` проверяет список по пикселям).
+    pub const fn has_holes(self) -> bool {
+        use TextureId::*;
+        matches!(
+            self,
+            Leaves
+                | BirchLeaves
+                | SpruceLeaves
+                | AcaciaLeaves
+                | DarkOakLeaves
+                | JungleLeaves
+                | PalmLeaves
+                | TallGrass
+                | YellowFlower
+                | RedFlower
+                | Fern
+                | DeadBush
+                | Torch
+                | Glass
+                | WheatStage0
+                | WheatStage1
+                | WheatStage2
+                | WheatStage3
+                | WheatStage4
+                | WheatStage5
+                | WheatStage6
+                | WheatStage7
+        )
+    }
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.

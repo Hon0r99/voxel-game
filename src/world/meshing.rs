@@ -118,10 +118,41 @@ pub struct MeshData {
     pub indices: Vec<u16>,
 }
 
+/// Число порций непрозрачного меша: шесть сторон сплошных граней и вырезанное.
+pub const OPAQUE_PARTS: usize = 7;
+/// Порция граней с альфа-вырезом (листва, растения, стекло) — последняя.
+pub const CUTOUT_PART: usize = 6;
+/// Порядок сторон в непрозрачном меше: по кругу +X, +Y, +Z, −X, −Y, −Z. Видимые из камеры
+/// стороны (по одной на ось) чаще всего лежат подряд и рисуются одной отрисовкой.
+pub const SIDE_ORDER: [Face; 6] = [
+    Face::PosX,
+    Face::PosY,
+    Face::PosZ,
+    Face::NegX,
+    Face::NegY,
+    Face::NegZ,
+];
+
+/// Номер порции сплошных граней стороны `face` (`SIDE_ORDER`).
+pub const fn side_part(face: Face) -> usize {
+    match face {
+        Face::PosX => 0,
+        Face::PosY => 1,
+        Face::PosZ => 2,
+        Face::NegX => 3,
+        Face::NegY => 4,
+        Face::NegZ => 5,
+    }
+}
+
 /// Меш чанка, разделённый по проходам отрисовки.
 #[derive(Default)]
 pub struct ChunkMesh {
+    /// Непрозрачное: порции подряд — сплошные грани по сторонам (`SIDE_ORDER`), затем
+    /// вырезанное (`CUTOUT_PART`). Границы — в `opaque_parts`.
     pub opaque: MeshData,
+    /// Конец каждой порции в `opaque.indices` (начало — конец предыдущей или 0).
+    pub opaque_parts: [u32; OPAQUE_PARTS],
     pub translucent: MeshData,
     /// Пучки травы на травяных блоках — только у чанков рядом с игроком (`DECOR_RADIUS`).
     pub decor: MeshData,
@@ -334,6 +365,8 @@ impl CornerLight {
 struct FaceKey {
     layer: u32,
     translucent: bool,
+    /// В текстуре есть просветы (стекло) — грань идёт в вырезанное.
+    holes: bool,
     sway: bool,
     corners: [CornerLight; 4],
 }
@@ -359,6 +392,7 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     Some(FaceKey {
         layer: textures[face.index()].layer(),
         translucent: def.layer == RenderLayer::Translucent,
+        holes: textures[face.index()].has_holes(),
         sway: def.waves,
         corners: std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner)),
     })
@@ -425,6 +459,7 @@ fn corner_light(
 pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
     const SIZE: usize = CHUNK_SIZE;
     let mut mesh = ChunkMesh::default();
+    let mut parts = OpaqueParts::default();
     let mut mask = [None::<FaceKey>; SIZE * SIZE];
 
     for face in Face::ALL {
@@ -477,7 +512,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     let target = if key.translucent {
                         &mut mesh.translucent
                     } else {
-                        &mut mesh.opaque
+                        parts.for_texture(face, key.holes)
                     };
                     target.push_quad(origin, extent, face, &key);
 
@@ -514,9 +549,9 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     let corners = std::array::from_fn(|corner| {
                         corner_light(neighborhood, front, face, corner)
                     });
-                    mesh.opaque.push_leaf_face(cell, face, layer, corners);
+                    parts.cutout().push_leaf_face(cell, face, layer, corners);
                     if face == Face::PosY {
-                        mesh.opaque.push_leaf_card(cell, layer, corners[0]);
+                        parts.cutout().push_leaf_card(cell, layer, corners[0]);
                     }
                 }
             }
@@ -541,7 +576,8 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                 };
                 let connections = shape::connections(block, cell, |p| neighborhood.get(p));
                 for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
-                    mesh.opaque.push_cuboid(
+                    MeshData::push_cuboid(
+                        &mut parts,
                         neighborhood,
                         cell,
                         cuboid,
@@ -573,7 +609,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     occlusion: 0,
                 };
                 let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
-                mesh.opaque.push_cross(
+                parts.cutout().push_cross(
                     cell.as_uvec3(),
                     textures[0].layer(),
                     light,
@@ -584,7 +620,42 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    (mesh.opaque, mesh.opaque_parts) = parts.concat();
     mesh
+}
+
+/// Непрозрачный меш, пока он строится: порции по отдельности (`OPAQUE_PARTS`).
+#[derive(Default)]
+struct OpaqueParts([MeshData; OPAQUE_PARTS]);
+
+impl OpaqueParts {
+    /// Порция грани стороны `face`: вырезанное, если в текстуре есть просветы.
+    fn for_texture(&mut self, face: Face, holes: bool) -> &mut MeshData {
+        if holes {
+            self.cutout()
+        } else {
+            &mut self.0[side_part(face)]
+        }
+    }
+
+    fn cutout(&mut self) -> &mut MeshData {
+        &mut self.0[CUTOUT_PART]
+    }
+
+    /// Порции подряд в одном меше и конец каждой в его индексах.
+    fn concat(self) -> (MeshData, [u32; OPAQUE_PARTS]) {
+        let mut mesh = MeshData::default();
+        let mut ends = [0; OPAQUE_PARTS];
+        for (part, end) in self.0.into_iter().zip(&mut ends) {
+            let base = mesh.vertices.len();
+            debug_assert!(base + part.vertices.len() <= u16::MAX as usize + 1);
+            mesh.vertices.extend(part.vertices);
+            mesh.indices
+                .extend(part.indices.into_iter().map(|index| index + base as u16));
+            *end = mesh.indices.len() as u32;
+        }
+        (mesh, ends)
+    }
 }
 
 /// Какие грани параллелепипеда скрыты внутри формы: у бруса центр закрыт отростками
@@ -842,7 +913,7 @@ impl MeshData {
     /// Грани параллелепипеда блока неполной формы. Грань на границе блока скрыта, если её
     /// закрывает сосед; свет — из клетки перед гранью (на границе) или из своей (внутри).
     fn push_cuboid(
-        &mut self,
+        parts: &mut OpaqueParts,
         neighborhood: &ChunkNeighborhood,
         cell: IVec3,
         cuboid: Cuboid,
@@ -887,7 +958,9 @@ impl MeshData {
                 occlusion: 0,
             };
 
-            let base = self.vertices.len() as u16;
+            let texture = textures[face.index()];
+            let target = parts.for_texture(face, texture.has_holes());
+            let base = target.vertices.len() as u16;
             let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
             let corners = FACE_CORNERS[face.index()];
             // Текстура привязана к блоку: та же ориентация, что у целой грани куба.
@@ -915,16 +988,17 @@ impl MeshData {
                 if let BlockShape::Bed { facing, .. } = block.def().shape {
                     bed_uv(&mut uv, face, facing, local);
                 }
-                self.vertices.push(BlockVertex::new(
+                target.vertices.push(BlockVertex::new(
                     (origin + UVec3::from(local)).as_ivec3(),
                     uv,
                     face.index() as u32,
-                    textures[face.index()].layer(),
+                    texture.layer(),
                     light,
                     false,
                 ));
             }
-            self.indices
+            target
+                .indices
                 .extend([0, 1, 2, 0, 2, 3].into_iter().map(|offset| base + offset));
         }
     }
@@ -1178,6 +1252,46 @@ mod tests {
         assert_eq!(quads(&mesh.translucent), 6);
         // Песок под водой виден через неё: все 6 граней.
         assert_eq!(quads(&mesh.opaque), 6);
+    }
+
+    #[test]
+    fn opaque_parts_hold_one_side_each_and_cutout_last() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::STONE);
+        world.set_block(IVec3::new(8, 4, 5), BlockId::STONE_SLAB);
+        world.set_block(IVec3::new(3, 4, 10), BlockId::OAK_LEAVES);
+        world.set_block(IVec3::new(8, 4, 10), BlockId::GLASS);
+        world.set_block(IVec3::new(12, 4, 10), BlockId::TALL_GRASS);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        assert_eq!(
+            *mesh.opaque_parts.last().unwrap() as usize,
+            mesh.opaque.indices.len()
+        );
+
+        let mut start = 0;
+        for (part, &end) in mesh.opaque_parts.iter().enumerate() {
+            let indices = &mesh.opaque.indices[start as usize..end as usize];
+            start = end;
+            let vertices: Vec<BlockVertex> = indices
+                .iter()
+                .map(|&index| mesh.opaque.vertices[index as usize])
+                .collect();
+            let holes = |vertex: &BlockVertex| TextureId::ALL[vertex.layer() as usize].has_holes();
+            if part == CUTOUT_PART {
+                // Листва, стекло и трава — все с просветами, сплошных граней здесь нет.
+                assert!(vertices.iter().all(holes));
+                assert!(!vertices.is_empty());
+            } else {
+                // Камень и полублок: грани своей стороны, по одной на блок.
+                let face = SIDE_ORDER[part];
+                assert!(
+                    vertices
+                        .iter()
+                        .all(|v| v.face() == face.index() && !holes(v))
+                );
+                assert_eq!(indices.len(), 2 * 6, "{face:?}");
+            }
+        }
     }
 
     #[test]

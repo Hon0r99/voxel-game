@@ -74,6 +74,14 @@ impl Frustum {
         Self { planes }
     }
 
+    /// Без ближней плоскости: всё, что перед пирамидой, тоже «внутри». Для каскадов теней,
+    /// где затеняющее ближе к светилу, чем коробка, прижимается к её ближней плоскости
+    /// (`shadows::primitive`).
+    pub fn without_near_plane(mut self) -> Self {
+        self.planes[4] = glam::Vec4::W;
+        self
+    }
+
     /// Пересекает ли AABB пирамиду (консервативно: на углах возможны ложные «да»).
     pub fn intersects_aabb(&self, min: Vec3, max: Vec3) -> bool {
         self.planes.iter().all(|plane| {
@@ -96,6 +104,23 @@ mod tests {
 
     fn unit_box_at(center: Vec3) -> (Vec3, Vec3) {
         (center - Vec3::splat(0.5), center + Vec3::splat(0.5))
+    }
+
+    #[test]
+    fn without_near_plane_keeps_boxes_before_it() {
+        // Ортогональная коробка, как у каскада теней: смотрит вдоль −Z от z = 0 до z = −20.
+        let shadow =
+            glam::camera::rh::proj::directx::orthographic(-10.0, 10.0, -10.0, 10.0, 0.0, 20.0);
+        let frustum = Frustum::from_view_projection(shadow);
+        let (min, max) = unit_box_at(Vec3::new(0.0, 0.0, 30.0));
+        assert!(!frustum.intersects_aabb(min, max));
+        let open = frustum.without_near_plane();
+        assert!(open.intersects_aabb(min, max));
+        // Остальные плоскости на месте: сбоку и за дальней — снаружи.
+        let (min, max) = unit_box_at(Vec3::new(30.0, 0.0, 0.0));
+        assert!(!open.intersects_aabb(min, max));
+        let (min, max) = unit_box_at(Vec3::new(0.0, 0.0, -30.0));
+        assert!(!open.intersects_aabb(min, max));
     }
 
     #[test]

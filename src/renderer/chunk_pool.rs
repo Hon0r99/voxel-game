@@ -187,7 +187,50 @@ impl MeshRange {
             first_instance: slot,
         }
     }
+
+    /// Отрисовки порций меша, отмеченных в `mask` (бит на порцию), с концами порций `ends`
+    /// в индексах меша. Отмеченные порции подряд сливаются в одну отрисовку; невыбранные между
+    /// ними тоже, если в них не больше `MERGE_GAP` индексов — лишняя отрисовка дороже.
+    pub fn push_parts(
+        &self,
+        draws: &mut Vec<DrawIndexedIndirectArgs>,
+        slot: u32,
+        ends: &[u32],
+        mask: u32,
+    ) {
+        let mut open: Option<(u32, u32)> = None;
+        let mut start = 0;
+        for (part, &end) in ends.iter().enumerate() {
+            let part_start = std::mem::replace(&mut start, end);
+            if mask & (1 << part) == 0 || part_start == end {
+                continue;
+            }
+            open = match open {
+                Some((first, last)) if part_start - last <= MERGE_GAP => Some((first, end)),
+                _ => {
+                    if let Some(range) = open {
+                        draws.push(self.sub_args(slot, range));
+                    }
+                    Some((part_start, end))
+                }
+            };
+        }
+        if let Some(range) = open {
+            draws.push(self.sub_args(slot, range));
+        }
+    }
+
+    fn sub_args(&self, slot: u32, (first, last): (u32, u32)) -> DrawIndexedIndirectArgs {
+        DrawIndexedIndirectArgs {
+            index_count: last - first,
+            first_index: self.index + first,
+            ..self.draw_args(slot)
+        }
+    }
 }
+
+/// Сколько лишних индексов (невидимых граней) дешевле, чем ещё одна отрисовка.
+const MERGE_GAP: u32 = 6 * 32;
 
 pub struct ChunkPool {
     vertices: GrowableBuffer,
@@ -459,6 +502,36 @@ mod tests {
         assert_eq!(space.free_space(), (80, 1, 80));
         space.release(a, 10);
         assert_eq!(space.free_space(), (90, 2, 80));
+    }
+
+    #[test]
+    fn parts_merge_across_small_gaps_only() {
+        let range = MeshRange {
+            vertex: 100,
+            vertex_count: 0,
+            index: 1000,
+            index_count: 2000,
+        };
+        // Порции: 0..600, пустая, 600..612 (мелкая), 612..1212, 1212..2000.
+        let ends = [600, 600, 612, 1212, 2000];
+        let parts = |mask| {
+            let mut draws = Vec::new();
+            range.push_parts(&mut draws, 7, &ends, mask);
+            draws
+                .iter()
+                .map(|args| {
+                    assert_eq!((args.base_vertex, args.first_instance), (100, 7));
+                    (args.first_index - 1000, args.index_count)
+                })
+                .collect::<Vec<_>>()
+        };
+        // Подряд (пустая порция между ними не мешает) — одна отрисовка.
+        assert_eq!(parts(0b00111), [(0, 612)]);
+        // Мелкая невыбранная порция между выбранными сливается с ними.
+        assert_eq!(parts(0b01001), [(0, 1212)]);
+        // Крупная — нет.
+        assert_eq!(parts(0b10001), [(0, 600), (1212, 788)]);
+        assert_eq!(parts(0), []);
     }
 
     #[test]

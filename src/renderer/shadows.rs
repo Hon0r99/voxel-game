@@ -47,10 +47,27 @@ pub fn depth_state() -> wgpu::DepthStencilState {
     }
 }
 
+/// Геометрия проходов теней: без отсечения граней (у растений нет «задней» стороны; сплошные
+/// грани рендерер выбирает сам — стороны к светилу) и, если GPU умеет, без отсечения по
+/// глубине: затеняющее ближе к светилу, чем коробка каскада, прижимается к её ближней
+/// плоскости и всё равно отбрасывает тень (у далёкой горы под низким солнцем ближняя к
+/// солнцу сторона может выйти за коробку).
+pub fn primitive(device: &wgpu::Device) -> wgpu::PrimitiveState {
+    wgpu::PrimitiveState {
+        unclipped_depth: device
+            .features()
+            .contains(wgpu::Features::DEPTH_CLIP_CONTROL),
+        ..Default::default()
+    }
+}
+
 pub struct ShadowMap {
     /// Слои карты — по каскаду (`CASCADE_RADII`).
     views: [wgpu::TextureView; CASCADE_COUNT],
+    /// Грани с альфа-вырезом (листва, растения): просветы не отбрасывают тень.
     pipeline: wgpu::RenderPipeline,
+    /// Сплошные грани: только глубина, без фрагментного шейдера — самый быстрый путь.
+    solid_pipeline: wgpu::RenderPipeline,
     /// Группа 2 основного прохода: карты каскадов и сэмплер сравнения.
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
@@ -145,32 +162,39 @@ impl ShadowMap {
             ],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow-pipeline"),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
+        let create_pipeline = |label, fragment: Option<wgpu::FragmentState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
+                },
+                fragment,
+                primitive: primitive(device),
+                depth_stencil: Some(depth_state()),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = create_pipeline(
+            "shadow-pipeline",
+            Some(wgpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_shadow"),
                 compilation_options: Default::default(),
                 targets: &[],
             }),
-            // Без отсечения: у растений и тонких стенок нет «задней» стороны.
-            primitive: Default::default(),
-            depth_stencil: Some(depth_state()),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
+        let solid_pipeline = create_pipeline("shadow-solid-pipeline", None);
 
         Self {
             views,
             pipeline,
+            solid_pipeline,
             bind_group_layout,
             bind_group,
             matrices: [Mat4::IDENTITY; CASCADE_COUNT],
@@ -182,6 +206,10 @@ impl ShadowMap {
 
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    pub fn solid_pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.solid_pipeline
     }
 
     /// Слой карты каскада `index`.

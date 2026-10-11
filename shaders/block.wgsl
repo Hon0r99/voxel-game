@@ -227,12 +227,19 @@ struct Shaded {
     light: vec3<f32>,
 };
 
-// Цвет текстуры грани; отбрасывает пиксель там, где грани нет. Общее для прохода глубины и
-// основного — решения о пропуске должны совпадать, иначе в глубине останутся дыры.
-fn surface_color(input: VertexOutput) -> vec4<f32> {
+// Цвет текстуры грани без решений об отбрасывании.
+fn surface_texture(input: VertexOutput) -> vec4<f32> {
     // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
-    let color = sample_crisp(input.uv + flow, input.layer);
+    return sample_crisp(input.uv + flow, input.layer);
+}
+
+// Цвет текстуры грани; отбрасывает пиксель там, где грани нет. Общее для прохода глубины и
+// основного без него — решения о пропуске должны совпадать, иначе в глубине останутся дыры.
+// После прохода глубины основной проход их не повторяет: отброшенный пиксель не совпадёт
+// с готовой глубиной (`fs_main_prepassed`).
+fn surface_color(input: VertexOutput) -> vec4<f32> {
+    let color = surface_texture(input);
     // Просветы в листве и фон у растений: прозрачные пиксели отбрасываются.
     if color.a < 0.5 {
         discard;
@@ -286,8 +293,7 @@ fn occlusion_at(pixel: vec2<f32>) -> vec2<f32> {
     return textureSampleLevel(screen_occlusion, tint_sampler, uv, 0.0).rg;
 }
 
-fn shade(input: VertexOutput, use_occlusion: bool) -> Shaded {
-    let color = surface_color(input);
+fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
     // Затенение из кадра — только для непрозрачного: под водой в нём дно, а не поверхность.
     let screen = select(vec2<f32>(1.0), occlusion_at(input.clip_position.xy), use_occlusion);
 
@@ -379,7 +385,19 @@ fn fs_wire(input: VertexOutput) -> @location(0) vec4<f32> {
 // Непрозрачный проход (и запасной для воды без кадра под ней).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade(input, true);
+    return opaque_color(input, surface_color(input));
+}
+
+// Непрозрачный проход по готовой глубине (сравнение на равенство, без записи): пиксели,
+// отброшенные в проходе глубины, туда не попадают, поэтому без `discard` — на тайловом GPU
+// перекрытое отбрасывается до шейдера.
+@fragment
+fn fs_main_prepassed(input: VertexOutput) -> @location(0) vec4<f32> {
+    return opaque_color(input, surface_texture(input));
+}
+
+fn opaque_color(input: VertexOutput, color: vec4<f32>) -> vec4<f32> {
+    let shaded = shade(input, color, true);
     if frame.debug_view.x > 0.5 {
         return vec4<f32>(debug_color(input, shaded), shaded.alpha);
     }
@@ -397,7 +415,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // (water.wgsl) — преломление, цвет по глубине, пена, отражения в экранном пространстве.
 @fragment
 fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade(input, false);
+    let shaded = shade(input, surface_color(input), false);
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
     if is_water_top(input) {

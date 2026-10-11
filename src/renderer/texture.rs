@@ -283,3 +283,34 @@ fn linear_to_srgb(value: f32) -> u8 {
     };
     (c * 255.0).round().clamp(0.0, 255.0) as u8
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::BlockId;
+
+    /// Пиксели текстуры, как они попадут в массив слоёв.
+    fn pixels(texture: TextureId) -> Vec<u8> {
+        let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
+        texture_pack::load(pack, texture, BLOCK_TEXTURE_SIZE)
+            .unwrap_or_else(|| placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE))
+    }
+
+    /// Грани текстур без `has_holes` рисуются в тени и проход глубины без фрагментного
+    /// шейдера: прозрачный пиксель у такой текстуры стал бы сплошным.
+    #[test]
+    fn block_textures_marked_solid_have_no_holes() {
+        let block_textures = (0..)
+            .map_while(BlockId::from_raw)
+            .filter_map(|block| block.def().textures)
+            .flatten();
+        for texture in block_textures {
+            let holes = pixels(texture)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] < 128);
+            assert_eq!(holes, texture.has_holes(), "{texture:?}");
+        }
+    }
+}
