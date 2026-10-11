@@ -18,7 +18,7 @@ const BLOOM_INTENSITY: f32 = 0.35;
 /// Уровней цепочки свечения (первый — половина разрешения).
 const BLOOM_LEVELS: u32 = 6;
 /// Размер `Settings` финального прохода (`post.wgsl`).
-const SETTINGS_SIZE: u64 = 64;
+const SETTINGS_SIZE: u64 = 80;
 
 /// Параметры финального прохода на кадр: время суток, погода, камера под водой.
 #[derive(Clone, Copy, Debug)]
@@ -30,11 +30,14 @@ pub struct GradeInput {
     /// Секунды по модулю часа.
     pub time: f32,
     pub enabled: bool,
+    /// Размер экрана в пикселях: кадр мира меньше него (`Renderer::set_render_scale`) —
+    /// растягивается с повышением резкости.
+    pub output: [f32; 2],
 }
 
 /// `Settings` прохода: экспозиция и свечение, затем цветокоррекция. Ночью — холоднее и менее
 /// насыщенно, на восходе и закате — тёплые света, в непогоду — серее.
-fn post_settings(input: GradeInput) -> [f32; 16] {
+fn post_settings(input: GradeInput) -> [f32; 20] {
     let smoothstep = |a: f32, b: f32, x: f32| {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -71,6 +74,10 @@ fn post_settings(input: GradeInput) -> [f32; 16] {
         highlight[1],
         highlight[2],
         0.2 + 0.2 * twilight,
+        input.output[0],
+        input.output[1],
+        0.0,
+        0.0,
     ]
 }
 
@@ -96,8 +103,8 @@ impl PostProcess {
         queue: &wgpu::Queue,
         output_format: wgpu::TextureFormat,
         depth_view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        output: (u32, u32),
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post-shader"),
@@ -162,6 +169,7 @@ impl PostProcess {
                 underwater: false,
                 time: 0.0,
                 enabled: true,
+                output: [width as f32, height as f32],
             })),
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -179,7 +187,7 @@ impl PostProcess {
         let bind_group = create_bind_group(
             device, &layout, &hdr_view, &settings, &bloom, &shafts, &sampler,
         );
-        let fxaa = Fxaa::new(device, output_format, &sampler, width, height);
+        let fxaa = Fxaa::new(device, output_format, &sampler, output.0, output.1);
         Self {
             pipeline,
             layout,
@@ -194,18 +202,19 @@ impl PostProcess {
         }
     }
 
+    /// `(width, height)` — кадр мира (HDR, bloom, лучи), `output` — экран (FXAA).
     pub fn resize(
         &mut self,
         device: &wgpu::Device,
         depth_view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        output: (u32, u32),
     ) {
         self.hdr_view = create_target(device, "hdr-target", width, height);
         self.bloom
             .resize(device, &self.sampler, &self.hdr_view, width, height);
         self.shafts.resize(device, depth_view, width, height);
-        self.fxaa.resize(device, &self.sampler, width, height);
+        self.fxaa.resize(device, &self.sampler, output.0, output.1);
         self.bind_group = create_bind_group(
             device,
             &self.layout,

@@ -13,6 +13,8 @@ struct Settings {
     shadow_tint: vec4<f32>,
     // rgb — оттенок светов, a — его сила.
     highlight_tint: vec4<f32>,
+    // xy — размер экрана в пикселях (кадр мира бывает меньше — «Разрешение 3D»).
+    output: vec4<f32>,
 };
 
 @group(0) @binding(1)
@@ -93,28 +95,50 @@ fn dither(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return max(color + step_linear * noise * 0.5, vec3<f32>(0.0));
 }
 
+// Сила повышения резкости при растяжении уменьшенного кадра.
+const SHARPEN: f32 = 0.6;
+
+// Цвет кадра мира в точке экрана `uv`. Кадр того же размера — пиксель как есть; меньше —
+// билинейно с повышением резкости по четырём соседям (по образцу RCAS из FSR 1), результат
+// не выходит за пределы соседей — без ореолов у краёв.
+fn hdr_at(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(hdr));
+    if all(size == settings.output.xy) {
+        return textureLoad(hdr, vec2<i32>(min(uv * size, size - 1.0)), 0).rgb;
+    }
+    let texel = 1.0 / size;
+    let center = textureSampleLevel(hdr, linear_sampler, uv, 0.0).rgb;
+    let up = textureSampleLevel(hdr, linear_sampler, uv - vec2<f32>(0.0, texel.y), 0.0).rgb;
+    let down = textureSampleLevel(hdr, linear_sampler, uv + vec2<f32>(0.0, texel.y), 0.0).rgb;
+    let left = textureSampleLevel(hdr, linear_sampler, uv - vec2<f32>(texel.x, 0.0), 0.0).rgb;
+    let right = textureSampleLevel(hdr, linear_sampler, uv + vec2<f32>(texel.x, 0.0), 0.0).rgb;
+    let low = min(center, min(min(up, down), min(left, right)));
+    let high = max(center, max(max(up, down), max(left, right)));
+    let sharp = center + SHARPEN * (center - (up + down + left + right) * 0.25);
+    return clamp(sharp, low, high);
+}
+
 // Кадр мира с лёгким расхождением каналов к краям экрана — под водой.
-fn scene(pixel: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
-    let base = textureLoad(hdr, pixel, 0).rgb;
+fn scene(uv: vec2<f32>) -> vec3<f32> {
+    let base = hdr_at(uv);
     if settings.exposure.w < 0.5 {
         return base;
     }
-    let size = vec2<i32>(textureDimensions(hdr));
     let radial = (uv - vec2<f32>(0.5)) * 2.0;
-    let shift = vec2<i32>(round(radial * f32(size.y) * (0.0012 + 0.0003 * sin(settings.grade.w * 0.8))));
-    let limit = size - vec2<i32>(1);
-    let red = textureLoad(hdr, clamp(pixel + shift, vec2<i32>(0), limit), 0).r;
-    let blue = textureLoad(hdr, clamp(pixel - shift, vec2<i32>(0), limit), 0).b;
+    // Сдвиг в долях высоты кадра; по x — с поправкой на соотношение сторон.
+    let amount = radial * (0.0012 + 0.0003 * sin(settings.grade.w * 0.8));
+    let shift = amount * vec2<f32>(settings.output.y / settings.output.x, 1.0);
+    let red = hdr_at(clamp(uv + shift, vec2<f32>(0.0), vec2<f32>(1.0))).r;
+    let blue = hdr_at(clamp(uv - shift, vec2<f32>(0.0), vec2<f32>(1.0))).b;
     return vec3<f32>(red, base.g, blue);
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(input.position.xy);
-    let uv = input.position.xy / vec2<f32>(textureDimensions(hdr));
+    let uv = input.position.xy / settings.output.xy;
     let glow = textureSampleLevel(bloom, linear_sampler, uv, 0.0).rgb;
     let rays = textureSampleLevel(shafts, linear_sampler, uv, 0.0).rgb;
-    let color = scene(pixel, uv) + glow * settings.exposure.y + rays;
+    let color = scene(uv) + glow * settings.exposure.y + rays;
     var mapped = shoulder(max(color * settings.exposure.x, vec3<f32>(0.0)));
     if settings.exposure.z > 0.5 {
         mapped = color_grade(mapped, uv);

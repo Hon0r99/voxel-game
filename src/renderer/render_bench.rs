@@ -7,7 +7,8 @@
 //! `cargo test --release bench_render -- --ignored --nocapture`. Переменные окружения:
 //! `BENCH_SIZES` (`5120x2880,2560x1440`), `BENCH_VIEW` (32), `BENCH_LOD_KM` (8),
 //! `BENCH_LOD_DETAIL` (3), `BENCH_LOD_BLEND` (4), `BENCH_FRAMES` (120), `BENCH_VARIANTS`
-//! (`максимум,облака,без-lod`). Итог дописывается и в `target/bench-render.txt`.
+//! (`максимум,3d-70,облака,без-ssao,без-lod`; `3d-N` — разрешение 3D N %). Итог дописывается
+//! и в `target/bench-render.txt`.
 
 use std::{
     collections::VecDeque,
@@ -236,7 +237,7 @@ fn bench_render() {
         ..Settings::default()
     };
     let variants: Vec<String> = std::env::var("BENCH_VARIANTS")
-        .unwrap_or_else(|_| "максимум,облака,без-ssao,без-lod".to_string())
+        .unwrap_or_else(|_| "максимум,3d-70,облака,без-ssao,без-lod".to_string())
         .split(',')
         .map(|variant| variant.trim().to_string())
         .collect();
@@ -318,6 +319,12 @@ fn bench_render() {
         assert!(lod == lod_loaded, "«без-lod» должен идти последним");
         renderer.set_ssao(variant != "без-ssao");
         renderer.set_volumetric_clouds(variant == "облака");
+        // «3d-70» — разрешение 3D 70 %.
+        let scale = variant
+            .strip_prefix("3d-")
+            .and_then(|percent| percent.parse::<f32>().ok())
+            .map_or(1.0, |percent| percent / 100.0);
+        renderer.set_render_scale(scale);
         let (fog_start, fog_end) = if lod {
             (lod_fog_end * 0.25, lod_fog_end)
         } else {

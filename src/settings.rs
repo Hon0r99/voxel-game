@@ -29,6 +29,8 @@ pub struct Settings {
     pub color_grading: bool,
     /// Сглаживание краёв (FXAA).
     pub antialiasing: bool,
+    /// Разрешение кадра мира в процентах от экрана (интерфейс — всегда в родном).
+    pub render_scale: i32,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
+            render_scale: 100,
         }
     }
 }
@@ -65,6 +68,8 @@ pub enum SettingChange {
     ToggleClouds,
     ToggleGrading,
     ToggleAntialiasing,
+    /// Шаг `RENDER_SCALE_STEP` процентов.
+    RenderScale(i32),
 }
 
 impl Settings {
@@ -74,6 +79,8 @@ impl Settings {
     pub const LOD_HORIZONS: [i32; 5] = [0, 1, 2, 4, 8];
     pub const LOD_DETAIL_RANGE: (i32, i32) = (1, 3);
     pub const LOD_BLEND_RANGE: (i32, i32) = (0, 4);
+    pub const RENDER_SCALE_RANGE: (i32, i32) = (50, 100);
+    pub const RENDER_SCALE_STEP: i32 = 10;
 
     /// Кольца уровней дальнего рельефа; `None` — он выключен. Кольцо нулевого уровня
     /// (клетка в блок) — 8/16/24 столбца, каждое следующее вдвое шире с вдвое большей клеткой.
@@ -108,7 +115,7 @@ impl Settings {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
              lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\n",
+             color_grading={}\nantialiasing={}\nrender_scale={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -119,7 +126,8 @@ impl Settings {
             self.ssao,
             self.volumetric_clouds,
             self.color_grading,
-            self.antialiasing
+            self.antialiasing,
+            self.render_scale
         )
     }
 
@@ -186,6 +194,11 @@ impl Settings {
                         settings.antialiasing = v;
                     }
                 }
+                "render_scale" => {
+                    if let Ok(v) = value.parse() {
+                        settings.render_scale = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -215,6 +228,9 @@ impl Settings {
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
             SettingChange::ToggleAntialiasing => self.antialiasing = !self.antialiasing,
+            SettingChange::RenderScale(delta) => {
+                self.render_scale += delta * Self::RENDER_SCALE_STEP;
+            }
         }
         self.clamp();
     }
@@ -237,6 +253,13 @@ impl Settings {
         self.lod_detail = self.lod_detail.clamp(min, max);
         let (min, max) = Self::LOD_BLEND_RANGE;
         self.lod_blend = self.lod_blend.clamp(min, max);
+        let (min, max) = Self::RENDER_SCALE_RANGE;
+        self.render_scale = self.render_scale.clamp(min, max);
+    }
+
+    /// Доля разрешения экрана для кадра мира (`Renderer::set_render_scale`).
+    pub fn render_scale_fraction(&self) -> f32 {
+        self.render_scale as f32 / 100.0
     }
 }
 
@@ -258,8 +281,21 @@ mod tests {
             volumetric_clouds: false,
             color_grading: false,
             antialiasing: false,
+            render_scale: 70,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
+
+        let mut scaled = Settings::parse(
+            "render_scale=20
+",
+        );
+        assert_eq!(scaled.render_scale, 50);
+        scaled.change(SettingChange::RenderScale(1));
+        assert_eq!(scaled.render_scale_fraction(), 0.6);
+        for _ in 0..9 {
+            scaled.change(SettingChange::RenderScale(1));
+        }
+        assert_eq!(scaled.render_scale, 100);
 
         let wild = Settings::parse("view_distance=999\nfov=1\nunknown=5\nsensitivity=abc\n");
         assert_eq!(wild.view_distance, 32);

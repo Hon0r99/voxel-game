@@ -959,6 +959,14 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleAntialiasing)),
         ),
         (
+            format!("Разрешение 3D: {}%", settings.render_scale),
+            Some((
+                wrap(SettingChange::RenderScale(-1)),
+                wrap(SettingChange::RenderScale(1)),
+            )),
+            None,
+        ),
+        (
             match settings.lod_horizon {
                 0 => "Горизонт: выкл".into(),
                 km => format!("Горизонт: {km} км"),

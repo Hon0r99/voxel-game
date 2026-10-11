@@ -466,6 +466,8 @@ pub struct Renderer {
     /// Затенение углов и контактные тени по проходу глубины.
     ssao: Ssao,
     ssao_enabled: bool,
+    /// Доля разрешения экрана для кадра мира (`set_render_scale`).
+    render_scale: f32,
     /// Объёмные облака; без них — плоский слой `clouds`.
     cloud_volume: CloudVolume,
     volumetric_clouds: bool,
@@ -655,8 +657,8 @@ impl Renderer {
             &queue,
             config.format,
             &depth.view,
-            config.width,
-            config.height,
+            (config.width, config.height),
+            (config.width, config.height),
         );
         let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device, &pipelines.quad_layout);
@@ -692,6 +694,7 @@ impl Renderer {
             scene,
             ssao,
             ssao_enabled: true,
+            render_scale: 1.0,
             cloud_volume,
             volumetric_clouds: true,
             color_grading: true,
@@ -740,9 +743,39 @@ impl Renderer {
             presentation.surface.configure(&self.device, &self.config);
             scale_factor = presentation.window.scale_factor();
         }
+        self.resize_scene_targets();
+        self.crosshair
+            .resize(&self.queue, width, height, scale_factor);
+        self.ui.resize(&self.queue, width, height, scale_factor);
+    }
+
+    /// Доля разрешения экрана, в которой рисуется мир (0.5–1): глубина, HDR, SSAO, облака,
+    /// вода и bloom — в уменьшенном размере, финальный проход растягивает кадр с повышением
+    /// резкости, интерфейс — в родном разрешении.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        let scale = scale.clamp(0.5, 1.0);
+        if scale != self.render_scale {
+            self.render_scale = scale;
+            self.resize_scene_targets();
+        }
+    }
+
+    /// Размер кадра мира: экран, умноженный на `render_scale`.
+    fn scene_size(&self) -> (u32, u32) {
+        let scaled = |size: u32| ((size as f32 * self.render_scale).round() as u32).max(1);
+        (scaled(self.config.width), scaled(self.config.height))
+    }
+
+    /// Пересоздаёт цели кадра мира под `scene_size`.
+    fn resize_scene_targets(&mut self) {
+        let (width, height) = self.scene_size();
         self.depth = DepthTexture::new(&self.device, width, height);
-        self.post
-            .resize(&self.device, &self.depth.view, width, height);
+        self.post.resize(
+            &self.device,
+            &self.depth.view,
+            (width, height),
+            (self.config.width, self.config.height),
+        );
         self.scene = SceneCopy::new(
             &self.device,
             &self.pipelines.scene_layout,
@@ -755,9 +788,6 @@ impl Renderer {
         self.cloud_volume
             .resize(&self.device, &self.depth.view, width, height);
         self.rebuild_frame_bind_groups();
-        self.crosshair
-            .resize(&self.queue, width, height, scale_factor);
-        self.ui.resize(&self.queue, width, height, scale_factor);
     }
 
     /// Пустой кадр интерфейса под текущий размер окна.
@@ -1140,6 +1170,7 @@ impl Renderer {
         stats: &mut RenderStats,
     ) -> wgpu::CommandEncoder {
         let aspect = self.config.width as f32 / self.config.height as f32;
+        let (scene_width, scene_height) = self.scene_size();
         let view_projection = camera.view_projection(aspect);
         let frustum = Frustum::from_view_projection(view_projection);
         let atmosphere = self.atmosphere;
@@ -1200,6 +1231,7 @@ impl Renderer {
                 underwater: atmosphere.underwater,
                 time: (atmosphere.time % ANIMATION_PERIOD) as f32,
                 enabled: self.color_grading,
+                output: [self.config.width as f32, self.config.height as f32],
             },
         );
         // Какие каскады теней перерисовать в этом кадре (дальние — через кадр).
@@ -1251,8 +1283,8 @@ impl Renderer {
             ],
             inverse_view_proj: view_projection.inverse().to_cols_array_2d(),
             screen: [
-                self.config.width as f32,
-                self.config.height as f32,
+                scene_width as f32,
+                scene_height as f32,
                 f32::from(u8::from(self.ssao_enabled)),
                 0.0,
             ],
@@ -2709,6 +2741,13 @@ mod tests {
         };
         let (width, height) = (1280, 720);
         let mut renderer = Renderer::headless(device, queue, width, height);
+        // `PREVIEW_RENDER_SCALE=0.7` — превью с уменьшенным разрешением 3D.
+        if let Some(scale) = std::env::var("PREVIEW_RENDER_SCALE")
+            .ok()
+            .and_then(|scale| scale.parse().ok())
+        {
+            renderer.set_render_scale(scale);
+        }
 
         let radius = 8;
         let generator = TerrainGenerator::new(42);
@@ -3105,7 +3144,14 @@ mod tests {
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let depth = DepthTexture::new(&device, 1280, 800);
-        let _post = PostProcess::new(&device, &queue, format, &depth.view, 1280, 800);
+        let _post = PostProcess::new(
+            &device,
+            &queue,
+            format,
+            &depth.view,
+            (1280, 800),
+            (1280, 800),
+        );
         let _map = MapOverlay::new(&device, format);
         let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
         outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));

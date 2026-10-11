@@ -235,6 +235,7 @@ impl Shell {
         renderer.set_volumetric_clouds(settings.volumetric_clouds);
         renderer.set_color_grading(settings.color_grading);
         renderer.set_antialiasing(settings.antialiasing);
+        renderer.set_render_scale(settings.render_scale_fraction());
 
         Self {
             window,
@@ -373,6 +374,10 @@ impl MenuMode {
                     SettingChange::ToggleAntialiasing => {
                         let antialiasing = self.shell.settings.antialiasing;
                         self.shell.renderer.set_antialiasing(antialiasing);
+                    }
+                    SettingChange::RenderScale(_) => {
+                        let scale = self.shell.settings.render_scale_fraction();
+                        self.shell.renderer.set_render_scale(scale);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1340,6 +1345,10 @@ impl State {
                     }
                     SettingChange::ToggleAntialiasing => {
                         self.renderer.set_antialiasing(self.settings.antialiasing);
+                    }
+                    SettingChange::RenderScale(_) => {
+                        self.renderer
+                            .set_render_scale(self.settings.render_scale_fraction());
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
