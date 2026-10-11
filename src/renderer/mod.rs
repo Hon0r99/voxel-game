@@ -16,6 +16,7 @@ mod shadows;
 mod shafts;
 mod sky;
 mod sprites;
+mod ssao;
 mod terrain_lod;
 mod texture;
 mod texture_pack;
@@ -62,6 +63,7 @@ use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
 use sky::SkyRenderer;
 pub use sprites::Sprite;
 use sprites::SpriteRenderer;
+use ssao::Ssao;
 use terrain_lod::LodRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
@@ -199,6 +201,8 @@ struct FrameUniform {
     weather: [f32; 4],
     /// Обратная к `view_proj`: мировая точка по пикселю и глубине (water.wgsl).
     inverse_view_proj: [[f32; 4]; 4],
+    /// xy — размер кадра в пикселях, z = 1 — затенение SSAO посчитано в этом кадре.
+    screen: [f32; 4],
 }
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
@@ -317,6 +321,9 @@ pub struct Renderer {
     depth: DepthTexture,
     /// Копия кадра непрозрачного мира для прохода воды.
     scene: SceneCopy,
+    /// Затенение углов и контактные тени по проходу глубины.
+    ssao: Ssao,
+    ssao_enabled: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -439,8 +446,15 @@ impl Renderer {
         let block_textures = BlockTextures::new(&device, &queue);
         let pipelines = WorldPipelines::new(&device, &block_textures, HDR_FORMAT);
         let biome_tint = BiomeTint::new(&device);
-        let frame_bind_group =
-            frame_bind_group(&device, &pipelines.frame_layout, &frame_buffer, &biome_tint);
+        let depth = DepthTexture::new(&device, config.width, config.height);
+        let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
+        let frame_bind_group = frame_bind_group(
+            &device,
+            &pipelines.frame_layout,
+            &frame_buffer,
+            &biome_tint,
+            ssao.output(),
+        );
         let cascade_buffers: [_; CASCADE_COUNT] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow-cascade-uniforms"),
@@ -455,6 +469,7 @@ impl Renderer {
                 &pipelines.frame_layout,
                 &cascade_buffers[index],
                 &biome_tint,
+                ssao.output(),
             )
         });
 
@@ -463,7 +478,6 @@ impl Renderer {
             tracing::warn!("Адаптер не поддерживает timestamp queries — время GPU не измеряется");
         }
 
-        let depth = DepthTexture::new(&device, config.width, config.height);
         let scene = SceneCopy::new(
             &device,
             &pipelines.scene_layout,
@@ -518,6 +532,8 @@ impl Renderer {
             block_textures,
             depth,
             scene,
+            ssao,
+            ssao_enabled: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -570,6 +586,9 @@ impl Renderer {
             width,
             height,
         );
+        self.ssao
+            .resize(&self.device, &self.depth.view, width, height);
+        self.rebuild_frame_bind_groups();
         self.crosshair
             .resize(&self.queue, width, height, scale_factor);
         self.ui.resize(&self.queue, width, height, scale_factor);
@@ -612,6 +631,36 @@ impl Renderer {
     }
 
     /// Вертикальная синхронизация; применяется сразу, пересозданием поверхности.
+    /// Группы привязок данных кадра: затенение SSAO пересоздаётся вместе с размером окна.
+    fn rebuild_frame_bind_groups(&mut self) {
+        let layout = &self.pipelines.frame_layout;
+        self.frame_bind_group = frame_bind_group(
+            &self.device,
+            layout,
+            &self.frame_buffer,
+            &self.biome_tint,
+            self.ssao.output(),
+        );
+        for (group, buffer) in self
+            .cascade_bind_groups
+            .iter_mut()
+            .zip(&self.cascade_buffers)
+        {
+            *group = frame_bind_group(
+                &self.device,
+                layout,
+                buffer,
+                &self.biome_tint,
+                self.ssao.output(),
+            );
+        }
+    }
+
+    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
+    pub fn set_ssao(&mut self, enabled: bool) {
+        self.ssao_enabled = enabled;
+    }
+
     pub fn set_vsync(&mut self, vsync: bool) {
         self.config.present_mode = if vsync {
             wgpu::PresentMode::AutoVsync
@@ -873,6 +922,13 @@ impl Renderer {
         } else {
             light_strength
         };
+        self.ssao.prepare(
+            &self.queue,
+            view_projection,
+            camera.position,
+            toward_light,
+            light_strength,
+        );
         self.post.prepare_shafts(
             &self.queue,
             view_projection,
@@ -921,6 +977,12 @@ impl Renderer {
                 0.0,
             ],
             inverse_view_proj: view_projection.inverse().to_cols_array_2d(),
+            screen: [
+                self.config.width as f32,
+                self.config.height as f32,
+                f32::from(u8::from(self.ssao_enabled)),
+                0.0,
+            ],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -1074,6 +1136,41 @@ impl Renderer {
             }
         }
 
+        // Проход глубины непрозрачных чанков и затенение по нему; основной проход берёт
+        // готовую глубину. Метка начала времени GPU — на первом проходе кадра мира.
+        let begin_timer = || {
+            timer_slot
+                .zip(self.gpu_timer.as_ref())
+                .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
+                    end_of_pass_write_index: None,
+                    ..timer.timestamp_writes(slot)
+                })
+        };
+        if self.ssao_enabled {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth-prepass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: begin_timer(),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
+            pass.set_pipeline(&self.pipelines.depth_prepass);
+            self.chunk_pool.draw(&mut pass, 0..opaque_draws);
+            drop(pass);
+            self.ssao.encode(&mut encoder);
+        }
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world-pass"),
@@ -1094,17 +1191,20 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
+                        load: if self.ssao_enabled {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(0.0)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: timer_slot
-                    .zip(self.gpu_timer.as_ref())
-                    .map(|(slot, timer)| wgpu::RenderPassTimestampWrites {
-                        end_of_pass_write_index: None,
-                        ..timer.timestamp_writes(slot)
-                    }),
+                timestamp_writes: if self.ssao_enabled {
+                    None
+                } else {
+                    begin_timer()
+                },
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1212,6 +1312,7 @@ fn frame_bind_group(
     layout: &wgpu::BindGroupLayout,
     frame_buffer: &wgpu::Buffer,
     tint: &BiomeTint,
+    occlusion: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("frame-bind-group"),
@@ -1229,6 +1330,10 @@ fn frame_bind_group(
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&tint.sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(occlusion),
+            },
         ],
     })
 }
@@ -1242,6 +1347,8 @@ struct WorldPipelines {
     layout: wgpu::PipelineLayout,
     /// Группа 3 полупрозрачного прохода: копия кадра и глубина (`water.rs`).
     scene_layout: wgpu::BindGroupLayout,
+    /// Проход глубины непрозрачных чанков (для SSAO): без цвета.
+    depth_prepass: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     translucent: wgpu::RenderPipeline,
 }
@@ -1286,6 +1393,17 @@ impl WorldPipelines {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Затенение SSAO (`ssao.rs`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1324,6 +1442,13 @@ impl WorldPipelines {
         });
 
         Self {
+            depth_prepass: create_block_pipeline(
+                device,
+                &layout,
+                &shader,
+                color_format,
+                BlockPass::Depth,
+            ),
             opaque: create_block_pipeline(
                 device,
                 &layout,
@@ -1349,6 +1474,8 @@ impl WorldPipelines {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockPass {
+    /// Только глубина (проход глубины перед основным).
+    Depth,
     Opaque,
     Translucent,
 }
@@ -1361,13 +1488,23 @@ fn create_block_pipeline(
     pass: BlockPass,
 ) -> wgpu::RenderPipeline {
     let translucent = pass == BlockPass::Translucent;
+    let color_target = [Some(wgpu::ColorTargetState {
+        format: color_format,
+        blend: translucent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let (label, entry, targets): (_, _, &[Option<wgpu::ColorTargetState>]) = match pass {
+        BlockPass::Depth => ("block-depth-pipeline", "fs_depth", &[]),
+        BlockPass::Opaque => ("block-opaque-pipeline", "fs_main", &color_target),
+        BlockPass::Translucent => (
+            "block-translucent-pipeline",
+            "fs_translucent",
+            &color_target,
+        ),
+    };
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if translucent {
-            "block-translucent-pipeline"
-        } else {
-            "block-opaque-pipeline"
-        }),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -1377,17 +1514,9 @@ fn create_block_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(if translucent {
-                "fs_translucent"
-            } else {
-                "fs_main"
-            }),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: translucent.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets,
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1400,7 +1529,13 @@ fn create_block_pipeline(
             format: DEPTH_FORMAT,
             // Полупрозрачные грани не пишут глубину, чтобы не скрывать друг друга.
             depth_write_enabled: Some(!translucent),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
+            // Основной непрозрачный проход совпадает с глубиной прохода глубины (позиции
+            // `@invariant`) — сравнение с равенством.
+            depth_compare: Some(if pass == BlockPass::Opaque {
+                wgpu::CompareFunction::GreaterEqual
+            } else {
+                wgpu::CompareFunction::Greater
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -1484,11 +1619,14 @@ mod tests {
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
+        let occlusion_depth = DepthTexture::new(&device, 64, 64);
+        let ssao = Ssao::new(&device, &occlusion_depth.view, 64, 64);
         let frame_bind_group = frame_bind_group(
             &device,
             &pipelines.frame_layout,
             &frame_buffer,
             &BiomeTint::new(&device),
+            ssao.output(),
         );
 
         let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
@@ -2244,6 +2382,11 @@ mod tests {
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let _weather = WeatherRenderer::new(&device, &pipelines.layout, format);
         let _particles = ParticleRenderer::new(&device, &pipelines.layout, format);
+        let ssao_depth = DepthTexture::new(&device, 64, 64);
+        let ssao = Ssao::new(&device, &ssao_depth.view, 64, 64);
+        let mut ssao_encoder = device.create_command_encoder(&Default::default());
+        ssao.encode(&mut ssao_encoder);
+        queue.submit([ssao_encoder.finish()]);
         let _models =
             ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
         let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);

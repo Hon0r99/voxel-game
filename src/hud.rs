@@ -906,6 +906,11 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleVsync)),
         ),
         (
+            format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
+            None,
+            Some(wrap(SettingChange::ToggleSsao)),
+        ),
+        (
             match settings.lod_horizon {
                 0 => "Горизонт: выкл".into(),
                 km => format!("Горизонт: {km} км"),

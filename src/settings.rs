@@ -21,6 +21,8 @@ pub struct Settings {
     pub lod_detail: i32,
     /// Ширина полосы, где чанки растворяются в дальнем рельефе, в чанках (0 — резкий край).
     pub lod_blend: i32,
+    /// Затенение углов (SSAO) и контактные тени.
+    pub ssao: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             lod_horizon: 4,
             lod_detail: 2,
             lod_blend: 2,
+            ssao: true,
         }
     }
 }
@@ -49,6 +52,7 @@ pub enum SettingChange {
     LodHorizon(i32),
     LodDetail(i32),
     LodBlend(i32),
+    ToggleSsao,
 }
 
 impl Settings {
@@ -91,14 +95,15 @@ impl Settings {
     fn serialize(&self) -> String {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
-             lod_horizon={}\nlod_detail={}\nlod_blend={}\n",
+             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
             self.vsync,
             self.lod_horizon,
             self.lod_detail,
-            self.lod_blend
+            self.lod_blend,
+            self.ssao
         )
     }
 
@@ -145,6 +150,11 @@ impl Settings {
                         settings.lod_blend = v;
                     }
                 }
+                "ssao" => {
+                    if let Ok(v) = value.parse() {
+                        settings.ssao = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -170,6 +180,7 @@ impl Settings {
             }
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
+            SettingChange::ToggleSsao => self.ssao = !self.ssao,
         }
         self.clamp();
     }
@@ -209,6 +220,7 @@ mod tests {
             lod_horizon: 8,
             lod_detail: 3,
             lod_blend: 0,
+            ssao: false,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 

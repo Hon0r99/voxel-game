@@ -1,0 +1,173 @@
+// Затенение углов (SSAO) и контактные тени по глубине прохода глубины (renderer/ssao.rs).
+// Считается в половинном разрешении: r — доля рассеянного света (1 — открыто), g — доля
+// прямого света светила (0 — короткий луч к светилу упёрся в геометрию). Затем размытие
+// с учётом глубины, чтобы не размазывать затенение через края предметов.
+
+struct Ssao {
+    view_proj: mat4x4<f32>,
+    inverse_view_proj: mat4x4<f32>,
+    camera_position: vec4<f32>,
+    // xyz — направление на светило, w — сила прямого света.
+    light: vec4<f32>,
+    // x — радиус выборки в блоках, y — сила затенения, zw — размер кадра в пикселях.
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> ssao: Ssao;
+
+@group(0) @binding(1)
+var depth_texture: texture_depth_2d;
+
+// Сырое затенение — вход размытия.
+@group(0) @binding(2)
+var raw_occlusion: texture_2d<f32>;
+
+const SAMPLES: i32 = 12;
+// Контактные тени: шаги и длина луча к светилу, блоки; дальше этого от камеры их нет.
+const CONTACT_STEPS: i32 = 10;
+const CONTACT_LENGTH: f32 = 0.7;
+const CONTACT_DISTANCE: f32 = 40.0;
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn full_size() -> vec2<f32> {
+    return ssao.params.zw;
+}
+
+fn depth_at(uv: vec2<f32>) -> f32 {
+    let size = full_size();
+    let texel = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
+    return textureLoad(depth_texture, texel, 0);
+}
+
+fn world_at(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let point = ssao.inverse_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    return point.xyz / point.w;
+}
+
+fn screen_of(position: vec3<f32>) -> vec3<f32> {
+    let clip = ssao.view_proj * vec4<f32>(position, 1.0);
+    let ndc = clip.xyz / max(clip.w, 1e-5);
+    return vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+@fragment
+fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    // Пиксель половинного разрешения — центр квадрата 2×2 полного.
+    let uv = pixel.xy * 2.0 / full_size();
+    let depth = depth_at(uv);
+    if depth <= 0.0 {
+        return vec4<f32>(1.0);
+    }
+    let center = world_at(uv, depth);
+    let texel = 1.0 / full_size();
+    // Нормаль по соседям: с каждой оси берётся меньший перепад — край предмета не ломает её.
+    let right = world_at(uv + vec2<f32>(texel.x, 0.0), depth_at(uv + vec2<f32>(texel.x, 0.0))) - center;
+    let left = center - world_at(uv - vec2<f32>(texel.x, 0.0), depth_at(uv - vec2<f32>(texel.x, 0.0)));
+    let down = world_at(uv + vec2<f32>(0.0, texel.y), depth_at(uv + vec2<f32>(0.0, texel.y))) - center;
+    let up = center - world_at(uv - vec2<f32>(0.0, texel.y), depth_at(uv - vec2<f32>(0.0, texel.y)));
+    let dx = select(left, right, dot(right, right) < dot(left, left));
+    let dy = select(up, down, dot(down, down) < dot(up, up));
+    var normal = normalize(cross(dy, dx));
+    let to_eye = ssao.camera_position.xyz - center;
+    if dot(normal, to_eye) < 0.0 {
+        normal = -normal;
+    }
+
+    // Базис полусферы вокруг нормали, повёрнутый на случайный угол пикселя.
+    let reference = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.9);
+    let tangent = normalize(cross(reference, normal));
+    let bitangent = cross(normal, tangent);
+    let rotation = hash(pixel.xy) * 6.2831853;
+    let radius = ssao.params.x;
+
+    var occluded = 0.0;
+    for (var i = 0; i < SAMPLES; i += 1) {
+        let t = (f32(i) + 0.5) / f32(SAMPLES);
+        let height = sqrt(1.0 - t);
+        let spread = sqrt(t);
+        let angle = f32(i) * 2.3999632 + rotation;
+        let direction = tangent * (cos(angle) * spread) + bitangent * (sin(angle) * spread) + normal * height;
+        // Ближние выборки чаще: затенение собирается у самого угла.
+        let scale = mix(0.15, 1.0, t * t);
+        let sample_point = center + normal * 0.03 + direction * radius * scale;
+        let screen = screen_of(sample_point);
+        let scene = depth_at(screen.xy);
+        // Геометрия кадра ближе выборки — выборка внутри предмета.
+        if scene > screen.z {
+            let surface = world_at(screen.xy, scene);
+            // Далёкий передний план (край обрыва) не затеняет точку за ним.
+            let range = smoothstep(0.0, 1.0, radius * 1.5 / max(distance(surface, center), 1e-3));
+            occluded += range;
+        }
+    }
+    let ao = clamp(1.0 - occluded / f32(SAMPLES) * ssao.params.y, 0.0, 1.0);
+
+    // Контактная тень: короткий луч к светилу; мелкие предметы (трава декора) теней в
+    // каскады не отбрасывают — здесь их тень видна.
+    var lit = 1.0;
+    let distance_to_eye = length(to_eye);
+    if ssao.light.w > 0.0 && dot(normal, ssao.light.xyz) > 0.0 && distance_to_eye < CONTACT_DISTANCE {
+        let step = CONTACT_LENGTH / f32(CONTACT_STEPS);
+        var point = center + normal * 0.03;
+        for (var i = 0; i < CONTACT_STEPS; i += 1) {
+            point += ssao.light.xyz * step;
+            let screen = screen_of(point);
+            if any(screen.xy < vec2<f32>(0.0)) || any(screen.xy > vec2<f32>(1.0)) {
+                break;
+            }
+            let scene = depth_at(screen.xy);
+            if scene > screen.z {
+                let surface = world_at(screen.xy, scene);
+                let eye = ssao.camera_position.xyz;
+                let behind = distance(eye, point) - distance(eye, surface);
+                // Предмет тоньше полублока перед лучом — тень; толще — это стена позади.
+                if behind < 0.5 {
+                    lit = 0.0;
+                    break;
+                }
+            }
+        }
+        lit = mix(lit, 1.0, smoothstep(CONTACT_DISTANCE * 0.6, CONTACT_DISTANCE, distance_to_eye));
+    }
+    return vec4<f32>(ao, lit, 0.0, 1.0);
+}
+
+// Размытие 5×5 с весом по близости глубины: затенение не переходит через край предмета.
+@fragment
+fn fs_blur(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    let half_size = vec2<i32>(textureDimensions(raw_occlusion));
+    let center = vec2<i32>(pixel.xy);
+    let uv = pixel.xy * 2.0 / full_size();
+    let depth = depth_at(uv);
+    if depth <= 0.0 {
+        return vec4<f32>(1.0);
+    }
+    let center_distance = distance(ssao.camera_position.xyz, world_at(uv, depth));
+    var sum = vec2<f32>(0.0);
+    var weight = 0.0;
+    for (var y = -2; y <= 2; y += 1) {
+        for (var x = -2; x <= 2; x += 1) {
+            let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), half_size - 1);
+            let sample_uv = (vec2<f32>(texel) + 0.5) * 2.0 / full_size();
+            let sample_depth = depth_at(sample_uv);
+            if sample_depth <= 0.0 {
+                continue;
+            }
+            let sample_distance = distance(ssao.camera_position.xyz, world_at(sample_uv, sample_depth));
+            let w = exp(-abs(sample_distance - center_distance) / max(center_distance * 0.03, 0.05));
+            sum += textureLoad(raw_occlusion, texel, 0).rg * w;
+            weight += w;
+        }
+    }
+    return vec4<f32>(sum / max(weight, 1e-4), 0.0, 1.0);
+}

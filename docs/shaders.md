@@ -12,12 +12,13 @@
 
 | Шейдер | Rust | Точки входа | Привязки |
 |--------|------|-------------|----------|
-| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `fs_main` (opaque), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения; 3 (только translucent): копия кадра + глубина ([water.md](water.md)) |
+| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `fs_depth` (проход глубины), `fs_main` (opaque), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения; 3 (только translucent): копия кадра + глубина ([water.md](water.md)) |
 | `lod.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
 | `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
 | `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
 | `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: `drift` — x: дробный сдвиг, y: облачность |
+| `ssao.wgsl` | `renderer/ssao.rs` | `vs_main`, `fs_ao`, `fs_blur` | 0: `Ssao` + глубина + сырое затенение |
 | `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
 | `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
 | `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
@@ -37,7 +38,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `inverse_view_proj` (самый длинный) |
+| `block.wgsl` | `screen` (самый длинный) |
 | `lod.wgsl` | `lod_view` |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |

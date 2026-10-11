@@ -60,6 +60,7 @@
 | Документ | О чём |
 |----------|-------|
 | [simulation.md](simulation.md) | Физика игрока, время суток, здоровье/голод, выпавшие предметы, мобы, A*, модели мобов |
+| [ssao.md](ssao.md) | Проход глубины, затенение углов (SSAO), контактные тени, настройка «Затенение» |
 | [water.md](water.md) | Вода: копия кадра под водой, преломление, глубина, пена, отражения SSR, круги от дождя |
 | [particles.md](particles.md) | Частицы: крошки блоков, дым, искры, брызги, пыль; источники вокруг камеры |
 | [weather.md](weather.md) | Погода: состояние, осадки по биому, молнии, намокание, шум дождя, отрисовка полос |
@@ -84,6 +85,7 @@
 | `src/renderer/texture.rs`, `texture_pack.rs`, `placeholder_textures.rs`, `biome_tint.rs`, `assets/textures/` | [renderer-textures.md](renderer-textures.md) |
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |
+| `src/renderer/ssao.rs`, `shaders/ssao.wgsl` | [ssao.md](ssao.md) |
 | `src/renderer/water.rs`, `shaders/water.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |
 | `src/simulation/weather.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |

@@ -35,6 +35,8 @@ struct Frame {
     weather: vec4<f32>,
     // Обратная к view_proj: мировая точка по пикселю и глубине (water.wgsl).
     inverse_view_proj: mat4x4<f32>,
+    // xy — размер кадра в пикселях, z = 1 — затенение SSAO посчитано (renderer/ssao.rs).
+    screen: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -45,6 +47,10 @@ var tint_map: texture_2d<f32>;
 
 @group(0) @binding(2)
 var tint_sampler: sampler;
+
+// Затенение SSAO половинного разрешения: r — рассеянный свет, g — прямой (контактные тени).
+@group(0) @binding(3)
+var screen_occlusion: texture_2d<f32>;
 
 @group(1) @binding(0)
 var block_textures: texture_2d_array<f32>;
@@ -72,8 +78,10 @@ struct VertexInput {
 // Доли блока в координатах вершин (`SUB` в meshing.rs).
 const SUB: f32 = 16.0;
 
+// `@invariant`: проход глубины и основной проход считают позицию одинаково — основной
+// сравнивает глубину на равенство (`GreaterEqual`).
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layer: u32,
     @location(2) @interpolate(flat) face: u32,
@@ -197,7 +205,9 @@ struct Shaded {
     light: vec3<f32>,
 };
 
-fn shade(input: VertexOutput) -> Shaded {
+// Цвет текстуры грани; отбрасывает пиксель там, где грани нет. Общее для прохода глубины и
+// основного — решения о пропуске должны совпадать, иначе в глубине останутся дыры.
+fn surface_color(input: VertexOutput) -> vec4<f32> {
     // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
     let color = sample_crisp(input.uv + flow, input.layer);
@@ -218,13 +228,35 @@ fn shade(input: VertexOutput) -> Shaded {
             discard;
         }
     }
+    return color;
+}
+
+// Проход глубины: только глубина непрозрачных чанков (для SSAO и раннего отсечения).
+@fragment
+fn fs_depth(input: VertexOutput) {
+    _ = surface_color(input);
+}
+
+// Затенение SSAO в пикселе: (рассеянный, прямой); без него — (1, 1).
+fn occlusion_at(pixel: vec2<f32>) -> vec2<f32> {
+    if frame.screen.z < 0.5 {
+        return vec2<f32>(1.0);
+    }
+    let uv = pixel / frame.screen.xy;
+    return textureSampleLevel(screen_occlusion, tint_sampler, uv, 0.0).rg;
+}
+
+fn shade(input: VertexOutput, use_occlusion: bool) -> Shaded {
+    let color = surface_color(input);
+    // Затенение из кадра — только для непрозрачного: под водой в нём дно, а не поверхность.
+    let screen = select(vec2<f32>(1.0), occlusion_at(input.clip_position.xy), use_occlusion);
 
     let openness = input.light.x;
     let ao = input.light.y;
     let normal = FACE_NORMAL[input.face];
 
     // Рассеянный свет неба — по открытости (flood-fill света) и стороне грани.
-    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face];
+    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face] * screen.x;
     // Прямой свет светила — только под открытым небом и не в тени.
     let toward_light = frame.light_direction.xyz;
     let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face >= 6u);
@@ -233,12 +265,13 @@ fn shade(input: VertexOutput) -> Shaded {
     if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {
         sunlit *= shadow(input.world_position, normal);
     }
+    sunlit *= screen.y;
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     let sky = (vec3<f32>(ambient) + direct) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
     let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));
-    var light = max(max(sky, block_light * ao * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    var light = max(max(sky, block_light * ao * screen.x * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
     let emissive = is_emissive(input.layer);
     if emissive {
         light = max(light, vec3<f32>(1.0));
@@ -268,7 +301,7 @@ fn is_water_top(input: VertexOutput) -> bool {
 // Непрозрачный проход (и запасной для воды без кадра под ней).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade(input);
+    let shaded = shade(input, true);
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
     if is_water_top(input) {
@@ -283,7 +316,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // (water.wgsl) — преломление, цвет по глубине, пена, отражения в экранном пространстве.
 @fragment
 fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade(input);
+    let shaded = shade(input, false);
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
     if is_water_top(input) {

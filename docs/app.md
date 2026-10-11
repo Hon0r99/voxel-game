@@ -200,7 +200,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
 `clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`,
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao` (→ `renderer.set_ssao`),
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
 `apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.

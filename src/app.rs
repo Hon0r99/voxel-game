@@ -207,11 +207,12 @@ impl Shell {
                 .expect("Не удалось создать окно"),
         );
 
-        let renderer = pollster::block_on(Renderer::new(
+        let mut renderer = pollster::block_on(Renderer::new(
             event_loop.owned_display_handle(),
             window.clone(),
             settings.vsync,
         ));
+        renderer.set_ssao(settings.ssao);
 
         Self {
             window,
@@ -332,6 +333,9 @@ impl MenuMode {
                 match change {
                     SettingChange::ToggleVsync => {
                         self.shell.renderer.set_vsync(self.shell.settings.vsync);
+                    }
+                    SettingChange::ToggleSsao => {
+                        self.shell.renderer.set_ssao(self.shell.settings.ssao);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1066,6 +1070,7 @@ impl State {
                     SettingChange::Sensitivity(_) => {
                         self.input.sensitivity = self.settings.sensitivity;
                     }
+                    SettingChange::ToggleSsao => self.renderer.set_ssao(self.settings.ssao),
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
                         self.renderer.set_vsync(self.vsync);
