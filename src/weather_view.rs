@@ -24,6 +24,12 @@ const SNOW_HEIGHT: i32 = 190;
 const HEIGHTS_PERIOD: Duration = Duration::from_millis(200);
 /// Радиус, по которому решается, слышен ли дождь открыто или через крышу.
 const HEARING_RADIUS: i32 = 4;
+/// Толща над головой, с которой начинается фон пещеры, и за сколько блоков он нарастает.
+const CAVE_ROOF_MIN: i32 = 6;
+const CAVE_ROOF_FADE: f32 = 10.0;
+/// Высота, с которой на открытом месте слышен ветер, и за сколько блоков он нарастает.
+const WIND_ALTITUDE_MIN: i32 = 90;
+const WIND_ALTITUDE_FADE: f32 = 60.0;
 /// Сколько горит молния, секунды.
 const BOLT_LIFETIME: f32 = 0.7;
 /// Молния начинается в тучах над точкой удара.
@@ -265,6 +271,11 @@ impl WeatherView {
             loudness * open_share,
             loudness * (1.0 - open_share) * depth_fade,
         );
+        // Пещера — когда над головой толща породы и вокруг нет открытого неба; ветер — на
+        // открытом месте, тем сильнее, чем выше над равнинами.
+        let cave = ((roof - CAVE_ROOF_MIN) as f32 / CAVE_ROOF_FADE).clamp(0.0, 1.0) * (1.0 - open_share);
+        let altitude = ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
+        audio.set_ambience(cave, open_share * altitude.max(self.rain * 0.5));
     }
 
     /// Следующий (`step` > 0) или предыдущий выбор осадков: по биому → дождь → снег →

@@ -226,6 +226,11 @@ impl Menu {
         }
     }
 
+    /// Под точкой кнопка (для звука нажатия) — та же раскладка, что у `click`.
+    pub fn is_button(&self, size: (f32, f32), settings: &Settings, point: (f32, f32)) -> bool {
+        hud::button_at(&self.buttons(size, settings), point).is_some()
+    }
+
     pub fn click(
         &mut self,
         size: (f32, f32),

@@ -103,6 +103,12 @@ const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
 /// Дальность, на которой можно ломать и ставить блоки.
 const REACH: f32 = 6.0;
 
+/// Промежуток между ударами по блоку при добыче, секунды.
+const MINING_HIT_INTERVAL: f32 = 0.25;
+
+/// С какой высоты падения слышно приземление, блоков.
+const LANDING_SOUND_HEIGHT: f32 = 1.5;
+
 /// Сколько показывается название выбранного предмета над хотбаром (последняя секунда — затухание).
 const SELECTION_LABEL_TIME: f32 = 2.0;
 
@@ -294,6 +300,9 @@ impl MenuMode {
                 match self.shell.cursor_position {
                     Some((x, y)) => {
                         let point = ui.physical_to_ui(x, y);
+                        if self.menu.is_button(ui.size(), &self.shell.settings, point) {
+                            self.shell.audio.play(Sound::Click);
+                        }
                         self.menu.click(ui.size(), &self.shell.settings, point)
                     }
                     None => MenuRequest::None,
@@ -692,11 +701,12 @@ impl State {
             window,
             renderer,
             settings,
-            audio,
+            mut audio,
             cursor_position,
             occluded,
             ..
         } = self;
+        audio.stop_world_loops();
         Shell {
             window,
             renderer,
@@ -809,6 +819,10 @@ impl State {
         if self.screen == Screen::Inventory && screen != Screen::Inventory {
             self.gameplay.close_inventory();
             self.open_container = None;
+            self.audio.play(Sound::InventoryClose);
+        }
+        if screen == Screen::Inventory && self.screen != Screen::Inventory {
+            self.audio.play(Sound::InventoryOpen);
         }
         self.screen = screen;
         self.input.reset();
@@ -915,6 +929,7 @@ impl State {
             if !self.gameplay.is_creative() && self.vitals.is_hungry() {
                 self.gameplay.inventory.take_selected();
                 self.vitals.eat(nourishment);
+                self.audio.play(Sound::Eat);
             }
             return;
         }
@@ -970,6 +985,9 @@ impl State {
             KeyCode::Digit9 => 8,
             _ => return false,
         };
+        if self.gameplay.inventory.selected != slot {
+            self.audio.play(Sound::SlotSwitch);
+        }
         self.gameplay.inventory.selected = slot;
         self.selection_changed = Instant::now();
         true
@@ -1025,6 +1043,7 @@ impl State {
                 };
                 let size = self.renderer.ui_begin().size();
                 if button == MouseButton::Left && hud::respawn_clicked(size, point) {
+                    self.audio.play(Sound::Click);
                     self.respawn();
                 }
             }
@@ -1048,6 +1067,7 @@ impl State {
                 if let Some(action) =
                     hud::pause_action(size, &self.settings, creative, weather.as_ref(), point)
                 {
+                    self.audio.play(Sound::Click);
                     return self.apply_pause_action(action);
                 }
             }
@@ -1574,8 +1594,16 @@ impl State {
             self.update_containers(dt);
             if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
+                let was_on_ground = self.player.on_ground;
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
+                if was_on_ground
+                    && !self.player.on_ground
+                    && self.player.velocity.y > 0.0
+                    && !self.player.flying
+                {
+                    self.audio.play(Sound::Jump);
+                }
                 self.play_footsteps(before);
                 self.update_vitals(dt);
             }
@@ -1583,10 +1611,12 @@ impl State {
             self.update_mobs(dt);
             self.update_particles(dt);
         }
+        self.audio.update(dt);
         let simulated = Instant::now();
         self.camera.position = self.player.eye_position();
         let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
         let underwater = eye_block == BlockId::WATER;
+        self.audio.set_underwater(underwater);
         if underwater && !self.was_underwater {
             self.audio.play(Sound::Splash);
             let surface = self.camera.position.floor() + Vec3::new(0.0, 1.0, 0.0);
@@ -1717,6 +1747,9 @@ impl State {
             let feet = self.player.position;
             let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
             self.particles.landing(feet, below, fall);
+            if fall > LANDING_SOUND_HEIGHT {
+                self.audio.play(Sound::Land);
+            }
         }
         if self.gameplay.is_creative() {
             return;
@@ -1732,7 +1765,11 @@ impl State {
         };
         let mut damage = self.vitals.tick(dt, exposure);
         if let Some(distance) = fall {
-            damage += self.vitals.land(distance);
+            let fall_damage = self.vitals.land(distance);
+            if fall_damage > 0.0 {
+                self.audio.play(Sound::HurtHeavy);
+            }
+            damage += fall_damage;
         }
         if damage > 0.0 {
             self.damage_flash = 0.35;
@@ -1764,6 +1801,7 @@ impl State {
                 ItemStack::new(item, 1),
                 forward * 6.0 + Vec3::Y * 1.5,
             );
+            self.audio.play(Sound::Throw);
         }
     }
 
@@ -1917,10 +1955,19 @@ impl State {
             self.mining = None;
             return;
         };
-        let progress = match self.mining {
+        let before = match self.mining {
             Some((mining_pos, progress)) if mining_pos == pos => progress,
             _ => 0.0,
-        } + dt / time;
+        };
+        let progress = before + dt / time;
+        // Стук по блоку — через равные промежутки времени, первый — сразу.
+        if (before == 0.0
+            || (before * time / MINING_HIT_INTERVAL).floor()
+                != (progress * time / MINING_HIT_INTERVAL).floor())
+            && let Some(material) = Material::of(self.world.block(pos))
+        {
+            self.audio.play(Sound::Hit(material));
+        }
         if progress >= 1.0 {
             self.break_block();
             self.mining = None;
@@ -2176,6 +2223,7 @@ impl State {
                 } else if steps != 0 {
                     self.gameplay.scroll_hotbar(steps);
                     self.selection_changed = Instant::now();
+                    self.audio.play(Sound::SlotSwitch);
                 }
             }
 

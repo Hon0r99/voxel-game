@@ -1,23 +1,43 @@
-//! Звуки, синтезированные на лету: шаги, ломание и установка блоков, всплеск, дождь и гром.
-//! Без звуковых файлов — шум с огибающей и фильтром, тембр зависит от материала.
+//! Звук: записанные эффекты из `assets/sounds` (CC0, список и громкости — в
+//! `sound_manifest.json`) и синтез на лету — для дождя, грома и пока файлы не загружены
+//! (или их нет): шум с огибающей и фильтром, тембр зависит от материала.
 
-use std::{num::NonZero, time::Duration};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::BufReader,
+    num::NonZero,
+    path::Path,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, buffer::SamplesBuffer};
+use rodio::{
+    ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source,
+    buffer::SamplesBuffer,
+};
 
 use crate::world::{block::BlockId, noise::SplitMix64};
 
 const SAMPLE_RATE: u32 = 44_100;
-/// Сколько вариантов каждого звука: повторы одного и того же семпла режут слух.
+/// Сколько вариантов каждого синтезированного звука: повторы одного семпла режут слух.
 const VARIANTS: usize = 4;
+/// Манифест звуков относительно рабочего каталога игры.
+pub const SOUND_MANIFEST: &str = "assets/sounds/sound_manifest.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Material {
     Stone,
     Earth,
+    /// Земля с травой сверху: шаги шуршат, а ломается как земля.
+    Grass,
     Sand,
+    Snow,
     Wood,
     Plant,
+    /// Стекло и лёд.
+    Glass,
+    Wool,
 }
 
 impl Material {
@@ -36,7 +56,6 @@ impl Material {
             | BlockId::DIAMOND_ORE
             | BlockId::FURNACE
             | BlockId::FURNACE_LIT
-            | BlockId::GLASS
             | BlockId::GRANITE
             | BlockId::DIORITE
             | BlockId::ANDESITE
@@ -48,19 +67,13 @@ impl Material {
             | BlockId::RED_TERRACOTTA
             | BlockId::BROWN_TERRACOTTA
             | BlockId::BASALT
-            | BlockId::ICE
-            | BlockId::PACKED_ICE
             | BlockId::MOSSY_COBBLESTONE => Self::Stone,
-            BlockId::DIRT
-            | BlockId::GRASS
-            | BlockId::GRAVEL
-            | BlockId::SNOW
-            | BlockId::WOOL
-            | BlockId::CLAY
-            | BlockId::MUD
-            | BlockId::PODZOL
-            | BlockId::DRY_GRASS => Self::Earth,
+            BlockId::DIRT | BlockId::GRAVEL | BlockId::CLAY | BlockId::MUD => Self::Earth,
+            BlockId::GRASS | BlockId::PODZOL | BlockId::DRY_GRASS => Self::Grass,
             BlockId::SAND | BlockId::RED_SAND => Self::Sand,
+            BlockId::SNOW => Self::Snow,
+            BlockId::GLASS | BlockId::ICE | BlockId::PACKED_ICE => Self::Glass,
+            BlockId::WOOL => Self::Wool,
             BlockId::OAK_LOG
             | BlockId::BIRCH_LOG
             | BlockId::SPRUCE_LOG
@@ -105,19 +118,57 @@ impl Material {
     fn cutoff(self) -> f32 {
         match self {
             Self::Stone => 3500.0,
-            Self::Earth => 900.0,
-            Self::Sand => 1600.0,
+            Self::Earth | Self::Grass => 900.0,
+            Self::Sand | Self::Snow => 1600.0,
             Self::Wood => 1200.0,
             Self::Plant => 2500.0,
+            Self::Glass => 5000.0,
+            Self::Wool => 600.0,
         }
     }
 
-    /// Тон «удара» для дерева и камня; у сыпучих материалов его нет.
+    /// Тон «удара» для дерева, камня и стекла; у сыпучих материалов его нет.
     fn knock(self) -> Option<f32> {
         match self {
             Self::Wood => Some(320.0),
             Self::Stone => Some(180.0),
+            Self::Glass => Some(1800.0),
             _ => None,
+        }
+    }
+
+    /// Событие манифеста для шага (и удара при добыче — как в классике, это шаг тише).
+    fn step_event(self) -> &'static str {
+        match self {
+            Self::Stone | Self::Glass => "player.step.stone",
+            Self::Earth => "player.step.earth",
+            Self::Grass | Self::Plant => "player.step.grass",
+            Self::Sand | Self::Snow => "player.step.snow",
+            Self::Wood => "player.step.wood",
+            Self::Wool => "player.step.wool",
+        }
+    }
+
+    fn break_event(self) -> &'static str {
+        match self {
+            Self::Stone => "block.stone.break",
+            Self::Earth | Self::Grass => "block.earth.break",
+            Self::Sand | Self::Snow => "block.sand.break",
+            Self::Wood => "block.wood.break",
+            Self::Plant => "block.plant.break",
+            Self::Glass => "block.glass.break",
+            Self::Wool => "player.step.wool",
+        }
+    }
+
+    fn place_event(self) -> &'static str {
+        match self {
+            Self::Stone | Self::Glass => "block.stone.place",
+            Self::Earth | Self::Grass => "block.earth.place",
+            Self::Sand | Self::Snow => "block.sand.break",
+            Self::Wood => "block.wood.place",
+            Self::Plant => "block.plant.break",
+            Self::Wool => "player.step.wool",
         }
     }
 }
@@ -127,10 +178,26 @@ pub enum Sound {
     Step(Material),
     Break(Material),
     Place(Material),
+    /// Удар по блоку во время добычи.
+    Hit(Material),
     Splash,
     Pickup,
     /// Удар по мобу или по игроку.
     Hurt,
+    /// Сильный удар: урон от падения.
+    HurtHeavy,
+    Jump,
+    /// Приземление после заметного падения.
+    Land,
+    /// Предмет выброшен.
+    Throw,
+    Eat,
+    /// Кнопка интерфейса.
+    Click,
+    InventoryOpen,
+    InventoryClose,
+    /// Выбор слота панели быстрого доступа.
+    SlotSwitch,
 }
 
 /// Параметры синтеза одного звука.
@@ -143,15 +210,49 @@ struct Recipe {
 }
 
 impl Sound {
-    fn recipe(self) -> Recipe {
+    /// Событие манифеста и громкость его файлов.
+    fn event(self) -> (&'static str, f32) {
         match self {
-            Sound::Step(material) => Recipe {
-                duration: 0.07,
-                volume: 0.12,
-                attack: 0.004,
-                cutoff: material.cutoff() * 0.7,
-                knock: None,
-            },
+            Sound::Step(material) => (material.step_event(), 0.3),
+            Sound::Break(material) => (material.break_event(), 0.55),
+            Sound::Place(material) => (material.place_event(), 0.5),
+            Sound::Hit(Material::Wood) => ("block.wood.hit", 0.3),
+            Sound::Hit(material) => (material.step_event(), 0.3),
+            Sound::Splash => ("env.water.splash", 0.45),
+            Sound::Pickup => ("item.pickup", 0.35),
+            Sound::Hurt => ("player.hurt", 0.5),
+            Sound::HurtHeavy => ("player.hurt_heavy", 0.6),
+            Sound::Jump => ("player.jump", 0.25),
+            Sound::Land => ("player.land", 0.4),
+            Sound::Throw => ("item.drop", 0.4),
+            Sound::Eat => ("item.use", 0.5),
+            Sound::Click => ("ui.button.click", 0.4),
+            Sound::InventoryOpen => ("ui.inventory.open", 0.25),
+            Sound::InventoryClose => ("ui.inventory.close", 0.25),
+            Sound::SlotSwitch => ("ui.slot.switch", 0.3),
+        }
+    }
+
+    fn recipe(self) -> Recipe {
+        let step = |material: Material, volume: f32| Recipe {
+            duration: 0.07,
+            volume,
+            attack: 0.004,
+            cutoff: material.cutoff() * 0.7,
+            knock: None,
+        };
+        let blip = |frequency: f32, volume: f32| Recipe {
+            duration: 0.06,
+            volume,
+            attack: 0.002,
+            cutoff: 6000.0,
+            knock: Some(frequency),
+        };
+        match self {
+            Sound::Step(material) => step(material, 0.12),
+            Sound::Hit(material) => step(material, 0.18),
+            Sound::Jump => step(Material::Earth, 0.08),
+            Sound::Land => step(Material::Earth, 0.2),
             Sound::Break(material) => Recipe {
                 duration: 0.18,
                 volume: 0.35,
@@ -166,14 +267,10 @@ impl Sound {
                 cutoff: material.cutoff() * 0.6,
                 knock: material.knock().map(|tone| tone * 0.7),
             },
-            Sound::Pickup => Recipe {
-                duration: 0.06,
-                volume: 0.15,
-                attack: 0.002,
-                cutoff: 6000.0,
-                knock: Some(1300.0),
-            },
-            Sound::Hurt => Recipe {
+            Sound::Pickup | Sound::Throw | Sound::Eat => blip(1300.0, 0.15),
+            Sound::Click | Sound::SlotSwitch => blip(2000.0, 0.08),
+            Sound::InventoryOpen | Sound::InventoryClose => blip(900.0, 0.1),
+            Sound::Hurt | Sound::HurtHeavy => Recipe {
                 duration: 0.15,
                 volume: 0.35,
                 attack: 0.003,
@@ -190,6 +287,7 @@ impl Sound {
         }
     }
 }
+
 
 /// Моно-семплы звука: фильтрованный шум и, для твёрдых материалов, затухающий тон.
 fn synthesize(sound: Sound, variant: u64) -> Vec<f32> {
@@ -319,18 +417,151 @@ fn mono_buffer(samples: Vec<f32>) -> SamplesBuffer {
     )
 }
 
+
+/// Звук из файла: семплы с уже применённой поправкой громкости `gain_db` из манифеста.
+#[derive(Clone)]
+struct Clip {
+    channels: ChannelCount,
+    sample_rate: SampleRate,
+    samples: Arc<[f32]>,
+}
+
+impl Clip {
+    fn buffer(&self) -> SamplesBuffer {
+        SamplesBuffer::new(self.channels, self.sample_rate, self.samples.to_vec())
+    }
+}
+
+/// Наибольший пик звука из файла после поправки громкости.
+const MAX_CLIP_PEAK: f32 = 0.9;
+
+/// Событие манифеста → варианты звука.
+type Bank = HashMap<String, Vec<Clip>>;
+
+fn decode(path: &Path, gain_db: f32) -> Result<Clip, String> {
+    let error = |err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
+    let file = File::open(path).map_err(|err| error(&err))?;
+    let decoder = Decoder::new(BufReader::new(file)).map_err(|err| error(&err))?;
+    let (channels, sample_rate) = (decoder.channels(), decoder.sample_rate());
+    let mut samples: Vec<f32> = decoder.collect();
+    if samples.is_empty() {
+        return Err(error(&"пустой файл"));
+    }
+    // Vorbis даёт выбросы за ±1, а `gain_db` считался по пику без них: пик не выше
+    // `MAX_CLIP_PEAK`, чтобы в микшере не было перегрузки.
+    let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    let gain = 10f32.powf(gain_db / 20.0).min(MAX_CLIP_PEAK / peak);
+    samples.iter_mut().for_each(|sample| *sample *= gain);
+    let samples: Arc<[f32]> = samples.into();
+    Ok(Clip {
+        channels,
+        sample_rate,
+        samples,
+    })
+}
+
+/// Читает манифест и декодирует его файлы (пути в нём — от каталога игры `root`).
+/// Нечитаемый файл пропускается с предупреждением: событие играет остальные варианты.
+fn load_bank(root: &Path, manifest: &Path) -> Result<Bank, String> {
+    let text = std::fs::read_to_string(root.join(manifest))
+        .map_err(|err| format!("{}: {err}", manifest.display()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| format!("{}: {err}", manifest.display()))?;
+    let gains: HashMap<&str, f32> = json["files"]
+        .as_array()
+        .ok_or("в манифесте нет списка files")?
+        .iter()
+        .filter_map(|file| {
+            let gain = file["gain_db"].as_f64().unwrap_or(0.0) as f32;
+            Some((file["path"].as_str()?, gain))
+        })
+        .collect();
+    let events = json["events"]
+        .as_object()
+        .ok_or("в манифесте нет списка events")?;
+    // Одни и те же файлы бывают у нескольких событий — декодируются один раз.
+    let mut decoded: HashMap<&str, Clip> = HashMap::new();
+    let mut bank = Bank::new();
+    for (name, event) in events {
+        let paths = event["files"].as_array().into_iter().flatten();
+        let mut clips = Vec::new();
+        for path in paths.filter_map(|path| path.as_str()) {
+            if let Some(clip) = decoded.get(path) {
+                clips.push(clip.clone());
+                continue;
+            }
+            match decode(&root.join(path), gains.get(path).copied().unwrap_or(0.0)) {
+                Ok(clip) => {
+                    decoded.insert(path, clip.clone());
+                    clips.push(clip);
+                }
+                Err(err) => tracing::warn!("Звук не загружен: {err}"),
+            }
+        }
+        bank.insert(name.clone(), clips);
+    }
+    Ok(bank)
+}
+
 /// Петли дождя под открытым небом и под крышей; громкости меняются каждый кадр.
 struct RainLoops {
     open: Player,
     muffled: Player,
 }
 
+/// Фоновые петли: пещера, ветер на высоте, звук под водой.
+#[derive(Clone, Copy)]
+enum Ambient {
+    Cave,
+    Wind,
+    Underwater,
+}
+
+impl Ambient {
+    const ALL: [Ambient; 3] = [Ambient::Cave, Ambient::Wind, Ambient::Underwater];
+
+    fn event(self) -> &'static str {
+        match self {
+            Ambient::Cave => "env.cave.loop",
+            Ambient::Wind => "env.wind.loop",
+            Ambient::Underwater => "env.underwater.loop",
+        }
+    }
+
+    /// Громкость петли при уровне 1.
+    fn volume(self) -> f32 {
+        match self {
+            Ambient::Cave => 0.6,
+            Ambient::Wind => 0.35,
+            Ambient::Underwater => 0.5,
+        }
+    }
+}
+
+/// Петля с плавно меняющейся громкостью; `player` создаётся при первом ненулевом уровне.
+#[derive(Default)]
+struct AmbientLoop {
+    player: Option<Player>,
+    level: f32,
+    target: f32,
+}
+
+/// Скорость изменения уровня фоновой петли, долей в секунду: смена без щелчков.
+const AMBIENT_FADE: f32 = 0.5;
+
 pub struct Audio {
     /// `None`, если звукового устройства нет: игра работает без звука.
     sink: Option<MixerDeviceSink>,
     next_variant: u64,
+    rng: SplitMix64,
     /// Создаются при первом дожде.
     rain: Option<RainLoops>,
+    /// Файлы декодирует фоновый поток; пока его ответа нет, звуки синтезируются.
+    loading: Option<mpsc::Receiver<Bank>>,
+    bank: Bank,
+    /// Последний сыгранный вариант события — подряд он не повторяется.
+    last_clip: HashMap<&'static str, usize>,
+    ambient: [AmbientLoop; 3],
 }
 
 impl Audio {
@@ -345,11 +576,85 @@ impl Audio {
                 None
             }
         };
+        let loading = sink.is_some().then(|| {
+            let (sender, receiver) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("sound-loader".into())
+                .spawn(move || match load_bank(Path::new("."), Path::new(SOUND_MANIFEST)) {
+                    Ok(bank) => {
+                        let _ = sender.send(bank);
+                    }
+                    Err(err) => tracing::warn!("Звуки не загружены, будет синтез: {err}"),
+                });
+            if let Err(err) = spawned {
+                tracing::warn!("Поток загрузки звуков не запущен: {err}");
+            }
+            receiver
+        });
         Self {
             sink,
             next_variant: 0,
+            rng: SplitMix64(0x0073_6f75_6e64),
             rain: None,
+            loading,
+            bank: Bank::new(),
+            last_clip: HashMap::new(),
+            ambient: Default::default(),
         }
+    }
+
+    /// Каждый кадр: принять загруженные файлы и плавно довести фоновые петли до цели.
+    pub fn update(&mut self, dt: f32) {
+        self.receive_bank();
+        let Some(sink) = &self.sink else {
+            return;
+        };
+        for (ambient, state) in Ambient::ALL.into_iter().zip(&mut self.ambient) {
+            let step = AMBIENT_FADE * dt;
+            state.level += (state.target - state.level).clamp(-step, step);
+            if state.player.is_none() && state.level > 0.0 {
+                let Some(clip) = self.bank.get(ambient.event()).and_then(|clips| clips.first())
+                else {
+                    continue;
+                };
+                let player = Player::connect_new(sink.mixer());
+                player.append(clip.buffer().repeat_infinite());
+                state.player = Some(player);
+            }
+            if let Some(player) = &state.player {
+                player.set_volume((state.level * ambient.volume()) as _);
+            }
+        }
+    }
+
+    /// Забрать файлы у потока загрузки, если он закончил.
+    fn receive_bank(&mut self) {
+        if let Some(receiver) = &self.loading {
+            match receiver.try_recv() {
+                Ok(bank) => {
+                    self.bank = bank;
+                    self.loading = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.loading = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    /// Уровни фона (0…1): пещера — глубоко под землёй, ветер — на открытой высоте.
+    pub fn set_ambience(&mut self, cave: f32, wind: f32) {
+        self.ambient[Ambient::Cave as usize].target = cave.clamp(0.0, 1.0);
+        self.ambient[Ambient::Wind as usize].target = wind.clamp(0.0, 1.0);
+    }
+
+    pub fn set_underwater(&mut self, underwater: bool) {
+        self.ambient[Ambient::Underwater as usize].target = f32::from(u8::from(underwater));
+    }
+
+    /// Выход из мира: дождь и фон замолкают сразу.
+    pub fn stop_world_loops(&mut self) {
+        self.rain = None;
+        self.ambient = Default::default();
     }
 
     /// Громкость шума дождя под открытым небом и под крышей (0 — тишина).
@@ -389,12 +694,44 @@ impl Audio {
     }
 
     pub fn play(&mut self, sound: Sound) {
+        if self.sink.is_none() {
+            return;
+        }
+        self.receive_bank();
+        let (event, volume) = sound.event();
+        let clip = self.pick_clip(event);
+        let random = (self.rng.next() % 1000) as f32 / 1000.0;
         let Some(sink) = &self.sink else {
             return;
         };
-        self.next_variant = (self.next_variant + 1) % VARIANTS as u64;
-        let samples = synthesize(sound, self.next_variant);
-        sink.mixer().add(mono_buffer(samples));
+        let Some(clip) = clip else {
+            self.next_variant = (self.next_variant + 1) % VARIANTS as u64;
+            let samples = synthesize(sound, self.next_variant);
+            sink.mixer().add(mono_buffer(samples));
+            return;
+        };
+        let source = clip.buffer().amplify(volume as _);
+        // Небольшой разброс высоты у звуков мира; интерфейс звучит всегда одинаково.
+        let interface = matches!(
+            sound,
+            Sound::Click | Sound::InventoryOpen | Sound::InventoryClose | Sound::SlotSwitch
+        );
+        if interface {
+            sink.mixer().add(source);
+        } else {
+            sink.mixer().add(source.speed(0.94 + 0.12 * random));
+        }
+    }
+
+    /// Случайный вариант события, не совпадающий с предыдущим.
+    fn pick_clip(&mut self, event: &'static str) -> Option<Clip> {
+        let clips = self.bank.get(event).filter(|clips| !clips.is_empty())?;
+        let mut index = (self.rng.next() % clips.len() as u64) as usize;
+        if clips.len() > 1 && self.last_clip.get(event) == Some(&index) {
+            index = (index + 1) % clips.len();
+        }
+        self.last_clip.insert(event, index);
+        Some(clips[index].clone())
     }
 }
 
@@ -434,5 +771,71 @@ mod tests {
         let rain = synthesize_rain(false);
         let seam = (rain[rain.len() - 1] - rain[0]).abs();
         assert!(seam < 0.3, "скачок на стыке петли {seam}");
+    }
+
+    const MATERIALS: [Material; 9] = [
+        Material::Stone,
+        Material::Earth,
+        Material::Grass,
+        Material::Sand,
+        Material::Snow,
+        Material::Wood,
+        Material::Plant,
+        Material::Glass,
+        Material::Wool,
+    ];
+
+    fn every_sound() -> Vec<Sound> {
+        let mut sounds = vec![
+            Sound::Splash,
+            Sound::Pickup,
+            Sound::Hurt,
+            Sound::HurtHeavy,
+            Sound::Jump,
+            Sound::Land,
+            Sound::Throw,
+            Sound::Eat,
+            Sound::Click,
+            Sound::InventoryOpen,
+            Sound::InventoryClose,
+            Sound::SlotSwitch,
+        ];
+        for material in MATERIALS {
+            sounds.extend([
+                Sound::Step(material),
+                Sound::Break(material),
+                Sound::Place(material),
+                Sound::Hit(material),
+            ]);
+        }
+        sounds
+    }
+
+    #[test]
+    fn manifest_has_files_for_every_sound_and_ambience() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let bank = load_bank(root, Path::new(SOUND_MANIFEST)).expect("манифест читается");
+        let events = every_sound()
+            .into_iter()
+            .map(|sound| sound.event().0)
+            .chain(Ambient::ALL.map(Ambient::event));
+        for event in events {
+            let clips = bank.get(event).unwrap_or_else(|| panic!("нет события {event}"));
+            assert!(!clips.is_empty(), "у {event} нет файлов");
+            for clip in clips {
+                let peak = clip.samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+                assert!((0.01..=1.0).contains(&peak), "{event}: пик {peak}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_sound_has_a_synthesized_fallback() {
+        for sound in every_sound() {
+            let samples = synthesize(sound, 1);
+            assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)), "{sound:?}");
+            let peak = samples.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+            assert!(peak > 0.005, "{sound:?} слишком тихий: {peak}");
+        }
     }
 }

@@ -84,21 +84,33 @@
 
 ## Звук (`audio.rs`)
 
-Звуки синтезируются на лету (`rodio`, без файлов): шум с огибающей и фильтром, тембр по
-материалу. `Material::of(block)` — камень, земля, песок, дерево, растение (полублок — как
-полный). `Sound`: `Step`, `Break`, `Place`, `Splash`, `Pickup`, `Hurt`; 4 варианта каждого.
-`Audio::play(sound)`. Шаг — каждые 1.7 блока по земле (`App::play_footsteps`).
-Дождь — две бесконечные петли (`rodio::Player`, открытая и глухая), громкости ставит
-`Audio::set_rain` каждый кадр; гром — `Audio::play_thunder(distance)` с задержкой по
-расстоянию ([weather.md](weather.md)).
+Звуки — файлы из `assets/sounds/` (`blocks/`, `player/`, `items/`, `ui/`, `environment/`; Ogg
+Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/sounds/sound_manifest.json`
+(`SOUND_MANIFEST`): события (`block.stone.break`, `player.step.grass`, `ui.inventory.open`,
+`env.cave.loop`…) → файлы, флаг `loop`, у каждого файла `gain_db` (выравнивание вариантов) и
+источник. Файлы декодирует поток `sound-loader` при `Audio::new` (`load_bank`, `serde_json`,
+у `rodio` — фича `vorbis`); `Audio::update` / `play` забирают результат. Пока файлов нет (или
+нет события), звук синтезируется на лету, как раньше: шум с огибающей и фильтром, тембр по
+материалу. Пик файла после `gain_db` — не выше `MAX_CLIP_PEAK` (у Vorbis выбросы за ±1).
 
-Подготовлена, но ещё не подключена библиотека звуковых файлов `assets/sounds/`
-(`blocks/`, `player/`, `items/`, `ui/`, `environment/`; Ogg Vorbis, все CC0, авторы — в
-[CREDITS.md](../CREDITS.md)). `assets/sounds/sound_manifest.json`: события (`block.stone.break`,
-`player.step.grass`, `ui.inventory.open`, `env.cave.loop`…) → файлы, флаг `loop`, у каждого
-файла `gain_db` (выравнивание вариантов) и источник. Для загрузки нужно включить у `rodio`
-фичу декодера Vorbis — сейчас подключён только `playback`. Новые звуки — только CC0/совместимые,
-с записью в манифесте и CREDITS.md.
+- `Material::of(block)` — камень, земля, трава (блок травы, подзол), песок, снег, дерево,
+  растение, стекло (и лёд), шерсть; полублок — как полный. `Material::step_event` /
+  `break_event` / `place_event` — события манифеста.
+- `Sound` → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
+  добыче — шаг, у дерева свой), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения),
+  `Jump`, `Land`, `Throw`, `Eat`, `Click`, `InventoryOpen` / `InventoryClose`, `SlotSwitch`.
+  Вариант — случайный, не повторяет предыдущий; у звуков мира разброс высоты ±6 %, у интерфейса — нет.
+- Где звучат: шаг — каждые 1.7 блока по земле (`App::play_footsteps`); удар — каждые
+  `MINING_HIT_INTERVAL` = 0.25 с добычи (`update_mining`); прыжок — отрыв от земли со скоростью
+  вверх; приземление — с высоты больше `LANDING_SOUND_HEIGHT` = 1.5; инвентарь — в `set_screen`;
+  кнопки — пауза, экран смерти и главное меню (`Menu::is_button` — та же раскладка, что у `click`).
+- Фон (`Ambient`): пещера, ветер, под водой — бесконечные петли, громкость плавно (`AMBIENT_FADE`)
+  идёт к уровню. Уровни пещеры и ветра ставит `WeatherView::update_sound` (`Audio::set_ambience`),
+  под водой — `App` (`set_underwater`). При выходе в меню `stop_world_loops`.
+- Дождь — две бесконечные синтезированные петли (`rodio::Player`, открытая и глухая), громкости
+  ставит `Audio::set_rain` каждый кадр; гром — `Audio::play_thunder(distance)` с задержкой по
+  расстоянию ([weather.md](weather.md)).
+- Новые звуки — только CC0/совместимые, с записью в манифесте и CREDITS.md.
 
 ## Как сделать
 
@@ -116,4 +128,5 @@
 инструменты ускоряют добычу и ограничивают выпадение, крафт тратит по одному, хотбар по кругу;
 `items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки;
 `crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь;
-`containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены.
+`containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены,
+у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).
