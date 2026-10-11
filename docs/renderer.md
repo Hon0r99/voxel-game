@@ -23,7 +23,7 @@
 | `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
 | `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
 | `needs_decor(pos)` | Меш есть, но построен без травы |
-| `upload_lod_tile`, `remove_lod_tile`, `set_lod_clip` | Дальний рельеф ([lod.md](lod.md)) |
+| `upload_lod_tile`, `remove_lod_tile`, `set_lod_clip(center, edge, blend)`, `set_lod_highlight` | Дальний рельеф и переход от чанков ([lod.md](lod.md)) |
 | `set_atmosphere(Atmosphere)` | Небо, свет, время, вода, дымка, свет в руке |
 | `set_fog_range(start, end)`, `set_view_distance`, `set_occlusion_enabled` | Туман, радиус обхода отсечения, вкл/выкл отсечения |
 | `set_biome_tint(origin, pixels)` | Карта оттенков травы |
@@ -70,13 +70,14 @@ GPU прошлого кадра, отправляет команды и пока
 | `view_proj`, `camera_position` | Камера |
 | `fog_color`, `fog_start`, `fog_end` | Туман по горизонтальному расстоянию |
 | `daylight`, `time` | Множитель неба (1 днём, ~0.2 ночью); секунды по модулю `ANIMATION_PERIOD` = 3600 |
-| `lod` | Центр (x, z) и радиус круга чанков — только `lod.wgsl` |
+| `lod` | Центр (x, z), край чанков, ширина полосы перехода — `far_terrain_here` в `block.wgsl` и `lod.wgsl` |
 | `shadow_view_proj` | Матрица прохода теней (в буфере каскада — своя) |
 | `light_direction`, `light_color` | На светило + сила; цвет + радиус последнего каскада |
 | `tint_rect`, `tint_layers` | Карта оттенков и маска тонируемых слоёв |
 | `shadow_cascades`, `shadow_radii` | Матрицы и полуширины каскадов |
 | `emissive_layers` | Маска светящихся слоёв (`EMISSIVE_TEXTURES`) |
 | `held_light` | x — уровень света в руке |
+| `lod_view` | x = 1 — подсветка уровней LOD (только `lod.wgsl`) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
 (`min_binding_size` = размер `FrameUniform` — шейдер не может требовать больше).
@@ -88,7 +89,8 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 
 ## Пайплайны мира (`WorldPipelines`)
 
-- Шейдер — `concat!(block.wgsl, shadow.wgsl)`.
+- Шейдер — `concat!(block.wgsl, shadow.wgsl, surface.wgsl)`; `fs_main` отбрасывает пиксели, которые
+  рисует дальний рельеф (`far_terrain_here`, [lod.md](lod.md#переход-чанки--lod-surfacewgslfar_terrain_here)).
 - Вершины: `BlockVertex` (3 × `Uint32`, locations 0–2) + per-instance смещение чанка
   (`Float32x3`, location 3).
 - `opaque`: back-face culling, запись глубины, `Greater`. `translucent`: альфа-смешивание,

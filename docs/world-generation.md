@@ -34,7 +34,7 @@
 |-------|--------------|----------|
 | `new(seed)` | `State::new`, тесты | Генератор (дешёвый, `Arc` на мир) |
 | `generate_column(cx, cz)` | `WorldJob::Generate` | Все непустые чанки столбца |
-| `surface_sample(x, z)` | LOD, карта | `SurfaceSample { height, slab, top, canopy, water }` — без пещер и деревьев |
+| `surface_sample(x, z)` | LOD, карта | `SurfaceSample { height, slab, top, below, deep, canopy, water }` — верхний блок, блок под ним и под слоем почвы (ими окрашены обрывы вдали); без пещер и деревьев |
 | `tree_boxes(min, max)` | LOD | Коробки ствола и кроны деревьев с основанием в прямоугольнике |
 | `biome_at(x, z)` | дымка биома (`update_haze`) | `Biome` |
 | `foliage_tint_map(origin, size, texel, scale)` | `WorldJob::FoliageTint` | RGBA8 карта оттенков травы и листвы |

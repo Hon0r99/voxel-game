@@ -53,8 +53,9 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
 3. `TerrainGenerator::new(seed)` в `Arc`, `spawn_world_tasks(generator)` — пул рабочих потоков.
 4. Игрок, камера, режим, инвентарь, здоровье, время, точка возрождения — из метаданных;
    для нового мира — `generator.spawn_point()` (ближайшая к началу суша не в горах).
-5. `ChunkStreamer::new(view_distance, storage)`, `LodStreamer::new(0)`, планировщики.
-6. `apply_view_distance()` — туман, `z_far`, радиусы streaming/рендера/LOD.
+5. `ChunkStreamer::new(view_distance, storage)`, `LodStreamer::new()`, планировщики.
+6. `apply_view_distance()` — радиусы streaming и рендера, затем `apply_lod()` (кольца LOD,
+   полоса перехода, туман, `z_far`).
 7. Новый мир сразу пишет `world.meta` (чтобы в списке миров был seed и режим).
 
 ## Цикл кадра
@@ -98,8 +99,8 @@ CPU/GPU-времени (F3 или `--log-frames`).
 streamer.update(world, tasks, camera.position)     // I/O-результаты, выгрузка, заказ столбцов
 request_decor()                                    // радиус травяного декора при смене столбца
 request_foliage_tint()                             // карта оттенков при отходе на 1/4 стороны
-lod.update(streamer.center(), tasks) → remove_lod_tile(...)
-renderer.set_lod_clip(центр, (view_distance − 1.5) · 16)
+lod.update(streamer.center(), tasks) → remove_lod_tile(...)   // только плитки, чьё место уже закрыто
+renderer.set_lod_clip(центр, edge (или ∞ без LOD), blend)     // lod_blend(settings)
 apply_task_results()                               // до RESULTS_BUDGET = 3 мс
 light_scheduler.dispatch(..., LIGHT_DISPATCH_BUDGET = 1 мс)
 mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mesh + set_chunk_visibility
@@ -118,14 +119,18 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 Когда очередь столбцов, света и мешинга впервые пуста, в лог пишется «Начальная область
 загружена» со временем загрузки.
 
-## `apply_view_distance`
+## `apply_view_distance` и `apply_lod`
 
-Вызывается при открытии мира и смене дальности в настройках:
+- `apply_view_distance` — при открытии мира и смене дальности: `streamer.set_view_distance`,
+  `renderer.set_view_distance` (радиус обхода отсечения), затем `apply_lod`.
+- `apply_lod` — также при смене `lod_horizon`/`lod_detail`/`lod_blend`:
+  - `(edge, blend) = lod_blend(settings)`: край чанков `chunk_edge = (view_distance − 1.75) · 16`
+    и полоса перехода `lod_blend · 16` (не больше `edge − 16`);
+  - `lod.configure(edge − blend − 8, settings.lod_rings())`;
+  - туман: с дальним рельефом — до `horizon · 16 · 0.95`, начало с четверти; без него — от
+    `0.6 · edge` до `edge + 8`; `camera.z_far = fog_end · 1.5`.
 
-- туман: `fog_end = FAR_TERRAIN_RADIUS · 16 · 0.95` (край дальнего рельефа, ~3.9 км),
-  `fog_start = fog_end / 4`; `camera.z_far = fog_end · 1.5`;
-- `streamer.set_view_distance`, `renderer.set_view_distance` (радиус обхода отсечения),
-  `lod.set_inner_radius(view_distance − 2)`.
+Подробно — [lod.md](lod.md).
 
 ## Ввод (`input.rs`, обработчики в `app.rs`)
 
@@ -148,7 +153,8 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | F4 | Playing | выживание ↔ творческий |
 
 `creative_key` (только творческий): двойной пробел (`DOUBLE_TAP` 300 мс) — полёт, N — сквозь
-стены, T — следующая часть суток, G — остановить время, H — на поверхность.
+стены, T — следующая часть суток, G — остановить время, H — на поверхность, L — подсветка
+уровней дальнего рельефа (`renderer.set_lod_highlight`).
 
 Мышь (`on_mouse_button`): в игре ЛКМ — удар моба (`attack_mob`, если моб ближе блока),
 в творческом — мгновенное ломание, в выживании — удержание добычи (`attack_held` →
@@ -181,11 +187,22 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 ## Настройки (`settings.rs`)
 
-`Settings { view_distance (12; 4–32), fov (70; 50–110), sensitivity (1.0; 0.25–3.0, шаг 0.25), vsync (true) }`,
-файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются). Изменение — через
-`SettingChange` (`ViewDistance(±n)`, `Fov(±n)`, `Sensitivity(±n)`, `ToggleVsync`) из паузы или меню;
-`State::apply_pause_action` применяет его (дальность → `apply_view_distance`, vsync →
-`renderer.set_vsync`).
+| Поле | По умолчанию | Диапазон |
+|------|--------------|----------|
+| `view_distance` | 12 | 4–32 столбца |
+| `fov` | 70 | 50–110° |
+| `sensitivity` | 1.0 | 0.25–3.0, шаг 0.25 |
+| `vsync` | true | |
+| `lod_horizon` | 4 км | `LOD_HORIZONS` = 0 (выкл), 1, 2, 4, 8 |
+| `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
+| `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
+
+Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
+`clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`,
+`LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
+`State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
+`apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.
 
 ## Отладочный оверлей (F3)
 

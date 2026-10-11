@@ -18,17 +18,30 @@ saves/
   <мир>/                     имя каталога = название мира
     world.meta               ключ=значение: seed, игрок, режим, инвентарь, время, здоровье, сытость, спавн
     containers.txt           сундуки и печи всего мира (текст)
-    columns/<cx>_<cz>.bin    изменённые чанки столбца (бинарный формат VXCL)
+    regions/r.<rx>.<rz>.bin  изменённые чанки столбцов региона 32×32 (формат VXRG, zstd)
+    columns/<cx>_<cz>.bin    старый формат версии 1 (VXCL, файл на столбец) — только чтение
     map_<x>_<z>_x<scale>.png карты, сохранённые клавишей P
 ```
 
 ## `WorldStorage`
 
-Каталог одного мира без состояния — безопасно делится между потоками (`Arc`).
-`open(root)` создаёт `columns/`; `saved_columns()` — какие файлы столбцов есть;
-`load_column`/`save_column`; `load_meta` (`None` — нет файла) / `save_meta`;
-`load_containers`/`save_containers`. Любая запись — `write_atomically` (временный файл,
-`sync_all`, `rename`): при сбое остаётся старая или новая версия, а не обрезанная.
+Каталог одного мира, делится между потоками (`Arc`): столбцы читает и пишет поток
+ввода-вывода, метаданные — главный поток.
+
+- `regions: Mutex<HashMap<IVec2, Region>>` — прочитанные регионы держатся в памяти
+  **сжатыми** (килобайты на изменённый столбец): файл региона перезаписывается целиком.
+- `open(root)` создаёт `regions/`.
+- `saved_columns()` — столбцы с изменениями: все столбцы всех файлов регионов (регионы при
+  этом читаются в кэш; повреждённый — ошибка в лог) плюс старые `columns/*.bin`.
+- `load_column(column)` — из региона (`decompress_column`), иначе из старого файла
+  (`decode_legacy_column`).
+- `save_columns(&[(column, chunks)])` — пачка столбцов: группировка по регионам, каждый
+  затронутый регион перезаписывается **один раз**; пустой список чанков удаляет столбец
+  (пустой регион — удаляет файл). Только после записи региона удаляются старые файлы этих
+  столбцов — переезд из версии 1.
+- `load_meta` (`None` — нет файла) / `save_meta`, `load_containers`/`save_containers`.
+- Любая запись — `write_atomically` (временный файл, `sync_all`, `rename`): при сбое
+  остаётся старая или новая версия, а не обрезанная.
 
 ## `WorldMeta` (`world.meta`)
 
@@ -49,23 +62,41 @@ spawn=x,y,z
 Без `seed` файл отвергается (тест `meta_without_seed_is_rejected`); повреждённые метаданные —
 мир начинается заново с ошибкой в логе.
 
-## Формат столбца (`format.rs`)
+## Форматы (`format.rs`)
 
-Little-endian: `"VXCL"`, `FORMAT_VERSION: u16` (сейчас 1), `count: u16`, затем для каждого
-чанка `cy: i32`, `runs: u32` и серии `(length: u16, block: u16)` в порядке `Chunk::iter` (RLE).
-`decode_column` проверяет сигнатуру, версию, высоту чанка, длину серий и ID блоков
-(`BlockId::from_raw`).
+Little-endian. **Файл региона** (`REGION_SIZE` = 32 → 32×32 столбца, `region_of(column)` —
+регион и координаты внутри, корректно для отрицательных):
+
+```
+magic "VXRG" · version u16 (FORMAT_VERSION = 2) · count u16
+столбец × count (по возрастанию z, затем x):
+  x, z u8, u8 · length u32 · data — кадр zstd (уровень 9, с контрольной суммой)
+```
+
+**Чанки столбца** (внутри кадра zstd; так же — после заголовка старого файла):
+`count u16`, затем для каждого чанка `cy i32`, `runs u32` и серии `(length u16, block u16)` в
+порядке `Chunk::iter` (RLE). zstd поверх RLE убирает повторы между сериями и чанками:
+настоящий столбец рельефа целиком — ~4.8× меньше, чем RLE.
+
+**Версия 1** (`columns/<cx>_<cz>.bin`, magic `"VXCL"`, version 1, затем чанки без сжатия) —
+читается и переезжает в регион при следующей записи столбца.
+
+Проверки при чтении: сигнатура, версия, контрольная сумма zstd, предел распакованного
+размера (`MAX_COLUMN_BYTES`), высота чанка, длины серий, ID блоков (`BlockId::from_raw`).
+
+API: `region_of`, `compress_column`/`decompress_column`, `encode_region`/`decode_region`,
+`decode_legacy_column`.
 
 **Любое изменение формата — новая `FORMAT_VERSION` и тест совместимости** (чтение старых
-файлов).
+файлов, как `reads_legacy_column_files` / `legacy_column_files_are_read_and_migrated`).
 
 ## Когда пишется
 
-- Выгрузка столбца с изменёнными чанками → `IoJob::Save`.
+- Выгрузка столбцов с изменёнными чанками → одна `IoJob::Save(Vec<столбцов>)` за кадр.
 - Автосохранение раз в 60 с (`State::autosave`): все изменённые загруженные столбцы + meta.
 - Выход в меню / закрытие окна: `ChunkStreamer::flush` ждёт записи (до 10 с) + meta.
 
-Файл столбца перезаписывается целиком изменёнными чанками этого столбца — поэтому
+Сохранение столбца перезаписывается целиком изменёнными чанками этого столбца — поэтому
 прочитанные с диска чанки вставляются через `World::insert_modified_chunk`.
 
 ## Список миров (главное меню)
@@ -78,7 +109,9 @@ Little-endian: `"VXCL"`, `FORMAT_VERSION: u16` (сейчас 1), `count: u16`, �
 
 ## Тесты
 
-Круговая запись столбца на диск, метаданные необязательны и проходят круг, список миров и
-неповторяющиеся имена, отказ без seed; `format.rs` — круговая упаковка случайных чанков, RLE
-сжимает однородный чанк, повреждённые файлы отвергаются. `storage::tests::TempDir` —
-временный каталог для тестов (используется и в streaming).
+`storage/mod.rs`: `column_round_trips_through_disk`, `legacy_column_files_are_read_and_migrated`,
+`meta_round_trips_and_is_optional`, `worlds_are_listed_and_new_names_do_not_collide`,
+`meta_without_seed_is_rejected`. `format.rs`: `round_trips_random_chunks`,
+`reads_legacy_column_files`, `compression_beats_rle`, `generated_column_compresses_well`,
+`region_round_trips_and_region_of_wraps_negative_columns`, `rejects_corrupted_data`.
+`storage::tests::TempDir` — временный каталог для тестов (используется и в streaming).

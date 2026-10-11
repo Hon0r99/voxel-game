@@ -12,9 +12,10 @@
 
 | Шейдер | Rust | Точки входа | Привязки |
 |--------|------|-------------|----------|
-| `block.wgsl` + `shadow.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`/`fs_main` (opaque, translucent), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения |
-| `lod.wgsl` + `shadow.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
+| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`/`fs_main` (opaque, translucent), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения |
+| `lod.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
+| `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
 | `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
 | `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: дробный сдвиг `drift` |
 | `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
@@ -34,8 +35,8 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `held_light` (полностью) |
-| `lod.wgsl` | `emissive_layers` (единственный, кому нужно `lod`) |
+| `lod.wgsl` | `lod_view` (самый длинный) |
+| `block.wgsl` | `held_light` |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl` | `time` |
 
@@ -51,7 +52,8 @@
 - `block.wgsl`: `position`, `uv`, `lighting` (`u32`, раскладка `BlockVertex` —
   [world-meshing.md](world-meshing.md#вершина-blockvertex-12-байт)) + `chunk_origin`
   (per-instance, location 3). `decode()` общий для основного прохода и теней.
-- `lod.wgsl`: `position: vec3<f32>`, `layer: u32`, `shade: f32` (`LodVertex`).
+- `lod.wgsl`: `position: vec3<f32>`, `data: u32` (слой, сторона, уровень — `LodVertex`);
+  UV считаются по мировым координатам (`face_uv`).
 - `models.wgsl`: позиция и уже освещённый цвет (CPU).
 
 ## Константы, продублированные в WGSL
@@ -62,7 +64,7 @@
 | `DECOR_FACE = 7u`, `DECOR_DISTANCE = 64.0` (block) | `meshing::DECOR_FACE`, `DECOR_DISTANCE` | `decor_constants_in_shader_match_mesher` |
 | `CASCADE_COUNT = 4`, `SHADOW_SIZE = 2048.0`, `array<mat4x4<f32>, 4>` | `shadows::CASCADE_COUNT`, `SHADOW_SIZE` | `shadow_constants_in_shader_match_cascades` |
 | `SUB = 16.0` (block) | `meshing::SUB` | — |
-| `TEXTURE_SIZE = 16.0` (block, sprites) | `BLOCK_TEXTURE_SIZE` | — |
+| `TEXTURE_SIZE = 16.0` (surface, sprites) | `BLOCK_TEXTURE_SIZE` | — |
 | `MAX_CLOUD_RADIUS = 512.0` (clouds) | `renderer::MAX_CLOUD_RADIUS` | — |
 | `FONT_LAYER = 0xffffffffu` (ui) | `ui::FONT_LAYER` | — |
 | `FACE_SHADE`, `FACE_NORMAL` порядок | `Face` + `CROSS_FACE`(6), `DECOR_FACE`(7) | — |
@@ -73,7 +75,7 @@
 
 - **Reversed-Z:** основной проход сравнивает `Greater`, глубина очищается 0; карты теней —
   обычная глубина (`LessEqual`, очистка 1).
-- `sample_crisp` (block, sprites) — пиксельная чёткость при линейном анизотропном сэмплере.
+- `sample_crisp` (surface.wgsl — для блоков и LOD; своя копия в sprites) — пиксельная чёткость при линейном анизотропном сэмплере.
 - Туман — по горизонтальному расстоянию, `smoothstep(fog_start, fog_end, d)`.
 - Альфа-вырез `< 0.5 → discard` (листва, растения) и в проходе теней.
 - Маски слоёв (`tint_layers`, `emissive_layers`) — `vec4<u32>`, бит `layer % 32` в слове `layer / 32`.

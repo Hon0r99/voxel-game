@@ -36,13 +36,13 @@
 | Документ | О чём |
 |----------|-------|
 | [streaming.md](streaming.md) | `ChunkStreamer`, `LightScheduler`, `MeshScheduler`, `WorldJob`, приоритеты, ревизии, `TaskPool`, поток ввода-вывода |
-| [storage.md](storage.md) | Каталог мира, `world.meta`, формат столбца `VXCL`, список миров |
+| [storage.md](storage.md) | Каталог мира, `world.meta`, регионы 32×32 столбца (RLE + zstd), перенос старого формата, список миров |
 
 ## Дальний рельеф
 
 | Документ | О чём |
 |----------|-------|
-| [lod.md](lod.md) | Весь конвейер LOD: плитки и уровни, квадродерево, построение меша, загрузка на GPU, `lod.wgsl`, тени, оттенки, туман; как менять |
+| [lod.md](lod.md) | Весь конвейер LOD: кольца уровней из настроек, квадродерево, жадный меш плиток, загрузка на GPU, `lod.wgsl`, плавный переход от чанков (`surface.wgsl`), тени, туман; как менять |
 
 ## Рендерер
 
@@ -69,7 +69,7 @@
 | `src/main.rs`, `src/app.rs`, `src/input.rs`, `src/settings.rs`, `src/frame_stats.rs` | [app.md](app.md) |
 | `src/bench.rs` | [testing-and-tools.md](testing-and-tools.md) |
 | `src/tasks.rs`, `src/streaming/mod.rs`, `jobs.rs`, `light_scheduler.rs`, `mesh_scheduler.rs` | [streaming.md](streaming.md) |
-| `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl` | [lod.md](lod.md) |
+| `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |
 | `src/storage/mod.rs`, `src/storage/format.rs` | [storage.md](storage.md) |
 | `src/world/mod.rs`, `block.rs`, `chunk.rs`, `shape.rs`, `raycast.rs` | [world-blocks-chunks.md](world-blocks-chunks.md) |
 | `src/world/lighting.rs` | [world-lighting.md](world-lighting.md) |

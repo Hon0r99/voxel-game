@@ -10,7 +10,7 @@
 [`clouds.rs`](../src/renderer/clouds.rs) + [`clouds.wgsl`](../shaders/clouds.wgsl) ·
 [`post.rs`](../src/renderer/post.rs) + [`post.wgsl`](../shaders/post.wgsl), [`bloom.wgsl`](../shaders/bloom.wgsl) ·
 [`shafts.rs`](../src/renderer/shafts.rs) + [`shafts.wgsl`](../shaders/shafts.wgsl) ·
-освещение блоков — `fs_main` в [`block.wgsl`](../shaders/block.wgsl)
+освещение блоков — `fs_main` в [`block.wgsl`](../shaders/block.wgsl), вода и `sample_crisp` — [`surface.wgsl`](../shaders/surface.wgsl) (общий с дальним рельефом)
 
 **Связано:** [renderer.md](renderer.md) · [renderer-shadows.md](renderer-shadows.md) ·
 [world-lighting.md](world-lighting.md) · [app.md](app.md#атмосфера-и-дымка) · [shaders.md](shaders.md)
@@ -36,8 +36,9 @@
 
 ## Туман и дымка
 
-- Дальность — от `App::apply_view_distance`: до края дальнего рельефа (~3.9 км), начало —
-  с четверти ([lod.md](lod.md#связь-с-остальным-кадром)).
+- Дальность — от `App::apply_lod`: с дальним рельефом — до его горизонта (`lod_horizon`,
+  по умолчанию 4 км · 0.95), начало с четверти; без него — от `0.6 · edge` до края чанков
+  ([lod.md](lod.md#связь-с-остальным-кадром)).
 - Дымка биома (`Biome::haze`): цвет умножает небо, плотность сжимает туман:
   `start · density`, `end · (0.5 + 0.5 · density)`.
 - Под водой — свой туман `UNDERWATER_FOG_COLOR`, `0.5..22` блока; небо и облака не рисуются.
