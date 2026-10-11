@@ -28,6 +28,8 @@
 pub struct ChunkMesh {
     pub opaque: MeshData,        // кубы, формы, листва, растения, стекло — порциями
     pub opaque_parts: [u32; OPAQUE_PARTS], // конец каждой порции в opaque.indices
+    pub quads: Vec<PackedQuad>,  // сплошные грани кубов (жадный мешинг) — по сторонам
+    pub quad_parts: [u32; 6],    // конец квадов каждой стороны (SIDE_ORDER)
     pub translucent: MeshData,   // вода, лёд (RenderLayer::Translucent)
     pub decor: MeshData,         // пучки травы (только рядом с игроком)
     pub visibility: ChunkVisibility,
@@ -43,7 +45,9 @@ pub struct MeshData { pub vertices: Vec<BlockVertex>, pub indices: Vec<u16> }
 конце `concat` сдвигает индексы и пишет концы порций в `opaque_parts`):
 
 - 0–5 — **сплошные грани по сторонам** в порядке `SIDE_ORDER` = +X, +Y, +Z, −X, −Y, −Z
-  (`side_part(face)`): грани кубов и параллелепипедов форм, у текстуры которых нет просветов.
+  (`side_part(face)`): грани параллелепипедов форм (полублоки, брусья, кровати), у текстуры
+  которых нет просветов. Сплошные грани кубов — не здесь, а упакованными квадами `quads`
+  с теми же сторонами и порядком (`quad_parts`).
   Порядок «по кругу»: видимые из камеры стороны (по одной на ось) чаще всего идут подряд и
   рисуются одной отрисовкой.
 - 6 = `CUTOUT_PART` — **вырезанное**: листва (пышные грани и пластинки), растения-«крестики»,
@@ -72,6 +76,31 @@ pub struct MeshData { pub vertices: Vec<BlockVertex>, pub indices: Vec<u16> }
 **Раскладка должна совпадать с `decode`/`vs_main` в `block.wgsl`** (тест
 `vertex_packing_round_trips` проверяет упаковку; валидация шейдера — `cargo test`).
 Мировое смещение чанка — не в вершине, а в per-instance атрибуте (слот `ChunkPool`).
+
+## Упакованный квад `PackedQuad` (12 байт)
+
+Сплошная грань куба из жадного цикла (не полупрозрачная, текстура без просветов) — одно
+описание вместо 4 вершин и 6 индексов (60 байт). Вода, лёд, стекло, листва, формы, растения
+и декор остаются на `BlockVertex`.
+
+| Слово | Биты | Значение |
+|-------|------|----------|
+| 0 | 0–11 | x, y, z угла квада в чанке (по 4 бита) |
+| | 12–14 | сторона (`Face::index`) |
+| | 15–18, 19–22 | ширина − 1 (по оси u стороны, `FACE_UV_AXES`), высота − 1 (по оси v) |
+| | 23 | диагональ разбиения через углы 1 и 3 (`split_through_1_3`) |
+| 1 | 0–7 | слой texture array |
+| | 8–15 | AO четырёх углов (по 2 бита) |
+| | 16–31 | небесный свет углов (по 4 бита) |
+| 2 | 0–15 | свет блоков углов (по 4 бита) |
+
+Вершины восстанавливает `quad_vertex` в `block.wgsl` (`vs_quad`, `vs_shadow_quad`): собирает
+ту же упаковку `BlockVertex`, что дал бы `push_quad`, и дальше идёт общий `block_vertex` —
+результат совпадает до бита. Таблицы `FACE_CORNERS`, `CORNER_UVS`, `FACE_UV_AXES` в шейдере
+сверяет тест `quad_tables_in_shader_match_mesher`, развёртку на CPU (`PackedQuad::vertices`,
+только в тестах) с `push_quad` — `packed_quad_expands_to_the_vertices_of_push_quad`. Тесты
+мешера разворачивают квады обратно в `opaque` (`mesh_of` → `expanded`) и проверяют геометрию
+как раньше.
 
 ## `build_chunk_mesh`
 
@@ -134,6 +163,8 @@ pub struct MeshData { pub vertices: Vec<BlockVertex>, pub indices: Vec<u16> }
 освещённых граней, отсечение граней через границу чанка, вода в полупрозрачном меше,
 внешняя поверхность сплошного чанка, AO, растения, полублоки, обход граней, жадный мешер
 покрывает ту же площадь, что наивный (`greedy_mesh_covers_same_area_as_naive_faces`),
-порции по сторонам и вырезанное (`opaque_parts_hold_one_side_each_and_cutout_last`);
+порции по сторонам и вырезанное (`opaque_parts_hold_one_side_each_and_cutout_last`),
+упакованные квады (`packed_quad_expands_to_the_vertices_of_push_quad`,
+`quad_tables_in_shader_match_mesher`);
 `visibility.rs` — туннель, разные карманы, уникальность битов пар.
 Замер: `cargo test --release bench_meshing -- --ignored --nocapture` (цель ≤ 0.25 мс на чанк с копией окрестности).

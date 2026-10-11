@@ -11,7 +11,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-use super::{block_vertex_layout, camera::Frustum, chunk_instance_layout};
+use super::{PipelinePair, block_vertex_layout, camera::Frustum, chunk_instance_layout};
 
 /// Число каскадов (`CASCADE_COUNT` в block.wgsl).
 pub const CASCADE_COUNT: usize = 4;
@@ -75,8 +75,9 @@ pub struct ShadowMap {
     views: [wgpu::TextureView; CASCADE_COUNT],
     /// Грани с альфа-вырезом (листва, растения): просветы не отбрасывают тень.
     pipeline: wgpu::RenderPipeline,
-    /// Сплошные грани: только глубина, без фрагментного шейдера — самый быстрый путь.
-    solid_pipeline: wgpu::RenderPipeline,
+    /// Сплошные грани: только глубина, без фрагментного шейдера — самый быстрый путь;
+    /// для вершинных мешей и для упакованных квадов.
+    solid_pipelines: PipelinePair,
     /// Группа 2 основного прохода: карты каскадов и сэмплер сравнения.
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
@@ -117,10 +118,12 @@ impl Default for Schedule {
 }
 
 impl ShadowMap {
-    /// `layout` — раскладка пайплайна теней (кадр + текстуры блоков для альфа-выреза).
+    /// `layout` — раскладка пайплайна теней (кадр + текстуры блоков для альфа-выреза),
+    /// `quad_layout` — она же с группой упакованных квадов.
     pub fn new(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
+        quad_layout: &wgpu::PipelineLayout,
         shader: &wgpu::ShaderModule,
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -196,15 +199,17 @@ impl ShadowMap {
             ],
         });
 
-        let create_pipeline = |label, fragment: Option<wgpu::FragmentState>| {
+        // Квады берут из вершинных буферов только смещения чанков.
+        let buffers = [Some(block_vertex_layout()), Some(chunk_instance_layout())];
+        let create_pipeline = |label, fragment: Option<wgpu::FragmentState>, quads: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(layout),
+                layout: Some(if quads { quad_layout } else { layout }),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some("vs_shadow"),
+                    entry_point: Some(if quads { "vs_shadow_quad" } else { "vs_shadow" }),
                     compilation_options: Default::default(),
-                    buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
+                    buffers: &buffers[usize::from(quads)..],
                 },
                 fragment,
                 primitive: primitive(device),
@@ -222,13 +227,17 @@ impl ShadowMap {
                 compilation_options: Default::default(),
                 targets: &[],
             }),
+            false,
         );
-        let solid_pipeline = create_pipeline("shadow-solid-pipeline", None);
+        let solid_pipelines = PipelinePair {
+            vertices: create_pipeline("shadow-solid-pipeline", None, false),
+            quads: create_pipeline("shadow-quad-pipeline", None, true),
+        };
 
         Self {
             views,
             pipeline,
-            solid_pipeline,
+            solid_pipelines,
             bind_group_layout,
             bind_group,
             schedule: Schedule::default(),
@@ -239,8 +248,8 @@ impl ShadowMap {
         &self.pipeline
     }
 
-    pub fn solid_pipeline(&self) -> &wgpu::RenderPipeline {
-        &self.solid_pipeline
+    pub fn solid_pipelines(&self) -> &PipelinePair {
+        &self.solid_pipelines
     }
 
     /// Слой карты каскада `index`.

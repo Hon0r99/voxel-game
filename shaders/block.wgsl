@@ -184,8 +184,69 @@ fn decode(input: VertexInput) -> Decoded {
     return out;
 }
 
+// Упакованные квады (`PackedQuad` в meshing.rs, `QUAD_GROUP` в renderer/chunk_pool.rs): по три
+// слова на квад. Binding 0–1 группы 3 — копия кадра полупрозрачного прохода (water.wgsl).
+@group(3) @binding(2)
+var<storage, read> quads: array<u32>;
+
+// Углы граней, UV углов и оси UV сторон — как `FACE_CORNERS`, `CORNER_UVS` и `FACE_UV_AXES`
+// в meshing.rs (тест `quad_tables_in_shader_match_mesher`).
+var<private> FACE_CORNERS: array<array<vec3<u32>, 4>, 6> = array<array<vec3<u32>, 4>, 6>(
+    array<vec3<u32>, 4>(vec3<u32>(1u, 0u, 1u), vec3<u32>(1u, 0u, 0u), vec3<u32>(1u, 1u, 0u), vec3<u32>(1u, 1u, 1u)),
+    array<vec3<u32>, 4>(vec3<u32>(0u, 0u, 0u), vec3<u32>(0u, 0u, 1u), vec3<u32>(0u, 1u, 1u), vec3<u32>(0u, 1u, 0u)),
+    array<vec3<u32>, 4>(vec3<u32>(0u, 1u, 1u), vec3<u32>(1u, 1u, 1u), vec3<u32>(1u, 1u, 0u), vec3<u32>(0u, 1u, 0u)),
+    array<vec3<u32>, 4>(vec3<u32>(0u, 0u, 0u), vec3<u32>(1u, 0u, 0u), vec3<u32>(1u, 0u, 1u), vec3<u32>(0u, 0u, 1u)),
+    array<vec3<u32>, 4>(vec3<u32>(0u, 0u, 1u), vec3<u32>(1u, 0u, 1u), vec3<u32>(1u, 1u, 1u), vec3<u32>(0u, 1u, 1u)),
+    array<vec3<u32>, 4>(vec3<u32>(1u, 0u, 0u), vec3<u32>(0u, 0u, 0u), vec3<u32>(0u, 1u, 0u), vec3<u32>(1u, 1u, 0u)),
+);
+var<private> CORNER_UVS: array<vec2<u32>, 4> = array<vec2<u32>, 4>(
+    vec2<u32>(0u, 1u), vec2<u32>(1u, 1u), vec2<u32>(1u, 0u), vec2<u32>(0u, 0u),
+);
+var<private> FACE_UV_AXES: array<vec2<u32>, 6> = array<vec2<u32>, 6>(
+    vec2<u32>(2u, 1u), vec2<u32>(2u, 1u), vec2<u32>(0u, 2u), vec2<u32>(0u, 2u), vec2<u32>(0u, 1u), vec2<u32>(0u, 1u),
+);
+
+// Вершина упакованного квада — та же, что дал бы `push_quad` (упаковка `BlockVertex`).
+// `vertex` = 4 · квад + угол (общий буфер индексов, `base_vertex` — первый квад отрисовки);
+// диагональ через углы 1 и 3 — те же индексы на углах, сдвинутых на один.
+fn quad_vertex(vertex: u32, chunk_origin: vec3<f32>) -> VertexInput {
+    let quad = vertex >> 2u;
+    let shape = quads[quad * 3u];
+    let light = quads[quad * 3u + 1u];
+    let block = quads[quad * 3u + 2u];
+    let corner = ((vertex & 3u) + ((shape >> 23u) & 1u)) & 3u;
+    let face = (shape >> 12u) & 7u;
+    let axes = FACE_UV_AXES[face];
+    var extent = vec3<u32>(1u);
+    extent[axes.x] = ((shape >> 15u) & 15u) + 1u;
+    extent[axes.y] = ((shape >> 19u) & 15u) + 1u;
+    let origin = vec3<u32>(shape & 15u, (shape >> 4u) & 15u, (shape >> 8u) & 15u);
+    // Со сдвигом на блок, как `POSITION_BIAS` в meshing.rs.
+    let position = (origin + FACE_CORNERS[face][corner] * extent) * 16u + vec3<u32>(16u);
+    let uv = CORNER_UVS[corner] * vec2<u32>(extent[axes.x], extent[axes.y]) * 16u;
+    var input: VertexInput;
+    input.position = position.x | (position.y << 9u) | (position.z << 18u) | (face << 27u);
+    input.uv = uv.x | (uv.y << 10u);
+    input.lighting = (light & 0xffu)
+        | (((light >> (16u + 4u * corner)) & 15u) << 8u)
+        | (((block >> (4u * corner)) & 15u) << 12u)
+        | (((light >> (8u + 2u * corner)) & 3u) << 16u);
+    input.chunk_origin = chunk_origin;
+    return input;
+}
+
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
+    return block_vertex(input);
+}
+
+// Упакованные квады: вершина из буфера квадов, дальше — как у `vs_main`.
+@vertex
+fn vs_quad(@builtin(vertex_index) vertex: u32, @location(3) chunk_origin: vec3<f32>) -> VertexOutput {
+    return block_vertex(quad_vertex(vertex, chunk_origin));
+}
+
+fn block_vertex(input: VertexInput) -> VertexOutput {
     let decoded = decode(input);
     let sky_light = f32((input.lighting >> 8u) & 15u);
     let block_light = f32((input.lighting >> 12u) & 15u);
@@ -503,6 +564,15 @@ struct ShadowOutput {
 
 @vertex
 fn vs_shadow(input: VertexInput) -> ShadowOutput {
+    return shadow_vertex(input);
+}
+
+@vertex
+fn vs_shadow_quad(@builtin(vertex_index) vertex: u32, @location(3) chunk_origin: vec3<f32>) -> ShadowOutput {
+    return shadow_vertex(quad_vertex(vertex, chunk_origin));
+}
+
+fn shadow_vertex(input: VertexInput) -> ShadowOutput {
     let decoded = decode(input);
     var output: ShadowOutput;
     output.clip_position = frame.shadow_view_proj * vec4<f32>(decoded.world_position, 1.0);

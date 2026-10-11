@@ -36,7 +36,8 @@
 - Генерация — чистая функция seed и координат; никакой зависимости от порядка генерации или загруженных чанков ([docs/world-generation.md](docs/world-generation.md)).
 - Свет и мешинг отправляют только `LightScheduler` / `MeshScheduler`; принимается только последняя ревизия ([docs/streaming.md](docs/streaming.md)).
 - Новые блоки, текстуры, предметы — только в конец таблиц (ID на диске); изменение формата столбца — новая `FORMAT_VERSION` и тест ([docs/storage.md](docs/storage.md)).
-- `FrameUniform` растёт только дописыванием в конец; упаковка `BlockVertex` совпадает с `block.wgsl`; после правок шейдеров — `cargo test` ([docs/shaders.md](docs/shaders.md)).
+- `FrameUniform` растёт только дописыванием в конец; упаковка `BlockVertex` и `PackedQuad` совпадает с `block.wgsl` (`decode`, `quad_vertex`); после правок шейдеров — `cargo test` ([docs/shaders.md](docs/shaders.md)).
+- Непрозрачный меш чанка — порции по сторонам (`SIDE_ORDER`) + вырезанное; сплошные грани кубов — упакованные квады. Текстура блока с прозрачными пикселями — в `TextureId::has_holes`, иначе просветы станут сплошными в тенях ([docs/world-meshing.md](docs/world-meshing.md)).
 - Цикл кадра: с vsync — `RedrawRequested` + `ControlFlow::Wait`, без vsync — из `about_to_wait`; не возвращать `ControlFlow::Poll` с безусловным `request_redraw` ([docs/app.md](docs/app.md)).
 - Глубина обратная (reversed-Z): очистка 0, сравнение `Greater` ([docs/renderer.md](docs/renderer.md)). Мир рисуется двумя проходами: полупрозрачное — после копии кадра, с глубиной только для чтения; ничто во втором проходе не пишет глубину ([docs/water.md](docs/water.md)). С SSAO перед ними — проход глубины; отбрасывание пикселей чанков — только через `surface_color` (общая для `fs_depth` и `fs_main`), иначе в глубине дыры ([docs/ssao.md](docs/ssao.md)).
 - Раскладка интерфейса — одни функции для отрисовки и попадания клика (`hud.rs`, `menu.rs`, [docs/ui.md](docs/ui.md)).
@@ -46,6 +47,6 @@
 Особенность `glam 0.34`: функции камеры убраны из `Mat4` — использовать `glam::camera::rh::view::look_to_mat4` и `glam::camera::rh::proj::directx::perspective` (глубина [0, 1], как в WebGPU).
 
 Следующее:
-- оптимизация производительности — [docs/performance-plan.md](docs/performance-plan.md) (замеры `bench_render` в 5K, этапы: тени → проход глубины → разрешение 3D → вода/SSAO → геометрия → CPU). Каждое изменение сравнивать `bench_render` до и после;
-- идеи из сторонних движков — [docs/reference-ideas.md](docs/reference-ideas.md): цветокоррекция, цветной рассеянный свет, ночное небо, листья и светлячки, отладочные режимы F5–F8, FXAA, метрики пула сделаны; упакованные квады (фаза S) — после этапов 1–2 плана производительности;
+- оптимизация производительности — [docs/performance-plan.md](docs/performance-plan.md) (замеры `bench_render` в 5K). Этапы 1–2 (тени, проход глубины) и фаза S сделаны: 5K 22–26 → 14–19 мс. Дальше — разрешение 3D (этап 3), вода/SSAO (этап 4). Каждое изменение сравнивать `bench_render` до и после;
+- идеи из сторонних движков — [docs/reference-ideas.md](docs/reference-ideas.md): цветокоррекция, цветной рассеянный свет, ночное небо, листья и светлячки, отладочные режимы F5–F8, FXAA, метрики пула, упакованные квады (фаза S) сделаны;
 - механики выживания (README, раздел 12): кровать, прочность и фермерство выполнены; дальше дверь, лестница, забор. Броня, новые враждебные мобы и текущие жидкости отложены.

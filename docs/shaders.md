@@ -12,7 +12,7 @@
 
 | Шейдер | Rust | Точки входа | Привязки |
 |--------|------|-------------|----------|
-| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `fs_depth` (проход глубины), `fs_main` (opaque), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения; 3 (только translucent): копия кадра + глубина ([water.md](water.md)) |
+| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/mod.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `vs_quad` (упакованные квады), `fs_depth` (проход глубины), `fs_main` (opaque), `fs_main_prepassed` (после прохода глубины), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`vs_shadow_quad`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер; 2: карты теней + сэмплер сравнения; 3: binding 0–1 (только translucent) — копия кадра + глубина ([water.md](water.md)), binding 2 (только квады) — `quads`, storage `PackedQuad` ([world-meshing.md](world-meshing.md#упакованный-квад-packedquad-12-байт)) |
 | `lod.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
 | `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
@@ -56,7 +56,10 @@
 
 - `block.wgsl`: `position`, `uv`, `lighting` (`u32`, раскладка `BlockVertex` —
   [world-meshing.md](world-meshing.md#вершина-blockvertex-12-байт)) + `chunk_origin`
-  (per-instance, location 3). `decode()` общий для основного прохода и теней.
+  (per-instance, location 3). `decode()` общий для основного прохода и теней. Упакованные
+  квады (`vs_quad`, `vs_shadow_quad`): из вершинных буферов только `chunk_origin`, остальное —
+  `quad_vertex` из storage `quads` (раскладка `PackedQuad`) собирает ту же упаковку
+  `BlockVertex` и передаёт в общий `block_vertex`/`shadow_vertex`.
 - `lod.wgsl`: `position: vec3<f32>`, `data: u32` (слой, сторона, уровень — `LodVertex`);
   UV считаются по мировым координатам (`face_uv`).
 - `models.wgsl`: позиция и уже освещённый цвет (CPU).

@@ -32,10 +32,11 @@ pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
 use camera::Frustum;
 pub use chunk_pool::PoolMemory;
-use chunk_pool::{ChunkPool, MeshRange};
+use chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange, QuadRange};
 
 use std::{
     collections::HashMap,
+    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -336,6 +337,9 @@ struct GpuChunkMesh {
     opaque: Option<MeshRange>,
     /// Концы порций непрозрачного меша: стороны (`SIDE_ORDER`) и вырезанное.
     opaque_parts: [u32; OPAQUE_PARTS],
+    /// Упакованные квады сплошных граней кубов и концы их порций по сторонам.
+    quads: Option<QuadRange>,
+    quad_parts: [u32; 6],
     translucent: Option<MeshRange>,
     decor: Option<MeshRange>,
     /// Меш строился с декором (даже если травы в чанке нет).
@@ -655,7 +659,7 @@ impl Renderer {
             config.height,
         );
         let map = MapOverlay::new(&device, config.format);
-        let chunk_pool = ChunkPool::new(&device);
+        let chunk_pool = ChunkPool::new(&device, &pipelines.quad_layout);
         let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let weather = WeatherRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let particles = ParticleRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
@@ -966,6 +970,9 @@ impl Renderer {
         {
             self.chunk_pool.release(range);
         }
+        if let Some(quads) = chunk.quads {
+            self.chunk_pool.release_quads(quads);
+        }
         self.chunk_pool.release_slot(chunk.slot);
     }
 
@@ -1019,7 +1026,8 @@ impl Renderer {
             &mesh.decor.vertices,
             &mesh.decor.indices,
         );
-        if opaque.is_none() && translucent.is_none() && decor.is_none() {
+        let quads = pool.upload_quads(&self.device, &self.queue, &mesh.quads);
+        if opaque.is_none() && translucent.is_none() && decor.is_none() && quads.is_none() {
             return;
         }
         let origin = pos.origin().as_vec3();
@@ -1028,7 +1036,8 @@ impl Renderer {
             .opaque
             .vertices
             .iter()
-            .any(|vertex| vertex.sky_light() > 0);
+            .any(|vertex| vertex.sky_light() > 0)
+            || mesh.quads.iter().any(|quad| quad.has_sky_light());
         if casts_shadow {
             self.invalidate_shadows_of_chunk(origin);
         }
@@ -1039,6 +1048,8 @@ impl Renderer {
             origin,
             opaque,
             opaque_parts: mesh.opaque_parts,
+            quads,
+            quad_parts: mesh.quad_parts,
             translucent,
             decor,
             decor_built: with_decor,
@@ -1318,31 +1329,23 @@ impl Renderer {
         // Списки отрисовок кадра подряд в одном буфере: основной проход, проход глубины,
         // полупрозрачное, тени. Непрозрачное — только стороны, видимые из камеры.
         let mut draws = Vec::new();
-        let push_opaque = |draws: &mut Vec<_>, chunk: &GpuChunkMesh, mask: u32| {
-            if let Some(range) = chunk.opaque {
-                range.push_parts(draws, chunk.slot, &chunk.opaque_parts, mask);
-            }
-        };
         // Травяной декор — тем же непрозрачным пайплайном, только у ближних чанков.
         let decor_reach = (DECOR_DISTANCE + CHUNK_SIZE as f32).powi(2);
-        let decor_draws = |draws: &mut Vec<_>| {
-            draws.extend(
-                visible
-                    .iter()
-                    .filter(|chunk| {
-                        (chunk.center() - camera.position)
-                            .with_y(0.0)
-                            .length_squared()
-                            < decor_reach
-                    })
-                    .filter_map(|chunk| Some(chunk.decor?.draw_args(chunk.slot))),
-            );
-        };
-        for chunk in &visible {
-            push_opaque(&mut draws, chunk, chunk.sides_seen_from(camera.position));
-        }
-        decor_draws(&mut draws);
-        let opaque_draws = 0..draws.len();
+        let decor: Vec<_> = visible
+            .iter()
+            .filter(|chunk| {
+                (chunk.center() - camera.position)
+                    .with_y(0.0)
+                    .length_squared()
+                    < decor_reach
+            })
+            .filter_map(|chunk| Some(chunk.decor?.draw_args(chunk.slot)))
+            .collect();
+        let seen: Vec<(&GpuChunkMesh, u32)> = visible
+            .iter()
+            .map(|chunk| (*chunk, chunk.sides_seen_from(camera.position)))
+            .collect();
+        let opaque_draws = ChunkDraws::collect(&mut draws, &seen, &decor);
 
         // Проход глубины: сплошные грани чанков вне полосы перехода к LOD — без фрагментного
         // шейдера, остальное (вырезанное, полоса, декор) — с `fs_depth`.
@@ -1351,24 +1354,25 @@ impl Renderer {
                 .iter()
                 .map(|chunk| chunk.inside_lod_clip(self.lod_clip))
                 .collect();
-            let start = draws.len();
-            for (chunk, _) in visible.iter().zip(&plain).filter(|(_, plain)| **plain) {
-                let sides = chunk.sides_seen_from(camera.position) & SOLID_PARTS;
-                push_opaque(&mut draws, chunk, sides);
-            }
-            let middle = draws.len();
-            for (chunk, &plain) in visible.iter().zip(&plain) {
-                let sides = chunk.sides_seen_from(camera.position);
-                push_opaque(
-                    &mut draws,
-                    chunk,
-                    if plain { sides & !SOLID_PARTS } else { sides },
-                );
-            }
-            decor_draws(&mut draws);
-            (start..middle, middle..draws.len())
+            let solid: Vec<_> = seen
+                .iter()
+                .zip(&plain)
+                .filter(|(_, plain)| **plain)
+                .map(|(&(chunk, sides), _)| (chunk, sides & SOLID_PARTS))
+                .collect();
+            let shaded: Vec<_> = seen
+                .iter()
+                .zip(&plain)
+                .map(|(&(chunk, sides), &plain)| {
+                    (chunk, if plain { sides & !SOLID_PARTS } else { sides })
+                })
+                .collect();
+            (
+                ChunkDraws::collect(&mut draws, &solid, &[]),
+                ChunkDraws::collect(&mut draws, &shaded, &decor),
+            )
         } else {
-            (0..0, 0..0)
+            Default::default()
         };
 
         // Полупрозрачные — от дальних к ближним, чтобы смешивание было корректным.
@@ -1387,11 +1391,15 @@ impl Renderer {
                 .map(|(chunk, range)| range.draw_args(chunk.slot)),
         );
         let translucent_draws = translucent_start..draws.len();
-        stats.triangles = draws[opaque_draws.clone()]
-            .iter()
-            .chain(&draws[translucent_draws.clone()])
-            .map(|args| args.index_count / 3)
-            .sum();
+        stats.triangles = [
+            opaque_draws.vertices.clone(),
+            opaque_draws.quads.clone(),
+            translucent_draws.clone(),
+        ]
+        .into_iter()
+        .flat_map(|range| &draws[range])
+        .map(|args| args.index_count / 3)
+        .sum();
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения,
         // кроме подземных без небесного света. Сплошные грани — только повёрнутые к светилу
@@ -1399,20 +1407,16 @@ impl Renderer {
         let light_sides = sides_toward_light(toward_light);
         let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
             let frustum = frustum.as_ref()?;
-            let casters: Vec<&GpuChunkMesh> = self
+            let casters = self
                 .chunk_meshes
                 .iter()
-                .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum))
-                .collect();
-            let start = draws.len();
-            for chunk in &casters {
-                push_opaque(&mut draws, chunk, light_sides);
-            }
-            let middle = draws.len();
-            for chunk in &casters {
-                push_opaque(&mut draws, chunk, 1 << CUTOUT_PART);
-            }
-            Some((start..middle, middle..draws.len()))
+                .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum));
+            let solid: Vec<_> = casters.clone().map(|chunk| (chunk, light_sides)).collect();
+            let cutout: Vec<_> = casters.map(|chunk| (chunk, 1 << CUTOUT_PART)).collect();
+            Some((
+                ChunkDraws::collect(&mut draws, &solid, &[]),
+                ChunkDraws::collect(&mut draws, &cutout, &[]),
+            ))
         });
         stats.shadow_draws = (draws.len() - draw_count) as u32;
         stats.mesh_memory = self.chunk_pool.memory();
@@ -1465,10 +1469,13 @@ impl Renderer {
             let (solid, cutout) = draws;
             pass.set_bind_group(0, &self.cascade_bind_groups[cascade], &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
-            pass.set_pipeline(self.pipelines.shadows.solid_pipeline());
-            self.chunk_pool.draw(&mut pass, solid);
+            solid.draw(
+                &self.chunk_pool,
+                &mut pass,
+                self.pipelines.shadows.solid_pipelines(),
+            );
             pass.set_pipeline(self.pipelines.shadows.pipeline());
-            self.chunk_pool.draw(&mut pass, cutout);
+            self.chunk_pool.draw(&mut pass, cutout.vertices);
             if cascade >= shadows::FIRST_LOD_CASCADE {
                 self.lod.draw_shadow(&mut pass, cascade);
             }
@@ -1503,10 +1510,8 @@ impl Renderer {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
-            pass.set_pipeline(&self.pipelines.depth_plain);
-            self.chunk_pool.draw(&mut pass, depth_plain);
-            pass.set_pipeline(&self.pipelines.depth_prepass);
-            self.chunk_pool.draw(&mut pass, depth_shaded);
+            depth_plain.draw(&self.chunk_pool, &mut pass, &self.pipelines.depth_plain);
+            depth_shaded.draw(&self.chunk_pool, &mut pass, &self.pipelines.depth_prepass);
             drop(pass);
             self.ssao
                 .encode(&mut encoder, marks(None, Some(Mark::SsaoEnd)));
@@ -1558,19 +1563,21 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
 
-            pass.set_pipeline(if self.ssao_enabled {
-                &self.pipelines.opaque_prepassed
-            } else {
-                &self.pipelines.opaque
-            });
-            self.chunk_pool.draw(&mut pass, opaque_draws.clone());
+            opaque_draws.draw(
+                &self.chunk_pool,
+                &mut pass,
+                if self.ssao_enabled {
+                    &self.pipelines.opaque_prepassed
+                } else {
+                    &self.pipelines.opaque
+                },
+            );
             // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
             self.lod.draw(&mut pass);
             if self.wireframe
                 && let Some(wireframe) = &self.pipelines.wireframe
             {
-                pass.set_pipeline(wireframe);
-                self.chunk_pool.draw(&mut pass, opaque_draws);
+                opaque_draws.draw(&self.chunk_pool, &mut pass, wireframe);
             }
 
             self.sprites.draw(&mut pass);
@@ -1719,6 +1726,58 @@ fn frame_bind_group(
     })
 }
 
+/// Пайплайн одного прохода для вершинных мешей чанков и для упакованных квадов.
+struct PipelinePair {
+    vertices: wgpu::RenderPipeline,
+    quads: wgpu::RenderPipeline,
+}
+
+/// Отрисовки одного списка чанков: вершинные меши (с декором) и упакованные квады — два
+/// диапазона в общем буфере аргументов.
+#[derive(Clone, Default)]
+struct ChunkDraws {
+    vertices: Range<usize>,
+    quads: Range<usize>,
+}
+
+impl ChunkDraws {
+    /// Порции чанков по маскам (`chunks` — чанк и маска его порций), затем `decor`.
+    fn collect(
+        draws: &mut Vec<DrawIndexedIndirectArgs>,
+        chunks: &[(&GpuChunkMesh, u32)],
+        decor: &[DrawIndexedIndirectArgs],
+    ) -> Self {
+        let start = draws.len();
+        for &(chunk, mask) in chunks {
+            if let Some(range) = chunk.opaque {
+                range.push_parts(draws, chunk.slot, &chunk.opaque_parts, mask);
+            }
+        }
+        draws.extend_from_slice(decor);
+        let middle = draws.len();
+        for &(chunk, mask) in chunks {
+            if let Some(range) = chunk.quads {
+                range.push_parts(draws, chunk.slot, &chunk.quad_parts, mask);
+            }
+        }
+        Self {
+            vertices: start..middle,
+            quads: middle..draws.len(),
+        }
+    }
+
+    fn draw(&self, pool: &ChunkPool, pass: &mut wgpu::RenderPass<'_>, pipelines: &PipelinePair) {
+        if !self.vertices.is_empty() {
+            pass.set_pipeline(&pipelines.vertices);
+            pool.draw(pass, self.vertices.clone());
+        }
+        if !self.quads.is_empty() {
+            pass.set_pipeline(&pipelines.quads);
+            pool.draw_quads(pass, self.quads.clone());
+        }
+    }
+}
+
 struct WorldPipelines {
     frame_layout: wgpu::BindGroupLayout,
     shadows: ShadowMap,
@@ -1728,17 +1787,19 @@ struct WorldPipelines {
     layout: wgpu::PipelineLayout,
     /// Группа 3 полупрозрачного прохода: копия кадра и глубина (`water.rs`).
     scene_layout: wgpu::BindGroupLayout,
+    /// Группа упакованных квадов (`chunk_pool::quad_layout`).
+    quad_layout: wgpu::BindGroupLayout,
     /// Проход глубины непрозрачных чанков (для SSAO): без цвета.
-    depth_prepass: wgpu::RenderPipeline,
+    depth_prepass: PipelinePair,
     /// Проход глубины сплошных граней, где отбрасывать нечего: без фрагментного шейдера.
-    depth_plain: wgpu::RenderPipeline,
+    depth_plain: PipelinePair,
     /// Основной проход без прохода глубины: сам решает перекрытия и пишет глубину.
-    opaque: wgpu::RenderPipeline,
+    opaque: PipelinePair,
     /// Основной проход по готовой глубине: сравнение на равенство, без записи и `discard`.
-    opaque_prepassed: wgpu::RenderPipeline,
+    opaque_prepassed: PipelinePair,
     translucent: wgpu::RenderPipeline,
     /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
-    wireframe: Option<wgpu::RenderPipeline>,
+    wireframe: Option<PipelinePair>,
 }
 
 impl WorldPipelines {
@@ -1827,7 +1888,19 @@ impl WorldPipelines {
             bind_group_layouts: &[Some(&frame_layout), Some(&block_textures.bind_group_layout)],
             immediate_size: 0,
         });
-        let shadows = ShadowMap::new(device, &shadow_layout, &shader);
+        let quad_layout = chunk_pool::quad_layout(device);
+        // Квады в тенях: группа квадов — третья, как в основном проходе (группы 2 нет).
+        let shadow_quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow-quad-pipeline-layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&block_textures.bind_group_layout),
+                None,
+                Some(&quad_layout),
+            ],
+            immediate_size: 0,
+        });
+        let shadows = ShadowMap::new(device, &shadow_layout, &shadow_quad_layout, &shader);
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("block-pipeline-layout"),
@@ -1835,6 +1908,16 @@ impl WorldPipelines {
                 Some(&frame_layout),
                 Some(&block_textures.bind_group_layout),
                 Some(&shadows.bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+        let quad_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("block-quad-pipeline-layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&block_textures.bind_group_layout),
+                Some(&shadows.bind_group_layout),
+                Some(&quad_layout),
             ],
             immediate_size: 0,
         });
@@ -1851,54 +1934,35 @@ impl WorldPipelines {
             immediate_size: 0,
         });
 
+        let pair = |pass| PipelinePair {
+            vertices: create_block_pipeline(device, &layout, &shader, color_format, pass, false),
+            quads: create_block_pipeline(
+                device,
+                &quad_pipeline_layout,
+                &shader,
+                color_format,
+                pass,
+                true,
+            ),
+        };
         Self {
-            depth_prepass: create_block_pipeline(
-                device,
-                &layout,
-                &shader,
-                color_format,
-                BlockPass::Depth,
-            ),
-            depth_plain: create_block_pipeline(
-                device,
-                &layout,
-                &shader,
-                color_format,
-                BlockPass::DepthPlain,
-            ),
-            opaque: create_block_pipeline(
-                device,
-                &layout,
-                &shader,
-                color_format,
-                BlockPass::Opaque,
-            ),
-            opaque_prepassed: create_block_pipeline(
-                device,
-                &layout,
-                &shader,
-                color_format,
-                BlockPass::OpaquePrepassed,
-            ),
+            depth_prepass: pair(BlockPass::Depth),
+            depth_plain: pair(BlockPass::DepthPlain),
+            opaque: pair(BlockPass::Opaque),
+            opaque_prepassed: pair(BlockPass::OpaquePrepassed),
             translucent: create_block_pipeline(
                 device,
                 &translucent_layout,
                 &shader,
                 color_format,
                 BlockPass::Translucent,
+                false,
             ),
             wireframe: device
                 .features()
                 .contains(wgpu::Features::POLYGON_MODE_LINE)
-                .then(|| {
-                    create_block_pipeline(
-                        device,
-                        &layout,
-                        &shader,
-                        color_format,
-                        BlockPass::Wireframe,
-                    )
-                }),
+                .then(|| pair(BlockPass::Wireframe)),
+            quad_layout,
             scene_layout,
             frame_layout,
             shadows,
@@ -1922,12 +1986,15 @@ enum BlockPass {
     Wireframe,
 }
 
+/// `quads` — для упакованных квадов (`vs_quad`, группа квадов в `layout`): из вершинных
+/// буферов только смещения чанков.
 fn create_block_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     color_format: wgpu::TextureFormat,
     pass: BlockPass,
+    quads: bool,
 ) -> wgpu::RenderPipeline {
     let translucent = pass == BlockPass::Translucent;
     let color_target = [Some(wgpu::ColorTargetState {
@@ -1952,15 +2019,16 @@ fn create_block_pipeline(
         BlockPass::Wireframe => ("block-wireframe-pipeline", "fs_wire", &color_target),
     };
     let wireframe = pass == BlockPass::Wireframe;
+    let buffers = [Some(block_vertex_layout()), Some(chunk_instance_layout())];
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(if quads { "vs_quad" } else { "vs_main" }),
             compilation_options: Default::default(),
-            buffers: &[Some(block_vertex_layout()), Some(chunk_instance_layout())],
+            buffers: &buffers[usize::from(quads)..],
         },
         fragment: (pass != BlockPass::DepthPlain).then_some(wgpu::FragmentState {
             module: shader,
@@ -2058,6 +2126,8 @@ mod tests {
             origin: Vec3::ZERO,
             opaque: None,
             opaque_parts: [0; OPAQUE_PARTS],
+            quads: None,
+            quad_parts: [0; 6],
             translucent: None,
             decor: None,
             decor_built: false,
@@ -2226,7 +2296,7 @@ mod tests {
             pass.set_bind_group(0, &frame_bind_group, &[]);
             pass.set_bind_group(1, &block_textures.bind_group, &[]);
             pass.set_bind_group(2, &pipelines.shadows.bind_group, &[]);
-            pass.set_pipeline(&pipelines.opaque);
+            pass.set_pipeline(&pipelines.opaque.vertices);
             pool.draw(&mut pass, 0..6);
             pass.set_bind_group(3, &scene.bind_group, &[]);
             pass.set_pipeline(&pipelines.translucent);

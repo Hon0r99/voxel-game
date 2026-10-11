@@ -110,6 +110,97 @@ impl BlockVertex {
     }
 }
 
+/// Квад сплошной грани куба из жадного мешинга одним описанием, 12 байт (вместо 4 вершин
+/// по 12 байт и 6 индексов). Вершины восстанавливает шейдер (`vs_quad` в `block.wgsl`) —
+/// ровно такие же, как дал бы `MeshData::push_quad` (`vertices`).
+///
+/// Слово 0: биты 0–11 — x, y, z угла (по 4 бита, 0–15), 12–14 — сторона, 15–18 — ширина − 1
+/// (по оси u стороны), 19–22 — высота − 1 (по оси v), 23 — диагональ разбиения через углы
+/// 1 и 3. Слово 1: биты 0–7 — слой текстуры, 8–15 — AO четырёх углов (по 2 бита), 16–31 —
+/// небесный свет углов (по 4 бита). Слово 2: биты 0–15 — свет от блоков углов (по 4 бита).
+/// Раскладка должна совпадать с распаковкой в `block.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackedQuad(pub [u32; 3]);
+
+impl PackedQuad {
+    fn new(origin: UVec3, extent: UVec3, face: Face, key: &FaceKey) -> Self {
+        let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+        debug_assert!(origin.max_element() < CHUNK_SIZE as u32);
+        debug_assert!(!key.sway && key.layer <= 0xff);
+        let mut words = [
+            origin.x
+                | origin.y << 4
+                | origin.z << 8
+                | (face.index() as u32) << 12
+                | (extent[u_axis] - 1) << 15
+                | (extent[v_axis] - 1) << 19
+                | (split_through_1_3(&key.corners) as u32) << 23,
+            key.layer,
+            0,
+        ];
+        for (corner, light) in key.corners.iter().enumerate() {
+            words[1] |= (light.occlusion as u32) << (8 + 2 * corner)
+                | (light.sky as u32) << (16 + 4 * corner);
+            words[2] |= (light.block as u32) << (4 * corner);
+        }
+        Self(words)
+    }
+
+    /// Четыре вершины квада и шесть индексов к ним — как у `push_quad` (тесты сверяют с ним
+    /// и этой развёрткой — распаковку в `vs_quad`).
+    #[cfg(test)]
+    pub fn vertices(self) -> ([BlockVertex; 4], [u16; 6]) {
+        let [position, lighting, block] = self.0;
+        let origin = UVec3::new(position & 15, (position >> 4) & 15, (position >> 8) & 15);
+        let face = Face::ALL[((position >> 12) & 7) as usize];
+        let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+        let mut extent = UVec3::ONE;
+        extent[u_axis] = ((position >> 15) & 15) + 1;
+        extent[v_axis] = ((position >> 19) & 15) + 1;
+        let corner = |index: usize| CornerLight {
+            sky: ((lighting >> (16 + 4 * index)) & 15) as u8,
+            block: ((block >> (4 * index)) & 15) as u8,
+            occlusion: ((lighting >> (8 + 2 * index)) & 3) as u8,
+        };
+        let vertices = std::array::from_fn(|index| {
+            let [cu, cv] = CORNER_UVS[index];
+            let corner_position = UVec3::from(FACE_CORNERS[face.index()][index]);
+            BlockVertex::new(
+                ((origin + corner_position * extent) * SUB).as_ivec3(),
+                [cu * extent[u_axis] * SUB, cv * extent[v_axis] * SUB],
+                face.index() as u32,
+                lighting & 0xff,
+                corner(index),
+                false,
+            )
+        });
+        (vertices, quad_indices((position >> 23) & 1 == 1))
+    }
+
+    /// Есть ли у углов квада небесный свет.
+    pub fn has_sky_light(self) -> bool {
+        self.0[1] >> 16 != 0
+    }
+}
+
+/// Квад делится по диагонали через более светлую пару углов: тогда одиночная тень в углу
+/// остаётся треугольником в этом углу, а не тянется полосой через весь квад.
+fn split_through_1_3(corners: &[CornerLight; 4]) -> bool {
+    let [a, b, c, d] = corners.map(CornerLight::brightness);
+    b + d > a + c
+}
+
+/// Индексы квада из четырёх вершин; при разбиении через углы 1 и 3 — те же треугольники,
+/// что у углов, сдвинутых на один (так `vs_quad` и переворачивает диагональ).
+fn quad_indices(through_1_3: bool) -> [u16; 6] {
+    if through_1_3 {
+        [1, 2, 3, 1, 3, 0]
+    } else {
+        [0, 1, 2, 0, 2, 3]
+    }
+}
+
 /// Индексы `u16` достаточно: даже в худшем случае (шахматный порядок блоков)
 /// в чанке не больше 16³ / 2 · 6 граней · 4 вершины = 49 152 вершин.
 #[derive(Default)]
@@ -153,6 +244,11 @@ pub struct ChunkMesh {
     pub opaque: MeshData,
     /// Конец каждой порции в `opaque.indices` (начало — конец предыдущей или 0).
     pub opaque_parts: [u32; OPAQUE_PARTS],
+    /// Сплошные грани кубов из жадного мешинга — упакованными квадами по сторонам
+    /// (`SIDE_ORDER`); в `opaque` остаются формы, листва, растения и стекло.
+    pub quads: Vec<PackedQuad>,
+    /// Конец квадов каждой стороны в `quads`.
+    pub quad_parts: [u32; 6],
     pub translucent: MeshData,
     /// Пучки травы на травяных блоках — только у чанков рядом с игроком (`DECOR_RADIUS`).
     pub decor: MeshData,
@@ -460,6 +556,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
     const SIZE: usize = CHUNK_SIZE;
     let mut mesh = ChunkMesh::default();
     let mut parts = OpaqueParts::default();
+    let mut quads: [Vec<PackedQuad>; 6] = Default::default();
     let mut mask = [None::<FaceKey>; SIZE * SIZE];
 
     for face in Face::ALL {
@@ -509,12 +606,13 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     extent[u_axis] = width as u32;
                     extent[v_axis] = height as u32;
 
-                    let target = if key.translucent {
-                        &mut mesh.translucent
+                    if key.translucent {
+                        mesh.translucent.push_quad(origin, extent, face, &key);
+                    } else if key.holes {
+                        parts.cutout().push_quad(origin, extent, face, &key);
                     } else {
-                        parts.for_texture(face, key.holes)
-                    };
-                    target.push_quad(origin, extent, face, &key);
+                        quads[side_part(face)].push(PackedQuad::new(origin, extent, face, &key));
+                    }
 
                     u += width;
                 }
@@ -621,6 +719,10 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
     }
 
     (mesh.opaque, mesh.opaque_parts) = parts.concat();
+    for (side, end) in quads.into_iter().zip(&mut mesh.quad_parts) {
+        mesh.quads.extend(side);
+        *end = mesh.quads.len() as u32;
+    }
     mesh
 }
 
@@ -1061,14 +1163,7 @@ impl MeshData {
             ));
         }
 
-        // Квад делится по диагонали через более светлую пару углов: тогда одиночная тень
-        // в углу остаётся треугольником в этом углу, а не тянется полосой через весь квад.
-        let [a, b, c, d] = key.corners.map(CornerLight::brightness);
-        let indices = if b + d > a + c {
-            [1, 2, 3, 1, 3, 0]
-        } else {
-            [0, 1, 2, 0, 2, 3]
-        };
+        let indices = quad_indices(split_through_1_3(&key.corners));
         self.indices
             .extend(indices.into_iter().map(|offset| base + offset));
     }
@@ -1087,8 +1182,26 @@ mod tests {
         NeighborhoodSnapshot::gather(world, pos, Arc::new(light)).build()
     }
 
+    /// Меш с развёрнутыми квадами: их вершины — в начале `opaque`, как до упаковки.
     fn mesh_of(world: &World, chunk: IVec3) -> ChunkMesh {
-        build_chunk_mesh(&neighborhood(world, chunk))
+        expanded(build_chunk_mesh(&neighborhood(world, chunk)))
+    }
+
+    fn expanded(mut mesh: ChunkMesh) -> ChunkMesh {
+        let mut opaque = MeshData::default();
+        for quad in std::mem::take(&mut mesh.quads) {
+            let (vertices, indices) = quad.vertices();
+            let base = opaque.vertices.len() as u16;
+            opaque.vertices.extend(vertices);
+            opaque.indices.extend(indices.map(|index| base + index));
+        }
+        let base = opaque.vertices.len() as u16;
+        opaque.vertices.extend(&mesh.opaque.vertices);
+        opaque
+            .indices
+            .extend(mesh.opaque.indices.iter().map(|index| base + index));
+        mesh.opaque = opaque;
+        mesh
     }
 
     fn quads(mesh: &MeshData) -> usize {
@@ -1148,7 +1261,8 @@ mod tests {
                     std::hint::black_box(build_decor(&neighborhood, pos.origin()));
                     decor += started.elapsed();
                     meshed += 1;
-                    quads_total += (mesh.opaque.indices.len() + mesh.translucent.indices.len()) / 6;
+                    quads_total += mesh.quads.len()
+                        + (mesh.opaque.indices.len() + mesh.translucent.indices.len()) / 6;
                 }
             }
         }
@@ -1262,12 +1376,28 @@ mod tests {
         world.set_block(IVec3::new(3, 4, 10), BlockId::OAK_LEAVES);
         world.set_block(IVec3::new(8, 4, 10), BlockId::GLASS);
         world.set_block(IVec3::new(12, 4, 10), BlockId::TALL_GRASS);
-        let mesh = mesh_of(&world, IVec3::ZERO);
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
         assert_eq!(
             *mesh.opaque_parts.last().unwrap() as usize,
             mesh.opaque.indices.len()
         );
+        assert_eq!(*mesh.quad_parts.last().unwrap() as usize, mesh.quads.len());
 
+        let holes = |vertex: &BlockVertex| TextureId::ALL[vertex.layer() as usize].has_holes();
+        // Камень — упакованными квадами, по одному на сторону.
+        let mut start = 0;
+        for (part, &end) in mesh.quad_parts.iter().enumerate() {
+            let face = SIDE_ORDER[part];
+            assert_eq!(end - start, 1, "{face:?}");
+            let (vertices, _) = mesh.quads[start as usize].vertices();
+            assert!(
+                vertices
+                    .iter()
+                    .all(|v| v.face() == face.index() && !holes(v))
+            );
+            start = end;
+        }
+        // Полублок — вершинами в порциях своих сторон; листва, стекло и трава — в вырезанном.
         let mut start = 0;
         for (part, &end) in mesh.opaque_parts.iter().enumerate() {
             let indices = &mesh.opaque.indices[start as usize..end as usize];
@@ -1276,22 +1406,77 @@ mod tests {
                 .iter()
                 .map(|&index| mesh.opaque.vertices[index as usize])
                 .collect();
-            let holes = |vertex: &BlockVertex| TextureId::ALL[vertex.layer() as usize].has_holes();
             if part == CUTOUT_PART {
-                // Листва, стекло и трава — все с просветами, сплошных граней здесь нет.
                 assert!(vertices.iter().all(holes));
                 assert!(!vertices.is_empty());
             } else {
-                // Камень и полублок: грани своей стороны, по одной на блок.
                 let face = SIDE_ORDER[part];
                 assert!(
                     vertices
                         .iter()
                         .all(|v| v.face() == face.index() && !holes(v))
                 );
-                assert_eq!(indices.len(), 2 * 6, "{face:?}");
+                assert_eq!(indices.len(), 6, "{face:?}");
             }
         }
+    }
+
+    #[test]
+    fn quad_tables_in_shader_match_mesher() {
+        let shader = include_str!("../../shaders/block.wgsl");
+        let vec3 = |c: [u32; 3]| format!("vec3<u32>({}u, {}u, {}u)", c[0], c[1], c[2]);
+        for corners in FACE_CORNERS {
+            let row = format!("array<vec3<u32>, 4>({})", corners.map(vec3).join(", "));
+            assert!(shader.contains(&row), "{row}");
+        }
+        let uvs = CORNER_UVS
+            .map(|[u, v]| format!("vec2<u32>({u}u, {v}u)"))
+            .join(", ");
+        assert!(shader.contains(&uvs), "{uvs}");
+        let axes = FACE_UV_AXES
+            .map(|(u, v)| format!("vec2<u32>({u}u, {v}u)"))
+            .join(", ");
+        assert!(shader.contains(&axes), "{axes}");
+        assert!(shader.contains(&format!("* {SUB}u + vec3<u32>({POSITION_BIAS}u)")));
+    }
+
+    #[test]
+    fn packed_quad_expands_to_the_vertices_of_push_quad() {
+        let key = FaceKey {
+            layer: 77,
+            translucent: false,
+            holes: false,
+            sway: false,
+            corners: [(15, 0, 0), (9, 3, 1), (4, 15, 2), (0, 7, 3)].map(
+                |(sky, block, occlusion)| CornerLight {
+                    sky,
+                    block,
+                    occlusion,
+                },
+            ),
+        };
+        for face in Face::ALL {
+            for (origin, size) in [
+                (UVec3::ZERO, (1, 1)),
+                (UVec3::ZERO, (16, 16)),
+                (UVec3::new(5, 3, 9), (7, 4)),
+            ] {
+                let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+                let mut extent = UVec3::ONE;
+                extent[u_axis] = size.0;
+                extent[v_axis] = size.1;
+                let mut expected = MeshData::default();
+                expected.push_quad(origin, extent, face, &key);
+                let (vertices, indices) = PackedQuad::new(origin, extent, face, &key).vertices();
+                assert_eq!(
+                    vertices.as_slice(),
+                    expected.vertices.as_slice(),
+                    "{face:?}"
+                );
+                assert_eq!(indices.as_slice(), expected.indices.as_slice(), "{face:?}");
+            }
+        }
+        assert!(PackedQuad::new(UVec3::ZERO, UVec3::ONE, Face::PosY, &key).has_sky_light());
     }
 
     #[test]
@@ -1547,7 +1732,7 @@ mod tests {
             }
         }
 
-        let mesh = build_chunk_mesh(&neighborhood);
+        let mesh = expanded(build_chunk_mesh(&neighborhood));
         let mut actual: HashMap<(usize, u32), u32> = HashMap::new();
         for part in [&mesh.opaque, &mesh.translucent] {
             for quad in part.vertices.chunks(4) {

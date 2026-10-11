@@ -38,7 +38,7 @@ worley_biomes (2026-10-11) против нашего кода. Большая ч
 
 | Идея из обзоров | У нас | Вывод |
 |-----------------|-------|-------|
-| Greedy meshing | [`meshing.rs`](../src/world/meshing.rs) — слияние по `FaceKey` с AO и светом 4 углов; 0.15 мс на чанк | Есть. Битовый вариант — фаза S ⚠️ |
+| Greedy meshing | [`meshing.rs`](../src/world/meshing.rs) — слияние по `FaceKey` с AO и светом 4 углов; 0.15 мс на чанк | Есть; упакованные квады — фаза S ✅ |
 | Vertex AO, мягкий свет, факелы | `corner_light`, два канала света flood-fill ([world-lighting.md](world-lighting.md)) | Есть, сильнее Minerust (там только AO и одна «видимость неба» над камерой) |
 | Frustum culling | `Frustum` в [`camera.rs`](../src/renderer/camera.rs) + BFS-отсечение пещер [`occlusion.rs`](../src/renderer/occlusion.rs) | Есть |
 | Общий растущий GPU-буфер | `ChunkPool` + `RangeAllocator` в [`chunk_pool.rs`](../src/renderer/chunk_pool.rs), multi-draw indirect | Есть; нет дефрагментации — фаза R |
@@ -210,7 +210,15 @@ MSAA-вариант с резолвом глубины (для сравнени�
 
 **Где у нас.** [`chunk_pool.rs`](../src/renderer/chunk_pool.rs). Документ: [renderer.md](renderer.md#chunkpool-общие-буферы-и-multi-draw).
 
-### S. ⚠️ Упакованные квады + vertex pulling (средне-сложно; после этапов 1–2 performance-plan)
+### S. ✅ Упакованные квады + vertex pulling (сделано 2026-10-11)
+
+**Итог.** `PackedQuad` 12 Б для сплошных граней кубов
+([world-meshing.md](world-meshing.md#упакованный-квад-packedquad-12-байт)), storage-буфер в
+`ChunkPool`, `vs_quad`/`vs_shadow_quad`. Отличие от плана: отрисовка не `draw` без индексов
+(6 вызовов шейдера на квад), а индексированная с общим статическим буфером индексов и
+`base_vertex = 4 · квад` — 4 вызова на квад, как раньше, и те же аргументы multi-draw.
+Меши на дальности 32: 410/576 → 236/336 МБ; кадр в 1440p −7…−9 %, в 5K без изменений
+(упор в пиксели).
 
 **Зачем.** Сейчас квад = 4 `BlockVertex` × 12 Б + 6 индексов `u16` = **60 Б**. Квад одним
 описанием — **12 Б** (в 5 раз меньше памяти и загрузки на GPU; меньше выборки вершин в

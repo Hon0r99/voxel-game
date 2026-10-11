@@ -1,17 +1,44 @@
 //! Общие буферы мешей чанков. Вершины и индексы всех чанков лежат в двух больших буферах,
-//! смещения чанков — в общем буфере экземпляров (слот на чанк), а видимые чанки рисуются
-//! одним `multi_draw_indexed_indirect` на проход: без смены буферов и вызова на каждый чанк.
+//! упакованные квады — в storage-буфере, смещения чанков — в общем буфере экземпляров (слот
+//! на чанк), а видимые чанки рисуются одним `multi_draw_indexed_indirect` на проход: без
+//! смены буферов и вызова на каждый чанк.
 
 use std::{collections::BTreeMap, ops::Range};
 
 use glam::Vec3;
+use wgpu::util::DeviceExt;
 
-use crate::world::meshing::BlockVertex;
+use crate::world::meshing::{BlockVertex, PackedQuad};
 
 /// Начальная ёмкость: примерно мир с дальностью 12, дальше буферы растут удвоением.
 const INITIAL_VERTICES: u32 = 4 << 20;
 const INITIAL_INDICES: u32 = 6 << 20;
 const INITIAL_SLOTS: u32 = 4096;
+const INITIAL_QUADS: u32 = 2 << 20;
+/// Больше квадов в одной отрисовке не бывает: в чанке их не больше 16³ / 2 · 6 = 12 288
+/// (шахматный порядок блоков). Общий буфер индексов квадов — на столько.
+const MAX_QUADS_PER_DRAW: u32 = 16384;
+
+/// Привязка квадов: группа 3, binding 2 (`quads` в `block.wgsl`; binding 0–1 группы 3 —
+/// копия кадра полупрозрачного прохода).
+pub const QUAD_GROUP: u32 = 3;
+
+/// Раскладка группы квадов — общая у пайплайнов квадов и группы привязок пула.
+pub fn quad_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("quad-layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
 
 /// Свободные участки буфера (first-fit со слиянием соседних при освобождении).
 #[derive(Debug)]
@@ -167,6 +194,60 @@ const _: () = assert!(
         == std::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>()
 );
 
+/// Начало и конец каждой отмеченной в `mask` порции (концы порций — `ends`): отмеченные
+/// подряд сливаются в одну, невыбранные между ними — тоже, если в них не больше `gap`.
+fn merged_parts(ends: &[u32], mask: u32, gap: u32, mut emit: impl FnMut(u32, u32)) {
+    let mut open: Option<(u32, u32)> = None;
+    let mut start = 0;
+    for (part, &end) in ends.iter().enumerate() {
+        let part_start = std::mem::replace(&mut start, end);
+        if mask & (1 << part) == 0 || part_start == end {
+            continue;
+        }
+        open = match open {
+            Some((first, last)) if part_start - last <= gap => Some((first, end)),
+            _ => {
+                if let Some((first, last)) = open {
+                    emit(first, last);
+                }
+                Some((part_start, end))
+            }
+        };
+    }
+    if let Some((first, last)) = open {
+        emit(first, last);
+    }
+}
+
+/// Место квадов чанка в буфере квадов.
+#[derive(Clone, Copy, Debug)]
+pub struct QuadRange {
+    start: u32,
+    pub count: u32,
+}
+
+impl QuadRange {
+    /// Отрисовки порций квадов, отмеченных в `mask` (как `MeshRange::push_parts`); `ends` —
+    /// концы порций в квадах. Вершина квада `q` — `4q + угол`, индексы общие.
+    pub fn push_parts(
+        &self,
+        draws: &mut Vec<DrawIndexedIndirectArgs>,
+        slot: u32,
+        ends: &[u32],
+        mask: u32,
+    ) {
+        merged_parts(ends, mask, MERGE_GAP / 6, |first, last| {
+            draws.push(DrawIndexedIndirectArgs {
+                index_count: 6 * (last - first),
+                instance_count: 1,
+                first_index: 0,
+                base_vertex: (4 * (self.start + first)) as i32,
+                first_instance: slot,
+            });
+        });
+    }
+}
+
 /// Место меша в общих буферах.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshRange {
@@ -198,39 +279,73 @@ impl MeshRange {
         ends: &[u32],
         mask: u32,
     ) {
-        let mut open: Option<(u32, u32)> = None;
-        let mut start = 0;
-        for (part, &end) in ends.iter().enumerate() {
-            let part_start = std::mem::replace(&mut start, end);
-            if mask & (1 << part) == 0 || part_start == end {
-                continue;
-            }
-            open = match open {
-                Some((first, last)) if part_start - last <= MERGE_GAP => Some((first, end)),
-                _ => {
-                    if let Some(range) = open {
-                        draws.push(self.sub_args(slot, range));
-                    }
-                    Some((part_start, end))
-                }
-            };
-        }
-        if let Some(range) = open {
-            draws.push(self.sub_args(slot, range));
-        }
-    }
-
-    fn sub_args(&self, slot: u32, (first, last): (u32, u32)) -> DrawIndexedIndirectArgs {
-        DrawIndexedIndirectArgs {
-            index_count: last - first,
-            first_index: self.index + first,
-            ..self.draw_args(slot)
-        }
+        merged_parts(ends, mask, MERGE_GAP, |first, last| {
+            draws.push(DrawIndexedIndirectArgs {
+                index_count: last - first,
+                first_index: self.index + first,
+                ..self.draw_args(slot)
+            });
+        });
     }
 }
 
 /// Сколько лишних индексов (невидимых граней) дешевле, чем ещё одна отрисовка.
 const MERGE_GAP: u32 = 6 * 32;
+
+/// Упакованные квады чанков (`PackedQuad`) в storage-буфере. Шейдер восстанавливает вершины по
+/// `vertex_index` (`vs_quad`): отрисовка индексированная с общим буфером индексов
+/// `4q + [0, 1, 2, 0, 2, 3]` и `base_vertex = 4 · первый квад` — кэш вершин GPU работает, как
+/// с обычными квадами, а аргументы отрисовки те же, что у вершинных мешей.
+struct QuadStore {
+    buffer: GrowableBuffer,
+    space: RangeAllocator,
+    indices: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
+    /// Пересоздаётся при росте буфера.
+    bind_group: wgpu::BindGroup,
+}
+
+impl QuadStore {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, capacity: u32) -> Self {
+        let buffer = GrowableBuffer::new(
+            device,
+            "mesh-quads",
+            wgpu::BufferUsages::STORAGE,
+            std::mem::size_of::<PackedQuad>() as u64,
+            capacity,
+        );
+        let pattern: Vec<u16> = (0..MAX_QUADS_PER_DRAW as u16)
+            .flat_map(|quad| [0, 1, 2, 0, 2, 3].map(|corner| 4 * quad + corner))
+            .collect();
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad-indices"),
+            contents: bytemuck::cast_slice(&pattern),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Self {
+            bind_group: quad_bind_group(device, layout, &buffer.buffer),
+            buffer,
+            space: RangeAllocator::new(capacity),
+            indices,
+            layout: layout.clone(),
+        }
+    }
+}
+
+fn quad_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("quad-bind-group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 2,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
 
 pub struct ChunkPool {
     vertices: GrowableBuffer,
@@ -247,20 +362,25 @@ pub struct ChunkPool {
     multi_draw: bool,
     /// Меши в мировых координатах (дальний рельеф): буфер смещений не привязывается.
     absolute: bool,
+    /// Упакованные квады (только у пула чанков).
+    quads: Option<QuadStore>,
 }
 
 impl ChunkPool {
     /// Фичи устройства, при которых работает multi-draw.
     pub const FEATURES: wgpu::Features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
 
-    /// Пул мешей чанков: вершины `BlockVertex`, смещение чанка — из слота.
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self::with_capacity(
+    /// Пул мешей чанков: вершины `BlockVertex` и упакованные квады (`quad_layout` — раскладка
+    /// группы квадов из пайплайнов), смещение чанка — из слота.
+    pub fn new(device: &wgpu::Device, quad_layout: &wgpu::BindGroupLayout) -> Self {
+        let mut pool = Self::with_capacity(
             device,
             std::mem::size_of::<BlockVertex>() as u64,
             false,
             [INITIAL_VERTICES, INITIAL_INDICES, INITIAL_SLOTS],
-        )
+        );
+        pool.quads = Some(QuadStore::new(device, quad_layout, INITIAL_QUADS));
+        pool
     }
 
     /// Пул мешей в мировых координатах с вершинами размера `vertex_size` (дальний рельеф).
@@ -317,6 +437,7 @@ impl ChunkPool {
             draws: Vec::new(),
             multi_draw,
             absolute,
+            quads: None,
         }
     }
 
@@ -328,9 +449,16 @@ impl ChunkPool {
         let capacity_bytes = u64::from(self.vertices.capacity) * vertex_bytes
             + u64::from(self.indices.capacity) * index_bytes;
         let free_bytes = vertex_free * vertex_bytes + index_free * index_bytes;
+        let (quad_capacity, quad_free) = self.quads.as_ref().map_or((0, 0), |quads| {
+            let size = quads.buffer.element_size;
+            (
+                u64::from(quads.buffer.capacity) * size,
+                quads.space.free_space().0 * size,
+            )
+        });
         PoolMemory {
-            used_bytes: capacity_bytes - free_bytes,
-            capacity_bytes,
+            used_bytes: capacity_bytes + quad_capacity - free_bytes - quad_free,
+            capacity_bytes: capacity_bytes + quad_capacity,
             holes,
             fragmentation: if vertex_free == 0 {
                 0.0
@@ -390,6 +518,38 @@ impl ChunkPool {
             index,
             index_count,
         })
+    }
+
+    /// Кладёт квады чанка в буфер квадов. `None` — квадов нет или для них нет места.
+    pub fn upload_quads(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        quads: &[PackedQuad],
+    ) -> Option<QuadRange> {
+        let store = self.quads.as_mut()?;
+        if quads.is_empty() {
+            return None;
+        }
+        debug_assert!(quads.len() as u32 <= MAX_QUADS_PER_DRAW);
+        let count = quads.len() as u32;
+        let capacity = store.buffer.capacity;
+        let start = allocate(&mut store.space, &mut store.buffer, device, queue, count)?;
+        if store.buffer.capacity != capacity {
+            store.bind_group = quad_bind_group(device, &store.layout, &store.buffer.buffer);
+        }
+        queue.write_buffer(
+            &store.buffer.buffer,
+            start as u64 * store.buffer.element_size,
+            bytemuck::cast_slice(quads),
+        );
+        Some(QuadRange { start, count })
+    }
+
+    pub fn release_quads(&mut self, range: QuadRange) {
+        if let Some(store) = &mut self.quads {
+            store.space.release(range.start, range.count);
+        }
     }
 
     pub fn release(&mut self, range: MeshRange) {
@@ -453,6 +613,25 @@ impl ChunkPool {
             pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
         }
         pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
+        self.draw_prepared(pass, range);
+    }
+
+    /// Рисует подготовленные отрисовки квадов `range` пайплайном квадов (он уже задан, как и
+    /// группы привязок 0–2); группу квадов привязывает сам.
+    pub fn draw_quads(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<usize>) {
+        let Some(store) = &self.quads else {
+            return;
+        };
+        if range.is_empty() {
+            return;
+        }
+        pass.set_bind_group(QUAD_GROUP, &store.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.origins.buffer.slice(..));
+        pass.set_index_buffer(store.indices.slice(..), wgpu::IndexFormat::Uint16);
+        self.draw_prepared(pass, range);
+    }
+
+    fn draw_prepared(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<usize>) {
         if self.multi_draw {
             pass.multi_draw_indexed_indirect(
                 &self.indirect.buffer,
