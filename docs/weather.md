@@ -29,6 +29,15 @@
 - Свой `SplitMix64`; всё состояние (с генератором) — строка `weather=` в `world.meta`
   (`serialize`/`parse`). Нет ключа — `Weather::new(seed)` (ясно).
 - Творческий режим: `R` — `cycle()` (ясно → дождь → гроза), сразу, без перехода.
+- Меню паузы в творческом режиме — колонка «Погода» справа (`hud::weather_rows`,
+  `WeatherHud`, `PauseAction::Weather(WeatherChange)` → `State::change_weather`): погода
+  `cycle_by(±1)`; сила дождя `adjust_strength` (шаг 20 %, от `MIN_STRENGTH` = 20 %, умножает
+  цель дождя; применяется сразу); осадки — `WeatherView::cycle_precipitation` (по биому /
+  дождь / снег / нет, `precipitation_override`, не сохраняется; «дождь» отменяет снег выше
+  `SNOW_HEIGHT`); «Смена погоды» — `locked` (таймер стоит); «До смены» — `adjust_remaining`
+  (шаг минута); «Ударить молнией» — `request_strike` (молния в следующем кадре игры при любой
+  погоде). `locked` и `strength` пишутся в `weather=` седьмым и восьмым полем (в старых
+  строках их нет — значения по умолчанию).
 
 ## У игрока (`WeatherView`)
 

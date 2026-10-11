@@ -97,6 +97,8 @@ impl Bolt {
 pub struct WeatherView {
     /// Тип осадков в биоме под игроком (берётся вместе с дымкой биома).
     pub biome_precipitation: Precipitation,
+    /// Осадки, выбранные в творческом режиме вместо биомных; `None` — по биому.
+    pub precipitation_override: Option<Precipitation>,
     /// Сила дождя и снега у игрока: плавно догоняют погоду, на границе пустыни — затихают.
     rain: f32,
     snow: f32,
@@ -115,6 +117,7 @@ impl WeatherView {
     pub fn new(seed: u64) -> Self {
         Self {
             biome_precipitation: Precipitation::Rain,
+            precipitation_override: None,
             rain: 0.0,
             snow: 0.0,
             wetness: 0.0,
@@ -155,7 +158,10 @@ impl WeatherView {
         camera: Vec3,
         audio: &mut Audio,
     ) {
-        let (rain_target, snow_target) = match self.biome_precipitation {
+        let precipitation = self
+            .precipitation_override
+            .unwrap_or(self.biome_precipitation);
+        let (rain_target, snow_target) = match precipitation {
             Precipitation::None => (0.0, 0.0),
             Precipitation::Rain => (weather.rain(), 0.0),
             Precipitation::Snow => (0.0, weather.rain()),
@@ -256,6 +262,22 @@ impl WeatherView {
         );
     }
 
+    /// Следующий (`step` > 0) или предыдущий выбор осадков: по биому → дождь → снег →
+    /// без осадков.
+    pub fn cycle_precipitation(&mut self, step: i32) {
+        const ORDER: [Option<Precipitation>; 4] = [
+            None,
+            Some(Precipitation::Rain),
+            Some(Precipitation::Snow),
+            Some(Precipitation::None),
+        ];
+        let index = ORDER
+            .iter()
+            .position(|&choice| choice == self.precipitation_override)
+            .unwrap_or(0) as i32;
+        self.precipitation_override = ORDER[(index + step).rem_euclid(ORDER.len() as i32) as usize];
+    }
+
     /// Сколько брызг капель в секунду разбивается вокруг игрока.
     pub fn splash_rate(&self) -> f32 {
         if self.rain > self.snow {
@@ -307,7 +329,8 @@ impl WeatherView {
                 if bottom >= top {
                     continue;
                 }
-                let kind = if self.snow > self.rain || height >= SNOW_HEIGHT {
+                let forced_rain = self.precipitation_override == Some(Precipitation::Rain);
+                let kind = if self.snow > self.rain || (height >= SNOW_HEIGHT && !forced_rain) {
                     WeatherKind::Snow
                 } else {
                     WeatherKind::Rain

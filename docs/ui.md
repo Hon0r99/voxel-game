@@ -44,7 +44,7 @@
 |---------|----------|
 | `hotbar_slot`, `inventory_layout`, `slot_at` | Хотбар и окно инвентаря |
 | `inventory_target(size, station, point) -> InventoryTarget` | Куда кликнули: `Slot`, `Palette(item)`, `CraftGrid`, `CraftOutput`, `Container(slot)`, `Panel`, `Outside` |
-| `pause_buttons` / `pause_action(size, settings, creative, point)` | Меню паузы → `PauseAction` (`Resume`, `ToMenu`, `ToggleMode`, `Setting(SettingChange)`) |
+| `pause_buttons` / `pause_action(size, settings, creative, weather, point)` | Меню паузы → `PauseAction` (`Resume`, `ToMenu`, `ToggleMode`, `Setting(SettingChange)`, `Weather(WeatherChange)`); при `weather: Some` (творческий) справа — колонка погоды `weather_rows` ([weather.md](weather.md)) |
 | `respawn_button` / `respawn_clicked` | Экран смерти |
 | `map_rect` / `map_pixel` | Экран карты |
 
@@ -88,4 +88,4 @@
 `menu.rs`: `every_button_of_every_page_is_clickable`, строки миров и двойной клик, ввод в поле,
 стабильный seed из текста.
 `cargo test hud_preview -- --ignored` → `target/hud-preview-N.png` (инвентарь, палитра, пауза,
-игра, …; меню — `-10..-13`), `world_preview` `-5.png` — экран карты поверх игры.
+игра, …; `-6` — пауза творческого режима с колонкой погоды; меню — `-10..-13`), `world_preview` `-5.png` — экран карты поверх игры.

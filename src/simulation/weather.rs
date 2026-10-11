@@ -59,6 +59,11 @@ const STRIKE_INTERVAL: (f32, f32) = (3.0, 14.0);
 const STRIKE_DISTANCE: (f32, f32) = (24.0, 160.0);
 /// Молнии бьют, только когда гроза набрала силу.
 const STRIKE_THRESHOLD: f32 = 0.5;
+/// Самый слабый дождь, который можно выбрать в меню.
+pub const MIN_STRENGTH: f32 = 0.2;
+/// Шаг силы дождя и длительности в меню.
+const STRENGTH_STEP: f32 = 0.2;
+const DURATION_STEP: f32 = 60.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weather {
@@ -70,6 +75,12 @@ pub struct Weather {
     /// Секунды до следующей молнии.
     next_strike: f32,
     rng: SplitMix64,
+    /// Погода не меняется сама (творческий режим).
+    pub locked: bool,
+    /// Сила дождя в непогоду (`MIN_STRENGTH..=1`), настраивается в творческом режиме.
+    pub strength: f32,
+    /// Молния, заказанная из меню: ударит в следующем кадре при любой погоде.
+    strike_requested: bool,
 }
 
 impl Weather {
@@ -82,6 +93,9 @@ impl Weather {
             thunder: 0.0,
             next_strike: 0.0,
             rng: SplitMix64(seed ^ 0x0077_6561_7468_6572),
+            locked: false,
+            strength: 1.0,
+            strike_requested: false,
         };
         weather.remaining = weather.duration(Sky::Clear);
         weather.next_strike = weather.range(STRIKE_INTERVAL);
@@ -106,7 +120,9 @@ impl Weather {
 
     /// Продвигает погоду; возвращает смещение от игрока по (x, z), если ударила молния.
     pub fn update(&mut self, dt: f32) -> Option<Vec2> {
-        self.remaining -= dt;
+        if !self.locked {
+            self.remaining -= dt;
+        }
         if self.remaining <= 0.0 {
             let roll = self.unit();
             let next = match self.sky {
@@ -118,17 +134,20 @@ impl Weather {
             self.remaining = self.duration(next);
         }
 
-        let (rain, thunder) = self.sky.targets();
+        let (rain, thunder) = self.targets();
         let step = dt / FADE_SECONDS;
         self.rain = approach(self.rain, rain, step);
         self.thunder = approach(self.thunder, thunder, step);
 
-        if self.thunder < STRIKE_THRESHOLD {
+        if self.strike_requested {
+            self.strike_requested = false;
+        } else if self.thunder < STRIKE_THRESHOLD {
             return None;
-        }
-        self.next_strike -= dt;
-        if self.next_strike > 0.0 {
-            return None;
+        } else {
+            self.next_strike -= dt;
+            if self.next_strike > 0.0 {
+                return None;
+            }
         }
         self.next_strike = self.range(STRIKE_INTERVAL);
         let angle = self.unit() * std::f32::consts::TAU;
@@ -136,35 +155,65 @@ impl Weather {
         Some(Vec2::from_angle(angle) * distance)
     }
 
+    /// Цели силы дождя и грозы с учётом выбранной силы дождя.
+    fn targets(&self) -> (f32, f32) {
+        let (rain, thunder) = self.sky.targets();
+        (rain * self.strength, thunder)
+    }
+
     /// Ставит погоду сразу, без перехода (творческий режим).
     pub fn set(&mut self, sky: Sky) {
         self.sky = sky;
         self.remaining = self.duration(sky);
-        (self.rain, self.thunder) = sky.targets();
+        (self.rain, self.thunder) = self.targets();
         self.next_strike = 1.0;
     }
 
-    /// Следующая погода по кругу ясно → дождь → гроза (творческий режим).
-    pub fn cycle(&mut self) -> Sky {
-        let next = match self.sky {
-            Sky::Clear => Sky::Rain,
-            Sky::Rain => Sky::Thunder,
-            Sky::Thunder => Sky::Clear,
-        };
+    /// Следующая (`step` > 0) или предыдущая погода по кругу ясно → дождь → гроза.
+    pub fn cycle_by(&mut self, step: i32) -> Sky {
+        const ORDER: [Sky; 3] = [Sky::Clear, Sky::Rain, Sky::Thunder];
+        let index = ORDER.iter().position(|&sky| sky == self.sky).unwrap_or(0) as i32;
+        let next = ORDER[(index + step).rem_euclid(ORDER.len() as i32) as usize];
         self.set(next);
         next
     }
 
-    /// Строка для `world.meta`: погода, остаток, силы, пауза до молнии, состояние генератора.
+    /// Следующая погода по кругу (клавиша R).
+    pub fn cycle(&mut self) -> Sky {
+        self.cycle_by(1)
+    }
+
+    /// Сила дождя на шаг сильнее или слабее; применяется сразу.
+    pub fn adjust_strength(&mut self, steps: i32) {
+        self.strength = (self.strength + steps as f32 * STRENGTH_STEP).clamp(MIN_STRENGTH, 1.0);
+        self.strength = (self.strength / STRENGTH_STEP).round() * STRENGTH_STEP;
+        (self.rain, self.thunder) = self.targets();
+    }
+
+    /// Время до смены погоды на минуту больше или меньше (не меньше минуты).
+    pub fn adjust_remaining(&mut self, steps: i32) {
+        let minutes = (self.remaining / DURATION_STEP).round() + steps as f32;
+        self.remaining = minutes.max(1.0) * DURATION_STEP;
+    }
+
+    /// Молния в следующем кадре, даже без грозы.
+    pub fn request_strike(&mut self) {
+        self.strike_requested = true;
+    }
+
+    /// Строка для `world.meta`: погода, остаток, силы, пауза до молнии, состояние генератора,
+    /// запрет смены и сила дождя (два последних поля могут отсутствовать в старых мирах).
     pub fn serialize(&self) -> String {
         format!(
-            "{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{}",
             self.sky.key(),
             self.remaining,
             self.rain,
             self.thunder,
             self.next_strike,
-            self.rng.0
+            self.rng.0,
+            u8::from(self.locked),
+            self.strength
         )
     }
 
@@ -177,6 +226,14 @@ impl Weather {
         let thunder = float()?.clamp(0.0, 1.0);
         let next_strike = float()?;
         let rng = SplitMix64(parts.next()?.trim().parse().ok()?);
+        let locked = match parts.next() {
+            None => false,
+            Some(value) => value.trim().parse::<u8>().ok()? != 0,
+        };
+        let strength = match parts.next() {
+            None => 1.0,
+            Some(value) => value.trim().parse::<f32>().ok()?.clamp(MIN_STRENGTH, 1.0),
+        };
         parts.next().is_none().then_some(Self {
             sky,
             remaining,
@@ -184,6 +241,9 @@ impl Weather {
             thunder,
             next_strike,
             rng,
+            locked,
+            strength,
+            strike_requested: false,
         })
     }
 
@@ -258,6 +318,40 @@ mod tests {
     }
 
     #[test]
+    fn creative_controls_lock_weaken_and_strike() {
+        let mut weather = Weather::new(11);
+        weather.set(Sky::Rain);
+        weather.locked = true;
+        weather.adjust_remaining(-100);
+        assert_eq!(weather.remaining, DURATION_STEP);
+        for _ in 0..2000 {
+            weather.update(0.1);
+        }
+        assert_eq!(weather.sky, Sky::Rain, "запрет смены держит погоду");
+
+        weather.adjust_strength(-2);
+        assert!((weather.rain() - 0.6).abs() < 1e-4);
+        weather.adjust_strength(-10);
+        assert!((weather.strength - MIN_STRENGTH).abs() < 1e-4);
+
+        assert_eq!(weather.cycle_by(-1), Sky::Clear);
+        assert_eq!(weather.cycle_by(-1), Sky::Thunder);
+        weather.set(Sky::Clear);
+        weather.request_strike();
+        assert!(
+            weather.update(0.01).is_some(),
+            "заказанная молния бьёт и в ясную погоду"
+        );
+        assert!(weather.update(0.01).is_none());
+
+        let mut locked = weather.clone();
+        locked.adjust_strength(2);
+        let parsed = Weather::parse(&locked.serialize()).unwrap();
+        assert!(parsed.locked);
+        assert_eq!(parsed.strength, locked.strength);
+    }
+
+    #[test]
     fn weather_round_trips_through_text() {
         let mut weather = Weather::new(3);
         weather.set(Sky::Thunder);
@@ -265,6 +359,10 @@ mod tests {
         let parsed = Weather::parse(&weather.serialize()).unwrap();
         assert_eq!(parsed, weather);
         assert!(Weather::parse("rain,1,2").is_none());
+        // Строка прежней версии — без запрета смены и силы дождя.
+        let old = Weather::parse("rain,100,1,0,3,77").unwrap();
+        assert!(!old.locked);
+        assert_eq!(old.strength, 1.0);
         assert!(Weather::parse("snow,1,1,1,1,1").is_none());
     }
 }

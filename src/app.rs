@@ -22,6 +22,7 @@ use crate::{
     gameplay::{self, GameMode, Gameplay},
     hud::{
         self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
+        WeatherChange, WeatherHud,
     },
     input::InputState,
     items::{ClickButton, Inventory, ItemKind, ItemStack},
@@ -51,7 +52,7 @@ use crate::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::BlockId,
         chunk::{CHUNK_SIZE, ChunkPos},
-        generation::TerrainGenerator,
+        generation::{Precipitation, TerrainGenerator},
         lighting,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
@@ -1034,7 +1035,10 @@ impl State {
                 };
                 let size = self.renderer.ui_begin().size();
                 let creative = self.gameplay.is_creative();
-                if let Some(action) = hud::pause_action(size, &self.settings, creative, point) {
+                let weather = self.weather_hud();
+                if let Some(action) =
+                    hud::pause_action(size, &self.settings, creative, weather.as_ref(), point)
+                {
                     return self.apply_pause_action(action);
                 }
             }
@@ -1047,6 +1051,7 @@ impl State {
             PauseAction::Resume => self.set_screen(Screen::Playing),
             PauseAction::ToMenu => return Request::ToMenu,
             PauseAction::ToggleMode => self.toggle_mode(),
+            PauseAction::Weather(change) => self.change_weather(change),
             PauseAction::Setting(change) => {
                 self.settings.change(change);
                 self.settings.save(SETTINGS_FILE.as_ref());
@@ -1070,6 +1075,35 @@ impl State {
             }
         }
         Request::None
+    }
+
+    /// Погода для меню паузы — только в творческом режиме.
+    fn weather_hud(&self) -> Option<WeatherHud> {
+        self.gameplay.is_creative().then(|| WeatherHud {
+            sky: self.weather.sky.name(),
+            strength: (self.weather.strength * 100.0).round() as u32,
+            locked: self.weather.locked,
+            minutes: (self.weather.remaining / 60.0).round().max(0.0) as u32,
+            precipitation: match self.weather_view.precipitation_override {
+                None => "по биому",
+                Some(Precipitation::Rain) => "дождь",
+                Some(Precipitation::Snow) => "снег",
+                Some(Precipitation::None) => "нет",
+            },
+        })
+    }
+
+    fn change_weather(&mut self, change: WeatherChange) {
+        match change {
+            WeatherChange::Sky(step) => {
+                self.weather.cycle_by(step);
+            }
+            WeatherChange::Strength(step) => self.weather.adjust_strength(step),
+            WeatherChange::Duration(step) => self.weather.adjust_remaining(step),
+            WeatherChange::ToggleLock => self.weather.locked = !self.weather.locked,
+            WeatherChange::Precipitation(step) => self.weather_view.cycle_precipitation(step),
+            WeatherChange::Strike => self.weather.request_strike(),
+        }
     }
 
     fn toggle_mode(&mut self) {
@@ -1950,6 +1984,7 @@ impl State {
             damage_flash: self.damage_flash,
             station: self.station_view(),
             break_progress: self.mining.map(|(_, progress)| progress),
+            weather: self.weather_hud(),
         };
         hud::draw(&mut ui, &view);
         self.renderer.set_ui(&ui);

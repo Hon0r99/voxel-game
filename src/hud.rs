@@ -69,6 +69,8 @@ pub struct HudView<'a> {
     pub damage_flash: f32,
     /// Верх окна инвентаря: сетка крафта, сундук или печь; `None` — палитра творческого режима.
     pub station: Option<StationView>,
+    /// Настройки погоды в меню паузы; `None` — не творческий режим.
+    pub weather: Option<WeatherHud>,
 }
 
 /// Что открыто в верхней части окна инвентаря.
@@ -199,8 +201,39 @@ pub enum PauseAction {
     Resume,
     ToggleMode,
     Setting(SettingChange),
+    /// Настройка погоды (творческий режим).
+    Weather(WeatherChange),
     /// Сохранить мир и вернуться в главное меню.
     ToMenu,
+}
+
+/// Изменение погоды из меню паузы творческого режима.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeatherChange {
+    /// Предыдущая (−1) или следующая (+1) погода.
+    Sky(i32),
+    /// Сила дождя на шаг.
+    Strength(i32),
+    /// Время до смены погоды на минуту.
+    Duration(i32),
+    /// Запретить или разрешить смену погоды.
+    ToggleLock,
+    /// Осадки: по биому, дождь, снег, без осадков.
+    Precipitation(i32),
+    /// Молния рядом с игроком.
+    Strike,
+}
+
+/// Погода для меню паузы творческого режима.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherHud {
+    pub sky: &'static str,
+    /// Сила дождя, проценты.
+    pub strength: u32,
+    pub locked: bool,
+    /// Минуты до смены погоды.
+    pub minutes: u32,
+    pub precipitation: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -941,12 +974,18 @@ pub fn draw_centered(ui: &mut UiBuilder, y: f32, text: &str, color: Color) {
     ui.text(x, y.floor(), text, color);
 }
 
+/// Ширина колонки кнопок паузы.
+const PAUSE_COLUMN_WIDTH: f32 = 180.0;
+
+/// Кнопки паузы: основная колонка, а в творческом режиме справа от неё — колонка погоды.
 fn pause_buttons(
     size: (f32, f32),
     settings: &Settings,
     creative: bool,
+    weather: Option<&WeatherHud>,
 ) -> Vec<Button<PauseAction>> {
-    const WIDTH: f32 = 180.0;
+    const WIDTH: f32 = PAUSE_COLUMN_WIDTH;
+    const COLUMN_GAP: f32 = 16.0;
     let mode = if creative {
         "творческий"
     } else {
@@ -968,25 +1007,94 @@ fn pause_buttons(
     ));
 
     let total = column_height(rows.len());
-    let x = ((size.0 - WIDTH) / 2.0).floor();
     let top = ((size.1 - total) / 2.0).floor() + 10.0;
-    button_column(rows, x, top, WIDTH)
+    let Some(weather) = weather else {
+        let x = ((size.0 - WIDTH) / 2.0).floor();
+        return button_column(rows, x, top, WIDTH);
+    };
+    let left = ((size.0 - 2.0 * WIDTH - COLUMN_GAP) / 2.0).floor();
+    let mut buttons = button_column(rows, left, top, WIDTH);
+    buttons.extend(button_column(
+        weather_rows(weather),
+        left + WIDTH + COLUMN_GAP,
+        top,
+        WIDTH,
+    ));
+    buttons
+}
+
+/// Строки колонки погоды.
+fn weather_rows(weather: &WeatherHud) -> Vec<ButtonRow<PauseAction>> {
+    let change = PauseAction::Weather;
+    let adjust = |make: fn(i32) -> WeatherChange| Some((change(make(-1)), change(make(1))));
+    vec![
+        (
+            format!("Погода: {}", weather.sky),
+            adjust(WeatherChange::Sky),
+            None,
+        ),
+        (
+            format!("Сила дождя: {}%", weather.strength),
+            adjust(WeatherChange::Strength),
+            None,
+        ),
+        (
+            format!("Осадки: {}", weather.precipitation),
+            adjust(WeatherChange::Precipitation),
+            None,
+        ),
+        (
+            format!(
+                "Смена погоды: {}",
+                if weather.locked { "выкл" } else { "вкл" }
+            ),
+            None,
+            Some(change(WeatherChange::ToggleLock)),
+        ),
+        (
+            if weather.locked {
+                "До смены: никогда".into()
+            } else {
+                format!("До смены: {} мин", weather.minutes)
+            },
+            adjust(WeatherChange::Duration),
+            None,
+        ),
+        (
+            "Ударить молнией".into(),
+            None,
+            Some(change(WeatherChange::Strike)),
+        ),
+    ]
 }
 
 pub fn pause_action(
     size: (f32, f32),
     settings: &Settings,
     creative: bool,
+    weather: Option<&WeatherHud>,
     point: (f32, f32),
 ) -> Option<PauseAction> {
-    button_at(&pause_buttons(size, settings, creative), point)
+    button_at(&pause_buttons(size, settings, creative, weather), point)
 }
 
 fn draw_pause(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     ui.rect(0.0, 0.0, size.0, size.1, DIM);
-    let buttons = pause_buttons(size, view.settings, view.creative);
+    let buttons = pause_buttons(size, view.settings, view.creative, view.weather.as_ref());
+    // «Пауза» — по центру основной колонки (её первая кнопка — «Продолжить»).
     if let Some(first) = buttons.first() {
-        draw_centered(ui, first.rect.y - 16.0, "Пауза", WHITE);
+        let x = (first.rect.x + (first.rect.w - UiBuilder::text_width("Пауза")) / 2.0).floor();
+        ui.text(x, first.rect.y - 16.0, "Пауза", WHITE);
+    }
+    // Заголовок колонки погоды — над её первой строкой, по центру колонки.
+    if view.weather.is_some()
+        && let Some(first) = buttons
+            .iter()
+            .find(|button| button.label.starts_with("Погода:"))
+    {
+        let title = "Погода (творческий)";
+        let x = (first.rect.x + (PAUSE_COLUMN_WIDTH - UiBuilder::text_width(title)) / 2.0).floor();
+        ui.text(x, first.rect.y - 16.0, title, WHITE);
     }
     draw_buttons(ui, &buttons, view.mouse);
 }
@@ -1022,6 +1130,11 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         4 => (Screen::Inventory, false, (0.0, 0.0)),
         5 => (Screen::Map, true, (0.0, 0.0)),
         2 => (Screen::Paused, false, (size.0 / 2.0, size.1 / 2.0 - 2.0)),
+        6 => (
+            Screen::Paused,
+            true,
+            (size.0 / 2.0 + 60.0, size.1 / 2.0 - 70.0),
+        ),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
     let view = HudView {
@@ -1043,6 +1156,13 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),
         damage_flash: 0.0,
+        weather: (variant == 6).then_some(WeatherHud {
+            sky: "гроза",
+            strength: 80,
+            locked: false,
+            minutes: 7,
+            precipitation: "по биому",
+        }),
         station: match (creative, variant) {
             (true, _) => None,
             (false, 4) => Some(StationView::Furnace {
@@ -1152,17 +1272,33 @@ mod tests {
     #[test]
     fn pause_buttons_are_clickable() {
         let settings = Settings::default();
-        let buttons = pause_buttons(SIZE, &settings, false);
-        for button in &buttons {
-            assert_eq!(
-                pause_action(SIZE, &settings, false, center(button.rect)),
-                button.action
+        let weather = WeatherHud {
+            sky: "гроза",
+            strength: 80,
+            locked: false,
+            minutes: 7,
+            precipitation: "по биому",
+        };
+        for (creative, weather) in [(false, None), (true, Some(&weather))] {
+            let buttons = pause_buttons(SIZE, &settings, creative, weather);
+            for button in &buttons {
+                assert!(button.rect.x >= 0.0 && button.rect.x + button.rect.w <= SIZE.0);
+                assert_eq!(
+                    pause_action(SIZE, &settings, creative, weather, center(button.rect)),
+                    button.action
+                );
+            }
+            assert!(
+                buttons
+                    .iter()
+                    .any(|button| button.action == Some(PauseAction::ToMenu))
             );
-        }
-        assert!(
-            buttons
+            let weather_buttons = buttons
                 .iter()
-                .any(|button| button.action == Some(PauseAction::ToMenu))
-        );
+                .filter(|button| matches!(button.action, Some(PauseAction::Weather(_))))
+                .count();
+            // Шесть строк: четыре с «−»/«+» и две кнопки.
+            assert_eq!(weather_buttons, if creative { 10 } else { 0 });
+        }
     }
 }

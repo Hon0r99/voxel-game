@@ -2139,7 +2139,7 @@ mod tests {
             return;
         };
         // 10 и дальше — экраны главного меню.
-        for variant in (0..5).chain(10..14) {
+        for variant in (0..7).filter(|&variant| variant != 5).chain(10..14) {
             render_hud_preview(&device, &queue, variant);
         }
     }
