@@ -34,7 +34,7 @@ use crate::{
     input::InputState,
     items::{ClickButton, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
-    mob_models::{mob_boxes, player_boxes, player_item},
+    mob_models::{Idle, mob_boxes, player_boxes, player_item},
     net::{
         ClientLink,
         protocol::{
@@ -616,6 +616,8 @@ struct State {
     /// удара мобов (новый удар — частицы).
     remote_steps: HashMap<PlayerId, f32>,
     mob_hurt: HashMap<EntityId, f32>,
+    /// Фаза шага моба в прошлом кадре и сколько секунд он стоит — для анимации на месте.
+    mob_still: HashMap<EntityId, (f32, f32)>,
     selection_changed: Instant,
     /// Короткая подсказка над хотбаром (режим, скорость полёта, время) и когда она появилась.
     notice: Option<(String, Instant)>,
@@ -867,6 +869,7 @@ impl State {
             remote_swings: HashMap::new(),
             remote_steps: HashMap::new(),
             mob_hurt: HashMap::new(),
+            mob_still: HashMap::new(),
             selection_changed: Instant::now(),
             notice: None,
             last_jump_press: None,
@@ -2212,7 +2215,11 @@ impl State {
         let mut boxes = Vec::new();
         for mob in &self.entities.mobs {
             let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
-            mob_boxes(mob, brightness, &mut boxes);
+            let idle = Idle {
+                time: (self.clock.seconds % 3600.0) as f32,
+                still: self.mob_still.get(&mob.id).map_or(0.0, |&(_, still)| still),
+            };
+            mob_boxes(mob, brightness, idle, &mut boxes);
         }
         for player in &self.entities.players {
             let brightness = self.brightness_at(player.position + Vec3::Y * 1.5);
@@ -2499,6 +2506,20 @@ impl State {
         let mobs = &self.entities.mobs;
         self.mob_hurt
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
+        self.mob_still
+            .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
+        for mob in mobs {
+            let entry = self
+                .mob_still
+                .entry(mob.id)
+                .or_insert((mob.walk_phase, 0.0));
+            entry.1 = if (mob.walk_phase - entry.0).abs() > 1e-3 {
+                0.0
+            } else {
+                entry.1 + dt
+            };
+            entry.0 = mob.walk_phase;
+        }
         for index in 0..self.entities.mobs.len() {
             let mob = self.entities.mobs[index];
             let before = self.mob_hurt.insert(mob.id, mob.hurt).unwrap_or(mob.hurt);

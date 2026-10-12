@@ -25,7 +25,8 @@ enum Swing {
     Leg(f32),
     /// Рука вытянута вперёд (зомби) и слегка покачивается.
     Arm(f32),
-    /// Голова наклоняется за взглядом вокруг шеи (нижнего края).
+    /// Голова поворачивается и наклоняется вокруг шеи (`Pose::neck`): у игрока — за
+    /// взглядом, у мобов — оглядываются, пасутся, роются.
     Head,
     /// Правая рука игрока: качается при ходьбе, с предметом чуть вынесена вперёд, машет.
     RightArm,
@@ -49,10 +50,10 @@ const fn part(center: [f32; 3], size: [f32; 3], color: [u8; 3], swing: Swing) ->
 
 const PIG_PARTS: [Part; 9] = [
     part([0.0, 0.62, 0.05], [0.62, 0.5, 0.88], PIG, Swing::None),
-    part([0.0, 0.75, -0.6], [0.5, 0.5, 0.5], PIG, Swing::None),
-    part([0.0, 0.66, -0.88], [0.26, 0.19, 0.06], SNOUT, Swing::None),
-    part([-0.13, 0.86, -0.86], [0.07, 0.07, 0.02], EYE, Swing::None),
-    part([0.13, 0.86, -0.86], [0.07, 0.07, 0.02], EYE, Swing::None),
+    part([0.0, 0.75, -0.6], [0.5, 0.5, 0.5], PIG, Swing::Head),
+    part([0.0, 0.66, -0.88], [0.26, 0.19, 0.06], SNOUT, Swing::Head),
+    part([-0.13, 0.86, -0.86], [0.07, 0.07, 0.02], EYE, Swing::Head),
+    part([0.13, 0.86, -0.86], [0.07, 0.07, 0.02], EYE, Swing::Head),
     part(
         [-0.18, 0.19, -0.25],
         [0.24, 0.38, 0.24],
@@ -83,12 +84,12 @@ const SHEEP_PARTS: [Part; 10] = [
         [0.0, 1.05, -0.58],
         [0.4, 0.4, 0.42],
         SHEEP_SKIN,
-        Swing::None,
+        Swing::Head,
     ),
     // Шерстяная шапка на голове.
-    part([0.0, 1.22, -0.55], [0.44, 0.1, 0.3], WOOL, Swing::None),
-    part([-0.1, 1.1, -0.795], [0.07, 0.07, 0.02], EYE, Swing::None),
-    part([0.1, 1.1, -0.795], [0.07, 0.07, 0.02], EYE, Swing::None),
+    part([0.0, 1.22, -0.55], [0.44, 0.1, 0.3], WOOL, Swing::Head),
+    part([-0.1, 1.1, -0.795], [0.07, 0.07, 0.02], EYE, Swing::Head),
+    part([0.1, 1.1, -0.795], [0.07, 0.07, 0.02], EYE, Swing::Head),
     part(
         [-0.17, 0.28, -0.25],
         [0.2, 0.56, 0.2],
@@ -126,12 +127,12 @@ const COW_PARTS: [Part; 12] = [
     part([0.0, 0.98, 0.05], [0.74, 0.68, 1.1], COW_HIDE, Swing::None),
     // Белое пятно на боках и спине.
     part([0.0, 1.05, 0.2], [0.76, 0.5, 0.42], COW_PATCH, Swing::None),
-    part([0.0, 1.15, -0.72], [0.5, 0.48, 0.36], COW_HIDE, Swing::None),
-    part([0.0, 1.02, -0.92], [0.32, 0.2, 0.06], MUZZLE, Swing::None),
-    part([-0.3, 1.42, -0.72], [0.1, 0.14, 0.08], HORN, Swing::None),
-    part([0.3, 1.42, -0.72], [0.1, 0.14, 0.08], HORN, Swing::None),
-    part([-0.13, 1.22, -0.905], [0.07, 0.07, 0.02], EYE, Swing::None),
-    part([0.13, 1.22, -0.905], [0.07, 0.07, 0.02], EYE, Swing::None),
+    part([0.0, 1.15, -0.72], [0.5, 0.48, 0.36], COW_HIDE, Swing::Head),
+    part([0.0, 1.02, -0.92], [0.32, 0.2, 0.06], MUZZLE, Swing::Head),
+    part([-0.3, 1.42, -0.72], [0.1, 0.14, 0.08], HORN, Swing::Head),
+    part([0.3, 1.42, -0.72], [0.1, 0.14, 0.08], HORN, Swing::Head),
+    part([-0.13, 1.22, -0.905], [0.07, 0.07, 0.02], EYE, Swing::Head),
+    part([0.13, 1.22, -0.905], [0.07, 0.07, 0.02], EYE, Swing::Head),
     part(
         [-0.22, 0.32, -0.32],
         [0.24, 0.64, 0.24],
@@ -159,9 +160,9 @@ const COW_PARTS: [Part; 12] = [
 ];
 
 const ZOMBIE_PARTS: [Part; 8] = [
-    part([0.0, 1.66, 0.0], [0.48, 0.48, 0.48], SKIN, Swing::None),
-    part([-0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::None),
-    part([0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::None),
+    part([0.0, 1.66, 0.0], [0.48, 0.48, 0.48], SKIN, Swing::Head),
+    part([-0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::Head),
+    part([0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::Head),
     part([0.0, 1.07, 0.0], [0.48, 0.7, 0.26], SHIRT, Swing::None),
     part(
         [-0.12, 0.36, 0.0],
@@ -229,23 +230,72 @@ struct Pose {
     walk_phase: f32,
     /// Поворот правой руки вперёд сверх качания (предмет, замах), радианы.
     arm_raise: f32,
+    /// Ось поворота головы и поворот головы относительно тела по горизонтали.
+    neck: Vec3,
+    head_yaw: f32,
 }
 
-/// Параллелепипеды моба в мире с освещением `brightness`.
-pub fn mob_boxes(mob: &MobView, brightness: f32, out: &mut Vec<ModelBox>) {
-    let parts: &[Part] = match mob.kind {
-        MobKind::Pig => &PIG_PARTS,
-        MobKind::Sheep => &SHEEP_PARTS,
-        MobKind::Cow => &COW_PARTS,
-        MobKind::Zombie => &ZOMBIE_PARTS,
+/// Шеи мобов — ось поворота головы, в координатах модели.
+const PIG_NECK: [f32; 3] = [0.0, 0.62, -0.38];
+const SHEEP_NECK: [f32; 3] = [0.0, 0.92, -0.4];
+const COW_NECK: [f32; 3] = [0.0, 1.0, -0.55];
+const ZOMBIE_NECK: [f32; 3] = [0.0, 1.42, 0.0];
+
+/// Как живёт моб на месте: `time` — часы клиента, `still` — сколько секунд он не идёт.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Idle {
+    pub time: f32,
+    pub still: f32,
+}
+
+/// Голова моба на месте (наклон, поворот): оглядывается; овца и корова пасутся, свинья
+/// роется — каждые ~10 с на 2–3 с, со своей фазой по `id`. На ходу — смотрит вперёд.
+fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
+    // Плавно входит в покой за секунду.
+    let calm = (idle.still - 0.5).clamp(0.0, 1.0);
+    if calm == 0.0 {
+        return (0.0, 0.0);
+    }
+    let phase = (id % 97) as f32 * 0.61;
+    let t = idle.time + phase * 10.0;
+    let look = 0.45 * (t * 0.37).sin() * (t * 0.13 + phase).sin();
+    // Доля цикла 10 с, в которой голова опущена (с плавными краями).
+    let cycle = (t / 10.0).fract();
+    let down = smooth_window(cycle, 0.6, 0.9);
+    let pitch = match kind {
+        MobKind::Sheep | MobKind::Cow => -0.85 * down,
+        // Свинья роется: голова ниже и покачивается.
+        MobKind::Pig => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
+        MobKind::Zombie => 0.0,
     };
+    (pitch * calm, look * (1.0 - down) * calm)
+}
+
+/// 0 вне `[start, end]`, 1 внутри, плавные края по 0.05 доли.
+fn smooth_window(x: f32, start: f32, end: f32) -> f32 {
+    let rise = ((x - start) / 0.05).clamp(0.0, 1.0);
+    let fall = ((end - x) / 0.05).clamp(0.0, 1.0);
+    rise.min(fall)
+}
+
+/// Параллелепипеды моба в мире с освещением `brightness`; `idle` — анимация на месте.
+pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<ModelBox>) {
+    let (parts, neck): (&[Part], [f32; 3]) = match mob.kind {
+        MobKind::Pig => (&PIG_PARTS, PIG_NECK),
+        MobKind::Sheep => (&SHEEP_PARTS, SHEEP_NECK),
+        MobKind::Cow => (&COW_PARTS, COW_NECK),
+        MobKind::Zombie => (&ZOMBIE_PARTS, ZOMBIE_NECK),
+    };
+    let (pitch, head_yaw) = idle_head(mob.kind, mob.id, idle);
     let pose = Pose {
         position: mob.position,
         yaw: mob.yaw,
-        pitch: 0.0,
+        pitch,
         scale: mob.scale(),
         walk_phase: mob.walk_phase,
         arm_raise: 0.0,
+        neck: Vec3::from_array(neck),
+        head_yaw,
     };
     let hurt = (mob.hurt / 0.5).clamp(0.0, 1.0);
     model_boxes(parts, pose, brightness, hurt, out);
@@ -265,6 +315,8 @@ fn player_pose(player: &PlayerView, swing: Option<f32>) -> Pose {
         scale: 1.0,
         walk_phase: player.walk_phase,
         arm_raise: holding + swing,
+        neck: Vec3::from_array(NECK),
+        head_yaw: 0.0,
     }
 }
 
@@ -342,15 +394,55 @@ fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut
             Swing::None => (top, 0.0),
             Swing::Leg(phase) => (top, stride * phase),
             Swing::Arm(phase) => (top, std::f32::consts::FRAC_PI_2 + stride * phase * 0.15),
-            Swing::Head => (Vec3::from_array(NECK), pose.pitch),
+            Swing::Head => (pose.neck, pose.pitch),
             Swing::RightArm => (top, right_arm_angle(pose)),
         };
-        let swing = arm_matrix(pivot, angle);
+        let swing = match part.swing {
+            // Голова: поворот вокруг вертикали, затем наклон.
+            Swing::Head => {
+                Mat4::from_translation(pivot)
+                    * Mat4::from_rotation_y(-pose.head_yaw)
+                    * Mat4::from_rotation_x(angle)
+                    * Mat4::from_translation(-pivot)
+            }
+            _ => arm_matrix(pivot, angle),
+        };
         out.push(ModelBox {
             transform: body * swing * Mat4::from_translation(center) * Mat4::from_scale(size),
             color: part.color,
             brightness,
             hurt,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// На ходу голова прямо; на месте овца иногда опускает голову пастись, зомби — никогда.
+    #[test]
+    fn idle_heads_graze_only_when_standing() {
+        let walking = Idle {
+            time: 3.0,
+            still: 0.0,
+        };
+        assert_eq!(idle_head(MobKind::Sheep, 4, walking), (0.0, 0.0));
+        let grazes = (0..200).any(|step| {
+            let idle = Idle {
+                time: step as f32 * 0.1,
+                still: 10.0,
+            };
+            idle_head(MobKind::Sheep, 4, idle).0 < -0.5
+        });
+        assert!(grazes);
+        let zombie_grazes = (0..200).any(|step| {
+            let idle = Idle {
+                time: step as f32 * 0.1,
+                still: 10.0,
+            };
+            idle_head(MobKind::Zombie, 4, idle).0 != 0.0
+        });
+        assert!(!zombie_grazes);
     }
 }

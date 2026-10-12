@@ -3094,7 +3094,12 @@ mod tests {
             let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
             mob.yaw = -2.0;
             mob.walk_phase = 0.6;
-            crate::mob_models::mob_boxes(&mob.view(), 1.0, &mut boxes);
+            // Овца и корова на месте пасутся (голова опущена), остальные смотрят вперёд.
+            let idle = crate::mob_models::Idle {
+                time: 7.0,
+                still: 5.0,
+            };
+            crate::mob_models::mob_boxes(&mob.view(), 1.0, idle, &mut boxes);
         }
         renderer.set_models(boxes);
         let pixels = renderer.render_to_pixels(&camera);
