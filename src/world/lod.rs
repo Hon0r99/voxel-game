@@ -20,6 +20,7 @@ use super::{
     block::{BlockId, Face},
     chunk::CHUNK_SIZE,
     generation::TerrainGenerator,
+    meshing::side_part,
 };
 
 /// Наибольшее число уровней детализации (горизонт 8 км при низкой детализации).
@@ -133,12 +134,19 @@ pub struct LodVertex {
     pub data: u32,
 }
 
+/// Меш плитки: грани подряд по сторонам (`SIDE_ORDER`, как у чанков) — рендерер рисует
+/// только стороны, видимые из камеры (в тенях — повёрнутые к светилу). Обход граней
+/// согласован (против часовой стрелки снаружи), задние грани отсекаются.
 #[derive(Default)]
 pub struct LodMesh {
     pub vertices: Vec<LodVertex>,
     pub indices: Vec<u16>,
+    /// Концы порций сторон в `indices` (`SIDE_ORDER`).
+    pub side_ends: [u32; 6],
     /// Уровень плитки — пишется в вершины (подсветка уровней).
     level: u8,
+    /// Квады по сторонам до `finish`.
+    sides: [Vec<[LodVertex; 4]>; 6],
 }
 
 /// Верх клетки и блоки, чьи текстуры её окрашивают.
@@ -292,6 +300,7 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
     }
 
     if tile.level >= TREE_LEVELS {
+        mesh.finish();
         return mesh;
     }
     let round = tile.level < ROUND_CROWN_LEVELS;
@@ -317,6 +326,7 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
             mesh.cuboid(center - half, center + half, leaves);
         }
     }
+    mesh.finish();
     mesh
 }
 
@@ -326,7 +336,11 @@ impl LodMesh {
     /// тоньше клетки и не рисуется отдельно) выбирает шейдер по высоте (`band_layer` в
     /// lod.wgsl). Первая вершина — верхняя: по ней шейдер знает верх стенки.
     fn wall(&mut self, ends: [[f32; 2]; 2], wall: Wall, face: Face) {
-        let [[ax, az], [bx, bz]] = ends;
+        // Обход против часовой стрелки, если смотреть снаружи (со стороны нормали).
+        let [[ax, az], [bx, bz]] = match face {
+            Face::PosX | Face::NegZ => [ends[1], ends[0]],
+            _ => ends,
+        };
         let (top, bottom) = (wall.cell.top, wall.bottom);
         let bands = face_layer(wall.cell.below, face) | face_layer(wall.cell.deep, face) << 8;
         self.quad_with_bands(
@@ -388,11 +402,20 @@ impl LodMesh {
             | (face.index() as u32) << 8
             | u32::from(self.level) << 11
             | bands << 15;
-        let base = self.vertices.len() as u16;
-        self.vertices
-            .extend(corners.map(|position| LodVertex { position, data }));
-        self.indices
-            .extend([0, 1, 2, 0, 2, 3].map(|offset| base + offset));
+        self.sides[side_part(face)].push(corners.map(|position| LodVertex { position, data }));
+    }
+
+    /// Собирает квады в буферы по сторонам (`SIDE_ORDER`).
+    fn finish(&mut self) {
+        for (part, quads) in std::mem::take(&mut self.sides).into_iter().enumerate() {
+            for quad in quads {
+                let base = self.vertices.len() as u16;
+                self.vertices.extend(quad);
+                self.indices
+                    .extend([0, 1, 2, 0, 2, 3].map(|offset| base + offset));
+            }
+            self.side_ends[part] = self.indices.len() as u32;
+        }
     }
 }
 
@@ -445,6 +468,35 @@ mod tests {
         let tile = LodTile::containing(3, IVec2::new(-1, 130));
         assert_eq!(tile.pos, IVec2::new(-1, 1));
         assert_eq!(tile.center_column(), IVec2::new(-4, 12));
+    }
+
+    #[test]
+    fn tile_faces_wind_outward_and_lie_in_their_side_parts() {
+        let generator = TerrainGenerator::new(42);
+        for level in [0, 1, 3, 5] {
+            let mesh = build_tile(
+                &generator,
+                LodTile {
+                    level,
+                    pos: IVec2::new(3, -2),
+                },
+            );
+            assert_eq!(mesh.side_ends[5] as usize, mesh.indices.len());
+            for (quad, indices) in mesh.indices.as_chunks::<6>().0.iter().enumerate() {
+                let [a, b, c] =
+                    [0, 1, 2].map(|i| Vec3::from(mesh.vertices[indices[i] as usize].position));
+                let face = Face::ALL[(mesh.vertices[indices[0] as usize].data >> 8 & 7) as usize];
+                let normal = Vec3::from(face.normal().map(|c| c as f32));
+                assert!((b - a).cross(c - a).dot(normal) > 0.0, "{face:?}");
+                let part = side_part(face);
+                let start = if part == 0 {
+                    0
+                } else {
+                    mesh.side_ends[part - 1]
+                };
+                assert!((start..mesh.side_ends[part]).contains(&(6 * quad as u32)));
+            }
+        }
     }
 
     #[test]

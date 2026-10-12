@@ -14,7 +14,9 @@ use super::{
 };
 use crate::world::{
     WORLD_HEIGHT, WORLD_MIN_Y,
+    block::Face,
     lod::{LodMesh, LodTile, LodVertex},
+    meshing::SIDE_ORDER,
 };
 
 const SHADER: &str = concat!(
@@ -25,9 +27,33 @@ const SHADER: &str = concat!(
 
 struct GpuTile {
     range: MeshRange,
+    /// Концы порций сторон (`SIDE_ORDER`) в индексах меша.
+    side_ends: [u32; 6],
     min: Vec3,
     max: Vec3,
 }
+
+impl GpuTile {
+    /// Стороны (`SIDE_ORDER`), повёрнутые к точке `eye` хотя бы у части граней плитки.
+    fn sides_seen_from(&self, eye: Vec3) -> u32 {
+        // Кроны деревьев выступают за плитку — стороны считаются по коробке с запасом.
+        let (min, max) = (self.min - TREE_REACH, self.max + TREE_REACH);
+        SIDE_ORDER.iter().enumerate().fold(0, |mask, (part, face)| {
+            let seen = match face {
+                Face::PosX => eye.x > min.x,
+                Face::NegX => eye.x < max.x,
+                Face::PosY => eye.y > min.y,
+                Face::NegY => eye.y < max.y,
+                Face::PosZ => eye.z > min.z,
+                Face::NegZ => eye.z < max.z,
+            };
+            mask | (seen as u32) << part
+        })
+    }
+}
+
+/// Насколько кроны деревьев выступают за плитку (с запасом).
+const TREE_REACH: Vec3 = Vec3::new(10.0, 0.0, 10.0);
 
 pub struct LodRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -71,8 +97,11 @@ impl LodRenderer {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            // Обход граней в мешере не согласован, а стенки видны только с одной стороны.
-            primitive: Default::default(),
+            primitive: wgpu::PrimitiveState {
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
@@ -130,6 +159,7 @@ impl LodRenderer {
             tile,
             GpuTile {
                 range,
+                side_ends: mesh.side_ends,
                 min,
                 max: min + Vec3::new(size, WORLD_HEIGHT as f32, size),
             },
@@ -151,22 +181,28 @@ impl LodRenderer {
 
     /// Отбирает видимые плитки и плитки в коробках обновляемых каскадов теней (`cascades`,
     /// `None` — каскад в этом кадре не рисуется) и пишет аргументы отрисовки (до начала
-    /// проходов). Возвращает число треугольников видимых плиток.
+    /// проходов): в основной проход — стороны, видимые из `eye`, в тени — `light_sides`
+    /// (стороны к светилу, `SIDE_ORDER`). Возвращает число треугольников видимых плиток.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &Frustum,
+        eye: Vec3,
         cascades: &[Option<Frustum>; CASCADE_COUNT],
+        light_sides: u32,
     ) -> u32 {
-        let tiles_in = |frustum: &Frustum| {
-            self.tiles
-                .values()
-                .filter(|tile| frustum.intersects_aabb(tile.min, tile.max))
-                .map(|tile| tile.range.draw_args(0))
-                .collect::<Vec<_>>()
-        };
-        let mut draws = tiles_in(frustum);
+        let mut draws = Vec::new();
+        let push_tiles =
+            |draws: &mut Vec<_>, frustum: &Frustum, sides: &dyn Fn(&GpuTile) -> u32| {
+                for tile in self.tiles.values() {
+                    if frustum.intersects_aabb(tile.min - TREE_REACH, tile.max + TREE_REACH) {
+                        tile.range
+                            .push_parts(draws, 0, &tile.side_ends, sides(tile));
+                    }
+                }
+            };
+        push_tiles(&mut draws, frustum, &|tile| tile.sides_seen_from(eye));
         let triangles = draws.iter().map(|args| args.index_count / 3).sum();
         self.draws = 0..draws.len();
         for (index, cascade) in cascades.iter().enumerate() {
@@ -174,7 +210,7 @@ impl LodRenderer {
             if let Some(cascade) = cascade
                 && index >= shadows::FIRST_LOD_CASCADE
             {
-                draws.extend(tiles_in(cascade));
+                push_tiles(&mut draws, cascade, &|_| light_sides);
             }
             self.shadow_draws[index] = start..draws.len();
         }

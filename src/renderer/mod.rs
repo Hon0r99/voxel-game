@@ -1452,9 +1452,14 @@ impl Renderer {
         });
         stats.shadow_draws = (draws.len() - draw_count) as u32;
         stats.mesh_memory = self.chunk_pool.memory();
-        stats.triangles += self
-            .lod
-            .prepare(&self.device, &self.queue, &frustum, &cascade_frustums);
+        stats.triangles += self.lod.prepare(
+            &self.device,
+            &self.queue,
+            &frustum,
+            camera.position,
+            &cascade_frustums,
+            light_sides,
+        );
         stats.shadow_draws += self.lod.shadow_draw_count();
         self.chunk_pool
             .prepare_draws(&self.device, &self.queue, draws);
