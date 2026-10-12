@@ -4,7 +4,8 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 
 use super::{
     pathfinding::find_path,
-    player::{Collision, body_contact, body_touches, move_body},
+    liquids::CURRENT_SPEED,
+    player::{Collision, body_contact, body_current, body_touches, move_body},
 };
 use crate::{
     items::{ItemId, ItemStack},
@@ -256,6 +257,8 @@ impl Mob {
         let size = self.size();
         let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
         let control = if self.on_ground { 12.0 } else { 2.0 };
+        let flow = body_current(world, self.position, size);
+        let wish = wish + Vec2::new(flow.x, flow.z) * CURRENT_SPEED;
         let horizontal = horizontal.lerp(wish, (control * dt).min(1.0));
         self.velocity.x = horizontal.x;
         self.velocity.z = horizontal.y;

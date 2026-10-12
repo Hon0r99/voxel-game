@@ -1,5 +1,6 @@
 use glam::{IVec3, Vec2, Vec3};
 
+use super::liquids::{CURRENT_SPEED, current};
 use crate::world::{
     World,
     block::{BlockId, BlockShape, Contact},
@@ -177,7 +178,11 @@ impl Player {
                 AIR_ACCELERATION
             };
             let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
-            let target = Vec2::new(wish.x, wish.z) * speed;
+            let mut target = Vec2::new(wish.x, wish.z) * speed;
+            if in_water {
+                let flow = body_current(world, self.position, (HALF_WIDTH, HEIGHT));
+                target += Vec2::new(flow.x, flow.z) * CURRENT_SPEED;
+            }
             let horizontal = move_towards(horizontal, target, acceleration * dt);
             self.velocity.x = horizontal.x;
             self.velocity.z = horizontal.y;
@@ -372,6 +377,18 @@ pub fn body_touches(
     let mut found = false;
     for_each_block(min, max, |block| found |= kind(world.block(block)));
     found
+}
+
+/// Течение воды, в которой стоит тело: среднее направление по клеткам (`liquids::current`).
+pub fn body_current(world: &World, position: Vec3, size: (f32, f32)) -> Vec3 {
+    let (min, max) = body_aabb(position, size);
+    let mut flow = Vec3::ZERO;
+    for_each_block(min, max, |cell| {
+        if world.block(cell).is_water() {
+            flow += current(world, cell);
+        }
+    });
+    flow.normalize_or_zero()
 }
 
 /// Самое сильное касание (`BlockDef::contact`) среди блоков, в которых стоит тело.

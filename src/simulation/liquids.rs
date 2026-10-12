@@ -11,7 +11,7 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 use crate::world::{
     World,
@@ -107,6 +107,36 @@ impl Liquids {
         }
         events
     }
+}
+
+/// Скорость течения воды, блоков в секунду: сносит игрока, мобов и предметы.
+pub const CURRENT_SPEED: f32 = 1.4;
+
+/// Направление течения в клетке (горизонтальное, длина 0 или 1): к соседям с более слабым
+/// уровнем своей жидкости и к свободным клеткам, куда она стекает; от более сильных.
+/// У источника и вне жидкости — ноль.
+pub fn current(world: &World, cell: IVec3) -> Vec3 {
+    let block = world.block(cell);
+    let Some(liquid) = block.liquid() else {
+        return Vec3::ZERO;
+    };
+    if block.is_liquid_source() {
+        return Vec3::ZERO;
+    }
+    let own = i32::from(spread_level(block));
+    let mut flow = Vec3::ZERO;
+    for side in SIDES {
+        let neighbor = world.block(cell + side);
+        let pull = if same(neighbor, liquid) {
+            i32::from(spread_level(neighbor)) - own
+        } else if can_flow_into(neighbor) {
+            1
+        } else {
+            0
+        };
+        flow += side.as_vec3() * pull as f32;
+    }
+    flow.normalize_or_zero()
 }
 
 /// Течение уровня `level` (0 — источник).
@@ -387,6 +417,17 @@ mod tests {
         place(&mut world, source + IVec3::Y, BlockId::WATER);
         settle(&mut world, &mut liquids, 100);
         assert_eq!(world.block(source), BlockId::OBSIDIAN);
+    }
+
+    #[test]
+    fn current_points_away_from_the_source() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        assert_eq!(current(&world, IVec3::new(0, 1, 0)), Vec3::ZERO);
+        assert_eq!(current(&world, IVec3::new(3, 1, 0)), Vec3::X);
+        assert_eq!(current(&world, IVec3::new(0, 1, -2)), Vec3::NEG_Z);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use glam::{IVec3, Vec3};
 
+use super::liquids::{CURRENT_SPEED, current};
 use crate::{items::ItemStack, world::World};
 
 const GRAVITY: f32 = 20.0;
@@ -74,6 +75,13 @@ impl Entities {
                 }
             } else {
                 item.velocity.y -= GRAVITY * dt;
+                // Течение уносит предмет.
+                let flow = current(world, item.position.floor().as_ivec3());
+                if flow != Vec3::ZERO {
+                    let pull = (dt * 4.0).min(1.0);
+                    item.velocity.x += (flow.x * CURRENT_SPEED - item.velocity.x) * pull;
+                    item.velocity.z += (flow.z * CURRENT_SPEED - item.velocity.z) * pull;
+                }
                 // Трение о землю гасит скольжение.
                 if is_solid_at(world, item.position - Vec3::Y * (HALF_SIZE + 0.01)) {
                     item.velocity.x *= (1.0 - dt * 6.0).max(0.0);
