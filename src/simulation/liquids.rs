@@ -6,13 +6,9 @@
 //! Обновляется только то, что рядом с изменёнными клетками (`notify`): нетронутый мир с
 //! морями и лавовыми озёрами стоит, пока рядом не копнут.
 
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
-
 use glam::{IVec3, Vec3};
 
+use super::schedule::Schedule;
 use crate::world::{
     World,
     block::{BlockId, Falling, Level, LiquidDef},
@@ -43,10 +39,7 @@ pub enum LiquidEvent {
 
 #[derive(Default)]
 pub struct Liquids {
-    /// Клетка → тик, когда её обновить (ранний срок побеждает).
-    due: HashMap<IVec3, u64>,
-    /// Те же сроки по порядку; устаревшие записи пропускаются.
-    queue: BinaryHeap<Reverse<(u64, [i32; 3])>>,
+    schedule: Schedule,
 }
 
 impl Liquids {
@@ -56,24 +49,10 @@ impl Liquids {
             for offset in AROUND {
                 let pos = cell + offset;
                 if let Some(liquid) = world.block(pos).liquid() {
-                    self.schedule(pos, tick + u64::from(liquid.tick_delay));
+                    self.schedule.insert(pos, tick + u64::from(liquid.tick_delay));
                 }
             }
         }
-    }
-
-    fn schedule(&mut self, pos: IVec3, tick: u64) {
-        let due = self.due.entry(pos).or_insert(u64::MAX);
-        if tick < *due {
-            *due = tick;
-            self.queue.push(Reverse((tick, pos.to_array())));
-        }
-    }
-
-    /// Сколько клеток ждёт шага.
-    #[cfg(test)]
-    fn pending(&self) -> usize {
-        self.due.len()
     }
 
     /// Шаги клеток, чей срок наступил к тику `tick`. Блоки меняются через `World::set_block`
@@ -88,18 +67,9 @@ impl Liquids {
         let mut events = Vec::new();
         let mut steps = 0;
         while steps < MAX_STEPS_PER_TICK {
-            let Some(&Reverse((at, pos))) = self.queue.peek() else {
+            let Some(pos) = self.schedule.pop_due(tick) else {
                 break;
             };
-            if at > tick {
-                break;
-            }
-            self.queue.pop();
-            let pos = IVec3::from_array(pos);
-            if self.due.get(&pos) != Some(&at) {
-                continue;
-            }
-            self.due.remove(&pos);
             if loaded(pos) {
                 step(world, pos, &loaded, &mut events);
                 steps += 1;
@@ -352,7 +322,7 @@ mod tests {
         assert_eq!(world.block(source + IVec3::X * 8), BlockId::AIR);
         // По диагонали — тоже по манхэттенскому расстоянию.
         assert_eq!(world.block(source + IVec3::new(3, 0, 4)), flowing(&WATER_LIQUID, 7));
-        assert_eq!(liquids.pending(), 0);
+        assert_eq!(liquids.schedule.len(), 0);
 
         place(&mut world, source, BlockId::AIR);
         settle(&mut world, &mut liquids, 300);

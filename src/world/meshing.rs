@@ -688,7 +688,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     let front = cell + IVec3::from(face.normal());
                     let neighbor = neighborhood.get(front);
                     if neighbor.is_opaque()
-                        || neighbor == block
+                        || neighbor.base() == block.base()
                         || shape::covers(neighbor, face.opposite())
                     {
                         continue;

@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 181]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 188]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -79,6 +79,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
+| листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
 
 Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и

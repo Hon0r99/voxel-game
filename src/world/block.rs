@@ -751,8 +751,12 @@ impl BlockId {
     }
 
     /// Вариант блока при установке по грани с нормалью `normal`, взглядом `forward`: фонарь
-    /// под потолок — подвесной, люк — повёрнут по взгляду.
+    /// под потолок — подвесной, люк — повёрнут по взгляду, листва — неопадающая.
     pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
+        // Листва от игрока не опадает.
+        if self.get::<Persistent>() == Some(Persistent(false)) {
+            return self.with(Persistent(true));
+        }
         match self {
             BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
             BlockId::TRAPDOOR => {
@@ -937,6 +941,7 @@ pub enum Prop {
     Hanging,
     Level,
     Falling,
+    Persistent,
 }
 
 /// Значение свойства состояния — типизированный доступ через `BlockId::get` и `BlockId::with`.
@@ -994,6 +999,8 @@ flag_states!(
     Hanging,
     /// Жидкость стекает вниз: столб во всю высоту клетки.
     Falling,
+    /// Листва поставлена игроком — не опадает без древесины рядом.
+    Persistent,
 );
 
 /// Уровень жидкости: 0 — источник, дальше — на сколько клеток течение ушло от него.
@@ -1225,6 +1232,27 @@ pub const LAVA_LIQUID: LiquidDef = LiquidDef {
     tick_delay: 30,
     infinite: false,
 };
+
+/// Листва: сгенерированная (старый ID) и поставленная игроком (`Persistent`, добавлена позже).
+macro_rules! leaves_families {
+    ($($family:ident: $natural:ident = $placed:literal),* $(,)?) => {$(
+        const $family: BlockFamily = BlockFamily {
+            base: BlockId::$natural,
+            props: &[(Prop::Persistent, 2)],
+            states: &[BlockId::$natural, BlockId($placed)],
+        };
+    )*};
+}
+
+leaves_families!(
+    OAK_LEAVES_FAMILY: OAK_LEAVES = 181,
+    BIRCH_LEAVES_FAMILY: BIRCH_LEAVES = 182,
+    SPRUCE_LEAVES_FAMILY: SPRUCE_LEAVES = 183,
+    ACACIA_LEAVES_FAMILY: ACACIA_LEAVES = 184,
+    DARK_OAK_LEAVES_FAMILY: DARK_OAK_LEAVES = 185,
+    JUNGLE_LEAVES_FAMILY: JUNGLE_LEAVES = 186,
+    PALM_LEAVES_FAMILY: PALM_LEAVES = 187,
+);
 
 const FARMLAND_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::FARMLAND,
@@ -1673,6 +1701,16 @@ impl BlockDef {
         def
     }
 
+    /// Листва дуба: изредка роняет яблоко.
+    const fn oak_leaves() -> Self {
+        Self::foliage("Листва дуба", TextureId::Leaves)
+            .drops(Loot::Rare {
+                item: ItemId::APPLE,
+                one_in: 20,
+            })
+            .family(&OAK_LEAVES_FAMILY)
+    }
+
     /// Растение-«крестик»: не мешает ходить и не задерживает свет, ломается сразу.
     const fn plant(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::base(name).of(Material::Plant, INSTANT);
@@ -1873,7 +1911,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 181] = [
+static BLOCKS: [BlockDef; 188] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -1892,10 +1930,7 @@ static BLOCKS: [BlockDef; 181] = [
         .of(Material::Sand, MINE_SAND)
         .falls(),
     BlockDef::log("Бревно дуба", TextureId::LogSide),
-    BlockDef::foliage("Листва дуба", TextureId::Leaves).drops(Loot::Rare {
-        item: ItemId::APPLE,
-        one_in: 20,
-    }),
+    BlockDef::oak_leaves(),
     BlockDef::uniform("Гравий", TextureId::Gravel)
         .of(Material::Earth, MINE_GRAVEL)
         .falls(),
@@ -1922,9 +1957,9 @@ static BLOCKS: [BlockDef; 181] = [
     )
     .of(Material::Stone, MINE_SANDSTONE),
     BlockDef::log("Бревно берёзы", TextureId::BirchLogSide),
-    BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves),
+    BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves).family(&BIRCH_LEAVES_FAMILY),
     BlockDef::log("Бревно ели", TextureId::SpruceLogSide),
-    BlockDef::foliage("Хвоя ели", TextureId::SpruceLeaves),
+    BlockDef::foliage("Хвоя ели", TextureId::SpruceLeaves).family(&SPRUCE_LEAVES_FAMILY),
     BlockDef::column(
         "Кактус",
         TextureId::CactusTop,
@@ -2084,11 +2119,12 @@ static BLOCKS: [BlockDef; 181] = [
     .drops(Loot::item(ItemId::DIRT))
     .spreads_on_dirt(),
     BlockDef::log("Бревно акации", TextureId::AcaciaLogSide),
-    BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves),
+    BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves).family(&ACACIA_LEAVES_FAMILY),
     BlockDef::trunk("Ствол акации", TextureId::AcaciaLogSide, ItemId::ACACIA_LOG),
     BlockDef::branch("Ветвь акации", TextureId::AcaciaLogSide),
     BlockDef::log("Бревно тёмного дуба", TextureId::DarkOakLogSide),
-    BlockDef::foliage("Листва тёмного дуба", TextureId::DarkOakLeaves),
+    BlockDef::foliage("Листва тёмного дуба", TextureId::DarkOakLeaves)
+        .family(&DARK_OAK_LEAVES_FAMILY),
     BlockDef::trunk(
         "Ствол тёмного дуба",
         TextureId::DarkOakLogSide,
@@ -2096,14 +2132,15 @@ static BLOCKS: [BlockDef; 181] = [
     ),
     BlockDef::branch("Ветвь тёмного дуба", TextureId::DarkOakLogSide),
     BlockDef::log("Бревно тропического дерева", TextureId::JungleLogSide),
-    BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves),
+    BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
+        .family(&JUNGLE_LEAVES_FAMILY),
     BlockDef::trunk(
         "Ствол тропического дерева",
         TextureId::JungleLogSide,
         ItemId::JUNGLE_LOG,
     ),
     BlockDef::branch("Ветвь тропического дерева", TextureId::JungleLogSide),
-    BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves),
+    BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
     BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone)
         .of(Material::Stone, MINE_COBBLESTONE),
     BlockDef::grass_plant("Папоротник", TextureId::Fern),
@@ -2240,6 +2277,15 @@ static BLOCKS: [BlockDef; 181] = [
     BlockDef::lava(7, true),
     BlockDef::uniform("Обсидиан", TextureId::Obsidian)
         .of(Material::Stone, pickaxe(50.0, ToolTier::Diamond)),
+    BlockDef::oak_leaves(),
+    BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves).family(&BIRCH_LEAVES_FAMILY),
+    BlockDef::foliage("Хвоя ели", TextureId::SpruceLeaves).family(&SPRUCE_LEAVES_FAMILY),
+    BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves).family(&ACACIA_LEAVES_FAMILY),
+    BlockDef::foliage("Листва тёмного дуба", TextureId::DarkOakLeaves)
+        .family(&DARK_OAK_LEAVES_FAMILY),
+    BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
+        .family(&JUNGLE_LEAVES_FAMILY),
+    BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
 ];
 
 /// Фонарь на полу: корпус и крышка.

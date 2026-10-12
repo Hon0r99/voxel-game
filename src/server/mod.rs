@@ -37,6 +37,7 @@ use crate::{
         entities::Entities,
         falling::{Falling, Landing},
         farming::Farming,
+        leaves::LeafDecay,
         liquids::{LiquidEvent, Liquids},
         random_ticks::RandomTicks,
         snowfall::Snowfall,
@@ -359,8 +360,9 @@ pub struct Server {
     entities: Entities,
     falling: Falling,
     liquids: Liquids,
-    /// Клетки, изменённые с прошлого тика: рядом с ними проверяются сыпучие блоки и
-    /// просыпаются жидкости.
+    leaf_decay: LeafDecay,
+    /// Клетки, изменённые с прошлого тика: рядом с ними проверяются сыпучие блоки, листва
+    /// и просыпаются жидкости.
     block_updates: Vec<IVec3>,
     farming: Farming,
     random_ticks: RandomTicks,
@@ -448,6 +450,7 @@ impl Server {
             entities: Entities::default(),
             falling: Falling::default(),
             liquids: Liquids::default(),
+            leaf_decay: LeafDecay::new(seed),
             block_updates: Vec::new(),
             farming: Farming::new(seed),
             random_ticks: RandomTicks::new(seed),
@@ -1095,24 +1098,22 @@ impl Server {
     }
 
     /// Блоки, которые меняются сами, — по клеткам, изменённым с прошлого тика: жидкости
-    /// растекаются, сыпучие без опоры падают.
+    /// растекаются, листва без древесины опадает, сыпучие без опоры падают.
     fn update_blocks(&mut self, dt: f32) {
         let changed = std::mem::take(&mut self.block_updates);
         self.liquids.notify(&self.world, &changed, self.tick);
+        self.leaf_decay.notify(&self.world, &changed, self.tick);
         let streamer = &self.streamer;
         let loaded = |cell: IVec3| streamer.is_loaded(column_of(ChunkPos::split(cell).0));
         let events = self.liquids.update(&mut self.world, self.tick, loaded);
+        let fallen = self.leaf_decay.update(&mut self.world, self.tick, loaded);
         self.falling.check(&mut self.world, changed, loaded);
+        for (pos, block) in fallen {
+            self.drop_block_loot(pos, block);
+        }
         for event in events {
             match event {
-                LiquidEvent::Washed(pos, block) => {
-                    self.broken_event(pos, block, None);
-                    let roll = crate::world::noise::hash2(pos.y as u64, pos.x, pos.z);
-                    let center = pos.as_vec3() + Vec3::splat(0.5);
-                    for (item, count) in crate::items::block_loot(block, roll) {
-                        self.drop_item(center, ItemStack::new(item, count), Vec3::ZERO);
-                    }
-                }
+                LiquidEvent::Washed(pos, block) => self.drop_block_loot(pos, block),
                 LiquidEvent::Hardened(pos) => {
                     let center = pos.as_vec3() + Vec3::splat(0.5);
                     let near = Target::Near {
@@ -1125,6 +1126,16 @@ impl Server {
             }
         }
         self.update_falling(dt);
+    }
+
+    /// Блок разрушился сам (смыт водой, опал): крошки и его добыча.
+    fn drop_block_loot(&mut self, pos: IVec3, block: crate::world::block::BlockId) {
+        self.broken_event(pos, block, None);
+        let roll = crate::world::noise::hash2(pos.y as u64, pos.x, pos.z);
+        let center = pos.as_vec3() + Vec3::splat(0.5);
+        for (item, count) in crate::items::block_loot(block, roll) {
+            self.drop_item(center, ItemStack::new(item, count), Vec3::ZERO);
+        }
     }
 
     /// Падающие блоки встают блоком (со звуком) или рассыпаются предметом.
