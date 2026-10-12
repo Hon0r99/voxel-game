@@ -63,7 +63,7 @@
 - **Радуга** (`rainbow`, `night.w`): дуга 42° вокруг точки напротив солнца, красный снаружи;
   сила из `wetness` (земля мокрая), `overcast` (тучи ушли) и высоты солнца (низко) — после
   дождя появляется сама и уходит, когда земля высохнет.
-- Источники идей — Minerust `sky.wgsl` ([reference-ideas.md](reference-ideas.md), фаза O).
+- Источник идей — Minerust `sky.wgsl` (коммит `fb0f09b`, [plans/reference-ideas.md](plans/reference-ideas.md#источники)).
 
 ## Облака (`CloudLayer`)
 
@@ -156,7 +156,7 @@ rgb      = texel · biome_tint · light
    затем в `post-pass` вместо кривой — `fxaa.wgsl` (классический FXAA 3.11 console: край по
    яркости диагональных соседей, порог `EDGE_THRESHOLD` — пиксельные текстуры не мылятся),
    поверх — интерфейс. Цена в 5K — около +0.7 мс (лишний проход и запись кадра), поэтому
-   выключено по умолчанию; с уменьшенным 3D-разрешением ([performance-plan.md](performance-plan.md),
+   выключено по умолчанию; с уменьшенным 3D-разрешением ([plans/performance.md](plans/performance.md),
    этап 3) FXAA нужно делать до апскейла.
 
 ## Как сделать

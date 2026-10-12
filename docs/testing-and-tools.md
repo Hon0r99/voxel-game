@@ -4,7 +4,7 @@
 после каждого изменения: `cargo check` → `cargo clippy` → `cargo test` (и `cargo run --release`,
 если нужен живой запуск).
 
-**Связано:** [README.md](README.md) · [../CLAUDE.md](../CLAUDE.md) · [../README.md](../README.md) (таблица целей фазы B)
+**Связано:** [README.md](README.md) · [../AGENTS.md](../AGENTS.md) · [plans/performance.md](plans/performance.md)
 
 ## Обычные тесты
 
@@ -30,6 +30,7 @@ cargo test
 | `menu::tests::every_button_of_every_page_is_clickable`, `hud::tests::*` | Раскладка совпадает с попаданием клика |
 | `server::tests::*` | Вход, подписки на столбцы и чужие правки, отказ двойнику, перезапуск сервера с игроками, телепорт в выживании; `threaded_server_serves_a_generating_client` — настоящий поток сервера и клиент, генерирующий мир сам |
 | `net::protocol::tests::*`, `net::tcp::tests::*`, `net::snapshots::tests::*` | Сообщения туда-обратно, отказ от несуществующих ID, настоящий сокет, интерполяция ([multiplayer.md](multiplayer.md#тесты)) |
+| `docs_check::*` | Документация разошлась с кодом: файл без строки в карте `docs/README.md`, битая ссылка, имя в обратных кавычках, которого нет в коде (внешние — в `EXTERNAL`) |
 
 Проверить сетевую игру на одной машине: в одном терминале выделенный сервер, в другом — два
 окна игры с разными именами:
@@ -55,15 +56,17 @@ cargo run --release -- --connect 127.0.0.1 --name Второй
 cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 ```
 
-| Замер | Где | Цель |
-|-------|-----|------|
-| `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ |
-| `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам) |
-| `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец |
-| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности |
-| `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход |
-| `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня |
-| `bench_render` | renderer/render_bench.rs | кадр без окна: время GPU по участкам, CPU, треугольники — см. ниже |
+| Замер | Где | Цель | Последний замер (M4 Pro) |
+|-------|-----|------|--------------------------|
+| `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ | 0.6 с, 5.9 мс, 37 + 34 МБ (фаза B) |
+| `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам) | 0.58 мс (фаза E) |
+| `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец | 0.45 мс |
+| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности | 0.15 мс |
+| `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход | 0.26 мс с поверхности, 0.007 мс из пещеры |
+| `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня | — |
+| `bench_render` | renderer/render_bench.rs | кадр без окна: время GPU по участкам, CPU, треугольники — см. ниже | [plans/performance.md](plans/performance.md#результаты-по-этапам) |
+
+Значения «последний замер» устаревают — при заметном изменении подсистемы перемерить и обновить.
 
 ### Кадр без окна: `bench_render`
 
@@ -79,7 +82,7 @@ cargo test --release bench_render -- --ignored --nocapture
 ограничения частотой монитора. Переменные: `BENCH_SIZES=5120x2880,2560x1440`, `BENCH_VARIANTS`,
 `BENCH_VIEW`, `BENCH_LOD_KM`, `BENCH_LOD_DETAIL`, `BENCH_LOD_BLEND`, `BENCH_FRAMES` (120). Итог
 дописывается в `target/bench-render.txt`. Главный инструмент для «до/после» оптимизаций —
-[performance-plan.md](performance-plan.md); гонять на простаивающей машине.
+[plans/performance.md](plans/performance.md); гонять на простаивающей машине.
 
 ## Картинки без запуска игры (`#[ignore]`)
 

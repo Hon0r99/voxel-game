@@ -119,7 +119,29 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
    без vsync — кадр из `about_to_wait`. При `Occluded` не рисовать
    ([app.md](app.md#цикл-кадра)).
 10. **Правила игры — только на сервере.** Клиент меняет свой мир предсказанием и по
-    сообщениям сервера ([multiplayer.md](multiplayer.md#инварианты)).
+    сообщениям сервера; новая механика — в сервер и протокол (`PROTOCOL_VERSION` растёт при
+    несовместимом изменении), не в `app::State` ([multiplayer.md](multiplayer.md#инварианты)).
+11. **Главный поток не генерирует, не мешит, не считает свет и не пишет файлы** — только
+    раздаёт задачи `TaskPool` и встраивает результаты в пределах бюджетов (выше). Поток на
+    чанк не создавать.
+12. **Флаги слоёв текстур** (оттенок, свечение, течение) — в `layer_flags` (группа 1,
+    binding 2, до 256 слоёв), не в `FrameUniform` ([renderer-textures.md](renderer-textures.md)).
+    Всё в мире добываемо: мелочь и трава — настоящие блоки, неломаемого декора нет.
+13. **Меш чанка.** Непрозрачное — порции по сторонам (`SIDE_ORDER`) + вырезанное; сплошные
+    грани кубов — упакованные квады (`PackedQuad` ↔ `quad_vertex` в `block.wgsl`). Текстура с
+    прозрачными пикселями — в `TextureId::has_holes`, иначе просветы станут сплошными в тенях
+    ([world-meshing.md](world-meshing.md)).
+14. **Глубина и проходы мира.** Reversed-Z: очистка 0, сравнение `Greater`. Полупрозрачное —
+    вторым проходом после копии кадра, с глубиной только для чтения; ничто во втором проходе
+    не пишет глубину ([water.md](water.md)). С SSAO перед ними — проход глубины; отбрасывание
+    пикселей чанков — только через `surface_color` (общая для `fs_depth` и `fs_main`)
+    ([ssao.md](ssao.md)).
+15. **Раскладка интерфейса** — одни функции для отрисовки и попадания клика (`hud.rs`,
+    `menu.rs`, [ui.md](ui.md)).
+16. **Лицензии ассетов.** Текстуры — Pixel Perfection (CC BY-SA 4.0), `assets/textures/LICENSE.md`
+    сохранять; новые ассеты — только CC0 / CC BY / CC BY-SA ([renderer-textures.md](renderer-textures.md)).
+17. **Производительность — по времени CPU/GPU** (F3, `--log-frames`, `bench_render`), а не по
+    FPS: в окне macOS он упирается в частоту монитора ([testing-and-tools.md](testing-and-tools.md)).
 
 ## Координаты и единицы
 
@@ -136,5 +158,5 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
 ## Версии зависимостей
 
 `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` — код пишется под эти версии
-(см. [../CLAUDE.md](../CLAUDE.md)). В `glam 0.34` функции камеры — в
+(см. [../AGENTS.md](../AGENTS.md)). В `glam 0.34` функции камеры — в
 `glam::camera::rh::{view, proj::directx}`.

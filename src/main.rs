@@ -4,6 +4,8 @@ mod audio;
 mod bench;
 mod containers;
 mod crafting;
+#[cfg(test)]
+mod docs_check;
 mod frame_stats;
 mod gameplay;
 mod hand;

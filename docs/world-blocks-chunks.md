@@ -88,7 +88,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 полублок на полублок) при установке.
 
 `BlockShape::is_ground_cover` (`Cross`, `Tufts`, `Parts`) — мелкое на земле: ломается с
-опорой снизу (`Server::break_block`) и не считается поверхностью (`World::surface_height`).
+опорой снизу (`Server::break_block`) и не считается поверхностью для осадков (`World::precipitation_height`).
 Мелочь на земле (ID 122–127): `SHORT_GRASS` (`Tufts`, заменяет прежний декор на всей траве —
 всё в мире добываемо), `PEBBLES`, `TWIGS`, `CLOVER` (`Parts`), `BROWN_MUSHROOM`,
 `RED_MUSHROOM` (`Cross`).
