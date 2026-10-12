@@ -55,6 +55,8 @@ var block_sampler: sampler;
 @group(1) @binding(2)
 var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
+// Окраска только по маске в альфе (бок травы): альфа — не прозрачность.
+const LAYER_TINT_MASK: u32 = 8u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
 
@@ -188,10 +190,12 @@ fn shade(input: VertexOutput) -> vec4<f32> {
     let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
     var tint = vec3<f32>(1.0);
-    let tinted = layer_has(layer, LAYER_TINTED);
-    if tinted && frame.tint_rect.z > 0.0 {
+    let masked = layer_has(layer, LAYER_TINT_MASK);
+    if (layer_has(layer, LAYER_TINTED) || masked) && frame.tint_rect.z > 0.0 {
         let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
         tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+        // Бок травы — по маске в альфе.
+        tint = select(tint, mix(vec3<f32>(1.0), tint, color.a), masked);
     }
 
     // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила с тенями,

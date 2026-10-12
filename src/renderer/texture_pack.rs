@@ -17,6 +17,8 @@ struct Source {
     tint: [f32; 3],
     /// Не прозрачнее этого (вода пака почти прозрачна и сереет над песком).
     min_alpha: u8,
+    /// Альфа результата — альфа накладки: маска окраски по климату (`Tint::Masked`).
+    mask: bool,
 }
 
 const fn file(file: &'static str) -> Option<Source> {
@@ -25,6 +27,7 @@ const fn file(file: &'static str) -> Option<Source> {
         under: None,
         tint: [1.0; 3],
         min_alpha: 0,
+        mask: false,
     })
 }
 
@@ -34,6 +37,18 @@ const fn over(file: &'static str, under: &'static str) -> Option<Source> {
         under: Some(under),
         tint: [1.0; 3],
         min_alpha: 0,
+        mask: false,
+    })
+}
+
+/// Накладка поверх `under`, окрашиваемая по климату: цвет — смесь, альфа — маска накладки.
+const fn masked_over(file: &'static str, under: &'static str) -> Option<Source> {
+    Some(Source {
+        file,
+        under: Some(under),
+        tint: [1.0; 3],
+        min_alpha: 0,
+        mask: true,
     })
 }
 
@@ -43,6 +58,7 @@ const fn tinted(file: &'static str, tint: [f32; 3]) -> Option<Source> {
         under: None,
         tint,
         min_alpha: 0,
+        mask: false,
     })
 }
 
@@ -53,6 +69,7 @@ const fn tinted_over(file: &'static str, under: &'static str, tint: [f32; 3]) ->
         under: Some(under),
         tint,
         min_alpha: 0,
+        mask: false,
     })
 }
 
@@ -62,6 +79,7 @@ const fn tinted_at_least(file: &'static str, tint: [f32; 3], min_alpha: u8) -> O
         under: None,
         tint,
         min_alpha,
+        mask: false,
     })
 }
 
@@ -71,6 +89,7 @@ const fn opaque_at_least(file: &'static str, min_alpha: u8) -> Option<Source> {
         under: None,
         tint: [1.0; 3],
         min_alpha,
+        mask: false,
     })
 }
 
@@ -78,7 +97,7 @@ fn source(texture: TextureId) -> Option<Source> {
     use TextureId::*;
     match texture {
         GrassTop => file("grass_top.png"),
-        GrassSide => over("grass_side.png", "dirt.png"),
+        GrassSide => masked_over("grass_side.png", "dirt.png"),
         Dirt => file("dirt.png"),
         Stone => file("stone.png"),
         Sand => file("sand.png"),
@@ -218,6 +237,7 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
         }
     };
     let mut pixels = read(source.file)?;
+    let overlay_alpha: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
     // Тонируется сам файл, а не основа под ним (бок сухой травы — на обычной земле).
     if source.tint != [1.0; 3] {
         for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -229,6 +249,12 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
     if let Some(under) = source.under {
         let base = read(under)?;
         blend_over(&mut pixels, &base);
+    }
+    if source.mask {
+        for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(overlay_alpha) {
+            pixel[3] = alpha;
+        }
+        return Some(pixels);
     }
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = pixel[3].max(source.min_alpha);

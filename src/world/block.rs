@@ -400,6 +400,18 @@ impl TextureId {
         STAGES[if (stage as usize) < STAGES.len() { stage as usize } else { STAGES.len() - 1 }]
     }
 
+    /// Окраска по климату (карта оттенков вокруг игрока, `renderer/biome_tint.rs`).
+    pub const fn tint(self) -> Tint {
+        use TextureId::*;
+        match self {
+            GrassTop | Clover | TallGrass | Fern | Leaves | JungleLeaves | DarkOakLeaves => {
+                Tint::Whole
+            }
+            GrassSide => Tint::Masked,
+            _ => Tint::None,
+        }
+    }
+
     /// Соседние блоки с этой текстурой сливаются: рамки между ними нет (стекло).
     pub const fn connects(self) -> bool {
         matches!(self, TextureId::Glass)
@@ -445,6 +457,17 @@ impl TextureId {
                 | DoorUpper
         )
     }
+}
+
+/// Как текстура окрашивается по климату.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    None,
+    /// Вся текстура: верх травы, листва, растения.
+    Whole,
+    /// Только пиксели накладки — бок травы поверх земли. Текстура непрозрачна, а альфа
+    /// хранит маску окраски (`texture_pack::masked_over`).
+    Masked,
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.

@@ -1,7 +1,7 @@
 use wgpu::util::DeviceExt;
 
 use super::{placeholder_textures, texture_pack};
-use crate::world::block::TextureId;
+use crate::world::block::{TextureId, Tint};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -14,12 +14,20 @@ pub const LAYER_TINTED: u32 = 1;
 pub const LAYER_EMISSIVE: u32 = 2;
 /// Текстура медленно течёт (лава): сдвиг UV по времени.
 pub const LAYER_FLOWING: u32 = 4;
+/// Окраска по климату только там, где маска в альфе (`Tint::Masked`): альфа — не прозрачность.
+pub const LAYER_TINT_MASK: u32 = 8;
 
-/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, лава течёт.
+/// Флаги всех слоёв: окраска (`TextureId::tint`), `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
     let mut flags = [0u32; MAX_LAYERS];
-    let lists: [(&[TextureId], u32); 3] = [
-        (&super::biome_tint::TINTED_TEXTURES, LAYER_TINTED),
+    for texture in TextureId::ALL {
+        flags[texture.layer() as usize] |= match texture.tint() {
+            Tint::None => 0,
+            Tint::Whole => LAYER_TINTED,
+            Tint::Masked => LAYER_TINT_MASK,
+        };
+    }
+    let lists: [(&[TextureId], u32); 2] = [
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
         (&[TextureId::Lava], LAYER_FLOWING),
     ];
@@ -109,15 +117,28 @@ impl BlockTextures {
                 }
                 None => placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE),
             };
-            opaque_masks.push(opaque_mask(&level));
-            bleed_colors(&mut level, BLOCK_TEXTURE_SIZE);
+            // Альфа маски окраски — не прозрачность: текстура сплошная, цвет не растекается
+            // и усредняется весь.
+            let masked = texture.tint() == Tint::Masked;
+            opaque_masks.push(if masked {
+                [u16::MAX; BLOCK_TEXTURE_SIZE as usize]
+            } else {
+                opaque_mask(&level)
+            });
+            if !masked {
+                bleed_colors(&mut level, BLOCK_TEXTURE_SIZE);
+            }
             let mut size = BLOCK_TEXTURE_SIZE;
             loop {
                 data.extend_from_slice(&level);
                 if size == 1 {
                     break;
                 }
-                level = downsample(&level, size);
+                level = if masked {
+                    downsample_average(&level, size)
+                } else {
+                    downsample(&level, size)
+                };
                 size /= 2;
             }
         }
@@ -294,6 +315,25 @@ fn bleed_colors(pixels: &mut [u8], size: u32) {
 /// Уменьшает RGBA8 sRGB-изображение `size × size` вдвое, усредняя цвет в линейном пространстве.
 /// Цвет берётся только по непрозрачным пикселям, а альфа — максимальная: иначе дырки
 /// в листве и стебли травы вдали расползались бы и темнели по краям.
+/// Уменьшение вдвое средним всех четырёх текселей, включая альфу (маска окраски).
+fn downsample_average(src: &[u8], size: u32) -> Vec<u8> {
+    let half = size / 2;
+    let mut dst = Vec::with_capacity((half * half * 4) as usize);
+    for y in 0..half {
+        for x in 0..half {
+            let texels = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .map(|(dx, dy)| (((y * 2 + dy) * size + x * 2 + dx) * 4) as usize);
+            for channel in 0..3 {
+                let sum: f32 = texels.iter().map(|&i| srgb_to_linear(src[i + channel])).sum();
+                dst.push(linear_to_srgb(sum / 4.0));
+            }
+            let alpha: u32 = texels.iter().map(|&i| u32::from(src[i + 3])).sum();
+            dst.push((alpha / 4) as u8);
+        }
+    }
+    dst
+}
+
 fn downsample(src: &[u8], size: u32) -> Vec<u8> {
     let half = size / 2;
     let mut dst = Vec::with_capacity((half * half * 4) as usize);
@@ -361,7 +401,8 @@ mod tests {
             .map_while(BlockId::from_raw)
             .filter_map(|block| block.def().textures)
             .flatten();
-        for texture in block_textures {
+        // У маски окраски альфа — не прозрачность.
+        for texture in block_textures.filter(|texture| texture.tint() != Tint::Masked) {
             let holes = pixels(texture)
                 .as_chunks::<4>()
                 .0

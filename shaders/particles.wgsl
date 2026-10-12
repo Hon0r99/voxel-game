@@ -34,6 +34,8 @@ var block_sampler: sampler;
 @group(1) @binding(2)
 var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
+// Окраска только по маске в альфе (бок травы): альфа — не прозрачность.
+const LAYER_TINT_MASK: u32 = 8u;
 
 struct ParticleInput {
     // xyz — центр, w — половина стороны.
@@ -93,24 +95,31 @@ fn fog(position: vec3<f32>) -> f32 {
     return smoothstep(frame.fog_start, frame.fog_end, distance);
 }
 
-// Множитель цвета по климату для травы и листвы — как в block.wgsl.
-fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
-    let tinted = (layer_flags[layer / 4u][layer % 4u] & LAYER_TINTED) != 0u;
-    if !tinted || frame.tint_rect.z <= 0.0 {
+// Множитель цвета по климату для травы и листвы — как в block.wgsl; `alpha` — маска у
+// `LAYER_TINT_MASK`.
+fn biome_tint(layer: u32, position: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let flags = layer_flags[layer / 4u][layer % 4u];
+    let masked = (flags & LAYER_TINT_MASK) != 0u;
+    if (flags & (LAYER_TINTED | LAYER_TINT_MASK)) == 0u || frame.tint_rect.z <= 0.0 {
         return vec3<f32>(1.0);
     }
     let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
-    return textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+    let tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+    return select(tint, mix(vec3<f32>(1.0), tint, alpha), masked);
+}
+
+fn tint_masked(layer: u32) -> bool {
+    return (layer_flags[layer / 4u][layer % 4u] & LAYER_TINT_MASK) != 0u;
 }
 
 // Крошка блока: кусочек текстуры, прозрачные пиксели отбрасываются.
 @fragment
 fn fs_solid(input: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSampleLevel(block_textures, block_sampler, input.uv, input.layer, 0.0);
-    if texel.a < 0.5 {
+    if texel.a < 0.5 && !tint_masked(input.layer) {
         discard;
     }
-    let rgb = texel.rgb * biome_tint(input.layer, input.world_position) * input.color.rgb;
+    let rgb = texel.rgb * biome_tint(input.layer, input.world_position, texel.a) * input.color.rgb;
     return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog(input.world_position)), 1.0);
 }
 

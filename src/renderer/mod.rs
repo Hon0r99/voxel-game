@@ -2376,8 +2376,13 @@ mod tests {
             include_str!("../../shaders/items.wgsl"),
         ];
         for shader in shaders {
-            let tinted = format!("const LAYER_TINTED: u32 = {}u;", texture::LAYER_TINTED);
-            assert!(shader.contains(&tinted), "{tinted}");
+            for (name, value) in [
+                ("LAYER_TINTED", texture::LAYER_TINTED),
+                ("LAYER_TINT_MASK", texture::LAYER_TINT_MASK),
+            ] {
+                let line = format!("const {name}: u32 = {value}u;");
+                assert!(shader.contains(&line), "{line}");
+            }
         }
         for shader in &shaders[..2] {
             for (name, value) in [
@@ -2390,6 +2395,7 @@ mod tests {
         }
         let flags = texture::layer_flags();
         assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
+        assert_ne!(flags[TextureId::GrassSide.layer() as usize] & texture::LAYER_TINT_MASK, 0);
         assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_EMISSIVE, 0);
         assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_FLOWING, 0);
     }

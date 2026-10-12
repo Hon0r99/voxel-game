@@ -1,11 +1,9 @@
 //! Цвет травы и листвы по климату: текстура оттенков вокруг игрока (`TINT_MAP_SIZE` текселей
 //! по `TINT_TEXEL` блоков), которую шейдеры мира умножают на цвет «тонируемых» текстур
-//! (трава, листва, см. `tint_layers`). Считает её рабочий поток (`TerrainGenerator::foliage_tint`),
+//! (трава, листва — `TextureId::tint`). Считает её рабочий поток (`TerrainGenerator::foliage_tint`),
 //! рендерер только загружает готовые пиксели и сообщает шейдерам, где она лежит.
 
 use glam::IVec2;
-
-use crate::world::block::TextureId;
 
 /// Сторона карты в текселях.
 pub const TINT_MAP_SIZE: u32 = 256;
@@ -13,17 +11,6 @@ pub const TINT_MAP_SIZE: u32 = 256;
 pub const TINT_TEXEL: i32 = 4;
 /// Множитель цвета хранится как `значение / 2` в RGBA8: оттенки до 2.0.
 pub const TINT_SCALE: f32 = 2.0;
-
-/// Текстуры, которые окрашиваются по климату.
-pub const TINTED_TEXTURES: [TextureId; 7] = [
-    TextureId::GrassTop,
-    TextureId::Clover,
-    TextureId::TallGrass,
-    TextureId::Fern,
-    TextureId::Leaves,
-    TextureId::JungleLeaves,
-    TextureId::DarkOakLeaves,
-];
 
 pub struct BiomeTint {
     texture: wgpu::Texture,

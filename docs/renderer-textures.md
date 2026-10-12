@@ -18,11 +18,11 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 97 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 149 слоёв).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
-  на слой: `LAYER_TINTED` (`TINTED_TEXTURES`), `LAYER_EMISSIVE` (`EMISSIVE_TEXTURES`),
-  `LAYER_FLOWING` (лава течёт); в шейдерах — `layer_has` / `layer_flags[layer / 4][layer % 4]`
+  на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`
+  (`EMISSIVE_TEXTURES`), `LAYER_FLOWING` (лава течёт); в шейдерах — `layer_has` / `layer_flags[layer / 4][layer % 4]`
   (константы сверяет `layer_flags_in_shaders_match_textures`). Раньше это были 128-битные
   маски в `FrameUniform` — слоёв стало больше 128.
 - `opaque_masks` — непрозрачные пиксели каждого слоя (объёмные модели предметов).
@@ -67,8 +67,16 @@
   по `foliage_tint(x, z)` — климат, а не биом: без резких границ).
 - `App::request_foliage_tint` заказывает новую карту, когда камера отходит от центра на
   четверть стороны; угол привязан к сетке 64 блока. Принимается только последний заказ.
-- `TINTED_TEXTURES`: `GrassTop`, `TallGrass`, `Fern`, `Leaves`, `JungleLeaves`, `DarkOakLeaves`;
-  флаг `LAYER_TINTED` в `layer_flags`. Карта — группа 0, binding 1–2 у `block.wgsl` и `lod.wgsl`;
+- Окраска задаётся у текстуры (`TextureId::tint` → `Tint`): `Whole` — вся текстура (`GrassTop`,
+  `Clover`, `TallGrass`, `Fern`, `Leaves`, `JungleLeaves`, `DarkOakLeaves`; флаг `LAYER_TINTED`);
+  `Masked` — только пиксели накладки (`GrassSide`: трава поверх земли; флаг `LAYER_TINT_MASK`).
+  У `Masked` текстура сплошная, а альфа — маска окраски: загрузчик кладёт в неё альфу накладки
+  (`masked_over`), заглушка — 255 у травы и 0 у земли; цвет не растекается в «прозрачное»
+  (`bleed_colors` пропущен), мипы — среднее всех текселей с альфой (`downsample_average`);
+  шейдеры (`block.wgsl`, `lod.wgsl`, `items.wgsl`, `particles.wgsl`) не отбрасывают такие
+  пиксели и смешивают оттенок по маске (`biome_tint(layer, position, alpha)`), а `Shaded::alpha`
+  у неё — 1. Блок окрашивается, если окрашены его текстуры; новая тонируемая трава — та же
+  маска. Карта — группа 0, binding 1–2 у `block.wgsl` и `lod.wgsl`;
   `tint_rect` — угол и сторона (0 — карты нет, оттенок нейтральный).
 - Вне карты сэмплер `ClampToEdge` повторяет крайние тексели (важно для LOD дальше 512 блоков).
 
@@ -76,7 +84,8 @@
 
 - **Новая текстура**: вариант в конец `TextureId` + в `TextureId::ALL` (размер массива),
   строка в `texture_pack::source`, запасная процедурная в `placeholder_textures::generate`.
-  Если тонируется по климату — в `TINTED_TEXTURES`; если светится — в `EMISSIVE_TEXTURES`.
+  Если тонируется по климату — ветка в `TextureId::tint` (`Whole` или `Masked` с
+  `masked_over`); если светится — в `EMISSIVE_TEXTURES`.
   Проверка — тест `every_listed_texture_file_loads` и превью `textures_preview`.
 - **Текстура из другого набора**: только CC0 / CC BY / CC BY-SA (не NC — например, Futureazoo
   TextureRepository под CC BY-NC-SA не подходит; Foreck's Textures и Kompy-Textures не берём:

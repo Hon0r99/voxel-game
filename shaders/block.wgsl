@@ -89,6 +89,8 @@ var block_sampler: sampler;
 @group(1) @binding(2)
 var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
+// Окраска только по маске в альфе (бок травы): альфа — не прозрачность.
+const LAYER_TINT_MASK: u32 = 8u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
 
@@ -288,14 +290,15 @@ fn block_vertex(input: VertexInput) -> VertexOutput {
 }
 
 // Множитель цвета по климату для травы и листвы (`renderer/biome_tint.rs`; оттенок хранится
-// делённым на `TINT_SCALE` = 2).
-fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
-    let tinted = layer_has(layer, LAYER_TINTED);
-    if !tinted || frame.tint_rect.z <= 0.0 {
+// делённым на `TINT_SCALE` = 2). У `LAYER_TINT_MASK` (бок травы) окрашено по маске `alpha`.
+fn biome_tint(layer: u32, position: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let masked = layer_has(layer, LAYER_TINT_MASK);
+    if !(layer_has(layer, LAYER_TINTED) || masked) || frame.tint_rect.z <= 0.0 {
         return vec3<f32>(1.0);
     }
     let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
-    return textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+    let tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
+    return select(tint, mix(vec3<f32>(1.0), tint, alpha), masked);
 }
 
 // Освещённый цвет грани без воды и тумана — общее для непрозрачного и полупрозрачного
@@ -339,8 +342,9 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
 // с готовой глубиной (`fs_main_prepassed`).
 fn surface_color(input: VertexOutput) -> vec4<f32> {
     let color = surface_texture(input);
-    // Просветы в листве и фон у растений: прозрачные пиксели отбрасываются.
-    if color.a < 0.5 {
+    // Просветы в листве и фон у растений: прозрачные пиксели отбрасываются (у маски
+    // окраски альфа — не прозрачность).
+    if color.a < 0.5 && !layer_has(input.layer, LAYER_TINT_MASK) {
         discard;
     }
     // У края загруженного мира чанки растворяются в дальнем рельефе.
@@ -436,7 +440,7 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
         light = max(light, vec3<f32>(1.0));
     }
 
-    var rgb = color.rgb * biome_tint(input.layer, input.world_position) * light;
+    var rgb = color.rgb * biome_tint(input.layer, input.world_position, color.a) * light;
     if emissive {
         rgb *= emission(color.rgb, flicker(input));
     }
@@ -449,7 +453,8 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
         let depth = frame.underwater.y - input.world_position.y;
         rgb *= 1.0 + caustics(input.world_position.xz, frame.time) * caustic_strength(depth) * openness;
     }
-    return Shaded(rgb, color.a, sunlit, light);
+    let alpha = select(color.a, 1.0, layer_has(input.layer, LAYER_TINT_MASK));
+    return Shaded(rgb, alpha, sunlit, light);
 }
 
 // Туман по горизонтальному расстоянию, как в классическом Minecraft.

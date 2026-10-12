@@ -49,13 +49,15 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::Stone => opaque(stone(x, y)),
         TextureId::Dirt => opaque(dirt(x, y)),
         TextureId::GrassTop => opaque(grass(x, y)),
+        // Альфа — маска окраски по климату (`Tint::Masked`): трава — 255, земля — 0.
         TextureId::GrassSide => {
             let grass_depth = 2 + hash(x, 0, 200) % 3;
-            opaque(if y < grass_depth {
-                grass(x, y)
+            if y < grass_depth {
+                opaque(grass(x, y))
             } else {
-                dirt(x, y)
-            })
+                let [r, g, b] = dirt(x, y);
+                [r, g, b, 0]
+            }
         }
         TextureId::Sand => opaque(tint(SAND, 0.9 + 0.15 * n)),
         TextureId::LogSide => opaque(tint(BARK, 0.7 + 0.25 * noise(x, 0, 300) + 0.15 * n)),
