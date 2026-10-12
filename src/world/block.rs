@@ -1408,6 +1408,18 @@ pub struct BlockDef {
     pub friction: f32,
     /// Множитель скорости ходьбы по блоку (ил вязнет).
     pub walk_speed: f32,
+    /// Покров, который разрастается и гибнет (трава, `simulation::random_ticks`).
+    pub spread: Option<Spread>,
+}
+
+/// Покров (трава): при свете разрастается на соседнюю основу, под непрозрачным блоком или
+/// водой гибнет.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spread {
+    /// На что разрастается.
+    pub onto: BlockId,
+    /// Во что превращается, погибнув.
+    pub decays_to: BlockId,
 }
 
 impl BlockDef {
@@ -1435,6 +1447,7 @@ impl BlockDef {
             liquid: None,
             friction: 1.0,
             walk_speed: 1.0,
+            spread: None,
         }
     }
 
@@ -1504,6 +1517,15 @@ impl BlockDef {
     const fn surface(mut self, friction: f32, walk_speed: f32) -> Self {
         self.friction = friction;
         self.walk_speed = walk_speed;
+        self
+    }
+
+    /// Трава: разрастается на землю, гибнет в землю.
+    const fn spreads_on_dirt(mut self) -> Self {
+        self.spread = Some(Spread {
+            onto: BlockId::DIRT,
+            decays_to: BlockId::DIRT,
+        });
         self
     }
 
@@ -1864,7 +1886,8 @@ static BLOCKS: [BlockDef; 181] = [
         TextureId::Dirt,
     )
     .of(Material::Grass, MINE_GRASS)
-    .drops(Loot::item(ItemId::DIRT)),
+    .drops(Loot::item(ItemId::DIRT))
+    .spreads_on_dirt(),
     BlockDef::uniform("Песок", TextureId::Sand)
         .of(Material::Sand, MINE_SAND)
         .falls(),
@@ -2058,7 +2081,8 @@ static BLOCKS: [BlockDef; 181] = [
         TextureId::Dirt,
     )
     .of(Material::Grass, shovel(0.6))
-    .drops(Loot::item(ItemId::DIRT)),
+    .drops(Loot::item(ItemId::DIRT))
+    .spreads_on_dirt(),
     BlockDef::log("Бревно акации", TextureId::AcaciaLogSide),
     BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves),
     BlockDef::trunk("Ствол акации", TextureId::AcaciaLogSide, ItemId::ACACIA_LOG),

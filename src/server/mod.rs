@@ -38,6 +38,7 @@ use crate::{
         falling::{Falling, Landing},
         farming::Farming,
         liquids::{LiquidEvent, Liquids},
+        random_ticks::RandomTicks,
         snowfall::Snowfall,
         mobs::{MobContext, Mobs},
         player::Player,
@@ -362,6 +363,7 @@ pub struct Server {
     /// просыпаются жидкости.
     block_updates: Vec<IVec3>,
     farming: Farming,
+    random_ticks: RandomTicks,
     snowfall: Snowfall,
     /// Генератор мира — для биома (копится ли снег).
     generator: Arc<TerrainGenerator>,
@@ -448,6 +450,7 @@ impl Server {
             liquids: Liquids::default(),
             block_updates: Vec::new(),
             farming: Farming::new(seed),
+            random_ticks: RandomTicks::new(seed),
             snowfall: Snowfall::new(seed),
             generator: generator.clone(),
             rng: SplitMix64(seed ^ 0x7365_7276),
@@ -930,6 +933,7 @@ impl Server {
                 .map(|player| player.position.floor().as_ivec3())
                 .collect();
             self.farming.update(&mut self.world, &centers, dt);
+            self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
                 &mut self.world,
                 &self.generator,
