@@ -19,7 +19,9 @@
 | Документ | О чём |
 |----------|-------|
 | [architecture.md](architecture.md) | Слои движка, потоки, путь данных от генерации до кадра, главные инварианты |
-| [app.md](app.md) | `main.rs`, `app.rs`: режимы меню/мир, цикл кадра, `update_world`, ввод, сохранение, настройки, творческие клавиши, карта |
+| [app.md](app.md) | `main.rs`, `app/mod.rs`: режимы меню/мир, вход в мир, цикл кадра, `update_world`, ввод, пауза, настройки, творческие клавиши, карта |
+| [multiplayer.md](multiplayer.md) | Сервер и клиент: кто чем владеет, цикл сервера, протокол, столбцы с изменениями, предсказание, снимки сущностей, TCP, выделенный сервер |
+| [multiplayer-plan.md](multiplayer-plan.md) | План сетевой игры: решения, этапы MP1–MP8, что дальше |
 | [testing-and-tools.md](testing-and-tools.md) | Все тесты, замеры, превью-картинки, переменные окружения, замеры в живой игре |
 | [performance-plan.md](performance-plan.md) | Замеры кадра по участкам, узкие места производительности и план оптимизаций по этапам |
 | [reference-ideas.md](reference-ideas.md) | План: идеи из сторонних движков (Minerust и др.) со ссылками на их код, приоритеты, спорное |
@@ -73,7 +75,8 @@
 
 | Файл | Документ |
 |------|----------|
-| `src/main.rs`, `src/app.rs`, `src/input.rs`, `src/settings.rs`, `src/frame_stats.rs` | [app.md](app.md) |
+| `src/main.rs`, `src/app/mod.rs`, `src/input.rs`, `src/settings.rs`, `src/frame_stats.rs` | [app.md](app.md) |
+| `src/app/remote.rs`, `src/server/*`, `src/net/*` | [multiplayer.md](multiplayer.md) |
 | `src/bench.rs` | [testing-and-tools.md](testing-and-tools.md) |
 | `src/tasks.rs`, `src/streaming/mod.rs`, `jobs.rs`, `light_scheduler.rs`, `mesh_scheduler.rs` | [streaming.md](streaming.md) |
 | `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |

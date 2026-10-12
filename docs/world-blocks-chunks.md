@@ -88,7 +88,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
 (обе половины). `ladder_for(world, wall, cell)` — какая лестница встанет в `cell` у бока
 `wall` (стена — непрозрачный куб, сверху/снизу нельзя). `supported_by(world, pos)` —
-лестницы на боках `pos` и дверь на нём: ломаются вместе с ним (`App::break_unsupported`).
+лестницы на боках `pos` и дверь на нём: ломаются вместе с ним (`Server::break_unsupported`).
 
 ## Чанк (`chunk.rs`)
 

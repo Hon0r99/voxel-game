@@ -950,8 +950,10 @@ impl Server {
     /// Здоровье, сытость, воздух; сон: когда спят все, наступает утро.
     fn update_players(&mut self, dt: f32) {
         self.for_each_player(|server, player| {
+            // Спящий не голодает.
             if let Some(sleep) = &mut player.sleep {
                 sleep.update(dt);
+                return;
             }
             if player.dead || player.gameplay.is_creative() {
                 return;

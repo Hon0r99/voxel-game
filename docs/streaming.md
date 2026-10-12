@@ -1,7 +1,8 @@
 # Streaming и пул задач
 
-Загрузка и выгрузка столбцов вокруг камеры, отправка столбцов на свет и чанков на мешинг,
-приём результатов только последней ревизии, пул рабочих потоков с приоритетами.
+Загрузка и выгрузка столбцов вокруг камеры (у сервера — вокруг всех игроков), отправка
+столбцов на свет и чанков на мешинг, приём результатов только последней ревизии, пул
+рабочих потоков с приоритетами.
 
 **Файлы:** [`src/streaming/mod.rs`](../src/streaming/mod.rs) (`ChunkStreamer`, ввод-вывод) ·
 [`src/streaming/jobs.rs`](../src/streaming/jobs.rs) (`WorldJob`, `job_priority`, `spawn_world_tasks`) ·
@@ -12,7 +13,7 @@
 
 **Связано:** [architecture.md](architecture.md) · [app.md](app.md#update_world--конвейер-мира-за-кадр) ·
 [world-blocks-chunks.md](world-blocks-chunks.md) · [world-lighting.md](world-lighting.md) ·
-[world-meshing.md](world-meshing.md) · [storage.md](storage.md)
+[world-meshing.md](world-meshing.md) · [storage.md](storage.md) · [multiplayer.md](multiplayer.md)
 
 ## Задачи: `WorldJob` / `WorldJobResult` (`jobs.rs`)
 
@@ -47,39 +48,58 @@
 
 ## `ChunkStreamer` (`mod.rs`)
 
-Состояние: `loaded`, `requested` (заказано, не встроено), `center`, `saved_columns`
-(есть файл или запись в очереди), `awaiting_load` (сгенерировано, ждёт чтения правок),
-`pending_saves`; свой `TaskPool<IoJob, IoResult>` из **одного** потока с одинаковым
-приоритетом — строгий FIFO: чтение после записи всегда видит записанное.
+Состояние: `loaded`, `requested` (заказано, не встроено), `centers` (первый — главный),
+`awaiting_load` (сгенерировано, ждёт изменений игроков) и источник изменений `Source`:
+
+- `Source::Disk` (сервер) — `saved_columns` (есть файл или запись в очереди),
+  `pending_saves`, `reads` (прочитанное для клиентов) и свой `TaskPool<IoJob, IoResult>` из
+  **одного** потока с одинаковым приоритетом — строгий FIFO: чтение после записи всегда
+  видит записанное. `ChunkStreamer::new(view_distance, storage)`.
+- `Source::Remote` (клиент сервера) — изменения приходят по сети, на диск ничего не пишется:
+  `ChunkStreamer::remote(view_distance)`, очереди `requests` и `forgotten` для сообщений
+  `RequestColumn`/`ForgetColumn` ([multiplayer.md](multiplayer.md#столбцы-генерация-у-клиента-изменения-с-сервера)).
 
 ### `update(world, tasks, camera_position)` — каждый кадр
 
+`update` — это `update_around(world, tasks, &[camera_position])`; сервер зовёт
+`update_around` с положениями всех игроков (пустой список выгружает всё).
+
 1. `process_io` — встроить готовые чтения/записи.
-2. Если столбец камеры не сменился — всё.
-3. `unload_far_columns` — выгрузить столбцы дальше `view_distance + UNLOAD_MARGIN` (2):
+2. Если столбцы центров не сменились — всё.
+3. `unload_far_columns` — выгрузить столбцы дальше `view_distance + UNLOAD_MARGIN` (2) от
+   **всех** центров:
    изменённые чанки всех выгружаемых столбцов уходят одной `IoJob::Save(Vec<…>)` (каждый
    регион перезаписывается один раз), свет столбца удаляется, соседние столбцы
    помечаются dirty (перестают быть отрисовываемыми — меши уберутся).
 4. `tasks.reprioritize`: генерация вне предела выгрузки отменяется (и убирается из
-   `requested`), свет и мешинг невыгруженных столбцов остаются, LOD и оттенки — всегда.
-5. Заказ `Generate` для всех столбцов круга `dx² + dz² ≤ r²`, которых нет в `loaded` и
-   `requested`.
+   `requested`), свет и мешинг невыгруженных столбцов остаются, LOD и оттенки — всегда;
+   приоритет — по ближайшему центру (`nearest_priority`).
+5. Заказ `Generate` для всех столбцов кругов `dx² + dz² ≤ r²` вокруг центров, которых нет в
+   `loaded` и `requested`.
 
 ### Загрузка столбца
 
 ```
 WorldJobResult::Generated → on_generated(world, column, chunks)
   не заказан → выбросить
-  есть файл (saved_columns) → awaiting_load; io: Load(column) → handle_io_result → finish_load
-  нет файла → finish_load(generated, [])
+  Disk: есть файл (saved_columns) → awaiting_load; io: Load(column) → handle_io_result → finish_load
+        нет файла → finish_load(generated, [])
+  Remote: awaiting_load; requests ← column → (сервер) → on_remote_column → finish_load
 finish_load:
-  камера ушла дальше предела выгрузки → выбросить
+  все центры ушли дальше предела выгрузки → выбросить (Remote: forgotten ← column)
   сгенерированные чанки, которых нет в сохранении → world.insert_chunk
   сохранённые → world.insert_modified_chunk  (чтобы попасть в следующую запись файла)
   loaded.insert; mark_neighborhood_dirty (3×3 столбца)
 ```
 
-Повреждённый файл — предупреждение и чистая генерация.
+Повреждённый файл — предупреждение и чистая генерация. Выгрузка столбца у `Remote` кладёт
+его в `forgotten`.
+
+### Чтение для клиентов сервера
+
+`read_stored(column)`: нет в `saved_columns` — `false` (столбец как сгенерирован); иначе
+`IoJob::Read` в ту же FIFO-очередь (после всех записей) и `true`; прочитанное отдаёт
+`take_reads`. Сам столбец в мир сервера при этом не встраивается.
 
 ### Сохранение
 
@@ -94,8 +114,10 @@ finish_load:
 
 - `is_loaded(column)`; `is_renderable(column)` — загружены все 8 соседей (иначе на границе
   появились бы грани, которые закроет ещё не загруженный сосед).
-- `center()` — столбец камеры (по нему работают планировщики, LOD, декор).
-- `set_view_distance` сбрасывает `center` — следующий `update` пересчитает всё.
+- `center()` — главный центр, столбец камеры (по нему работают планировщики, LOD, декор).
+- `set_view_distance` сбрасывает центры — следующий `update` пересчитает всё.
+- `spawn_world_tasks_with(name, generator, threads)` — пул с заданным числом потоков
+  (встроенный сервер — 2, `INTEGRATED_SERVER_THREADS`).
 
 ## `LightScheduler`
 

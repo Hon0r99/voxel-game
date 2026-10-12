@@ -43,7 +43,7 @@ worley_biomes (2026-10-11) против нашего кода. Большая ч
 | Frustum culling | `Frustum` в [`camera.rs`](../src/renderer/camera.rs) + BFS-отсечение пещер [`occlusion.rs`](../src/renderer/occlusion.rs) | Есть |
 | Общий растущий GPU-буфер | `ChunkPool` + `RangeAllocator` в [`chunk_pool.rs`](../src/renderer/chunk_pool.rs), multi-draw indirect | Есть; нет дефрагментации — фаза R |
 | Асинхронные меши с версиями | `MeshScheduler`/`LightScheduler`, `accept(revision)` ([streaming.md](streaming.md)) | Есть, тот же принцип, что в MR `mesh_loader.rs` |
-| Приоритеты и бюджет на кадр | `job_priority`, `reprioritize`, бюджеты `MESH_DISPATCH_BUDGET`/`RESULTS_BUDGET` в [`app.rs`](../src/app.rs) | Есть |
+| Приоритеты и бюджет на кадр | `job_priority`, `reprioritize`, бюджеты `MESH_DISPATCH_BUDGET`/`RESULTS_BUDGET` в [`app/mod.rs`](../src/app/mod.rs) | Есть |
 | Dirty subchunks | Чанк и есть 16³; `set_block` метит соседей | Есть |
 | LOD | Квадродерево плиток ([lod.md](lod.md)) | Есть |
 | Независимые дистанции | `view_distance`, `UNLOAD_MARGIN`, `DECOR_RADIUS`, кольца LOD | Есть |
@@ -160,7 +160,7 @@ SG сияние и звёзды — [aurora.wgsl](https://github.com/TanTanDev/b
 консоль — [console.rs](https://github.com/ASecondOne/NyraCraft/blob/993356ca55049c0171c0fb597ea4c6cee856643d/src/app/console.rs).
 
 **Где у нас.** `lod_view`/`set_lod_highlight` в [`renderer/mod.rs`](../src/renderer/mod.rs),
-[`outline.rs`](../src/renderer/outline.rs), `State::on_key` в [`app.rs`](../src/app.rs).
+[`outline.rs`](../src/renderer/outline.rs), `State::on_key` в [`app/mod.rs`](../src/app/mod.rs).
 Документы: [app.md](app.md), [renderer.md](renderer.md), [shaders.md](shaders.md).
 
 ---

@@ -1,7 +1,9 @@
 # Сохранения
 
 На диск пишется только то, что не выводится из seed: изменённые игроком чанки, состояние
-игрока и мира, сундуки и печи. Процедурная основа восстанавливается генерацией.
+игроков и мира, сундуки и печи. Процедурная основа восстанавливается генерацией. Пишет
+только сервер (встроенный или выделенный, [multiplayer.md](multiplayer.md)); клиент
+сетевой игры на диск не пишет ничего, кроме картинок карты (`maps/`).
 
 **Файлы:** [`src/storage/mod.rs`](../src/storage/mod.rs) · [`src/storage/format.rs`](../src/storage/format.rs) ·
 очередь чтения/записи — `ChunkStreamer` в [`src/streaming/mod.rs`](../src/streaming/mod.rs) ·
@@ -16,7 +18,8 @@
 settings.cfg                 настройки (общие для всех миров; рядом с saves/)
 saves/
   <мир>/                     имя каталога = название мира
-    world.meta               ключ=значение: seed, игрок, режим, инвентарь, время, здоровье, сытость, спавн
+    world.meta               ключ=значение: seed, игрок-хозяин, режим, инвентарь, время, здоровье, сытость, спавн
+    players/<имя>.meta       остальные игроки сервера: те же ключи игрока (PlayerRecord)
     containers.txt           сундуки и печи всего мира (текст)
     mobs.txt                 прирученные животные: «вид x y z здоровье возраст» (Mobs::serialize)
     regions/r.<rx>.<rz>.bin  изменённые чанки столбцов региона 32×32 (формат VXRG, zstd)
@@ -41,6 +44,10 @@ saves/
   (пустой регион — удаляет файл). Только после записи региона удаляются старые файлы этих
   столбцов — переезд из версии 1.
 - `load_meta` (`None` — нет файла) / `save_meta`, `load_containers`/`save_containers`.
+- `load_player(name)` / `save_player(name, &PlayerRecord)` — `players/<имя>.meta`; имя
+  проверяет сервер (`server::valid_name`: буквы, цифры, `_`, `-`).
+- `encode_column` / `decode_column` — изменённые чанки столбца в формате сохранений: так их
+  получает клиент сервера (`ServerMessage::Column`).
 - Любая запись — `write_atomically` (временный файл, `sync_all`, `rename`): при сбое
   остаётся старая или новая версия, а не обрезанная.
 
@@ -63,6 +70,11 @@ weather=<Weather::serialize: погода, остаток, силы, пауза 
 ```
 
 Ключа `weather` нет (старый мир) — погода начинается ясной.
+
+Поля игрока — `PlayerRecord` (`WorldMeta::player`/`set_player`, общий `player_text`): в
+`world.meta` — хозяин мира (тот, кто играет в одиночную игру; его имя не важно), у
+`players/<имя>.meta` — те же строки без `seed`, `time`, `spawn`, `weather`
+(`parse_fields(text, false)`).
 
 Без `seed` файл отвергается (тест `meta_without_seed_is_rejected`); повреждённые метаданные —
 мир начинается заново с ошибкой в логе.
@@ -97,9 +109,12 @@ API: `region_of`, `compress_column`/`decompress_column`, `encode_region`/`decode
 
 ## Когда пишется
 
-- Выгрузка столбцов с изменёнными чанками → одна `IoJob::Save(Vec<столбцов>)` за кадр.
-- Автосохранение раз в 60 с (`State::autosave`): все изменённые загруженные столбцы + meta.
-- Выход в меню / закрытие окна: `ChunkStreamer::flush` ждёт записи (до 10 с) + meta.
+- Выгрузка столбцов с изменёнными чанками (сервер) → одна `IoJob::Save(Vec<столбцов>)`.
+- Автосохранение сервера раз в 60 с (`Server::save(false)`): все изменённые загруженные
+  столбцы, игроки, сундуки, мобы, meta.
+- Игрок вышел — его данные (`Server::store_player`).
+- Остановка сервера (выход в меню из одиночной игры, закрытие окна, `stop`/Ctrl-C у
+  выделенного): `Server::shutdown` → `ChunkStreamer::flush` ждёт записи (до 10 с) + meta.
 
 Сохранение столбца перезаписывается целиком изменёнными чанками этого столбца — поэтому
 прочитанные с диска чанки вставляются через `World::insert_modified_chunk`.
@@ -115,7 +130,7 @@ API: `region_of`, `compress_column`/`decompress_column`, `encode_region`/`decode
 ## Тесты
 
 `storage/mod.rs`: `column_round_trips_through_disk`, `legacy_column_files_are_read_and_migrated`,
-`meta_round_trips_and_is_optional`, `worlds_are_listed_and_new_names_do_not_collide`,
+`meta_round_trips_and_is_optional` (и файл игрока), `worlds_are_listed_and_new_names_do_not_collide`,
 `meta_without_seed_is_rejected`. `format.rs`: `round_trips_random_chunks`,
 `reads_legacy_column_files`, `compression_beats_rle`, `generated_column_compresses_well`,
 `region_round_trips_and_region_of_wraps_negative_columns`, `rejects_corrupted_data`.

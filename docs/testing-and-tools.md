@@ -23,11 +23,28 @@ cargo test
 | `lighting::tests::matches_reference_on_generated_terrain`, `bounded_height_matches_reference`, `region_of_three_columns_is_exact` | Оптимизации света против эталона |
 | `features::tests::point_cave_query_matches_column_field` | Точечный `is_cave` = `carve` по решётке |
 | `terrain::tests::lake_and_river_water_does_not_hang`, `features::tests::cave_lake_water_is_enclosed` | Вода не висит |
-| `generation::tests::same_seed_generates_identical_columns`, `trees_crossing_column_border_match_on_both_sides` | Детерминизм и независимость столбцов |
+| `generation::tests::same_seed_generates_identical_columns`, `trees_crossing_column_border_match_on_both_sides`, `fingerprint_depends_only_on_seed` | Детерминизм и независимость столбцов, отпечаток генератора |
 | `streaming::tests::*` | Загрузка/выгрузка, правки через сессии, ревизии мешей, свет только с соседями |
 | `lod::tests::*`, `streaming::lod::tests::*` | Кольца доходят до горизонта, плитки LOD покрывают круг без перекрытий, верх плитки закрыт, индексы `u16` |
 | `storage::tests::legacy_column_files_are_read_and_migrated`, `format::tests::reads_legacy_column_files` | Совместимость со старым форматом сохранений |
 | `menu::tests::every_button_of_every_page_is_clickable`, `hud::tests::*` | Раскладка совпадает с попаданием клика |
+| `server::tests::*` | Вход, подписки на столбцы и чужие правки, отказ двойнику, перезапуск сервера с игроками, телепорт в выживании; `threaded_server_serves_a_generating_client` — настоящий поток сервера и клиент, генерирующий мир сам |
+| `net::protocol::tests::*`, `net::tcp::tests::*`, `net::snapshots::tests::*` | Сообщения туда-обратно, отказ от несуществующих ID, настоящий сокет, интерполяция ([multiplayer.md](multiplayer.md#тесты)) |
+
+Проверить сетевую игру на одной машине: в одном терминале выделенный сервер, в другом — два
+окна игры с разными именами:
+
+```bash
+cargo run --release -- --server --world net-test
+```
+
+```bash
+cargo run --release -- --connect 127.0.0.1 --name Первый
+```
+
+```bash
+cargo run --release -- --connect 127.0.0.1 --name Второй
+```
 
 ## Замеры (`#[ignore]`)
 

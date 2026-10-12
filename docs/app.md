@@ -1,15 +1,17 @@
 # Приложение: запуск, режимы, цикл кадра
 
 Точка входа, переходы между главным меню и миром, кадр игры и всё, что главный поток делает
-за кадр.
+за кадр. Игра в мире — клиент сервера ([multiplayer.md](multiplayer.md)): одиночная игра
+запускает встроенный сервер, сетевая подключается к чужому.
 
-**Файлы:** [`src/main.rs`](../src/main.rs) · [`src/app.rs`](../src/app.rs) ·
+**Файлы:** [`src/main.rs`](../src/main.rs) · [`src/app/mod.rs`](../src/app/mod.rs) ·
+[`src/app/remote.rs`](../src/app/remote.rs) (сообщения сервера) ·
 [`src/input.rs`](../src/input.rs) · [`src/settings.rs`](../src/settings.rs) ·
 [`src/frame_stats.rs`](../src/frame_stats.rs)
 
 **Связано:** [architecture.md](architecture.md) · [streaming.md](streaming.md) ·
 [renderer.md](renderer.md) · [ui.md](ui.md) · [simulation.md](simulation.md) ·
-[gameplay.md](gameplay.md) · [storage.md](storage.md)
+[gameplay.md](gameplay.md) · [storage.md](storage.md) · [multiplayer.md](multiplayer.md)
 
 ## Аргументы командной строки (`main.rs`)
 
@@ -18,6 +20,9 @@
 | `--world <имя>` | Открыть `saves/<имя>` сразу, без меню (seed по умолчанию `DEFAULT_SEED` = 42) |
 | `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.meta` (с предупреждением, если отличается) |
 | `--creative` | Начать/продолжить в творческом режиме |
+| `--connect <адрес>` | Сразу войти на сервер (`хост` или `хост:порт`, порт по умолчанию 24680); не вышло — меню «Сетевая игра» с причиной |
+| `--name <имя>` | Имя игрока вместо `player_name` из настроек |
+| `--server` | Выделенный сервер без окна (`run_dedicated_server`): `--world <имя>` (по умолчанию `server`), `--seed`, `--port`, `--creative`; остановка — `stop` или Ctrl-C |
 | `--vsync on\|off` | Важнее значения из `settings.cfg` |
 | `--log-frames` | Раз в секунду в лог: FPS и запас, CPU/GPU, GPU по участкам кадра, разбивка CPU по фазам, чанки, треугольники |
 | `--exit-after <сек>` | Выйти (с сохранением) — для автоматических замеров |
@@ -36,27 +41,33 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
 
 - `ApplicationHandler::resumed` создаёт `Shell` (окно 1280×800, `Renderer::new` через
   `pollster::block_on`) и сразу `State::new` (если мир из командной строки) или `MenuMode::new`.
-- `enter_world(launch)`: `MenuMode` отдаёт `Shell` в `State::new`.
-- `leave_world()`: `State::save` → `State::into_shell` (мир, `TaskPool` и поток I/O
-  закрываются при drop) → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD,
-  оттенки, спрайты).
-- `exiting` — сохранение мира при закрытии окна.
+- `enter_world(launch)`: `MenuMode` отдаёт `Shell` в `State::new` (одиночная игра).
+- `join_server(address, name)`: адрес и имя — в настройки, `State::connect`; ошибка —
+  `MenuMode` с `Menu::show_join_error`.
+- `leave_world()`: `State::save` → `State::into_shell` (мир, `TaskPool` закрываются при drop)
+  → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD, оттенки, спрайты); если сервер
+  отключил игрока (`State::disconnected`) — меню показывает причину.
+- `exiting` — `State::save` при закрытии окна.
 - `device_event` — движение мыши (`MouseMotion`) в `InputState`, только при захваченном курсоре.
 
 `MenuMode` рисует кадры только по `RedrawRequested`; время суток стоит (`DAY_LENGTH · 0.43`).
 Подробно о меню — [ui.md](ui.md#главное-меню-menurs).
 
-## `State::new` — открытие мира
+## Вход в мир
 
-1. `WorldStorage::open(dir)`, `Containers::deserialize(load_containers)`, `load_meta`.
-2. Seed — из `world.meta`, если есть, иначе из `WorldLaunch`.
-3. `TerrainGenerator::new(seed)` в `Arc`, `spawn_world_tasks(generator)` — пул рабочих потоков.
-4. Игрок, камера, режим, инвентарь, здоровье, время, точка возрождения — из метаданных;
-   для нового мира — `generator.spawn_point()` (ближайшая к началу суша не в горах).
-5. `ChunkStreamer::new(view_distance, storage)`, `LodStreamer::new()`, планировщики.
-6. `apply_view_distance()` — радиусы streaming и рендера, затем `apply_lod()` (кольца LOD,
-   полоса перехода, туман, `z_far`).
-7. Новый мир сразу пишет `world.meta` (чтобы в списке миров был seed и режим).
+- `State::new(shell, launch)` — одиночная игра: `ServerHandle::start` (каталог мира, seed,
+  `--creative`, хозяин — `settings.player_name`, `INTEGRATED_SERVER_THREADS` = 2 потока
+  генерации), `connect_local`, `remote::handshake` → `Welcome`, затем `join`.
+- `State::connect(shell, address)` — сетевая игра: `tcp::connect`, `handshake`, сверка
+  `TerrainGenerator::fingerprint` с сервером; ошибка возвращает `Shell` и причину.
+- `State::join(shell, link, welcome, server, map_dir)`: `TerrainGenerator::new(seed)`,
+  `spawn_world_tasks` (свой пул клиента), игрок, камера, режим, инвентарь, здоровье, время,
+  погода — из `Welcome`; `ChunkStreamer::remote(view_distance)`, `LodStreamer`, планировщики;
+  `apply_view_distance()` — радиусы streaming и рендера, затем `apply_lod()` (кольца LOD,
+  полоса перехода, туман, `z_far`).
+
+Seed, точку возрождения и сохранения мира ведёт сервер ([multiplayer.md](multiplayer.md)).
+Картинки карты одиночной игры — в каталог мира, сетевой — в `maps/`.
 
 ## Цикл кадра
 
@@ -85,9 +96,9 @@ CPU/GPU-времени (F3 или `--log-frames`).
 
 | Фаза (`phases`) | Что происходит |
 |-----------------|----------------|
-| симуляция | `apply_mouse_look`; если не пауза: часы (`clock.advance`, кроме `time_frozen`), погода (`weather.update` → `weather_view.update`: молнии, гром, шум дождя), печи (`update_containers`); если столбец под игроком загружен и не смерть — `player.update`, шаги, `update_vitals`; `update_entities`, `update_mobs`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
-| мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world`; `autosave` |
-| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; спрайты предметов, модели мобов, контур; `build_ui` |
+| симуляция | `apply_mouse_look`; `poll_server` (сообщения сервера, снимок сущностей на кадр); если не пауза: часы идут между снимками сервера (кроме `time_frozen`), `weather_view.update` (молния — из события сервера); в кровати — затемнение, движение просит сервер поднять (`leave_bed`); иначе, если столбец под игроком загружен и не смерть, — `player.update`, шаги, `land` (пыль, звук, высота падения для сервера); вспышка урона гаснет, сердечки над влюблёнными, частицы; `send_move_if_due`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
+| мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world` |
+| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; спрайты предметов, модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
 | отрисовка | `set_occlusion_enabled` (выключено, если камера внутри непрозрачного блока); `renderer.render(&camera)` без ожидания поверхности |
 
 После кадра — `FrameStats::record` (раз в секунду `FrameSummary`), при `--log-frames` — строка
@@ -102,6 +113,7 @@ request_foliage_tint()                             // карта оттенко�
 lod.update(streamer.center(), tasks) → remove_lod_tile(...)   // только плитки, чьё место уже закрыто
 renderer.set_lod_clip(центр, edge (или ∞ без LOD), blend)     // lod_blend(settings)
 apply_task_results()                               // до RESULTS_BUDGET = 3 мс
+send_column_requests()                             // RequestColumn / ForgetColumn серверу
 light_scheduler.dispatch(..., LIGHT_DISPATCH_BUDGET = 1 мс)
 mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mesh + set_chunk_visibility
 ```
@@ -132,7 +144,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 Подробно — [lod.md](lod.md).
 
-## Ввод (`input.rs`, обработчики в `app.rs`)
+## Ввод (`input.rs`, обработчики в `app/mod.rs`)
 
 `InputState` хранит нажатые WASD/Space/Shift/Control и накопленное движение мыши;
 `movement()` → `MovementInput` (физика не знает о winit); `apply_mouse_look` поворачивает
@@ -144,35 +156,46 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 |---------|-------|----------|
 | Esc | Playing → Paused, другие → Playing (кроме Dead) |
 | E | Playing ↔ Inventory |
+| Enter | Playing → Chat (на экране чата: Enter — отправить, Backspace, Esc — отмена; ввод — `chat_key`) |
 | F3 | любой | отладочный оверлей |
 | M | Playing (творческий) / Map | открыть / закрыть карту мира |
 | P | Map | сохранить карту в PNG в папку мира |
 | 1–9, колесо | Playing | слот хотбара (Control + колесо в полёте — скорость полёта 2–200) |
 | F | Playing, творческий | полёт |
-| Q | Playing | выбросить предмет |
-| F4 | Playing | выживание ↔ творческий |
+| Q | Playing | выбросить предмет (`Action::Throw`) |
+| F4 | Playing | выживание ↔ творческий (`Action::ToggleMode`, решает сервер) |
 | F5 | любой | отладка: режим отображения чанков (`DebugView`: нормали, AO, свет неба, свет блоков, освещение, чанки) |
 | F6 | любой | отладка: каркас чанков (`renderer.set_wireframe`; нужна `POLYGON_MODE_LINE`) |
 | F7 | любой | отладка: границы чанков вокруг камеры |
 | F8 | любой | отладка: пауза загрузки мира (`ChunkStreamer`, LOD, декор, оттенки не обновляются) |
 
 `creative_key` (только творческий): двойной пробел (`DOUBLE_TAP` 300 мс) — полёт, N — сквозь
-стены, T — следующая часть суток, G — остановить время, H — на поверхность, L — подсветка
-уровней дальнего рельефа (`renderer.set_lod_highlight`), R — следующая погода (`Weather::cycle`).
+стены, H — на поверхность, L — подсветка уровней дальнего рельефа
+(`renderer.set_lod_highlight`) — у себя; T — следующая часть суток, G — остановить время,
+R — следующая погода — команды серверу (`Action::Creative`), подсказку присылает он.
 
 Мышь (`on_mouse_button`): в игре ЛКМ — удар моба (`attack_mob`, если моб ближе блока),
 в творческом — мгновенное ломание, в выживании — удержание добычи (`attack_held` →
-`update_mining`); ПКМ — `use_item` (кровать, сундук/печь, верстак, еда, иначе
-`place_block`); СКМ — взять блок. В инвентаре клик идёт в `hud::inventory_target`.
-Подробно о правилах — [gameplay.md](gameplay.md).
+`update_mining`); ПКМ — `use_item` (кормление, `Action::Use`; окно сундука или верстака и
+обычный блок — сразу, `predict_place`); СКМ — взять блок. В инвентаре клик идёт в
+`hud::inventory_target`, применяется у себя и уходит серверу. Правила —
+[gameplay.md](gameplay.md), что решает сервер и как работает предсказание —
+[multiplayer.md](multiplayer.md#действия-и-предсказание).
 
 ## Сохранение
 
-- `save()` — при выходе в меню и закрытии: закрыть инвентарь (вернуть предметы),
-  `streamer.flush(world)` (ждёт записи до 10 с), `save_meta()`.
-- `autosave()` — каждые `AUTOSAVE_INTERVAL` = 60 с: `streamer.save_loaded` (без ожидания) и
-  `save_meta()`.
-- `save_meta()` пишет `WorldMeta` и `containers.txt`. Формат — [storage.md](storage.md).
+Мир сохраняет сервер ([storage.md](storage.md#когда-пишется)). `State::save()` — при выходе в
+меню и закрытии: закрыть инвентарь, отправить последнее положение, остановить встроенный
+сервер (`ServerHandle::stop` ждёт записи мира). У сетевой игры сервер чужой — клиент только
+отключается.
+
+## Пауза и свёрнутое окно
+
+`sync_pause` сообщает серверу паузу (`Screen::Paused` или окно закрыто): одиночная игра
+стоит, сетевая — нет, пока в паузе не все. Свёрнутое окно кадры не рисует, но `about_to_wait`
+раз в `OCCLUDED_NETWORK_PERIOD` = 100 мс зовёт `network_idle` (сообщения сервера, своё
+положение). Меню паузы своего мира — кнопка «Открыть для сети» (`open_to_network`, адрес
+для друзей — `tcp::local_address`), затем строка с адресом.
 
 ## Атмосфера и дымка
 
@@ -205,6 +228,8 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (→ `renderer.apply_render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
 | `color_grading` | true | цветокоррекция кадра ([renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess)) |
+| `player_name` | `Игрок` | имя на сервере (`server::valid_name`, иначе — по умолчанию); в одиночной игре — хозяин мира |
+| `server_address` | пусто | последний адрес «Сетевой игры» |
 
 Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
 `clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
@@ -215,7 +240,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 ## Отладочный оверлей (F3)
 
-`State::overlay_lines`: мир и seed; `generator.describe` (биом, высота, вода, климат);
+`State::overlay_lines`: мир, seed, число игроков; `generator.describe` (биом, высота, вода, климат);
 FPS и запас (`FrameSummary::potential_fps`), кадр, CPU, GPU, ожидание поверхности, строка
 «GPU:» с участками кадра (раз в секунду из `FrameSummary`); видимые/все
 чанки, скрытые отсечением, время обхода, треугольники; столбцы загружено/в очереди, плиток
@@ -229,4 +254,4 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
 - **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`,
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.
-- **Новое поле в сохранении** — `WorldMeta` + `save_meta`/`parse_meta` ([storage.md](storage.md)).
+- **Новое поле в сохранении** — мира: `WorldMeta` + `save_meta`/`parse_fields`; игрока: `PlayerRecord` + `player_text` и `ServerPlayer::record` ([storage.md](storage.md), [multiplayer.md](multiplayer.md)).

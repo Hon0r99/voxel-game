@@ -4,22 +4,29 @@
 на которые ведут ссылки.
 
 **Связано:** [app.md](app.md) · [streaming.md](streaming.md) · [renderer.md](renderer.md) ·
-[world-blocks-chunks.md](world-blocks-chunks.md) · [lod.md](lod.md)
+[world-blocks-chunks.md](world-blocks-chunks.md) · [lod.md](lod.md) · [multiplayer.md](multiplayer.md)
 
 ## Слои
 
 ```
-main.rs ─ разбор аргументов → App (winit ApplicationHandler)
-app.rs  ─ Mode::Menu(MenuMode) | Mode::Game(State); Shell = окно + Renderer + Settings + Audio
-          ├─ simulation/   игрок, время, здоровье, предметы на земле, мобы (главный поток)
-          ├─ gameplay.rs, items.rs, crafting.rs, containers.rs — правила игры
-          ├─ streaming/    что загружать, что пересчитывать (главный поток раздаёт задачи)
+main.rs ─ разбор аргументов → App (winit ApplicationHandler) или выделенный сервер (--server)
+app/      ─ Mode::Menu(MenuMode) | Mode::Game(State); Shell = окно + Renderer + Settings + Audio
+          │  State — клиент: свой мир для отрисовки, физика своего игрока, предсказание
+          ├─ app/remote.rs  сообщения сервера, подтверждения, события
+          ├─ net/           протокол, ClientLink (каналы или TCP), интерполяция сущностей
+          ├─ streaming/     что загружать, что пересчитывать (главный поток раздаёт задачи)
           │    └─ tasks.rs TaskPool → рабочие потоки: генерация, свет, мешинг, LOD, оттенки
-          ├─ storage/      чтение/запись столбцов (свой поток ввода-вывода)
-          ├─ world/        данные блоков, свет, мешер, генератор (чистые функции)
-          └─ renderer/     GPU: пулы мешей, проходы, тени, небо, пост-обработка, интерфейс
+          ├─ world/         данные блоков, свет, мешер, генератор (чистые функции)
+          └─ renderer/      GPU: пулы мешей, проходы, тени, небо, пост-обработка, интерфейс
+server/   ─ Server (поток server): правила игры, свой World вокруг игроков, тик 20 Гц
+          ├─ simulation/   время, здоровье, предметы на земле, мобы, фермерство, сон
+          ├─ gameplay.rs, items.rs, crafting.rs, containers.rs — правила игры
+          └─ storage/      чтение/запись столбцов и игроков (поток ввода-вывода ChunkStreamer)
 hud.rs, menu.rs — раскладка и отрисовка интерфейса через renderer::UiBuilder
 ```
+
+Одиночная игра — встроенный сервер в том же процессе (`ServerHandle`, каналы), сетевая —
+тот же сервер у друга или выделенный (TCP). Подробно — [multiplayer.md](multiplayer.md).
 
 Модули верхнего уровня объявлены в [`src/main.rs`](../src/main.rs). Отдельных crates нет.
 
@@ -29,12 +36,15 @@ hud.rs, menu.rs — раскладка и отрисовка интерфейс�
 |-------|-------------|------------|
 | Главный | winit | События окна, ввод, симуляция, раздача задач, встраивание результатов (с бюджетом), запись команд GPU |
 | `world-N` (ядра − 1) | `streaming::spawn_world_tasks` → `TaskPool` | `WorldJob`: генерация столбца, свет столбца, мешинг чанка, плитка LOD, карта оттенков. QoS «utility» на macOS |
-| `io-0` (1 поток) | `ChunkStreamer::new` → `TaskPool` | Чтение и запись файлов столбцов строго по очереди (FIFO) |
+| `server` | `ServerHandle::start` | Сервер: сообщения клиентов, тик 20 Гц, рассылка ([multiplayer.md](multiplayer.md)) |
+| `server-N` (2 у встроенного) | `spawn_world_tasks_with` | Генерация и свет мира сервера |
+| `io-0` (1 поток) | `ChunkStreamer::new` (сервер) → `TaskPool` | Чтение и запись файлов столбцов строго по очереди (FIFO), чтения для клиентов |
+| `net-*` | `net/tcp.rs` | Приём подключений, чтение и запись сокета на подключение |
 | `map` | `State::request_map` | Картинка карты мира (`map::render`, внутри — scoped-потоки по строкам) |
 | поток `rodio` | `Audio::new` | Вывод звука |
 
-Главный поток никогда не ждёт рабочие потоки во время игры (кроме `ChunkStreamer::flush`
-при выходе). Нельзя создавать поток на чанк.
+Главный поток никогда не ждёт рабочие потоки во время игры (кроме остановки встроенного
+сервера при выходе — он ждёт записи мира). Нельзя создавать поток на чанк.
 
 ## Путь данных: от столбца до пикселя
 
@@ -58,16 +68,20 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
                                   Renderer::render: frustum + occlusion → multi-draw
 ```
 
+У клиента сгенерированный столбец сначала ждёт изменений игроков с сервера
+(`RequestColumn` → `Column`, [multiplayer.md](multiplayer.md#столбцы-генерация-у-клиента-изменения-с-сервера)),
+у сервера — с диска; изменения блоков потом приходят клиенту `BlockChanges`.
+
 Параллельно: `LodStreamer` → `WorldJob::Lod(tile)` → `lod::build_tile` →
 `Renderer::upload_lod_tile` ([lod.md](lod.md)); `WorldJob::FoliageTint` → карта оттенков
 ([renderer-textures.md](renderer-textures.md#карта-оттенков-травы-и-листвы)).
 
-Порядок внутри кадра — `State::update_world` в [`src/app.rs`](../src/app.rs), см.
+Порядок внутри кадра — `State::update_world` в [`src/app/mod.rs`](../src/app/mod.rs), см.
 [app.md](app.md#update_world--конвейер-мира-за-кадр).
 
 ## Бюджеты главного потока за кадр
 
-| Константа (`app.rs`) | Значение | Что ограничивает |
+| Константа (`app/mod.rs`) | Значение | Что ограничивает |
 |----------------------|----------|------------------|
 | `RESULTS_BUDGET` | 3 мс | Встраивание результатов `TaskPool` (`apply_task_results`) |
 | `LIGHT_DISPATCH_BUDGET` | 1 мс | Сбор `LightRegion` и отправка света |
@@ -86,7 +100,9 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
    AO) и свет 3×3 столбцов. Прямая запись в `Chunk` в обход `World` ломает пересчёт.
 3. **Генерация — чистая функция.** `TerrainGenerator` зависит только от seed и координат;
    всё, что выступает за столбец (кроны, жилы, декор), считается и для соседей теми же
-   чистыми функциями. На этом держится streaming и LOD.
+   чистыми функциями. На этом держится streaming, LOD и генерация у клиентов сервера —
+   поэтому результат одинаков на всех платформах: `sin`/`cos`/`powf` только через `libm`
+   (при входе клиент сверяет `TerrainGenerator::fingerprint`).
 4. **Ревизии.** У каждой отправки света/мешинга — номер ревизии; принимается только
    последняя (`LightScheduler::accept`, `MeshScheduler::accept`). Устаревшие результаты
    отбрасываются молча.
@@ -102,6 +118,8 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
 9. **Цикл кадра без холостого хода.** С vsync — `ControlFlow::Wait` и `RedrawRequested`;
    без vsync — кадр из `about_to_wait`. При `Occluded` не рисовать
    ([app.md](app.md#цикл-кадра)).
+10. **Правила игры — только на сервере.** Клиент меняет свой мир предсказанием и по
+    сообщениям сервера ([multiplayer.md](multiplayer.md#инварианты)).
 
 ## Координаты и единицы
 

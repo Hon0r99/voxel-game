@@ -32,10 +32,14 @@
 
 ## Экраны в игре (`hud.rs`)
 
-`Screen`: `Playing`, `Inventory`, `Paused`, `Dead`, `Map`. `hud::draw(ui, &HudView)` рисует
-всё по `HudView` (экран, режим, инвентарь, стек в руке, мышь, строки F3, настройки,
+`Screen`: `Playing`, `Inventory`, `Paused`, `Dead`, `Map`, `Chat`. `hud::draw(ui, &HudView)`
+рисует всё по `HudView` (экран, режим, инвентарь, стек в руке, мышь, строки F3, настройки,
 подпись выбранного предмета, подсказка, карта, здоровье/сытость, воздух, красная вспышка
-урона, затемнение сна `sleep_fade`, станция, прогресс добычи). У изношенного инструмента
+урона, затемнение сна `sleep_fade`, станция, прогресс добычи, сеть в паузе `network`, чат
+`chat`/`chat_input`, имена над игроками `name_tags`). Имена (`draw_name_tag`) — по точкам,
+которые клиент проецирует камерой (`State::name_tags`, не дальше 48 блоков); чат
+(`draw_chat`) — снизу слева над хотбаром: свежие строки гаснут за 10 с, на экране чата
+видны последние 12 и поле ввода. У изношенного инструмента
 под иконкой — полоска прочности от зелёного к красному (`draw_stack`).
 
 **Главный принцип:** раскладка задаётся функциями, общими для отрисовки и для попадания
@@ -45,7 +49,7 @@
 |---------|----------|
 | `hotbar_slot`, `inventory_layout`, `slot_at` | Хотбар и окно инвентаря |
 | `inventory_target(size, station, point) -> InventoryTarget` | Куда кликнули: `Slot`, `Palette(item)`, `CraftGrid`, `CraftOutput`, `Container(slot)`, `Panel`, `Outside` |
-| `pause_buttons` / `pause_action(size, settings, creative, weather, point)` | Меню паузы → `PauseAction` (`Resume`, `ToMenu`, `ToggleMode`, `Setting(SettingChange)`, `Weather(WeatherChange)`); при `weather: Some` (творческий) справа — колонка погоды `weather_rows` ([weather.md](weather.md)) |
+| `pause_buttons` / `pause_action(size, settings, creative, weather, network, point)` | Меню паузы → `PauseAction` (`Resume`, `ToMenu`, `ToggleMode`, `Setting(SettingChange)`, `Weather(WeatherChange)`, `OpenToNetwork`); при `weather: Some` (творческий) справа — колонка погоды `weather_rows` ([weather.md](weather.md)); `network`: `None` — игра на чужом сервере, `""` — кнопка «Открыть для сети», иначе строка «Сервер: адрес» |
 | `respawn_button` / `respawn_clicked` | Экран смерти |
 | `map_rect` / `map_pixel` | Экран карты |
 
@@ -61,8 +65,8 @@
 `Menu` — страницы: главная, выбор мира (список `storage::list_worlds`: seed, режим, когда
 играли; двойной клик или Enter — войти, Delete — удалить с подтверждением), создание
 (название → `new_world_dir_name`, seed — `parse_seed`: число (в том числе отрицательное),
-любой текст — FNV-1a хеш (один текст — один мир на любой машине), пусто — случайный; режим), удаление, настройки. `click`/`key`/`scroll` возвращают `MenuRequest`
-(`Play(WorldLaunch)`, `Quit`, `Setting(change)`, `None`), `draw` — отрисовка; раскладка каждой
+любой текст — FNV-1a хеш (один текст — один мир на любой машине), пусто — случайный; режим), удаление, настройки, сетевая игра (адрес и имя из настроек — `set_network`; Enter или «Подключиться» → `Join`; ошибка входа или причина отключения — `show_join_error`). `click`/`key`/`scroll` возвращают `MenuRequest`
+(`Play(WorldLaunch)`, `Join { address, name }`, `Quit`, `Setting(change)`, `None`), `draw` — отрисовка; раскладка каждой
 страницы — одна функция для отрисовки и клика (тест `every_button_of_every_page_is_clickable`).
 Кадры меню — только по `RedrawRequested`.
 

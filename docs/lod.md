@@ -14,7 +14,7 @@ multi-draw, отбрасывают тени в дальние каскады и 
 [`shaders/lod.wgsl`](../shaders/lod.wgsl) — шейдер плиток ·
 [`shaders/surface.wgsl`](../shaders/surface.wgsl) — общий с `block.wgsl`: `far_terrain_here` (переход), `sample_crisp`, вода ·
 настройки — `lod_horizon`, `lod_detail`, `lod_blend`, `Settings::lod_rings` в [`src/settings.rs`](../src/settings.rs) ·
-связка — `chunk_edge`, `lod_blend`, `State::apply_lod`, `update_world`, `apply_task_results`, клавиша `L` в [`src/app.rs`](../src/app.rs) ·
+связка — `chunk_edge`, `lod_blend`, `State::apply_lod`, `update_world`, `apply_task_results`, клавиша `L` в [`src/app/mod.rs`](../src/app/mod.rs) ·
 задача — `WorldJob::Lod` в [`src/streaming/jobs.rs`](../src/streaming/jobs.rs)
 
 **Связано:** [world-generation.md](world-generation.md) (`surface_sample`, `tree_boxes`) ·
@@ -77,7 +77,7 @@ Renderer::render:
   world-pass: чанки → LodRenderer::draw → спрайты → модели → облака → вода
 ```
 
-Граница чанков (`app.rs`):
+Граница чанков (`app/mod.rs`):
 
 - `chunk_edge(view_distance) = (view_distance − 1.75) · 16` блоков от середины центрального
   столбца — дальше меши последних столбцов могут ещё не появиться (меш строится только при
@@ -245,7 +245,7 @@ UV в вершине нет: шейдер берёт текстуру по ми�
 - **Новое поле в шейдере** — дописать в конец `FrameUniform` и в `struct Frame` шейдеров,
   которым оно нужно (`lod.wgsl` объявляет всё); `cargo test`.
 - **Изменить переход** — `far_terrain_here` в `surface.wgsl` (общий для чанков и плиток —
-  менять синхронно для обоих), `chunk_edge`/`lod_blend` в `app.rs`.
+  менять синхронно для обоих), `chunk_edge`/`lod_blend` в `app/mod.rs`.
 
 ## Ограничения
 
