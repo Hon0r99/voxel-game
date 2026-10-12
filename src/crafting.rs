@@ -96,6 +96,26 @@ fn recipes() -> &'static [Recipe] {
             ),
             shapeless(&[Item(ItemId::SNOW_SLAB)], ItemId::SNOW_LAYER, 4),
             shaped(
+                &[" I ", "ITI", " I "],
+                &[('I', Item(ItemId::IRON_INGOT)), ('T', Item(ItemId::TORCH))],
+                ItemId::LANTERN,
+                1,
+            ),
+            shaped(&["I", "I"], &[('I', Item(ItemId::IRON_INGOT))], ItemId::CHAIN, 3),
+            shaped(&["PPP", "PPP"], &[('P', planks)], ItemId::TRAPDOOR, 2),
+            shaped(
+                &["PPP", "SSS", "PPP"],
+                &[('P', planks), ('S', stick)],
+                ItemId::BOOKSHELF,
+                1,
+            ),
+            shaped(
+                &["PSP", "P P", "PSP"],
+                &[('P', planks), ('S', Item(ItemId::PLANKS_SLAB))],
+                ItemId::BARREL,
+                1,
+            ),
+            shaped(
                 &[" S ", "SCS", "LLL"],
                 &[('S', stick), ('C', Item(ItemId::COAL)), ('L', AnyLog)],
                 ItemId::CAMPFIRE,
@@ -271,6 +291,16 @@ mod tests {
         let c = Some(ItemId::COBBLESTONE);
         let cells = [c, c, c, c, None, c, c, c, c];
         assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::FURNACE, 1)));
+    }
+
+    #[test]
+    fn iron_and_torch_make_lantern_and_planks_make_barrel() {
+        let (i, t) = (Some(ItemId::IRON_INGOT), Some(ItemId::TORCH));
+        let cells = [None, i, None, i, t, i, None, i, None];
+        assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::LANTERN, 1)));
+        let (p, s) = (Some(ItemId::PLANKS), Some(ItemId::PLANKS_SLAB));
+        let cells = [p, s, p, p, None, p, p, s, p];
+        assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::BARREL, 1)));
     }
 
     #[test]

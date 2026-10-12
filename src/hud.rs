@@ -97,7 +97,8 @@ pub enum Station {
 #[derive(Clone, Copy, Debug)]
 pub enum StationView {
     Crafting(CraftingView),
-    Chest([Option<ItemStack>; CHEST_SLOTS]),
+    /// Сундук или бочка: слоты и заголовок окна (название блока).
+    Chest([Option<ItemStack>; CHEST_SLOTS], &'static str),
     Furnace {
         slots: [Option<ItemStack>; 3],
         /// Сколько осталось гореть топливу и готовность предмета, 0..1.
@@ -110,7 +111,7 @@ impl StationView {
     pub fn station(&self) -> Station {
         match self {
             Self::Crafting(crafting) => Station::Craft(crafting.size),
-            Self::Chest(_) => Station::Chest,
+            Self::Chest(..) => Station::Chest,
             Self::Furnace { .. } => Station::Furnace,
         }
     }
@@ -738,7 +739,10 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
         None => "Предметы",
         Some(Station::Craft(3)) => "Верстак",
         Some(Station::Craft(_)) => "Инвентарь",
-        Some(Station::Chest) => "Сундук",
+        Some(Station::Chest) => match view.station {
+            Some(StationView::Chest(_, title)) => title,
+            _ => "Сундук",
+        },
         Some(Station::Furnace) => "Печь",
     };
     ui.text(layout.grid.0, panel.y + PANEL_PADDING, title, GRAY);
@@ -774,7 +778,7 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
                 draw_slot(ui, output, crafting.output, true);
             }
         }
-        Some(StationView::Chest(slots)) => {
+        Some(StationView::Chest(slots, _)) => {
             for (index, stack) in slots.iter().enumerate() {
                 if let Some(cell) = layout.container_cell(index) {
                     draw_slot(ui, cell, *stack, true);
@@ -828,7 +832,7 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
         },
         InventoryTarget::Container(index) => {
             let stack = match view.station {
-                Some(StationView::Chest(slots)) => slots.get(index).copied().flatten(),
+                Some(StationView::Chest(slots, _)) => slots.get(index).copied().flatten(),
                 Some(StationView::Furnace { slots, .. }) => slots.get(index).copied().flatten(),
                 _ => None,
             };

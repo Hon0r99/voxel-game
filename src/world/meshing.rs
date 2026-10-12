@@ -674,6 +674,8 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                         | BlockShape::Parts(_)
                         | BlockShape::Campfire { .. }
                         | BlockShape::Layer { .. }
+                        | BlockShape::Fixture(_)
+                        | BlockShape::Trapdoor { .. }
                 ) {
                     continue;
                 }

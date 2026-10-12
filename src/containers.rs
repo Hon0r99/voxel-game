@@ -137,7 +137,7 @@ pub enum Container {
 impl Container {
     fn for_block(block: BlockId) -> Option<Self> {
         match block {
-            BlockId::CHEST => Some(Self::Chest(Box::new([None; CHEST_SLOTS]))),
+            BlockId::CHEST | BlockId::BARREL => Some(Self::Chest(Box::new([None; CHEST_SLOTS]))),
             BlockId::FURNACE | BlockId::FURNACE_LIT => Some(Self::Furnace(Furnace::default())),
             _ => None,
         }

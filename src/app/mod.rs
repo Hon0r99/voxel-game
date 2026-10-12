@@ -1039,7 +1039,11 @@ impl State {
         if self.open_container.is_some() {
             // Пока сервер не прислал содержимое — пустой сундук или печь.
             return self.container.as_ref().map(|container| match container {
-                Container::Chest(slots) => StationView::Chest(**slots),
+                Container::Chest(slots) => StationView::Chest(
+                    **slots,
+                    self.open_container
+                        .map_or("Сундук", |pos| self.world.block(pos).def().name),
+                ),
                 Container::Furnace(furnace) => StationView::Furnace {
                     slots: furnace.slots,
                     burn: if furnace.burn_total > 0.0 {
@@ -1135,6 +1139,7 @@ impl State {
         if fixtures::door_at(&self.world, pos).is_some()
             || sleep::bed_at(&self.world, pos).is_some()
             || gameplay::campfire_toggle(block, held).is_some()
+            || block.trapdoor_part().is_some()
         {
             return;
         }
@@ -1171,7 +1176,10 @@ impl State {
         // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
         let (target, block) = match block.stack_onto(self.world.block(hit.block), hit.normal) {
             Some(stacked) => (hit.block, stacked),
-            None => (hit.block + hit.normal, block),
+            None => (
+                hit.block + hit.normal,
+                block.placed_variant(hit.normal, self.camera.forward()),
+            ),
         };
         let loaded = self
             .streamer

@@ -105,6 +105,12 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::DOOR => (3.0, Some(Axe), None),
         BlockId::LADDER => (0.4, Some(Axe), None),
         BlockId::CAMPFIRE | BlockId::CAMPFIRE_OFF => (2.0, Some(Axe), None),
+        BlockId::LANTERN | BlockId::LANTERN_HANGING | BlockId::CHAIN => {
+            (1.0, Some(Pickaxe), Some(ToolTier::Wood))
+        }
+        BlockId::TRAPDOOR => (1.0, Some(Axe), None),
+        BlockId::BOOKSHELF => (1.5, Some(Axe), None),
+        BlockId::BARREL => (2.0, Some(Axe), None),
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
         | BlockId::SPRUCE_LEAVES

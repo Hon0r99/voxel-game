@@ -298,11 +298,12 @@ const VARIED_TEXTURES: [TextureId; 22] = [
     TextureId::MossyCobblestone,
 ];
 
-const EMISSIVE_TEXTURES: [TextureId; 4] = [
+const EMISSIVE_TEXTURES: [TextureId; 5] = [
     TextureId::Lava,
     TextureId::Torch,
     TextureId::FurnaceFrontLit,
     TextureId::CampfireFlame,
+    TextureId::Lantern,
 ];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -3030,6 +3031,16 @@ mod tests {
             }
             edits.push((at(6, 0, -6), BlockId::FENCE));
             edits.push((at(6, 0, -7), BlockId::FENCE));
+            // Декоративные блоки у стены: полка, бочка, люки, фонари, цепь под навесом.
+            edits.push((at(-6, 0, -7), BlockId::BOOKSHELF));
+            edits.push((at(-6, 1, -7), BlockId::BOOKSHELF));
+            edits.push((at(-5, 0, -7), BlockId::BARREL));
+            edits.push((at(-2, 0, -6), BlockId::trapdoor(Facing::North, false)));
+            edits.push((at(-1, 0, -6), BlockId::trapdoor(Facing::North, true)));
+            edits.push((at(4, 1, -5), BlockId::LANTERN));
+            edits.push((at(-3, 3, -7), BlockId::PLANKS));
+            edits.push((at(-3, 2, -7), BlockId::CHAIN));
+            edits.push((at(-3, 1, -7), BlockId::LANTERN_HANGING));
         }
         let world = load_preview_world(
             &mut renderer,

@@ -77,7 +77,10 @@ impl Material {
             | BlockId::BROWN_TERRACOTTA
             | BlockId::BASALT
             | BlockId::MOSSY_COBBLESTONE
-            | BlockId::PEBBLES => Self::Stone,
+            | BlockId::PEBBLES
+            | BlockId::LANTERN
+            | BlockId::LANTERN_HANGING
+            | BlockId::CHAIN => Self::Stone,
             BlockId::DIRT | BlockId::GRAVEL | BlockId::CLAY | BlockId::MUD => Self::Earth,
             BlockId::GRASS | BlockId::PODZOL | BlockId::DRY_GRASS => Self::Grass,
             BlockId::SAND | BlockId::RED_SAND => Self::Sand,
@@ -113,6 +116,9 @@ impl Material {
             | BlockId::TWIGS
             | BlockId::CAMPFIRE
             | BlockId::CAMPFIRE_OFF
+            | BlockId::TRAPDOOR
+            | BlockId::BOOKSHELF
+            | BlockId::BARREL
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES

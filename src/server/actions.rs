@@ -214,6 +214,10 @@ impl Server {
         for stack in player.gameplay.on_block_broken(block, cell) {
             self.drop_item(cell.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
         }
+        // Цепь из звеньев и фонарь на ней падают целиком.
+        for attached in fixtures::supported_by(&self.world, cell) {
+            self.break_unsupported(player, attached);
+        }
     }
 
     /// Износ инструмента в руке; сломанный исчезает со звуком.
@@ -241,6 +245,17 @@ impl Server {
             return;
         }
         let targeted = hit.map(|(pos, _)| self.world.block(pos));
+        if let (Some((pos, _)), Some(block)) = (hit, targeted)
+            && let Some((facing, open)) = block.trapdoor_part()
+        {
+            self.world.set_block(pos, BlockId::trapdoor(facing, !open));
+            self.sound_at(
+                Sound::Hit(Material::Wood),
+                pos.as_vec3() + Vec3::splat(0.5),
+                None,
+            );
+            return;
+        }
         let held = player
             .gameplay
             .inventory
@@ -373,7 +388,7 @@ impl Server {
         // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
         let (target, block) = match block.stack_onto(self.world.block(pos), normal) {
             Some(stacked) => (pos, stacked),
-            None => (pos + normal, block),
+            None => (pos + normal, block.placed_variant(normal, forward)),
         };
         // Другой игрок мог успеть поставить сюда блок — твёрдый не перезаписывается.
         let replaceable = target == pos || !self.world.block(target).is_solid();

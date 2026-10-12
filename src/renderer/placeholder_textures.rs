@@ -261,6 +261,12 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::Clover => clover(x * 16 / size, y * 16 / size),
         TextureId::CampfireFlame => flame(x * 16 / size, y * 16 / size).unwrap_or(CLEAR),
         TextureId::CampfireItem => campfire_icon(x * 16 / size, y * 16 / size),
+        TextureId::Lantern
+        | TextureId::Chain
+        | TextureId::Trapdoor
+        | TextureId::BookshelfSide
+        | TextureId::BarrelTop
+        | TextureId::BarrelSide => furnishing(texture, x * 16 / size, y * 16 / size, n),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::Crack0
@@ -885,4 +891,85 @@ fn campfire_icon(x: u32, y: u32) -> [u8; 4] {
         return color;
     }
     CLEAR
+}
+
+const IRON: [u8; 3] = [62, 62, 68];
+
+/// Декоративные блоки: фонарь, цепь, люк, книжная полка, бочка.
+fn furnishing(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
+    match texture {
+        // Корпус фонаря — в столбцах 5–10 (как его параллелепипеды): железные рёбра по краям
+        // и поперёк, между ними светящееся стекло; остальное прозрачно (иконка — сам фонарь).
+        TextureId::Lantern => {
+            if !(5..=10).contains(&x) || y < 2 {
+                CLEAR
+            } else if x == 5 || x == 10 || y == 2 || y == 8 || y == 15 {
+                opaque(tint(IRON, 0.9 + 0.2 * n))
+            } else {
+                opaque(tint([255, 196, 92], 0.9 + 0.15 * noise(x, y, 6100)))
+            }
+        }
+        // Звенья цепи в столбцах 7–8: светлее и темнее через ряд.
+        TextureId::Chain => {
+            if !(7..=8).contains(&x) {
+                CLEAR
+            } else {
+                let link = (y / 2).is_multiple_of(2);
+                opaque(tint([92, 92, 104], if link { 1.0 } else { 0.6 } + 0.1 * n))
+            }
+        }
+        // Доски с двумя окошками.
+        TextureId::Trapdoor => {
+            let window = |c: u32| (3..=6).contains(&c) || (9..=12).contains(&c);
+            if window(x) && window(y) {
+                CLEAR
+            } else {
+                opaque(planks(x, y, n))
+            }
+        }
+        // Полки — доски сверху, снизу и посередине, между ними корешки книг.
+        TextureId::BookshelfSide => {
+            if matches!(y, 0 | 1 | 7 | 8 | 14 | 15) {
+                return opaque(planks(x, y, n));
+            }
+            let shelf = u32::from(y > 8);
+            let color = match hash(x, shelf, 6200) % 6 {
+                0 => [150, 40, 35],
+                1 => [40, 80, 140],
+                2 => [50, 110, 55],
+                3 => [140, 110, 50],
+                4 => [90, 50, 110],
+                _ => [120, 85, 60],
+            };
+            let gap = hash(x, shelf, 6300).is_multiple_of(7);
+            let top = if shelf == 0 { 2 } else { 9 } + hash(x, shelf, 6400) % 2;
+            if gap || y < top {
+                opaque(tint([45, 30, 20], 1.0))
+            } else {
+                opaque(tint(color, 0.85 + 0.2 * n))
+            }
+        }
+        // Бочка: вертикальные доски с железными обручами.
+        TextureId::BarrelSide => {
+            if matches!(y, 2 | 3 | 12 | 13) {
+                opaque(tint(IRON, 0.9 + 0.2 * n))
+            } else {
+                let seam = x.is_multiple_of(4);
+                opaque(tint(WOOD_DARK, if seam { 0.7 } else { 0.85 + 0.25 * noise(x, y / 4, 6500) }))
+            }
+        }
+        // Крышка: обод, доски и тёмная середина.
+        TextureId::BarrelTop => {
+            let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+            let radius = (dx * dx + dy * dy).sqrt();
+            if radius > 6.5 {
+                opaque(tint(IRON, 0.9 + 0.2 * n))
+            } else if radius < 2.0 {
+                opaque(tint([60, 42, 25], 1.0))
+            } else {
+                opaque(planks(x, y, n))
+            }
+        }
+        _ => CLEAR,
+    }
 }

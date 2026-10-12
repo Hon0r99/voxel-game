@@ -99,11 +99,19 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
     match shape {
         BlockShape::Cube => parts.push(Cuboid::FULL),
         BlockShape::Cross | BlockShape::Tufts => {}
-        BlockShape::Parts(list) => {
+        BlockShape::Parts(list) | BlockShape::Fixture(list) => {
             for &cuboid in list {
                 parts.push(cuboid);
             }
         }
+        BlockShape::Trapdoor { facing, open } => parts.push(if open {
+            plate(facing.opposite(), TRAPDOOR_THICKNESS)
+        } else {
+            Cuboid {
+                min: [0; 3],
+                max: [SUB, TRAPDOOR_THICKNESS, SUB],
+            }
+        }),
         BlockShape::Campfire { .. } => {
             for cuboid in CAMPFIRE_LOGS {
                 parts.push(cuboid);
@@ -228,6 +236,9 @@ fn plate(edge: Facing, thickness: u8) -> Cuboid {
     cuboid
 }
 
+/// Толщина люка в 1/16.
+const TRAPDOOR_THICKNESS: u8 = 3;
+
 /// Полутолщина столба забора и высоты его перекладин в 1/16.
 const FENCE_POST: u8 = 2;
 const FENCE_RAILS: [(u8, u8); 2] = [(6, 9), (12, 15)];
@@ -283,6 +294,8 @@ pub fn covers(block: BlockId, face: Face) -> bool {
         BlockShape::Cross
         | BlockShape::Tufts
         | BlockShape::Parts(_)
+        | BlockShape::Fixture(_)
+        | BlockShape::Trapdoor { .. }
         | BlockShape::Campfire { .. }
         | BlockShape::Post { .. }
         | BlockShape::Bed { .. }

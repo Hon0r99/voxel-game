@@ -74,6 +74,13 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `Parts(&[Cuboid])` | неподвижный набор параллелепипедов: камешки, веточки, клевер | нет |
 | `Campfire { lit }` | брёвна колодцем `CAMPFIRE_LOGS` (твёрдые); у горящего мешер добавляет пламя-«крестик» | нет |
 | `Layer { height }` | слой во всю клетку высотой `height`/16 (снег; бока закрыты соседним слоем не ниже) | только `NegY` |
+| `Fixture(&[Cuboid])` | набор параллелепипедов, держится за соседа (фонарь, цепь; не мелочь на земле) | нет |
+| `Trapdoor { facing, open }` | люк 3/16: закрытый — на полу клетки, открытый — у петель со стороны игрока | нет |
+
+Декоративные блоки (ID 137–149): `LANTERN` (на полу) и `LANTERN_HANGING` (под потолком, вариант
+по грани установки — `BlockId::placed_variant`), свет 15, светящаяся текстура; `CHAIN`;
+`BlockId::trapdoor(facing, open)` — 8 люков (`base()` — `TRAPDOOR`); `BOOKSHELF`; `BARREL` —
+хранилище, как сундук (`Container::for_block`, заголовок окна — название блока).
 
 Слои снега — ID 130–136 (`BlockId::snow_layer(eighths)`: 1–7 восьмых, 8 — целый `SNOW`;
 `snow_layer_eighths`). Твёрдые (игрок заходит, как на ступеньку), свет не задерживают; тонкий
@@ -103,7 +110,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
 (обе половины). `ladder_for(world, wall, cell)` — какая лестница встанет в `cell` у бока
 `wall` (стена — непрозрачный куб, сверху/снизу нельзя). `supported_by(world, pos)` —
-лестницы на боках `pos` и дверь на нём: ломаются вместе с ним (`Server::break_unsupported`).
+лестницы на боках `pos`, дверь и фонарь на нём, подвесной фонарь и цепь под ним: ломаются
+вместе с ним (`Server::break_unsupported`, рекурсивно — цепь из звеньев падает целиком).
 
 ## Чанк (`chunk.rs`)
 

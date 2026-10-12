@@ -200,6 +200,8 @@ fn source(texture: TextureId) -> Option<Source> {
         Clover | BrownMushroom | RedMushroom => None,
         // Пламени и иконки костра в наборе файлов пака нет.
         CampfireFlame | CampfireItem => None,
+        // Декоративных блоков в наборе файлов пака нет — процедурные.
+        Lantern | Chain | Trapdoor | BookshelfSide | BarrelTop | BarrelSide => None,
     }
 }
 

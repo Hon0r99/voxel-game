@@ -210,11 +210,18 @@ pub enum TextureId {
     // Костёр.
     CampfireFlame,
     CampfireItem,
+    // Декоративные блоки.
+    Lantern,
+    Chain,
+    Trapdoor,
+    BookshelfSide,
+    BarrelTop,
+    BarrelSide,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 139] = [
+    pub const ALL: [TextureId; 145] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -354,6 +361,12 @@ impl TextureId {
         TextureId::RedMushroom,
         TextureId::CampfireFlame,
         TextureId::CampfireItem,
+        TextureId::Lantern,
+        TextureId::Chain,
+        TextureId::Trapdoor,
+        TextureId::BookshelfSide,
+        TextureId::BarrelTop,
+        TextureId::BarrelSide,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -385,6 +398,9 @@ impl TextureId {
         matches!(
             self,
             Leaves
+                | Lantern
+                | Chain
+                | Trapdoor
                 | CampfireFlame
                 | Clover
                 | BrownMushroom
@@ -556,6 +572,29 @@ impl BlockId {
     const FIRST_SNOW_LAYER: u16 = 130;
     /// Слоёв снега по 2/16: от 1 до `SNOW_LAYERS`, восемь — целый блок снега.
     pub const SNOW_LAYERS: u8 = 7;
+    /// Фонарь на полу; `LANTERN_HANGING` — под потолком.
+    pub const LANTERN: Self = Self(137);
+    pub const LANTERN_HANGING: Self = Self(138);
+    pub const CHAIN: Self = Self(139);
+    /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
+    pub const TRAPDOOR: Self = Self(140);
+    const FIRST_TRAPDOOR: u16 = 140;
+    pub const BOOKSHELF: Self = Self(148);
+    /// Бочка — хранилище, как сундук.
+    pub const BARREL: Self = Self(149);
+
+    /// Люк: `facing` — куда смотрел игрок, ставя его, `open` — открыт ли.
+    pub fn trapdoor(facing: Facing, open: bool) -> Self {
+        Self(Self::FIRST_TRAPDOOR + open as u16 * 4 + facing as u16)
+    }
+
+    /// Люк: (направление, открыт ли).
+    pub fn trapdoor_part(self) -> Option<(Facing, bool)> {
+        match self.def().shape {
+            BlockShape::Trapdoor { facing, open } => Some((facing, open)),
+            _ => None,
+        }
+    }
 
     /// Снег высотой `eighths` восьмых блока: 1–7 — слой, 8 и больше — целый `SNOW`.
     pub fn snow_layer(eighths: u8) -> Self {
@@ -616,6 +655,7 @@ impl BlockId {
             BlockShape::Bed { .. } => Self::BED,
             BlockShape::Ladder { .. } => Self::LADDER,
             BlockShape::Door { .. } => Self::DOOR,
+            BlockShape::Trapdoor { .. } => Self::TRAPDOOR,
             _ => self,
         }
     }
@@ -673,6 +713,18 @@ impl BlockId {
     }
 
     /// Полный блок, в который превращаются два полублока одного вида.
+    /// Вариант блока при установке по грани с нормалью `normal`, взглядом `forward`: фонарь
+    /// под потолок — подвесной, люк — повёрнут по взгляду.
+    pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
+        match self {
+            BlockId::LANTERN if normal == glam::IVec3::NEG_Y => BlockId::LANTERN_HANGING,
+            BlockId::TRAPDOOR => {
+                BlockId::trapdoor(Facing::from_direction(forward.x, forward.z), false)
+            }
+            other => other,
+        }
+    }
+
     /// Блок, который получится, если поставить `self` в клетку с блоком `existing` по грани с
     /// нормалью `normal`: полублок на верх такого же — целый блок, слой снега на слой —
     /// слой выше. `None` — ставится в соседнюю клетку.
@@ -755,6 +807,12 @@ pub enum BlockShape {
     Campfire { lit: bool },
     /// Слой во всю клетку высотой `height` шестнадцатых (снег).
     Layer { height: u8 },
+    /// Неподвижный набор параллелепипедов, который держится за соседа (фонарь, цепь) — в
+    /// отличие от `Parts`, не мелочь на земле; опору проверяет `fixtures::supported_by`.
+    Fixture(&'static [Cuboid]),
+    /// Люк в нижней половине клетки: закрытый — пластина 3/16 на полу, открытый — у петель
+    /// со стороны игрока (`facing.opposite()`).
+    Trapdoor { facing: Facing, open: bool },
 }
 
 impl BlockShape {
@@ -1094,6 +1152,32 @@ impl BlockDef {
         def
     }
 
+    /// Фонарь: светит, держится за пол или потолок.
+    const fn lantern(parts: &'static [Cuboid]) -> Self {
+        let mut def = Self::plant("Фонарь", TextureId::Lantern);
+        def.shape = BlockShape::Fixture(parts);
+        def.waves = false;
+        def.solid = true;
+        def.light_emission = 15;
+        def
+    }
+
+    const fn chain() -> Self {
+        let mut def = Self::plant("Цепь", TextureId::Chain);
+        def.shape = BlockShape::Fixture(&CHAIN_PARTS);
+        def.waves = false;
+        def
+    }
+
+    /// Люк: твёрдая пластина, свет проходит.
+    const fn trapdoor(facing: Facing, open: bool) -> Self {
+        let mut def = Self::plant("Люк", TextureId::Trapdoor);
+        def.shape = BlockShape::Trapdoor { facing, open };
+        def.waves = false;
+        def.solid = true;
+        def
+    }
+
     /// Гриб — «крестик» без качания.
     const fn mushroom(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::plant(name, texture);
@@ -1156,7 +1240,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 137] = [
+static BLOCKS: [BlockDef; 150] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -1410,7 +1494,43 @@ static BLOCKS: [BlockDef; 137] = [
     BlockDef::snow_layer(10),
     BlockDef::snow_layer(12),
     BlockDef::snow_layer(14),
+    BlockDef::lantern(&LANTERN_PARTS),
+    BlockDef::lantern(&LANTERN_HANGING_PARTS),
+    BlockDef::chain(),
+    BlockDef::trapdoor(Facing::North, false),
+    BlockDef::trapdoor(Facing::South, false),
+    BlockDef::trapdoor(Facing::West, false),
+    BlockDef::trapdoor(Facing::East, false),
+    BlockDef::trapdoor(Facing::North, true),
+    BlockDef::trapdoor(Facing::South, true),
+    BlockDef::trapdoor(Facing::West, true),
+    BlockDef::trapdoor(Facing::East, true),
+    BlockDef::column(
+        "Книжная полка",
+        TextureId::Planks,
+        TextureId::BookshelfSide,
+        TextureId::Planks,
+    ),
+    BlockDef::column(
+        "Бочка",
+        TextureId::BarrelTop,
+        TextureId::BarrelSide,
+        TextureId::BarrelTop,
+    ),
 ];
+
+/// Фонарь на полу: корпус и крышка.
+const LANTERN_PARTS: [Cuboid; 2] = [part([5, 0, 5], [11, 7, 11]), part([6, 7, 6], [10, 9, 10])];
+
+/// Фонарь под потолком: корпус, крышка и кольцо цепи до верха клетки.
+const LANTERN_HANGING_PARTS: [Cuboid; 3] = [
+    part([5, 1, 5], [11, 8, 11]),
+    part([6, 8, 6], [10, 10, 10]),
+    part([7, 10, 7], [9, 16, 9]),
+];
+
+/// Цепь — тонкий вертикальный брус.
+const CHAIN_PARTS: [Cuboid; 1] = [part([7, 0, 7], [9, 16, 9])];
 
 const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {
     Cuboid { min, max }

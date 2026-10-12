@@ -69,8 +69,8 @@ pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
     (wall_ok && world.block(cell).is_replaceable()).then_some(BlockId::ladder(facing))
 }
 
-/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках и
-/// дверь, стоящая на нём.
+/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках,
+/// дверь и фонарь, стоящие на нём, подвесной фонарь и цепь под ним.
 pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
@@ -83,12 +83,46 @@ pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     if let Some((false, _, _)) = world.block(above).door_part() {
         cells.push(above);
     }
+    // Фонарь стоит на блоке; подвесной фонарь и цепь висят под ним.
+    if world.block(above) == BlockId::LANTERN {
+        cells.push(above);
+    }
+    let below = pos - IVec3::Y;
+    if matches!(world.block(below), BlockId::LANTERN_HANGING | BlockId::CHAIN) {
+        cells.push(below);
+    }
     cells
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Цепь висит под камнем, фонарь — под цепью; фонарь на полу стоит на камне.
+    #[test]
+    fn chains_and_lanterns_hang_from_their_support() {
+        let mut world = World::default();
+        let ceiling = IVec3::new(0, 80, 0);
+        world.set_block(ceiling, BlockId::STONE);
+        world.set_block(ceiling - IVec3::Y, BlockId::CHAIN);
+        world.set_block(ceiling - IVec3::Y * 2, BlockId::LANTERN_HANGING);
+        world.set_block(ceiling + IVec3::Y, BlockId::LANTERN);
+        let held = supported_by(&world, ceiling);
+        assert!(held.contains(&(ceiling - IVec3::Y)));
+        assert!(held.contains(&(ceiling + IVec3::Y)));
+        assert_eq!(
+            supported_by(&world, ceiling - IVec3::Y),
+            vec![ceiling - IVec3::Y * 2]
+        );
+        assert_eq!(
+            BlockId::LANTERN.placed_variant(IVec3::NEG_Y, glam::Vec3::X),
+            BlockId::LANTERN_HANGING
+        );
+        assert_eq!(
+            BlockId::TRAPDOOR.placed_variant(IVec3::Y, glam::Vec3::X),
+            BlockId::trapdoor(Facing::East, false)
+        );
+    }
 
     #[test]
     fn door_opens_and_closes_as_a_whole() {
