@@ -1404,6 +1404,10 @@ pub struct BlockDef {
     pub falls: bool,
     /// Жидкость: растекается (`simulation::liquids`), в ней плавают.
     pub liquid: Option<&'static LiquidDef>,
+    /// Сцепление с ногами стоящего на блоке: множитель ускорения (лёд — скользкий).
+    pub friction: f32,
+    /// Множитель скорости ходьбы по блоку (ил вязнет).
+    pub walk_speed: f32,
 }
 
 impl BlockDef {
@@ -1429,6 +1433,8 @@ impl BlockDef {
             family: None,
             falls: false,
             liquid: None,
+            friction: 1.0,
+            walk_speed: 1.0,
         }
     }
 
@@ -1491,6 +1497,13 @@ impl BlockDef {
 
     const fn contact(mut self, damage: f32, interval: f32) -> Self {
         self.contact = Some(Contact { damage, interval });
+        self
+    }
+
+    /// Поверхность под ногами: сцепление и множитель скорости ходьбы.
+    const fn surface(mut self, friction: f32, walk_speed: f32) -> Self {
+        self.friction = friction;
+        self.walk_speed = walk_speed;
         self
     }
 
@@ -1817,7 +1830,8 @@ impl BlockDef {
     const fn ice(name: &'static str) -> Self {
         let mut def = Self::uniform(name, TextureId::Ice)
             .of(Material::Glass, pickaxe_optional(0.5))
-            .drops(Loot::Nothing);
+            .drops(Loot::Nothing)
+            .surface(ICE_FRICTION, 1.0);
         def.opaque = false;
         def.light_filter = 1;
         def.layer = RenderLayer::Translucent;
@@ -1894,7 +1908,8 @@ static BLOCKS: [BlockDef; 181] = [
         TextureId::CactusSide,
         TextureId::CactusTop,
     )
-    .of(Material::Plant, by_hand(0.4)),
+    .of(Material::Plant, by_hand(0.4))
+    .contact(1.0, 0.5),
     BlockDef::grass_plant("Высокая трава", TextureId::TallGrass),
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
@@ -2023,7 +2038,8 @@ static BLOCKS: [BlockDef; 181] = [
     .of(Material::Stone, pickaxe(1.25, ToolTier::Wood)),
     BlockDef::ice("Лёд"),
     BlockDef::uniform("Плотный лёд", TextureId::PackedIce)
-        .of(Material::Glass, pickaxe_optional(0.5)),
+        .of(Material::Glass, pickaxe_optional(0.5))
+        .surface(ICE_FRICTION, 1.0),
     BlockDef::column(
         "Подзол",
         TextureId::PodzolTop,
@@ -2032,7 +2048,9 @@ static BLOCKS: [BlockDef; 181] = [
     )
     .of(Material::Grass, shovel(0.6))
     .drops(Loot::item(ItemId::DIRT)),
-    BlockDef::uniform("Ил", TextureId::Mud).of(Material::Earth, shovel(0.6)),
+    BlockDef::uniform("Ил", TextureId::Mud)
+        .of(Material::Earth, shovel(0.6))
+        .surface(1.0, 0.6),
     BlockDef::column(
         "Сухая трава",
         TextureId::DryGrassTop,
@@ -2233,6 +2251,9 @@ const TWIG_PARTS: [Cuboid; 3] = [
 
 /// Ковёр листиков у земли.
 const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
+
+/// Сцепление льда: разгон и торможение в 8 раз слабее — игрок скользит.
+const ICE_FRICTION: f32 = 0.125;
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;

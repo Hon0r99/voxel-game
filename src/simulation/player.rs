@@ -39,6 +39,8 @@ const CLIMB_SPEED: f32 = 2.4;
 const MAX_STEP: f32 = 1.0 / 120.0;
 /// Зазор между игроком и блоком после разрешения столкновения.
 const SKIN: f32 = 1e-3;
+/// На сколько шире тела проверяется касание обжигающих и колючих блоков.
+const CONTACT_MARGIN: f32 = 0.02;
 
 /// Намерение игрока на этот кадр, независимо от устройства ввода.
 #[derive(Clone, Copy, Debug, Default)]
@@ -173,7 +175,10 @@ impl Player {
                 speed *= WATER_SPEED_FACTOR;
             }
             let acceleration = if self.on_ground {
-                GROUND_ACCELERATION
+                // Поверхность под ногами: лёд скользкий, ил вязкий.
+                let floor = world.block((self.position - Vec3::Y * 0.05).floor().as_ivec3());
+                speed *= floor.def().walk_speed;
+                GROUND_ACCELERATION * floor.def().friction
             } else {
                 AIR_ACCELERATION
             };
@@ -391,9 +396,11 @@ pub fn body_current(world: &World, position: Vec3, size: (f32, f32)) -> Vec3 {
     flow.normalize_or_zero()
 }
 
-/// Самое сильное касание (`BlockDef::contact`) среди блоков, в которых стоит тело.
+/// Самое сильное касание (`BlockDef::contact`) среди блоков, в которых стоит тело или к
+/// которым оно прижато вплотную (кактус твёрдый — внутрь не войти).
 pub fn body_contact(world: &World, position: Vec3, size: (f32, f32)) -> Option<Contact> {
     let (min, max) = body_aabb(position, size);
+    let (min, max) = (min - Vec3::splat(CONTACT_MARGIN), max + Vec3::splat(CONTACT_MARGIN));
     let mut strongest: Option<Contact> = None;
     for_each_block(min, max, |block| {
         if let Some(contact) = world.block(block).def().contact
@@ -458,6 +465,49 @@ mod tests {
         let mut player = Player::new(Vec3::new(0.5, FLOOR as f32 + 1.0, 0.5));
         simulate(&mut player, world, MovementInput::default(), 0.2);
         player
+    }
+
+    /// Лёд скользкий: без ввода игрок тормозит дольше; ил — медленнее ходьба; кактус колет
+    /// вплотную.
+    #[test]
+    fn ice_slides_mud_slows_and_cactus_pricks() {
+        let glide = |floor: BlockId| {
+            let mut world = world_with_floor();
+            for z in -16..16 {
+                for x in -16..16 {
+                    world.set_block(IVec3::new(x, FLOOR, z), floor);
+                }
+            }
+            let mut player = standing_player(&world);
+            player.velocity.x = WALK_SPEED;
+            simulate(&mut player, &world, MovementInput::default(), 0.1);
+            player.velocity.x
+        };
+        assert!(glide(BlockId::ICE) > glide(BlockId::STONE) + 2.0);
+
+        let walk = |floor: BlockId| {
+            let mut world = world_with_floor();
+            world.set_block(IVec3::new(0, FLOOR, 0), floor);
+            let mut player = standing_player(&world);
+            let input = MovementInput {
+                forward: 1.0,
+                ..Default::default()
+            };
+            player.update(&world, &input, 0.0, 1.0 / 60.0);
+            for _ in 0..3 {
+                player.position = Vec3::new(0.5, FLOOR as f32 + 1.0, 0.5);
+                player.update(&world, &input, 0.0, 1.0 / 60.0);
+            }
+            player.velocity.length()
+        };
+        assert!(walk(BlockId::MUD) < walk(BlockId::STONE) * 0.8);
+
+        let mut world = world_with_floor();
+        world.set_block(IVec3::new(1, FLOOR + 1, 0), BlockId::CACTUS);
+        let mut player = standing_player(&world);
+        assert!(player.contact(&world).is_none());
+        player.position.x = 1.0 - HALF_WIDTH - SKIN;
+        assert!(player.contact(&world).is_some());
     }
 
     #[test]

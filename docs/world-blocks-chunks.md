@@ -97,7 +97,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `mining: Option<Mining>` | `.mined(m)`, `.of(..)` | Прочность, ускоряющий инструмент, нужный уровень (`pickaxe`, `pickaxe_optional`, `axe`, `shovel`, `by_hand`, `INSTANT`; общие `MINE_*` — для полного блока и полублока, `Mining::half`); `None` — не ломается | `gameplay::break_time`, `harvestable`, `block_wear` |
 | `loot: [Loot; 2]` | `.drops(l)`, `.drops_two(a, b)` | До двух независимых выпадений: `Itself` (предмет `base()`), `Nothing`, `Item { item, min, max }`, `Rare { item, one_in }` | `items::block_loot` |
 | `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
-| `contact: Option<Contact>` | `.contact(damage, interval)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с | `body_contact` → `Vitals`, мобы |
+| `contact: Option<Contact>` | `.contact(damage, interval)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с, кактус 1 за 0.5 с (вплотную) | `body_contact` → `Vitals`, мобы |
+| `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6) | физика игрока |
 | `falls: bool` | `.falls()` | Сыпучий: без опоры падает (песок, красный песок, гравий) | `simulation::falling` |
 | `liquid: Option<&LiquidDef>` | шаблоны `water`, `lava` | Жидкость: в ней плавают, она растекается | `is_water`, `is_lava`, `World::liquid_at`, физика |
 
