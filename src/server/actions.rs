@@ -136,7 +136,7 @@ impl Server {
         );
     }
 
-    fn sound_at(&mut self, sound: Sound, position: Vec3, except: Option<u32>) {
+    pub(super) fn sound_at(&mut self, sound: Sound, position: Vec3, except: Option<u32>) {
         self.event(
             Self::near(position, except),
             Event::SoundAt(sound, position),

@@ -5,9 +5,9 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::{
     items::{ItemId, ItemKind},
-    net::protocol::ItemView,
+    net::protocol::{FallingView, ItemView},
     renderer::{ItemDraw, ItemShape},
-    world::block::BlockShape,
+    world::block::{BlockId, BlockShape},
 };
 
 /// Длительность замаха, с.
@@ -24,14 +24,17 @@ pub fn item_shape(item: ItemId) -> ItemShape {
     let flat = ItemShape::Flat {
         layer: item.icon_layer(),
     };
-    let ItemKind::Block(block) = item.def().kind else {
-        return flat;
-    };
+    match item.def().kind {
+        ItemKind::Block(block) => block_shape(block).unwrap_or(flat),
+        _ => flat,
+    }
+}
+
+/// Блок параллелепипедом своих текстур в `[-0.5, 0.5]³`; `None` — форма не куб, полублок
+/// или брус.
+fn block_shape(block: BlockId) -> Option<ItemShape> {
     let def = block.def();
-    let Some(textures) = def.textures else {
-        return flat;
-    };
-    let layers = textures.map(|texture| texture.layer());
+    let layers = def.textures?.map(|texture| texture.layer());
     let (min, max) = match def.shape {
         BlockShape::Cube => (Vec3::splat(-0.5), Vec3::splat(0.5)),
         BlockShape::Slab => (Vec3::splat(-0.5), Vec3::new(0.5, 0.0, 0.5)),
@@ -39,9 +42,18 @@ pub fn item_shape(item: ItemId) -> ItemShape {
             let r = f32::from(radius) / 16.0;
             (Vec3::new(-r, -0.5, -r), Vec3::new(r, 0.5, r))
         }
-        _ => return flat,
+        _ => return None,
     };
-    ItemShape::Block { min, max, layers }
+    Some(ItemShape::Block { min, max, layers })
+}
+
+/// Падающий сыпучий блок — блок в натуральную величину.
+pub fn falling_block(view: &FallingView, brightness: f32) -> Option<ItemDraw> {
+    Some(ItemDraw {
+        shape: block_shape(view.block)?,
+        transform: Mat4::from_translation(view.position + Vec3::Y * 0.5),
+        brightness,
+    })
 }
 
 /// Блок держится кубиком, остальное — иконкой.

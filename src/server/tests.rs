@@ -390,3 +390,37 @@ fn survival_players_cannot_teleport() {
     let player = harness.server.players().next().unwrap();
     assert!(player.position.distance(step) < 1e-4);
 }
+
+#[test]
+fn sand_falls_when_support_is_removed() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 2, feet.z);
+    let support = ground + IVec3::Y;
+    let sand = ground + IVec3::Y * 3;
+    harness.server.world.set_block(support, BlockId::DIRT);
+    harness.server.world.set_block(support + IVec3::Y, BlockId::AIR);
+    harness.server.world.set_block(sand, BlockId::SAND);
+    for _ in 0..30 {
+        harness.step();
+    }
+    // Песок над пустотой упал на землю.
+    assert_eq!(harness.server.world.block(sand), BlockId::AIR);
+    assert_eq!(harness.server.world.block(support + IVec3::Y), BlockId::SAND);
+
+    // Без опоры падает снова, и клиент видит его в снимках.
+    harness.server.world.set_block(support, BlockId::AIR);
+    let seen = harness.wait(&host, |message| match message {
+        ServerMessage::Entities(snapshot) => snapshot.falling.first().map(|view| view.block),
+        _ => None,
+    });
+    assert_eq!(seen, BlockId::SAND);
+    for _ in 0..20 {
+        harness.step();
+    }
+    assert_eq!(harness.server.world.block(support), BlockId::SAND);
+    assert!(harness.server.falling.list.is_empty());
+}

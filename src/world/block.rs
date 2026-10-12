@@ -1256,6 +1256,8 @@ pub struct BlockDef {
     pub contact: Option<Contact>,
     /// Семейство вариантов (`BlockId::get`, `with`, `base`).
     pub family: Option<&'static BlockFamily>,
+    /// Сыпучий: без опоры снизу падает (`simulation::falling`).
+    pub falls: bool,
 }
 
 impl BlockDef {
@@ -1279,6 +1281,7 @@ impl BlockDef {
             replaceable: false,
             contact: None,
             family: None,
+            falls: false,
         }
     }
 
@@ -1341,6 +1344,11 @@ impl BlockDef {
 
     const fn contact(mut self, damage: f32, interval: f32) -> Self {
         self.contact = Some(Contact { damage, interval });
+        self
+    }
+
+    const fn falls(mut self) -> Self {
+        self.falls = true;
         self
     }
 
@@ -1689,13 +1697,17 @@ static BLOCKS: [BlockDef; 150] = [
     )
     .of(Material::Grass, MINE_GRASS)
     .drops(Loot::item(ItemId::DIRT)),
-    BlockDef::uniform("Песок", TextureId::Sand).of(Material::Sand, MINE_SAND),
+    BlockDef::uniform("Песок", TextureId::Sand)
+        .of(Material::Sand, MINE_SAND)
+        .falls(),
     BlockDef::log("Бревно дуба", TextureId::LogSide),
     BlockDef::foliage("Листва дуба", TextureId::Leaves).drops(Loot::Rare {
         item: ItemId::APPLE,
         one_in: 20,
     }),
-    BlockDef::uniform("Гравий", TextureId::Gravel).of(Material::Earth, MINE_GRAVEL),
+    BlockDef::uniform("Гравий", TextureId::Gravel)
+        .of(Material::Earth, MINE_GRAVEL)
+        .falls(),
     BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
     BlockDef::liquid("Вода", TextureId::Water),
     BlockDef::uniform("Бедрок", TextureId::Bedrock)
@@ -1845,7 +1857,9 @@ static BLOCKS: [BlockDef; 150] = [
         .of(Material::Stone, MINE_TERRACOTTA),
     BlockDef::uniform("Коричневая терракота", TextureId::BrownTerracotta)
         .of(Material::Stone, MINE_TERRACOTTA),
-    BlockDef::uniform("Красный песок", TextureId::RedSand).of(Material::Sand, MINE_SAND),
+    BlockDef::uniform("Красный песок", TextureId::RedSand)
+        .of(Material::Sand, MINE_SAND)
+        .falls(),
     BlockDef::column(
         "Базальт",
         TextureId::BasaltTop,

@@ -8,7 +8,7 @@ use std::{
 
 use glam::Vec3;
 
-use super::protocol::{EntitySnapshot, ItemView, MobView, PlayerView};
+use super::protocol::{EntitySnapshot, FallingView, ItemView, MobView, PlayerView};
 
 /// Насколько клиент показывает прошлое: два интервала снимков — даже при опоздавшем
 /// снимке есть, между чем интерполировать.
@@ -26,6 +26,8 @@ pub struct Sampled {
     pub mobs: Vec<MobView>,
     pub items: Vec<ItemView>,
     pub players: Vec<PlayerView>,
+    /// По последнему снимку, с продолжением падения (`FallingView`).
+    pub falling: Vec<FallingView>,
 }
 
 impl Snapshots {
@@ -45,7 +47,7 @@ impl Snapshots {
     }
 
     fn sample_at(&self, now: Instant) -> Sampled {
-        let Some((_, last)) = self.buffer.back() else {
+        let Some((last_at, last)) = self.buffer.back() else {
             return Sampled::default();
         };
         let time = now.checked_sub(DELAY).unwrap_or(now);
@@ -111,8 +113,24 @@ impl Snapshots {
                     },
                 )
                 .collect(),
+            falling: extrapolate_falling(&last.falling, now.saturating_duration_since(*last_at)),
         }
     }
+}
+
+/// Падение с момента снимка: по скорости и ускорению свободного падения, не дольше двух
+/// интервалов снимков (дальше — ждать следующего).
+fn extrapolate_falling(falling: &[FallingView], since: Duration) -> Vec<FallingView> {
+    const GRAVITY: f32 = 20.0;
+    let t = since.as_secs_f32().min(DELAY.as_secs_f32());
+    falling
+        .iter()
+        .map(|view| FallingView {
+            position: view.position + Vec3::Y * (view.velocity * t - 0.5 * GRAVITY * t * t),
+            velocity: view.velocity - GRAVITY * t,
+            ..*view
+        })
+        .collect()
 }
 
 fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
@@ -147,6 +165,7 @@ mod tests {
             }],
             items: Vec::new(),
             players: Vec::new(),
+            falling: Vec::new(),
         }
     }
 

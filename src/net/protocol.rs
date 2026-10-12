@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -208,6 +208,19 @@ pub struct EntitySnapshot {
     pub mobs: Vec<MobView>,
     pub items: Vec<ItemView>,
     pub players: Vec<PlayerView>,
+    pub falling: Vec<FallingView>,
+}
+
+/// Падающий сыпучий блок: клиент рисует его по последнему снимку, продолжая падение по
+/// скорости, — без задержки интерполяции, чтобы он не отставал от смены блоков.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FallingView {
+    pub id: EntityId,
+    pub block: BlockId,
+    /// Центр нижней грани.
+    pub position: Vec3,
+    /// Скорость по вертикали.
+    pub velocity: f32,
 }
 
 /// Моб глазами клиента: всё, что нужно для модели и прицеливания.

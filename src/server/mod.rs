@@ -28,13 +28,14 @@ use crate::{
     net::{
         ClientLink, ConnectionId, ServerInput,
         protocol::{
-            ClientMessage, EntitySnapshot, Event, PROTOCOL_VERSION, PlayerId, PlayerMove,
+            ClientMessage, EntitySnapshot, Event, FallingView, PROTOCOL_VERSION, PlayerId, PlayerMove,
             PlayerState, PlayerView, ServerMessage, Welcome,
         },
         tcp::Listener,
     },
     simulation::{
         entities::Entities,
+        falling::{Falling, Landing},
         farming::Farming,
         snowfall::Snowfall,
         mobs::{MobContext, Mobs},
@@ -46,7 +47,7 @@ use crate::{
     },
     storage::{PlayerRecord, WorldMeta, WorldStorage, encode_column},
     streaming::{
-        ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks,
+        ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks, column_of,
         spawn_world_tasks_with,
     },
     world::{World, chunk::ChunkPos, generation::TerrainGenerator, noise::SplitMix64},
@@ -354,6 +355,9 @@ pub struct Server {
     containers: Containers,
     mobs: Mobs,
     entities: Entities,
+    falling: Falling,
+    /// Клетки, изменённые с прошлого тика: рядом с ними проверяются сыпучие блоки.
+    block_updates: Vec<IVec3>,
     farming: Farming,
     snowfall: Snowfall,
     /// Генератор мира — для биома (копится ли снег).
@@ -437,6 +441,8 @@ impl Server {
             containers,
             mobs,
             entities: Entities::default(),
+            falling: Falling::default(),
+            block_updates: Vec::new(),
             farming: Farming::new(seed),
             snowfall: Snowfall::new(seed),
             generator: generator.clone(),
@@ -512,6 +518,13 @@ impl Server {
                 },
             );
             self.disconnect(id);
+        }
+        // Падающие блоки не сохраняются — досыпаются до земли.
+        for _ in 0..600 {
+            if self.falling.list.is_empty() {
+                break;
+            }
+            self.update_falling(TICK_SECONDS);
         }
         self.save(true);
         tracing::info!("Сервер остановлен, мир сохранён");
@@ -921,6 +934,7 @@ impl Server {
                 dt,
             );
             self.update_players(dt);
+            self.update_falling(dt);
             self.update_entities(dt);
             self.update_mobs(dt);
         }
@@ -1072,6 +1086,26 @@ impl Server {
         self.entities.spawn_item(position, stack, velocity + spread);
     }
 
+    /// Сыпучие блоки: у клеток, изменённых с прошлого тика, проверяется опора; падающие
+    /// встают блоком (со звуком) или рассыпаются предметом.
+    fn update_falling(&mut self, dt: f32) {
+        let streamer = &self.streamer;
+        let loaded = |cell: IVec3| streamer.is_loaded(column_of(ChunkPos::split(cell).0));
+        let changed = std::mem::take(&mut self.block_updates);
+        self.falling.check(&mut self.world, changed, loaded);
+        for landing in self.falling.update(&mut self.world, dt, loaded) {
+            match landing {
+                Landing::Placed(cell, block) => {
+                    if let Some(material) = block.def().material {
+                        let center = cell.as_vec3() + Vec3::splat(0.5);
+                        self.sound_at(crate::audio::Sound::Place(material), center, None);
+                    }
+                }
+                Landing::Dropped(position, stack) => self.drop_item(position, stack, Vec3::ZERO),
+            }
+        }
+    }
+
     /// Физика выпавших предметов и подбор их ближайшим игроком.
     fn update_entities(&mut self, dt: f32) {
         let (ids, collectors): (Vec<ConnectionId>, Vec<Option<Vec3>>) = self
@@ -1209,6 +1243,18 @@ impl Server {
                         .filter(|view| view.id != player.id)
                         .copied()
                         .collect(),
+                    falling: self
+                        .falling
+                        .list
+                        .iter()
+                        .filter(|falling| near(falling.position, ITEM_RANGE))
+                        .map(|falling| FallingView {
+                            id: falling.id,
+                            block: falling.block,
+                            position: falling.position,
+                            velocity: falling.velocity,
+                        })
+                        .collect(),
                 };
                 (player.id, snapshot)
             })
@@ -1258,6 +1304,7 @@ impl Server {
         if !changed.is_empty() {
             changed.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
             changed.dedup();
+            self.block_updates.extend_from_slice(&changed);
             let changes: Vec<(IVec3, crate::world::block::BlockId)> = changed
                 .into_iter()
                 .map(|pos| (pos, self.world.block(pos)))

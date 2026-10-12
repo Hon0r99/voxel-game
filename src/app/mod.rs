@@ -2364,13 +2364,17 @@ impl State {
             .collect()
     }
 
-    /// Спрайты выпавших предметов с освещением в их точке.
-    /// Выпавшие предметы: объёмные модели вращаются и покачиваются, у стопки — 2–3 копии.
+    /// Выпавшие предметы с освещением в их точке: объёмные модели вращаются и покачиваются,
+    /// у стопки — 2–3 копии; падающие сыпучие блоки — в натуральную величину.
     fn dropped_items(&self) -> Vec<ItemDraw> {
         let mut draws = Vec::new();
         for item in &self.entities.items {
             let brightness = self.brightness_at(item.position);
             draws.extend(hand::dropped_item(item, brightness));
+        }
+        for falling in &self.entities.falling {
+            let brightness = self.brightness_at(falling.position + Vec3::Y * 0.5);
+            draws.extend(hand::falling_block(falling, brightness));
         }
         draws
     }

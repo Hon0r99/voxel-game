@@ -1,6 +1,7 @@
 //! Игровая симуляция: всё, что меняется со временем по правилам игры.
 
 pub mod entities;
+pub mod falling;
 pub mod farming;
 pub mod mobs;
 pub mod particles;
