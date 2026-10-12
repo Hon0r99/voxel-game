@@ -42,7 +42,7 @@ use crate::{
     },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
-        RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
+        CrackBox, RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
@@ -70,6 +70,7 @@ use crate::{
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
+        shape,
     },
 };
 
@@ -91,6 +92,11 @@ const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 
 /// Время кадра на отправку столбцов на пересчёт света (сбор ссылок на чанки — дёшево).
 const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
+
+/// Стадия трещин 0–9 по доле добычи.
+pub(super) fn crack_stage(progress: f32) -> u8 {
+    (progress * 10.0).clamp(0.0, 9.0) as u8
+}
 
 /// Край нарисованных чанков в блоках от середины центрального столбца: дальше меши
 /// последних столбцов могут ещё не появиться (меш строится при загруженных соседях).
@@ -1932,6 +1938,8 @@ impl State {
         self.renderer.set_models(self.models());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
+        let cracks = self.crack_boxes();
+        self.renderer.set_cracks(&cracks);
         let camera_chunk = self
             .camera
             .position
@@ -2070,6 +2078,26 @@ impl State {
         let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * self.daylight();
         let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
         sky.max(block).max(0.06)
+    }
+
+    /// Трещины: свой добываемый блок и блоки, которые добывают другие игроки (по
+    /// снимкам), — по частям формы блока.
+    fn crack_boxes(&self) -> Vec<CrackBox> {
+        let own = self
+            .mining
+            .map(|(pos, progress)| (pos, crack_stage(progress)));
+        let others = self.entities.players.iter().filter_map(|player| player.mining);
+        let mut boxes = Vec::new();
+        for (pos, stage) in own.into_iter().chain(others) {
+            if self.world.block(pos) == BlockId::AIR {
+                continue;
+            }
+            for cuboid in shape::target_boxes(&self.world, pos).iter() {
+                let (min, max) = cuboid.world(pos);
+                boxes.push(CrackBox { min, max, stage });
+            }
+        }
+        boxes
     }
 
     /// Модели мобов и других игроков.
@@ -2356,7 +2384,6 @@ impl State {
             damage_flash: self.damage_flash,
             sleep_fade: self.sleep.map_or(self.wake_fade, |sleep| sleep.fade()),
             station: self.station_view(),
-            break_progress: self.mining.map(|(_, progress)| progress),
             weather: self.weather_hud(),
             network: self.network_hud(),
             chat: self.chat_lines(),

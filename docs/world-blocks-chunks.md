@@ -54,7 +54,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 124]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 134]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 

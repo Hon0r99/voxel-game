@@ -190,11 +190,22 @@ pub enum TextureId {
     DoorUpper,
     DoorItem,
     FenceItem,
+    // Трещины добычи: стадии 0–9 (рисуются поверх блока, не в мешах).
+    Crack0,
+    Crack1,
+    Crack2,
+    Crack3,
+    Crack4,
+    Crack5,
+    Crack6,
+    Crack7,
+    Crack8,
+    Crack9,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 124] = [
+    pub const ALL: [TextureId; 134] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -319,6 +330,16 @@ impl TextureId {
         TextureId::DoorUpper,
         TextureId::DoorItem,
         TextureId::FenceItem,
+        TextureId::Crack0,
+        TextureId::Crack1,
+        TextureId::Crack2,
+        TextureId::Crack3,
+        TextureId::Crack4,
+        TextureId::Crack5,
+        TextureId::Crack6,
+        TextureId::Crack7,
+        TextureId::Crack8,
+        TextureId::Crack9,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -328,6 +349,23 @@ impl TextureId {
     /// В текстуре блока есть прозрачные пиксели (альфа-вырез): листва, растения, факел,
     /// стекло. Грани с остальными текстурами рисуются в тени и проход глубины без
     /// фрагментного шейдера (`renderer/texture.rs` проверяет список по пикселям).
+    /// Трещина добычи стадии `stage` (0–9, больше — последняя).
+    pub const fn crack(stage: u8) -> TextureId {
+        const STAGES: [TextureId; 10] = [
+            TextureId::Crack0,
+            TextureId::Crack1,
+            TextureId::Crack2,
+            TextureId::Crack3,
+            TextureId::Crack4,
+            TextureId::Crack5,
+            TextureId::Crack6,
+            TextureId::Crack7,
+            TextureId::Crack8,
+            TextureId::Crack9,
+        ];
+        STAGES[if (stage as usize) < STAGES.len() { stage as usize } else { STAGES.len() - 1 }]
+    }
+
     pub const fn has_holes(self) -> bool {
         use TextureId::*;
         matches!(

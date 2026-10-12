@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use glam::{IVec3, Vec3};
 
-use super::State;
+use super::{State, crack_stage};
 use crate::{
     audio::{Material, Sound},
     gameplay::GameMode,
@@ -97,6 +97,7 @@ impl State {
             sprinting: moving && movement.sprint,
             fall: self.pending_fall.take(),
             teleport: self.teleport,
+            mining: self.mining.map(|(pos, progress)| (pos, crack_stage(progress))),
         }));
     }
 

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -63,6 +63,8 @@ pub struct PlayerMove {
     pub fall: Option<f32>,
     /// Последний принятый `Teleport`: позиции, отправленные до него, сервер не принимает.
     pub teleport: u32,
+    /// Блок, который игрок добывает, и стадия трещин 0–9 — другие видят трещины.
+    pub mining: Option<(IVec3, u8)>,
 }
 
 /// Куда смотрит игрок, совершая действие.
@@ -251,6 +253,8 @@ pub struct PlayerView {
     pub pitch: f32,
     pub sleeping: bool,
     pub walk_phase: f32,
+    /// Блок, который игрок добывает, и стадия трещин 0–9.
+    pub mining: Option<(IVec3, u8)>,
 }
 
 /// Разовые события: звуки, частицы, урон.
@@ -340,6 +344,7 @@ mod tests {
         round_trip(ClientMessage::Move(PlayerMove {
             position: Vec3::new(1.0, 2.0, 3.0),
             fall: Some(4.5),
+            mining: Some((IVec3::new(4, -10, 2), 7)),
             ..PlayerMove::default()
         }));
     }

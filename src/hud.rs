@@ -63,8 +63,6 @@ pub struct HudView<'a> {
     pub notice: Option<&'a str>,
     /// Здоровье и сытость в половинках (0–20); `None` — творческий режим, полосы скрыты.
     pub vitals: Option<(u8, u8)>,
-    /// Готовность добываемого блока (0–1), если идёт добыча.
-    pub break_progress: Option<f32>,
     /// Пузырьки воздуха (0–10) под водой; `None` — над водой.
     pub air: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
@@ -289,12 +287,6 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     // На экране карты хотбар не нужен и мешал бы подписям.
     if view.screen != Screen::Map {
         draw_hotbar(ui, size, view);
-    }
-    if let Some(progress) = view.break_progress {
-        // Полоска под прицелом.
-        let (x, y) = ((size.0 / 2.0 - 12.0).floor(), (size.1 / 2.0 + 8.0).floor());
-        ui.rect(x, y, 24.0, 3.0, [0.0, 0.0, 0.0, 0.6]);
-        ui.rect(x, y, 24.0 * progress.clamp(0.0, 1.0), 3.0, WHITE);
     }
 
     if view.screen != Screen::Map {
@@ -1326,7 +1318,6 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
             hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),
         }),
         vitals: (!creative).then_some((17, 12)),
-        break_progress: (variant == 3).then_some(0.4),
         air: (variant == 3).then_some(6),
         damage_flash: 0.0,
         sleep_fade: 0.0,

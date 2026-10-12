@@ -10,6 +10,7 @@ mod gpu_timer;
 mod map_view;
 mod models;
 mod occlusion;
+mod cracks;
 mod outline;
 mod particles;
 mod placeholder_textures;
@@ -66,6 +67,8 @@ use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use occlusion::OcclusionCuller;
+pub use cracks::CrackBox;
+use cracks::CrackRenderer;
 use outline::{BlockOutline, ChunkBorders};
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
@@ -482,6 +485,7 @@ pub struct Renderer {
     crosshair_visible: bool,
     ui: UiRenderer,
     outline: BlockOutline,
+    cracks: CrackRenderer,
     /// Отладка: границы чанков (F7), режим отображения (F5), каркас (F6).
     chunk_borders: ChunkBorders,
     debug_view: DebugView,
@@ -653,6 +657,7 @@ impl Renderer {
         let mut ui = UiRenderer::new(&device, &queue, config.format, &block_textures);
         ui.resize(&queue, config.width, config.height, scale_factor);
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, HDR_FORMAT);
+        let cracks = CrackRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let chunk_borders = ChunkBorders::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let sky = SkyRenderer::new(&device, HDR_FORMAT);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
@@ -707,6 +712,7 @@ impl Renderer {
             crosshair_visible: true,
             ui,
             outline,
+            cracks,
             chunk_borders,
             debug_view: DebugView::Normal,
             wireframe: false,
@@ -864,6 +870,11 @@ impl Renderer {
     /// Блок под прицелом, вокруг которого рисуется контур.
     pub fn set_outline(&mut self, target: Option<glam::IVec3>) {
         self.outline.set_target(&self.queue, target);
+    }
+
+    /// Трещины добычи: свои и других игроков.
+    pub fn set_cracks(&mut self, boxes: &[CrackBox]) {
+        self.cracks.prepare(&self.device, &self.queue, boxes);
     }
 
     /// Отладка: границы чанков вокруг чанка камеры (`None` — выключены).
@@ -1063,6 +1074,7 @@ impl Renderer {
         self.particle_list.clear();
         self.model_list.clear();
         self.set_outline(None);
+        self.set_cracks(&[]);
         self.set_map_rect(None);
     }
 
@@ -1674,6 +1686,7 @@ impl Renderer {
                 opaque_draws.draw(&self.chunk_pool, &mut pass, wireframe);
             }
 
+            self.cracks.draw(&mut pass);
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
             self.particles.draw_solid(&mut pass);
@@ -3246,6 +3259,16 @@ mod tests {
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
+        let mut cracks = CrackRenderer::new(&device, &pipelines.layout, format);
+        cracks.prepare(
+            &device,
+            &queue,
+            &[CrackBox {
+                min: glam::Vec3::new(1.0, 2.0, 3.0),
+                max: glam::Vec3::new(2.0, 2.5, 4.0),
+                stage: 9,
+            }],
+        );
         let _weather = WeatherRenderer::new(&device, &pipelines.layout, format);
         let _particles = ParticleRenderer::new(&device, &pipelines.layout, format);
         let ssao_depth = DepthTexture::new(&device, 64, 64);

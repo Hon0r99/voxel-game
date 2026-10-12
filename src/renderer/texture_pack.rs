@@ -193,6 +193,9 @@ fn source(texture: TextureId) -> Option<Source> {
         DoorItem => file("door_item.png"),
         // Иконки забора в паке нет (у Luanti она рисуется из модели) — процедурная.
         FenceItem => None,
+        // Трещины — процедурные: в наборе файлов пака их нет.
+        Crack0 | Crack1 | Crack2 | Crack3 | Crack4 | Crack5 | Crack6 | Crack7 | Crack8
+        | Crack9 => None,
     }
 }
 

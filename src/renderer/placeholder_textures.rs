@@ -258,6 +258,20 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DoorUpper
         | TextureId::DoorItem
         | TextureId::FenceItem => woodwork(texture, x * 16 / size, y * 16 / size, n),
+        TextureId::Crack0
+        | TextureId::Crack1
+        | TextureId::Crack2
+        | TextureId::Crack3
+        | TextureId::Crack4
+        | TextureId::Crack5
+        | TextureId::Crack6
+        | TextureId::Crack7
+        | TextureId::Crack8
+        | TextureId::Crack9 => crack(
+            texture.layer() - TextureId::Crack0.layer(),
+            x * 16 / size,
+            y * 16 / size,
+        ),
         TextureId::Granite => opaque(tint_rgb(stone(x, y), [1.25, 0.92, 0.82])),
         TextureId::Diorite => opaque(tint_rgb(stone(x, y), [1.45, 1.45, 1.42])),
         TextureId::Andesite => opaque(tint_rgb(stone(x, y), [0.86, 0.89, 0.95])),
@@ -754,4 +768,44 @@ fn hash(x: u32, y: u32, salt: u32) -> u32 {
 /// Детерминированный шум в диапазоне `[0, 1]`.
 fn noise(x: u32, y: u32, salt: u32) -> f32 {
     (hash(x, y, salt) & 0xffff) as f32 / 65535.0
+}
+
+/// Тёмные пиксели трещины (альфа — сила затемнения), прозрачные — нетронутая грань.
+/// Ветви расходятся от центра; у пикселя ветви есть «порядок» (номер шага плюс задержка
+/// ветви), стадия показывает пиксели с порядком меньше порога — трещины растут.
+fn crack(stage: u32, x: u32, y: u32) -> [u8; 4] {
+    let threshold = (stage + 1) as f32 * 1.9;
+    match crack_order(x as i32, y as i32) {
+        Some(order) if (order as f32) < threshold => {
+            let shade = 24 + (hash(x, y, 5100) % 24) as u8;
+            [shade, shade, shade, 210]
+        }
+        _ => CLEAR,
+    }
+}
+
+/// Наименьший порядок ветви трещины, проходящей через пиксель.
+fn crack_order(x: i32, y: i32) -> Option<u32> {
+    const BRANCHES: u32 = 8;
+    const STEPS: u32 = 10;
+    let mut best: Option<u32> = None;
+    for branch in 0..BRANCHES {
+        let angle = (branch as f32 + 0.35 * (hash(branch, 0, 5200) % 100) as f32 / 100.0)
+            * std::f32::consts::TAU
+            / BRANCHES as f32;
+        let (mut px, mut py) = (7.5f32, 7.5f32);
+        // Ветви появляются по очереди: чётные раньше.
+        let delay = (branch % 2) * 4 + branch / 2;
+        for step in 0..STEPS {
+            let wobble = ((hash(branch, step, 5300) % 100) as f32 / 100.0 - 0.5) * 1.4;
+            let a = angle + wobble;
+            px += a.cos();
+            py += a.sin();
+            if (px.floor() as i32, py.floor() as i32) == (x, y) {
+                let order = delay + step;
+                best = Some(best.map_or(order, |b| b.min(order)));
+            }
+        }
+    }
+    best
 }

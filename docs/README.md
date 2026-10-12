@@ -24,6 +24,7 @@
 | [multiplayer-plan.md](multiplayer-plan.md) | План сетевой игры: решения, этапы MP1–MP8, что дальше |
 | [testing-and-tools.md](testing-and-tools.md) | Все тесты, замеры, превью-картинки, переменные окружения, замеры в живой игре |
 | [performance-plan.md](performance-plan.md) | Замеры кадра по участкам, узкие места производительности и план оптимизаций по этапам |
+| [visual-plan.md](visual-plan.md) | План: визуальный backlog — трещины, рука, объёмные предметы, повороты текстур, добываемая трава и мелочь, костёр, снег, декоративные блоки |
 | [reference-ideas.md](reference-ideas.md) | План: идеи из сторонних движков (Minerust и др.) со ссылками на их код, приоритеты, спорное |
 
 ## Мир (данные)
@@ -85,7 +86,7 @@
 | `src/world/lighting.rs` | [world-lighting.md](world-lighting.md) |
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
-| `src/renderer/mod.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `gpu_timer.rs` | [renderer.md](renderer.md) |
+| `src/renderer/mod.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl` | [renderer.md](renderer.md) |
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [performance-plan.md](performance-plan.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |
 | `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `dynamic_resolution.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |

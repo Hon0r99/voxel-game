@@ -25,6 +25,11 @@
 
 ## Добыча (`gameplay.rs`)
 
+Время добычи считает клиент (`State::update_mining`), ломание — `Action::Break`. Ход добычи
+виден трещинами на блоке: 10 стадий (`crack_stage`), рисует `renderer/cracks.rs` по частям
+формы блока (`shape::target_boxes`); стадия уходит серверу в `PlayerMove::mining`, и другие
+игроки видят трещины тоже ([multiplayer.md](multiplayer.md#движение)).
+
 - `mining(block) -> Option<Mining { hardness, tool, required }>`: `None` — не добывается
   (бедрок, жидкости, воздух). Полублок — как полный блок, вдвое быстрее.
 - `break_time(block, held)`: `hardness × множитель`: нужный инструмент — `1.5 / скорость

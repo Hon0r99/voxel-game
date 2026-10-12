@@ -78,6 +78,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Больше этого игрок в выживании за одно сообщение не перемещается (падение — 3 блока
 /// за 50 мс, долгий кадр — до секунды падения). Дальше — перенос обратно.
 const MAX_STEP: f32 = 64.0;
+/// Дальше глаз игрока трещины добычи не показываются (досягаемость `REACH` с запасом).
+const MINING_RANGE: f32 = 8.0;
 const MAX_CHAT_CHARS: usize = 256;
 
 /// Что открыть и как.
@@ -187,6 +189,8 @@ struct ServerPlayer {
     moving: bool,
     sprinting: bool,
     walk_phase: f32,
+    /// Добываемый блок и стадия трещин (со слов клиента, только для вида).
+    mining: Option<(IVec3, u8)>,
     gameplay: Gameplay,
     vitals: Vitals,
     dead: bool,
@@ -222,6 +226,7 @@ impl ServerPlayer {
             moving: false,
             sprinting: false,
             walk_phase: 0.0,
+            mining: None,
             gameplay: Gameplay::new(mode, record.inventory),
             dead: vitals.is_dead(),
             vitals,
@@ -283,6 +288,7 @@ impl ServerPlayer {
             pitch: self.pitch,
             sleeping: self.sleep.is_some(),
             walk_phase: self.walk_phase,
+            mining: self.mining,
         }
     }
 
@@ -737,6 +743,12 @@ impl Server {
         player.flying = movement.flying && player.gameplay.is_creative();
         player.moving = movement.moving;
         player.sprinting = movement.sprinting;
+        // Трещины — только у блока в досягаемости живого игрока.
+        player.mining = movement.mining.filter(|&(pos, stage)| {
+            stage < 10
+                && !player.dead
+                && (pos.as_vec3() + Vec3::splat(0.5)).distance(player.eye()) < MINING_RANGE
+        });
         if let Some(fall) = movement.fall.filter(|fall| fall.is_finite())
             && !player.gameplay.is_creative()
             && !player.dead
