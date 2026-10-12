@@ -32,6 +32,8 @@ const FORM_WIDTH: f32 = 240.0;
 const FIELD_HEIGHT: f32 = 18.0;
 const MAX_NAME: usize = 32;
 const MAX_SEED: usize = 32;
+const MAX_ADDRESS: usize = 64;
+const MAX_PLAYER_NAME: usize = 16;
 /// Два клика по миру быстрее этого — вход в мир.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -48,12 +50,16 @@ enum Page {
     /// Подтверждение удаления выбранного мира.
     Delete,
     Settings,
+    /// Сетевая игра: адрес сервера и имя игрока.
+    Join,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Name,
     Seed,
+    Address,
+    PlayerName,
 }
 
 /// Что сделать по кнопке.
@@ -67,6 +73,7 @@ enum Action {
     ToggleMode,
     Focus(Field),
     Setting(SettingChange),
+    Join,
 }
 
 /// Что меню просит у приложения.
@@ -74,6 +81,11 @@ enum Action {
 pub enum MenuRequest {
     None,
     Play(WorldLaunch),
+    /// Войти на сервер по адресу под именем (оба запоминаются в настройках).
+    Join {
+        address: String,
+        name: String,
+    },
     Setting(SettingChange),
     Quit,
 }
@@ -90,8 +102,11 @@ pub struct Menu {
     name: String,
     seed: String,
     creative: bool,
+    /// Поля сетевой игры.
+    address: String,
+    player_name: String,
     focus: Field,
-    /// Сообщение об ошибке (не удалось удалить мир).
+    /// Сообщение об ошибке (не удалось удалить мир, войти на сервер).
     error: Option<String>,
     opened: Instant,
 }
@@ -104,7 +119,7 @@ struct WorldsLayout {
     buttons: Vec<Button<Action>>,
 }
 
-/// Раскладка экрана создания мира.
+/// Раскладка экрана создания мира и экрана сетевой игры: два поля и кнопки.
 struct CreateLayout {
     name: Rect,
     seed: Rect,
@@ -123,6 +138,8 @@ impl Menu {
             name: String::new(),
             seed: String::new(),
             creative: false,
+            address: String::new(),
+            player_name: String::new(),
             focus: Field::Name,
             error: None,
             opened: Instant::now(),
@@ -148,9 +165,39 @@ impl Menu {
                 self.creative = false;
                 self.focus = Field::Name;
             }
+            Page::Join => self.focus = Field::Address,
             _ => {}
         }
         self.page = page;
+    }
+
+    /// Поля сетевой игры — из настроек (последний сервер и имя).
+    pub fn set_network(&mut self, settings: &Settings) {
+        self.address = settings.server_address.clone();
+        self.player_name = settings.player_name.clone();
+    }
+
+    /// Открыть экран сетевой игры с сообщением (не удалось войти, сервер отключил).
+    pub fn show_join_error(&mut self, error: impl Into<String>) {
+        self.open(Page::Join);
+        self.error = Some(error.into());
+    }
+
+    fn join(&mut self) -> MenuRequest {
+        let address = self.address.trim().to_string();
+        let name = self.player_name.trim().to_string();
+        if address.is_empty() {
+            self.error = Some("Введите адрес сервера".into());
+            self.focus = Field::Address;
+            return MenuRequest::None;
+        }
+        if !crate::server::valid_name(&name) {
+            self.error = Some("Имя - до 16 букв, цифр, _ и -".into());
+            self.focus = Field::PlayerName;
+            return MenuRequest::None;
+        }
+        self.error = None;
+        MenuRequest::Join { address, name }
     }
 
     fn selected_world(&self) -> Option<&WorldSummary> {
@@ -211,6 +258,7 @@ impl Menu {
             Action::ToggleMode => self.creative = !self.creative,
             Action::Focus(field) => self.focus = field,
             Action::Setting(change) => return MenuRequest::Setting(change),
+            Action::Join => return self.join(),
         }
         MenuRequest::None
     }
@@ -223,6 +271,7 @@ impl Menu {
             Page::Worlds => self.worlds_layout(size).buttons,
             Page::Create => self.create_layout(size).buttons,
             Page::Delete => delete_buttons(size),
+            Page::Join => self.join_layout(size).buttons,
         }
     }
 
@@ -271,7 +320,24 @@ impl Menu {
     pub fn key(&mut self, size: (f32, f32), code: KeyCode, text: Option<&str>) -> MenuRequest {
         match (self.page, code) {
             (Page::Main, _) => {}
-            (Page::Worlds | Page::Settings, KeyCode::Escape) => self.open(Page::Main),
+            (Page::Worlds | Page::Settings | Page::Join, KeyCode::Escape) => {
+                self.open(Page::Main);
+            }
+            (Page::Join, KeyCode::Enter | KeyCode::NumpadEnter) => return self.join(),
+            (Page::Join, KeyCode::Tab) => {
+                self.focus = match self.focus {
+                    Field::Address => Field::PlayerName,
+                    _ => Field::Address,
+                };
+            }
+            (Page::Join, KeyCode::Backspace) => {
+                self.field_mut().pop();
+            }
+            (Page::Join, _) => {
+                if let Some(text) = text {
+                    self.type_text(text);
+                }
+            }
             (Page::Create | Page::Delete, KeyCode::Escape) => self.open(Page::Worlds),
             (Page::Worlds, KeyCode::Enter | KeyCode::NumpadEnter) => return self.play_selected(),
             (Page::Worlds, KeyCode::Delete | KeyCode::Backspace) if self.selected.is_some() => {
@@ -294,7 +360,7 @@ impl Menu {
             (Page::Create, KeyCode::Tab) => {
                 self.focus = match self.focus {
                     Field::Name => Field::Seed,
-                    Field::Seed => Field::Name,
+                    _ => Field::Name,
                 };
             }
             (Page::Create, KeyCode::Backspace) => {
@@ -314,21 +380,25 @@ impl Menu {
         match self.focus {
             Field::Name => &mut self.name,
             Field::Seed => &mut self.seed,
+            Field::Address => &mut self.address,
+            Field::PlayerName => &mut self.player_name,
         }
     }
 
     /// Ввод в поле в фокусе: только символы, которые умеет рисовать шрифт.
     fn type_text(&mut self, text: &str) {
-        let limit = match self.focus {
-            Field::Name => MAX_NAME,
-            Field::Seed => MAX_SEED,
+        let (limit, spaces) = match self.focus {
+            Field::Name => (MAX_NAME, true),
+            Field::Seed => (MAX_SEED, true),
+            Field::Address => (MAX_ADDRESS, false),
+            Field::PlayerName => (MAX_PLAYER_NAME, false),
         };
         let field = self.field_mut();
         for c in text.chars() {
             if field.chars().count() >= limit {
                 break;
             }
-            if c == ' ' || (!c.is_control() && has_glyph(c)) {
+            if (c == ' ' && spaces) || (c != ' ' && !c.is_control() && has_glyph(c)) {
                 field.push(c);
             }
         }
@@ -423,6 +493,43 @@ impl Menu {
         }
     }
 
+    /// Экран сетевой игры: поля адреса и имени, кнопки.
+    fn join_layout(&self, size: (f32, f32)) -> CreateLayout {
+        let height = 2.0 * (10.0 + FIELD_HEIGHT + 8.0) + 24.0 + BUTTON_HEIGHT;
+        let x = ((size.0 - FORM_WIDTH) / 2.0).floor();
+        let top = ((size.1 - height) / 2.0).floor() + 6.0;
+        let field = |y| Rect {
+            x,
+            y,
+            w: FORM_WIDTH,
+            h: FIELD_HEIGHT,
+        };
+        let address = field(top + 10.0);
+        let name = field(address.y + FIELD_HEIGHT + 18.0);
+        let buttons_y = name.y + FIELD_HEIGHT + 24.0;
+        let half = ((FORM_WIDTH - 8.0) / 2.0).floor();
+        let button = |x, w| Rect {
+            x,
+            y: buttons_y,
+            w,
+            h: BUTTON_HEIGHT,
+        };
+        CreateLayout {
+            buttons: vec![
+                Button::new(address, "", Action::Focus(Field::Address)),
+                Button::new(name, "", Action::Focus(Field::PlayerName)),
+                Button::new(button(x, half), "Подключиться", Action::Join),
+                Button::new(
+                    button(x + FORM_WIDTH - half, half),
+                    "Назад",
+                    Action::Open(Page::Main),
+                ),
+            ],
+            name: address,
+            seed: name,
+        }
+    }
+
     pub fn draw(&self, ui: &mut UiBuilder, settings: &Settings, mouse: Option<(f32, f32)>) {
         let size = ui.size();
         ui.rect(0.0, 0.0, size.0, size.1, [0.0, 0.0, 0.0, 0.25]);
@@ -448,6 +555,7 @@ impl Menu {
             }
             Page::Worlds => self.draw_worlds(ui, mouse),
             Page::Create => self.draw_create(ui, mouse),
+            Page::Join => self.draw_join(ui, mouse),
             Page::Delete => {
                 let buttons = delete_buttons(size);
                 let y = buttons[0].rect.y;
@@ -514,20 +622,66 @@ impl Menu {
         hud::draw_buttons(ui, &layout.buttons, mouse);
     }
 
+    fn draw_join(&self, ui: &mut UiBuilder, mouse: Option<(f32, f32)>) {
+        let layout = self.join_layout(ui.size());
+        hud::draw_centered(ui, layout.name.y - 34.0, "Сетевая игра", WHITE);
+        self.draw_fields(
+            ui,
+            [
+                (
+                    layout.name,
+                    "Адрес сервера (порт - 24680)",
+                    &self.address,
+                    Field::Address,
+                ),
+                (
+                    layout.seed,
+                    "Имя игрока",
+                    &self.player_name,
+                    Field::PlayerName,
+                ),
+            ],
+        );
+        if let Some(error) = &self.error {
+            let y = layout.buttons[2].rect.y + BUTTON_HEIGHT + 8.0;
+            hud::draw_centered(ui, y, error, RED);
+        }
+        hud::draw_buttons(ui, &layout.buttons[2..], mouse);
+    }
+
     fn draw_create(&self, ui: &mut UiBuilder, mouse: Option<(f32, f32)>) {
         let layout = self.create_layout(ui.size());
         hud::draw_centered(ui, layout.name.y - 34.0, "Новый мир", WHITE);
-        // Мигающий курсор в поле с фокусом.
+        self.draw_fields(
+            ui,
+            [
+                (layout.name, "Название", &self.name, Field::Name),
+                (
+                    layout.seed,
+                    "Seed (пусто - случайный)",
+                    &self.seed,
+                    Field::Seed,
+                ),
+            ],
+        );
+        let folder = storage::new_world_dir_name(&self.saves, &self.name);
+        let [_, _, mode, ..] = &layout.buttons[..] else {
+            return;
+        };
+        ui.text(
+            mode.rect.x,
+            mode.rect.y + BUTTON_HEIGHT + 8.0,
+            &format!("Папка: saves/{folder}"),
+            GRAY,
+        );
+        // Поля ввода рисуются выше, кнопками они только ловят клик.
+        hud::draw_buttons(ui, &layout.buttons[2..], mouse);
+    }
+
+    /// Поля ввода с подписями; у поля в фокусе — мигающий курсор.
+    fn draw_fields(&self, ui: &mut UiBuilder, fields: [(Rect, &str, &String, Field); 2]) {
         let caret = (self.opened.elapsed().as_millis() / 500).is_multiple_of(2);
-        for (rect, label, text, field) in [
-            (layout.name, "Название", &self.name, Field::Name),
-            (
-                layout.seed,
-                "Seed (пусто - случайный)",
-                &self.seed,
-                Field::Seed,
-            ),
-        ] {
+        for (rect, label, text, field) in fields {
             ui.text(rect.x, rect.y - 10.0, label, GRAY);
             let focused = self.focus == field;
             ui.rect(rect.x, rect.y, rect.w, rect.h, FIELD);
@@ -552,18 +706,6 @@ impl Menu {
                 ui.rect(cx, ty, 1.0, UiBuilder::LINE_HEIGHT, WHITE);
             }
         }
-        let folder = storage::new_world_dir_name(&self.saves, &self.name);
-        let [_, _, mode, ..] = &layout.buttons[..] else {
-            return;
-        };
-        ui.text(
-            mode.rect.x,
-            mode.rect.y + BUTTON_HEIGHT + 8.0,
-            &format!("Папка: saves/{folder}"),
-            GRAY,
-        );
-        // Поля ввода рисуются выше, кнопками они только ловят клик.
-        hud::draw_buttons(ui, &layout.buttons[2..], mouse);
     }
 }
 
@@ -593,6 +735,7 @@ fn main_buttons(size: (f32, f32)) -> Vec<Button<Action>> {
                 None,
                 Some(Action::Open(Page::Worlds)),
             ),
+            ("Сетевая игра".into(), None, Some(Action::Open(Page::Join))),
             ("Настройки".into(), None, Some(Action::Open(Page::Settings))),
             ("Выход".into(), None, Some(Action::Quit)),
         ],
@@ -767,6 +910,7 @@ mod tests {
             Page::Create,
             Page::Delete,
             Page::Settings,
+            Page::Join,
         ] {
             menu.page = page;
             let buttons = menu.buttons(SIZE, &settings);

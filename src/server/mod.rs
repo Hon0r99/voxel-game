@@ -31,6 +31,7 @@ use crate::{
             ClientMessage, EntitySnapshot, Event, PROTOCOL_VERSION, PlayerId, PlayerMove,
             PlayerState, PlayerView, ServerMessage, Welcome,
         },
+        tcp::Listener,
     },
     simulation::{
         entities::Entities,
@@ -92,6 +93,8 @@ pub struct ServerConfig {
 pub struct ServerHandle {
     input: Sender<ServerInput>,
     thread: Option<JoinHandle<()>>,
+    /// Приём сетевых подключений, если сервер открыт для сети.
+    listener: Option<Listener>,
 }
 
 impl ServerHandle {
@@ -104,7 +107,20 @@ impl ServerHandle {
         Ok(Self {
             input,
             thread: Some(thread),
+            listener: None,
         })
+    }
+
+    /// Принимать игроков по сети на `port` всех интерфейсов. Повторный вызов возвращает
+    /// уже открытый адрес.
+    pub fn open_to_network(&mut self, port: u16) -> io::Result<std::net::SocketAddr> {
+        if let Some(listener) = &self.listener {
+            return Ok(listener.address());
+        }
+        let listener = Listener::bind(("0.0.0.0", port), self.input.clone())?;
+        let address = listener.address();
+        self.listener = Some(listener);
+        Ok(address)
     }
 
     /// Подключение из этого же процесса (одиночная игра, хозяин сетевой).
@@ -112,14 +128,10 @@ impl ServerHandle {
         ClientLink::local(self.input.clone())
     }
 
-    /// Канал для сетевых подключений.
-    #[allow(dead_code)] // TCP — этап MP6.
-    pub fn input(&self) -> Sender<ServerInput> {
-        self.input.clone()
-    }
-
     /// Сохранить мир и дождаться остановки.
     pub fn stop(&mut self) {
+        // Новых игроков не принимать, уже подключённые узнают об остановке от сервера.
+        self.listener = None;
         let _ = self.input.send(ServerInput::Shutdown);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()

@@ -73,6 +73,9 @@ pub struct HudView<'a> {
     pub station: Option<StationView>,
     /// Настройки погоды в меню паузы; `None` — не творческий режим.
     pub weather: Option<WeatherHud>,
+    /// Сеть в меню паузы: `None` — игра на чужом сервере (строки нет), пусто — можно
+    /// открыть свой мир для сети, иначе — адрес, по которому подключаются друзья.
+    pub network: Option<String>,
 }
 
 /// Что открыто в верхней части окна инвентаря.
@@ -207,6 +210,8 @@ pub enum PauseAction {
     Weather(WeatherChange),
     /// Сохранить мир и вернуться в главное меню.
     ToMenu,
+    /// Пустить друзей: встроенный сервер начинает принимать подключения по сети.
+    OpenToNetwork,
 }
 
 /// Изменение погоды из меню паузы творческого режима.
@@ -1048,6 +1053,7 @@ fn pause_buttons(
     settings: &Settings,
     creative: bool,
     weather: Option<&WeatherHud>,
+    network: Option<&str>,
 ) -> Vec<Button<PauseAction>> {
     const WIDTH: f32 = PAUSE_COLUMN_WIDTH;
     const COLUMN_GAP: f32 = 16.0;
@@ -1065,6 +1071,15 @@ fn pause_buttons(
         ),
     ];
     rows.extend(settings_rows(settings, PauseAction::Setting));
+    match network {
+        None => {}
+        Some("") => rows.push((
+            "Открыть для сети".into(),
+            None,
+            Some(PauseAction::OpenToNetwork),
+        )),
+        Some(address) => rows.push((format!("Сервер: {address}"), None, None)),
+    }
     rows.push((
         "Сохранить и выйти в меню".into(),
         None,
@@ -1138,14 +1153,24 @@ pub fn pause_action(
     settings: &Settings,
     creative: bool,
     weather: Option<&WeatherHud>,
+    network: Option<&str>,
     point: (f32, f32),
 ) -> Option<PauseAction> {
-    button_at(&pause_buttons(size, settings, creative, weather), point)
+    button_at(
+        &pause_buttons(size, settings, creative, weather, network),
+        point,
+    )
 }
 
 fn draw_pause(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     ui.rect(0.0, 0.0, size.0, size.1, DIM);
-    let buttons = pause_buttons(size, view.settings, view.creative, view.weather.as_ref());
+    let buttons = pause_buttons(
+        size,
+        view.settings,
+        view.creative,
+        view.weather.as_ref(),
+        view.network.as_deref(),
+    );
     // «Пауза» — по центру основной колонки (её первая кнопка — «Продолжить»).
     if let Some(first) = buttons.first() {
         let x = (first.rect.x + (first.rect.w - UiBuilder::text_width("Пауза")) / 2.0).floor();
@@ -1250,6 +1275,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
                 }
             })),
         },
+        network: None,
     };
     draw(ui, &view);
 }
@@ -1345,15 +1371,33 @@ mod tests {
             minutes: 7,
             precipitation: "по биому",
         };
-        for (creative, weather) in [(false, None), (true, Some(&weather))] {
-            let buttons = pause_buttons(SIZE, &settings, creative, weather);
+        for (creative, weather, network) in [
+            (false, None, Some("")),
+            (true, Some(&weather), Some("192.168.1.5:24680")),
+            (false, None, None),
+        ] {
+            let buttons = pause_buttons(SIZE, &settings, creative, weather, network);
             for button in &buttons {
                 assert!(button.rect.x >= 0.0 && button.rect.x + button.rect.w <= SIZE.0);
+                assert!(button.rect.y >= 0.0 && button.rect.y + button.rect.h <= SIZE.1);
                 assert_eq!(
-                    pause_action(SIZE, &settings, creative, weather, center(button.rect)),
+                    pause_action(
+                        SIZE,
+                        &settings,
+                        creative,
+                        weather,
+                        network,
+                        center(button.rect)
+                    ),
                     button.action
                 );
             }
+            assert_eq!(
+                buttons
+                    .iter()
+                    .any(|button| button.action == Some(PauseAction::OpenToNetwork)),
+                network == Some("")
+            );
             assert!(
                 buttons
                     .iter()

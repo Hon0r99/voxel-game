@@ -20,7 +20,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
-#[allow(dead_code)] // TCP — этап MP6.
 pub const MAX_FRAME_BYTES: usize = 8 << 20;
 
 pub type PlayerId = u32;
@@ -284,7 +283,6 @@ pub enum Event {
 }
 
 /// Сообщение в кадр сети: длина `u32` (little-endian) и `postcard`.
-#[allow(dead_code)] // TCP — этап MP6.
 pub fn encode_frame<T: Serialize>(message: &T) -> Vec<u8> {
     let body = postcard::to_stdvec(message).expect("Сообщение не сериализуется");
     let mut frame = Vec::with_capacity(body.len() + 4);
@@ -293,7 +291,6 @@ pub fn encode_frame<T: Serialize>(message: &T) -> Vec<u8> {
     frame
 }
 
-#[allow(dead_code)] // TCP — этап MP6.
 pub fn decode<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, postcard::Error> {
     postcard::from_bytes(body)
 }

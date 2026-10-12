@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
+ctrlc = "3.5.2"
 glam = { version = "0.34.1", features = ["serde"] }
 libm = "0.2.16"
 png = "0.18.1"

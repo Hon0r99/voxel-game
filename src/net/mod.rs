@@ -1,8 +1,9 @@
 //! Сеть: сообщения клиента и сервера и подключения между ними. Подключение внутри процесса
-//! (одиночная игра) — пара каналов без сериализации.
+//! (одиночная игра) — пара каналов без сериализации, по сети — TCP (`tcp.rs`).
 
 pub mod protocol;
 pub mod snapshots;
+pub mod tcp;
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -39,9 +40,18 @@ pub enum ServerInput {
 
 /// Подключение к серверу со стороны клиента.
 pub struct ClientLink {
-    id: ConnectionId,
-    server: Sender<ServerInput>,
+    outgoing: Outgoing,
     incoming: Receiver<ServerMessage>,
+}
+
+enum Outgoing {
+    /// Сервер в этом процессе: сообщения прямо в его канал.
+    Local {
+        id: ConnectionId,
+        server: Sender<ServerInput>,
+    },
+    /// Поток записи в сокет (`tcp::connect`).
+    Remote(Sender<ClientMessage>),
 }
 
 /// Сервер закрыл подключение или остановился.
@@ -56,17 +66,27 @@ impl ClientLink {
         // Остановленный сервер обнаружится при первом приёме.
         let _ = server.send(ServerInput::Connected { id, outgoing });
         Self {
-            id,
-            server,
+            outgoing: Outgoing::Local { id, server },
+            incoming,
+        }
+    }
+
+    /// Подключение через потоки сокета.
+    fn remote(outgoing: Sender<ClientMessage>, incoming: Receiver<ServerMessage>) -> Self {
+        Self {
+            outgoing: Outgoing::Remote(outgoing),
             incoming,
         }
     }
 
     pub fn send(&self, message: ClientMessage) {
-        let _ = self.server.send(ServerInput::Message {
-            id: self.id,
-            message,
-        });
+        // Закрытое подключение обнаружится при приёме.
+        let _ = match &self.outgoing {
+            Outgoing::Local { id, server } => server
+                .send(ServerInput::Message { id: *id, message })
+                .map_err(drop),
+            Outgoing::Remote(sender) => sender.send(message).map_err(drop),
+        };
     }
 
     /// Следующее сообщение сервера, если оно уже пришло.
@@ -92,7 +112,10 @@ impl ClientLink {
 }
 
 impl Drop for ClientLink {
+    /// Сокет закрывает поток записи, когда канал к нему закрывается.
     fn drop(&mut self) {
-        let _ = self.server.send(ServerInput::Disconnected { id: self.id });
+        if let Outgoing::Local { id, server } = &self.outgoing {
+            let _ = server.send(ServerInput::Disconnected { id: *id });
+        }
     }
 }

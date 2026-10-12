@@ -38,6 +38,7 @@ use crate::{
         ClientLink,
         protocol::{Action, Aim, ClientMessage, CreativeCommand, MobView, PlayerId, Welcome},
         snapshots::{Sampled, Snapshots},
+        tcp,
     },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
@@ -155,6 +156,10 @@ pub struct AppOptions {
     pub world: Option<WorldLaunch>,
     /// `--vsync`, если указан: важнее значения из настроек.
     pub vsync: Option<bool>,
+    /// `--connect <адрес>`: сразу войти на сервер.
+    pub connect: Option<String>,
+    /// `--name <имя>`: имя игрока вместо настроек.
+    pub player_name: Option<String>,
     /// `--log-frames`: раз в секунду писать в лог сводку кадров и разбивку CPU по фазам.
     pub log_frames: bool,
     /// `--exit-after`: выйти (с сохранением) через столько времени — для автоматических замеров.
@@ -193,17 +198,52 @@ impl App {
         self.mode = Some(Mode::Game(Box::new(state)));
     }
 
-    /// Сохраняет мир, останавливает его потоки и возвращается в меню.
+    /// Сохраняет мир, останавливает его потоки и возвращается в меню. Если сервер
+    /// отключил игрока — меню показывает причину.
     fn leave_world(&mut self) {
         let Some(Mode::Game(mut state)) = self.mode.take() else {
             return;
         };
         state.save();
         state.set_cursor_grab(false);
+        let reason = state.disconnected.take();
         let shell = state.into_shell();
-        let menu = MenuMode::new(shell, self.options.saves_dir.clone());
+        let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
+        if let Some(reason) = reason {
+            menu.menu.show_join_error(format!("Отключено: {reason}"));
+        }
         menu.shell.window.request_redraw();
         self.mode = Some(Mode::Menu(Box::new(menu)));
+    }
+
+    /// Сетевая игра: войти на сервер; не вышло — экран сетевой игры с причиной.
+    fn join_server(&mut self, address: String, name: String) {
+        let Some(Mode::Menu(menu)) = self.mode.take() else {
+            return;
+        };
+        let mut shell = menu.shell;
+        shell.settings.server_address = address.clone();
+        shell.settings.player_name = name;
+        shell.settings.save(SETTINGS_FILE.as_ref());
+        self.mode = Some(self.connect(shell, &address));
+    }
+
+    fn connect(&self, shell: Shell, address: &str) -> Mode {
+        match State::connect(shell, address, self.options.log_frames) {
+            Ok(mut state) => {
+                state.set_cursor_grab(state.screen == Screen::Playing);
+                state.window.request_redraw();
+                Mode::Game(Box::new(state))
+            }
+            Err(error) => {
+                let (shell, reason) = *error;
+                tracing::warn!(%address, %reason, "Не удалось войти на сервер");
+                let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
+                menu.menu.show_join_error(reason);
+                menu.shell.window.request_redraw();
+                Mode::Menu(Box::new(menu))
+            }
+        }
     }
 }
 
@@ -277,9 +317,11 @@ impl MenuMode {
         shell.window.set_title(WINDOW_TITLE);
         let mut camera = Camera::looking_at(Vec3::new(0.0, 90.0, 0.0), Vec3::new(-1.0, 90.15, 0.3));
         camera.fov_y = (shell.settings.fov as f32).to_radians();
+        let mut menu = Menu::new(saves);
+        menu.set_network(&shell.settings);
         Self {
             shell,
-            menu: Menu::new(saves),
+            menu,
             camera,
             clock: WorldClock {
                 seconds: crate::simulation::time::DAY_LENGTH * 0.43,
@@ -451,6 +493,8 @@ struct State {
     link: ClientLink,
     /// Куда сохранять картинки карты.
     map_dir: PathBuf,
+    /// Адрес для друзей, если свой мир открыт для сети.
+    network_address: Option<String>,
     seed: u64,
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
@@ -627,6 +671,40 @@ impl State {
         )
     }
 
+    /// Сетевая игра на чужом сервере. Не вышло — окно и рендерер возвращаются с причиной.
+    fn connect(
+        shell: Shell,
+        address: &str,
+        log_frames: bool,
+    ) -> Result<Self, Box<(Shell, String)>> {
+        let name = shell.settings.player_name.clone();
+        let link = match tcp::connect(address) {
+            Ok(link) => link,
+            Err(err) => {
+                return Err(Box::new((shell, format!("Не удалось подключиться: {err}"))));
+            }
+        };
+        let welcome = match remote::handshake(&link, &name) {
+            Ok(welcome) => welcome,
+            Err(reason) => return Err(Box::new((shell, reason))),
+        };
+        // Мир клиент генерирует сам: он должен совпасть с миром сервера до блока.
+        if TerrainGenerator::new(welcome.seed).fingerprint() != welcome.fingerprint {
+            return Err(Box::new((
+                shell,
+                "Мир сервера генерируется иначе - нужна та же версия игры".into(),
+            )));
+        }
+        Ok(Self::join(
+            shell,
+            link,
+            welcome,
+            None,
+            PathBuf::from("maps"),
+            log_frames,
+        ))
+    }
+
     /// Начать игру по приветствию сервера.
     fn join(
         shell: Shell,
@@ -683,6 +761,7 @@ impl State {
             server,
             link,
             map_dir,
+            network_address: None,
             seed,
             streamer: ChunkStreamer::remote(settings.view_distance),
             light_scheduler: LightScheduler::default(),
@@ -1166,9 +1245,15 @@ impl State {
                 let size = self.renderer.ui_begin().size();
                 let creative = self.gameplay.is_creative();
                 let weather = self.weather_hud();
-                if let Some(action) =
-                    hud::pause_action(size, &self.settings, creative, weather.as_ref(), point)
-                {
+                let network = self.network_hud();
+                if let Some(action) = hud::pause_action(
+                    size,
+                    &self.settings,
+                    creative,
+                    weather.as_ref(),
+                    network.as_deref(),
+                    point,
+                ) {
                     self.audio.play(Sound::Click);
                     return self.apply_pause_action(action);
                 }
@@ -1181,6 +1266,7 @@ impl State {
         match action {
             PauseAction::Resume => self.set_screen(Screen::Playing),
             PauseAction::ToMenu => return Request::ToMenu,
+            PauseAction::OpenToNetwork => self.open_to_network(),
             PauseAction::ToggleMode => self.toggle_mode(),
             PauseAction::Weather(change) => self.change_weather(change),
             PauseAction::Setting(change) => {
@@ -1220,6 +1306,33 @@ impl State {
             }
         }
         Request::None
+    }
+
+    /// Строка сети в меню паузы: у своего мира — кнопка или адрес для друзей.
+    fn network_hud(&self) -> Option<String> {
+        self.server
+            .as_ref()
+            .map(|_| self.network_address.clone().unwrap_or_default())
+    }
+
+    /// Свой мир открывается для друзей: встроенный сервер принимает подключения.
+    fn open_to_network(&mut self) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        match server.open_to_network(tcp::DEFAULT_PORT) {
+            Ok(address) => {
+                let ip = tcp::local_address().unwrap_or_else(|| address.ip());
+                let address = format!("{ip}:{}", address.port());
+                self.network_address = Some(address.clone());
+                tracing::info!(%address, "Мир открыт для сети");
+                self.notify(format!("Мир открыт для сети: {address}"));
+            }
+            Err(err) => {
+                tracing::error!("Не удалось открыть мир для сети: {err}");
+                self.notify(format!("Не удалось открыть для сети: {err}"));
+            }
+        }
     }
 
     /// Погода для меню паузы — только в творческом режиме.
@@ -2137,6 +2250,7 @@ impl State {
             station: self.station_view(),
             break_progress: self.mining.map(|(_, progress)| progress),
             weather: self.weather_hud(),
+            network: self.network_hud(),
         };
         hud::draw(&mut ui, &view);
         self.renderer.set_ui(&ui);
@@ -2375,13 +2489,21 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let shell = Shell::new(event_loop, self.options.vsync);
+        let mut shell = Shell::new(event_loop, self.options.vsync);
+        if let Some(name) = &self.options.player_name {
+            if crate::server::valid_name(name) {
+                shell.settings.player_name = name.clone();
+            } else {
+                tracing::warn!(%name, "Имя - до 16 букв, цифр, _ и -; используется имя из настроек");
+            }
+        }
         shell.window.request_redraw();
-        self.mode = Some(match &self.options.world {
-            Some(launch) => {
+        self.mode = Some(match (&self.options.world, &self.options.connect) {
+            (_, Some(address)) => self.connect(shell, &address.clone()),
+            (Some(launch), None) => {
                 Mode::Game(Box::new(State::new(shell, launch, self.options.log_frames)))
             }
-            None => Mode::Menu(Box::new(MenuMode::new(
+            (None, None) => Mode::Menu(Box::new(MenuMode::new(
                 shell,
                 self.options.saves_dir.clone(),
             ))),
@@ -2454,6 +2576,7 @@ impl ApplicationHandler for App {
             },
             Some(Mode::Menu(menu)) => match menu.window_event(event) {
                 MenuRequest::Play(launch) => self.enter_world(&launch),
+                MenuRequest::Join { address, name } => self.join_server(address, name),
                 MenuRequest::Quit => event_loop.exit(),
                 MenuRequest::None | MenuRequest::Setting(_) => {}
             },
