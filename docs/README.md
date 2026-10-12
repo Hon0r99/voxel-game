@@ -67,6 +67,7 @@
 |----------|-------|
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
+| [plans/blocks.md](plans/blocks.md) | Система блоков: свойства и поведения (сыпучие, жидкости, оттенки, семейства состояний) |
 
 ## Задача → документы
 
@@ -74,7 +75,7 @@
 
 | Задача | Документы |
 |--------|-----------|
-| Новый блок | [world-blocks-chunks.md](world-blocks-chunks.md#как-сделать) → [renderer-textures.md](renderer-textures.md#как-сделать) → [gameplay.md](gameplay.md) (добыча, предмет, крафт); форма — [world-meshing.md](world-meshing.md); в генерации — [world-generation.md](world-generation.md) |
+| Новый блок | [world-blocks-chunks.md](world-blocks-chunks.md#свойства-блока) → [renderer-textures.md](renderer-textures.md#как-сделать) → [gameplay.md](gameplay.md) (добыча, предмет, крафт); форма — [world-meshing.md](world-meshing.md); в генерации — [world-generation.md](world-generation.md) |
 | Новый предмет, рецепт, контейнер | [gameplay.md](gameplay.md) → [multiplayer.md](multiplayer.md#как-сделать) (если меняется протокол) |
 | Новое действие игрока, сообщение, состояние | [multiplayer.md](multiplayer.md#как-сделать) → [gameplay.md](gameplay.md) или [simulation.md](simulation.md) |
 | Новый моб или сущность | [simulation.md](simulation.md) → [multiplayer.md](multiplayer.md) (снимки) → [renderer.md](renderer.md) (модели) |

@@ -7,7 +7,7 @@ use glam::{IVec3, Vec3};
 
 use super::{State, crack_stage};
 use crate::{
-    audio::{Material, Sound},
+    audio::Sound,
     gameplay::GameMode,
     hud::Screen,
     net::{
@@ -291,7 +291,7 @@ impl State {
             Event::BlockBroken { pos, block } => {
                 self.particles.break_block(pos, block);
                 if near(pos.as_vec3(), camera)
-                    && let Some(material) = Material::of(block)
+                    && let Some(material) = block.def().material
                 {
                     self.audio.play(Sound::Break(material));
                 }

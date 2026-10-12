@@ -2,7 +2,7 @@ use glam::{IVec3, Vec2, Vec3};
 
 use crate::world::{
     World,
-    block::{BlockId, BlockShape},
+    block::{BlockId, BlockShape, Contact},
     shape,
 };
 
@@ -92,12 +92,9 @@ impl Player {
         world.block(self.eye_position().floor().as_ivec3()) == BlockId::WATER
     }
 
-    pub fn in_lava(&self, world: &World) -> bool {
-        self.touches(world, BlockId::LAVA)
-    }
-
-    pub fn in_fire(&self, world: &World) -> bool {
-        self.touches(world, BlockId::CAMPFIRE)
+    /// Самое сильное обжигающее касание (лава, огонь костра).
+    pub fn contact(&self, world: &World) -> Option<Contact> {
+        body_contact(world, self.position, (HALF_WIDTH, HEIGHT))
     }
 
     /// Перенос игрока (возрождение): скорость и падение сбрасываются.
@@ -368,6 +365,20 @@ pub fn body_touches(world: &World, position: Vec3, size: (f32, f32), kind: Block
     let mut found = false;
     for_each_block(min, max, |block| found |= world.block(block) == kind);
     found
+}
+
+/// Самое сильное касание (`BlockDef::contact`) среди блоков, в которых стоит тело.
+pub fn body_contact(world: &World, position: Vec3, size: (f32, f32)) -> Option<Contact> {
+    let (min, max) = body_aabb(position, size);
+    let mut strongest: Option<Contact> = None;
+    for_each_block(min, max, |block| {
+        if let Some(contact) = world.block(block).def().contact
+            && strongest.is_none_or(|current| contact.rate() > current.rate())
+        {
+            strongest = Some(contact);
+        }
+    });
+    strongest
 }
 
 /// Все блоки, пересекающиеся с AABB `[min, max)`.

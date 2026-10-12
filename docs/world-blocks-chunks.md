@@ -22,19 +22,22 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 122]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 150]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
   `solid` (коллизии), `targetable` (прицел), `light_filter` (ослабление света сверх 1 за шаг;
   ≥ 15 — непроницаем), `light_emission` (0–15), `layer` (`Opaque`/`Translucent`),
   `textures: Option<[TextureId; 6]>` (по `Face::index`; `None` — невидим), `waves` (качается),
-  `wood` (к нему тянутся отростки брусьев).
-- Конструкторы-шаблоны: `invisible`, `uniform`, `column` (верх/бока/низ), `slab`, `bed`, `post`
-  (тонкий ствол/ветвь), `log`, `foliage` (не opaque, `light_filter 1`, качается), `plant`
-  (крестик), `lava` (свет 15, не solid), `torch` (свет 14), `furnace_lit` (свет 13), `glass`,
-  `ice` (полупрозрачный), `liquid` (вода), `fence`, `ladder` (не solid), `door` (дверь на
-  широких сторонах пластины, доски на торцах).
+  `wood` (к нему тянутся отростки брусьев) и игровые свойства — см. ниже.
+- Конструкторы-шаблоны (все от `BlockDef::base`): `invisible`, `uniform`, `column`
+  (верх/бока/низ), `slab` (с материалом и добычей полного блока), `bed`, `post`, `trunk`
+  (тонкий ствол → бревно), `branch` (ветвь → 2 палки), `log`, `foliage` (не opaque,
+  `light_filter 1`, качается, ничего не роняет), `plant` (крестик, ломается сразу),
+  `grass_plant` (трава: заменяемая, семена 1/8), `crop`, `lava` (свет 15, не solid, обжигает),
+  `torch` (свет 14), `furnace_lit` (свет 13), `glass`, `ice` (полупрозрачный), `liquid` (вода),
+  `fence`, `ladder` (не solid), `door` (дверь на широких сторонах пластины, доски на торцах),
+  `campfire`, `snow_layer`, `lantern`, `chain`, `trapdoor`.
 - `slab_full()` — какой целый блок дают два одинаковых полублока.
 - Кровать — 8 блоков: `BlockId::bed(head, facing)` (изножье на север — старый `BED` = 34,
   остальные 84–90), `bed_part()` → `(head, facing)`. Добыча, звук и прочность любой половины —
@@ -47,16 +50,32 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   север; `BlockId::door(upper, facing, open)`, индекс `upper·8 + open·4 + facing`,
   `door_part()`).
 - `base()` — блок, которым ставится вариант (половины кровати и двери, лестницы по сторонам):
-  через него идут предмет, добыча, прочность и звук. `is_replaceable()` — воздух и трава,
-  их вытесняют кровать, дверь и лестница.
+  через него идёт предмет (`Loot::Itself`). `is_replaceable()` — `BlockDef::replaceable`.
 - `Facing` — `North` (−Z), `South`, `West`, `East` (порядок = смещение в ID кровати,
   лестницы, двери): `face()`, `opposite()`, `left()` (петли двери), `from_face()`,
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 134]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 145]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
+
+### Свойства блока
+
+Игровые свойства — тоже в строке `BLOCKS`, цепочкой поверх шаблона:
+`BlockDef::uniform("Камень", TextureId::Stone).of(Material::Stone, MINE_STONE).drops(..)`.
+Отдельных таблиц по ID для них нет.
+
+| Поле | Метод | Что значит | Кто читает |
+|------|-------|-----------|-----------|
+| `material: Option<Material>` | `.sound(m)`, `.of(m, mining)` | Звук шагов, ударов, установки, поломки (`Material`: камень, земля, трава, песок, снег, дерево, растение, стекло, шерсть) | `audio.rs`, частицы шагов |
+| `mining: Option<Mining>` | `.mined(m)`, `.of(..)` | Прочность, ускоряющий инструмент, нужный уровень (`pickaxe`, `pickaxe_optional`, `axe`, `shovel`, `by_hand`, `INSTANT`; общие `MINE_*` — для полного блока и полублока, `Mining::half`); `None` — не ломается | `gameplay::break_time`, `harvestable`, `block_wear` |
+| `loot: [Loot; 2]` | `.drops(l)`, `.drops_two(a, b)` | До двух независимых выпадений: `Itself` (предмет `base()`), `Nothing`, `Item { item, min, max }`, `Rare { item, one_in }` | `items::block_loot` |
+| `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
+| `contact: Option<Contact>` | `.contact(damage, interval)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с | `body_contact` → `Vitals`, мобы |
+
+Тесты `block.rs`: у каждого видимого блока, кроме бедрока и жидкостей, есть звук, добыча и
+существующий предмет для `Loot::Itself`; заменяемое не твёрдое (кроме тонкого снега).
 
 ### Формы (`BlockShape`, `shape.rs`)
 
@@ -176,9 +195,10 @@ pub struct World {
 
 ## Как сделать
 
-- **Новый блок**: строка в конец `BLOCKS` (размер массива +1), константа `BlockId::X = Self(N)`,
-  текстуры (возможно новые `TextureId`), предмет в `items.rs` (в конец `ITEMS`), добыча в
-  `gameplay::mining` и `items::block_drop`, звук в `audio::Material::of`. Светящийся — 
+- **Новый блок**: строка в конец `BLOCKS` (размер массива +1) со свойствами
+  (`.of(материал, добыча)`, при нужде `.drops`, `.replaceable`, `.contact`), константа
+  `BlockId::X = Self(N)`, текстуры (возможно новые `TextureId`), предмет в `items.rs` (в конец
+  `ITEMS`). Забытое свойство ловит тест `every_visible_block_has_sound_mining_and_loot`. Светящийся — 
   `light_emission`; светящаяся текстура — `EMISSIVE_TEXTURES` в renderer/mod.rs.
 - **Новая форма**: вариант `BlockShape`, ветки в `shape::cuboids`/`covers`, мешинг
   (`build_chunk_mesh` — какой цикл её строит), коллизии и прицел работают через `shape`.
@@ -190,4 +210,6 @@ pub struct World {
 данных, круговая упаковка для всех ширин индекса, рост палитры, проверки через палитру.
 `raycast.rs`: грань входа, отрицательные координаты, сквозь воду, дальность. `shape.rs`: отростки,
 перекладины и высота коллизии забора, пластины лестницы и двери. `fixtures.rs`: дверь
-открывается целиком, лестницы и дверь падают с опорой.
+открывается целиком, лестницы и дверь падают с опорой. `block.rs`: полнота свойств
+(`every_visible_block_has_sound_mining_and_loot`), заменяемые и обжигающие блоки
+(`replaceable_and_contact_blocks_are_passable`).

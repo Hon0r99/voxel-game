@@ -997,8 +997,7 @@ impl Server {
                 moving: player.moving,
                 sprinting: player.moving && player.sprinting,
                 head_in_water: body.head_in_water(&server.world),
-                in_lava: body.in_lava(&server.world),
-                in_fire: body.in_fire(&server.world),
+                contact: body.contact(&server.world),
             };
             if player.vitals.tick(dt, exposure) > 0.0 {
                 server.event(

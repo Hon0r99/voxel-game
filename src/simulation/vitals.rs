@@ -1,5 +1,7 @@
 //! Здоровье, сытость и воздух игрока в режиме выживания (единицы — половинки значков, 0–20).
 
+use crate::world::block::Contact;
+
 pub const MAX_HEALTH: f32 = 20.0;
 pub const MAX_FOOD: f32 = 20.0;
 /// Секунд под водой без урона.
@@ -19,10 +21,6 @@ const REGEN_COST: f32 = 3.0;
 const STARVE_INTERVAL: f32 = 4.0;
 const DROWN_INTERVAL: f32 = 1.0;
 const DROWN_DAMAGE: f32 = 2.0;
-const LAVA_INTERVAL: f32 = 0.5;
-const LAVA_DAMAGE: f32 = 4.0;
-const FIRE_INTERVAL: f32 = 1.0;
-const FIRE_DAMAGE: f32 = 1.0;
 
 /// Что происходит с игроком в этом кадре.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,9 +28,8 @@ pub struct Exposure {
     pub moving: bool,
     pub sprinting: bool,
     pub head_in_water: bool,
-    pub in_lava: bool,
-    /// Стоит в горящем костре.
-    pub in_fire: bool,
+    /// Самое сильное обжигающее касание: лава, огонь костра (`BlockDef::contact`).
+    pub contact: Option<Contact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +41,7 @@ pub struct Vitals {
     regen_timer: f32,
     starve_timer: f32,
     drown_timer: f32,
-    lava_timer: f32,
-    fire_timer: f32,
+    contact_timer: f32,
 }
 
 impl Default for Vitals {
@@ -64,8 +60,7 @@ impl Vitals {
             regen_timer: 0.0,
             starve_timer: 0.0,
             drown_timer: 0.0,
-            lava_timer: 0.0,
-            fire_timer: 0.0,
+            contact_timer: 0.0,
         }
     }
 
@@ -126,26 +121,15 @@ impl Vitals {
             self.drown_timer = 0.0;
         }
 
-        if exposure.in_lava {
-            self.lava_timer += dt;
-            if self.lava_timer >= LAVA_INTERVAL {
-                self.lava_timer = 0.0;
-                self.health -= LAVA_DAMAGE;
+        if let Some(contact) = exposure.contact {
+            self.contact_timer += dt;
+            if self.contact_timer >= contact.interval {
+                self.contact_timer = 0.0;
+                self.health -= contact.damage;
             }
         } else {
-            // Первый же кадр в лаве обжигает.
-            self.lava_timer = LAVA_INTERVAL;
-        }
-
-        // Огонь костра обжигает слабее лавы и реже (в лаве он не считается).
-        if exposure.in_fire && !exposure.in_lava {
-            self.fire_timer += dt;
-            if self.fire_timer >= FIRE_INTERVAL {
-                self.fire_timer = 0.0;
-                self.health -= FIRE_DAMAGE;
-            }
-        } else {
-            self.fire_timer = FIRE_INTERVAL;
+            // Первое же касание обжигает.
+            self.contact_timer = f32::INFINITY;
         }
 
         self.health = self.health.max(0.0);
@@ -172,6 +156,7 @@ impl Vitals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::BlockId;
 
     fn run(vitals: &mut Vitals, seconds: f32, exposure: Exposure) -> f32 {
         let mut damage = 0.0;
@@ -218,7 +203,7 @@ mod tests {
     fn campfire_burns_slowly() {
         let mut vitals = Vitals::default();
         let fire = Exposure {
-            in_fire: true,
+            contact: BlockId::CAMPFIRE.def().contact,
             ..Default::default()
         };
         run(&mut vitals, 2.5, fire);
@@ -230,7 +215,7 @@ mod tests {
     fn lava_kills() {
         let mut vitals = Vitals::default();
         let lava = Exposure {
-            in_lava: true,
+            contact: BlockId::LAVA.def().contact,
             ..Default::default()
         };
         run(&mut vitals, 3.0, lava);

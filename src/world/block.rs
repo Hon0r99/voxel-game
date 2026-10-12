@@ -1,4 +1,5 @@
 use super::shape::Cuboid;
+use crate::items::{ItemId, ToolKind, ToolTier};
 
 /// Сторона блока. Порядок вариантов задаёт индексы в `BlockDef::textures`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,9 +374,6 @@ impl TextureId {
         self as u32
     }
 
-    /// В текстуре блока есть прозрачные пиксели (альфа-вырез): листва, растения, факел,
-    /// стекло. Грани с остальными текстурами рисуются в тени и проход глубины без
-    /// фрагментного шейдера (`renderer/texture.rs` проверяет список по пикселям).
     /// Трещина добычи стадии `stage` (0–9, больше — последняя).
     pub const fn crack(stage: u8) -> TextureId {
         const STAGES: [TextureId; 10] = [
@@ -398,6 +396,9 @@ impl TextureId {
         matches!(self, TextureId::Glass)
     }
 
+    /// В текстуре блока есть прозрачные пиксели (альфа-вырез): листва, растения, факел,
+    /// стекло. Грани с остальными текстурами рисуются в тени и проход глубины без
+    /// фрагментного шейдера (`renderer/texture.rs` проверяет список по пикселям).
     pub const fn has_holes(self) -> bool {
         use TextureId::*;
         matches!(
@@ -704,20 +705,11 @@ impl BlockId {
         self.def().solid
     }
 
-    /// Воздух или трава — их вытесняют кровать, дверь и лестница.
+    /// Установка блока вытесняет этот: воздух, трава, жидкости, тонкий снег.
     pub fn is_replaceable(self) -> bool {
-        matches!(
-            self,
-            BlockId::AIR
-                | BlockId::TALL_GRASS
-                | BlockId::SHORT_GRASS
-                | BlockId::SNOW_LAYER
-                | BlockId::FERN
-                | BlockId::DEAD_BUSH
-        )
+        self.def().replaceable
     }
 
-    /// Полный блок, в который превращаются два полублока одного вида.
     /// Вариант блока при установке по грани с нормалью `normal`, взглядом `forward`: фонарь
     /// под потолок — подвесной, люк — повёрнут по взгляду.
     pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
@@ -744,6 +736,7 @@ impl BlockId {
         (self == BlockId::SNOW_LAYER).then(|| BlockId::snow_layer(eighths + 1))
     }
 
+    /// Полный блок, в который превращаются два полублока одного вида.
     pub fn slab_full(self) -> Option<BlockId> {
         Some(match self {
             BlockId::GRASS_SLAB => BlockId::GRASS,
@@ -890,6 +883,140 @@ impl Facing {
     }
 }
 
+/// Материал блока: каким звуком он отвечает на шаги, удары, установку и поломку.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Material {
+    Stone,
+    Earth,
+    /// Земля с травой сверху: шаги шуршат, а ломается как земля.
+    Grass,
+    Sand,
+    Snow,
+    Wood,
+    Plant,
+    /// Стекло и лёд.
+    Glass,
+    Wool,
+}
+
+/// Как добывается блок.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mining {
+    /// Секунд на добычу голыми руками без штрафа (как «прочность» в Minecraft); 0 — сразу.
+    pub hardness: f32,
+    /// Инструмент, который ускоряет добычу.
+    pub tool: Option<ToolKind>,
+    /// Без инструмента этого класса и не хуже этого материала блок ничего не роняет
+    /// и добывается дольше.
+    pub required: Option<ToolTier>,
+}
+
+impl Mining {
+    /// Полублок добывается вдвое быстрее полного блока.
+    const fn half(self) -> Self {
+        Self {
+            hardness: self.hardness * 0.5,
+            ..self
+        }
+    }
+}
+
+/// Добыча киркой не хуже `tier`.
+const fn pickaxe(hardness: f32, tier: ToolTier) -> Mining {
+    Mining {
+        hardness,
+        tool: Some(ToolKind::Pickaxe),
+        required: Some(tier),
+    }
+}
+
+/// Кирка ускоряет, но не обязательна (лёд).
+const fn pickaxe_optional(hardness: f32) -> Mining {
+    Mining {
+        hardness,
+        tool: Some(ToolKind::Pickaxe),
+        required: None,
+    }
+}
+
+const fn axe(hardness: f32) -> Mining {
+    Mining {
+        hardness,
+        tool: Some(ToolKind::Axe),
+        required: None,
+    }
+}
+
+const fn shovel(hardness: f32) -> Mining {
+    Mining {
+        hardness,
+        tool: Some(ToolKind::Shovel),
+        required: None,
+    }
+}
+
+/// Инструмент не нужен и не помогает.
+const fn by_hand(hardness: f32) -> Mining {
+    Mining {
+        hardness,
+        tool: None,
+        required: None,
+    }
+}
+
+/// Ломается сразу (трава, цветы, факел).
+const INSTANT: Mining = by_hand(0.0);
+
+// Добыча материалов, у которых есть полублоки, — одна на полный блок и полублок.
+const MINE_DIRT: Mining = shovel(0.5);
+const MINE_GRASS: Mining = shovel(0.6);
+const MINE_SAND: Mining = shovel(0.5);
+const MINE_GRAVEL: Mining = shovel(0.6);
+const MINE_SNOW: Mining = shovel(0.2);
+const MINE_STONE: Mining = pickaxe(1.5, ToolTier::Wood);
+const MINE_COBBLESTONE: Mining = pickaxe(2.0, ToolTier::Wood);
+const MINE_SANDSTONE: Mining = pickaxe(0.8, ToolTier::Wood);
+const MINE_WOOD: Mining = axe(2.0);
+const MINE_BRANCH: Mining = axe(0.8);
+const MINE_TERRACOTTA: Mining = pickaxe(1.25, ToolTier::Wood);
+const MINE_LEAVES: Mining = by_hand(0.2);
+
+/// Что выпадает из сломанного блока (в выживании и подходящим инструментом).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loot {
+    /// Предмет этого блока (у вариантов — их `BlockId::base`).
+    Itself,
+    Nothing,
+    /// От `min` до `max` предметов.
+    Item { item: ItemId, min: u8, max: u8 },
+    /// Один предмет с шансом 1 из `one_in`, иначе ничего.
+    Rare { item: ItemId, one_in: u8 },
+}
+
+impl Loot {
+    const fn item(item: ItemId) -> Self {
+        Self::items(item, 1, 1)
+    }
+
+    const fn items(item: ItemId, min: u8, max: u8) -> Self {
+        Self::Item { item, min, max }
+    }
+}
+
+/// Урон касанием (лава, огонь костра): `damage` раз в `interval` секунд, первый — сразу.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    pub damage: f32,
+    pub interval: f32,
+}
+
+impl Contact {
+    /// Урон в секунду — из нескольких касаний действует самое сильное.
+    pub fn rate(self) -> f32 {
+        self.damage / self.interval
+    }
+}
+
 /// Описание типа блока.
 pub struct BlockDef {
     pub shape: BlockShape,
@@ -912,10 +1039,21 @@ pub struct BlockDef {
     pub waves: bool,
     /// Древесина: к ней тянутся отростки стволов и ветвей.
     pub wood: bool,
+    /// Звук; `None` — беззвучен (воздух, жидкости).
+    pub material: Option<Material>,
+    /// Как добывается; `None` — не ломается (воздух, жидкости, бедрок вне творческого).
+    pub mining: Option<Mining>,
+    /// Что выпадает: до двух независимых выпадений.
+    pub loot: [Loot; 2],
+    /// Установка блока вытесняет этот (воздух, трава, жидкости, тонкий снег).
+    pub replaceable: bool,
+    /// Урон тому, кто его касается.
+    pub contact: Option<Contact>,
 }
 
 impl BlockDef {
-    const fn invisible(name: &'static str) -> Self {
+    /// Пустой куб: все свойства — по умолчанию, шаблоны ниже меняют нужные.
+    const fn base(name: &'static str) -> Self {
         Self {
             name,
             shape: BlockShape::Cube,
@@ -928,24 +1066,21 @@ impl BlockDef {
             textures: None,
             waves: false,
             wood: false,
+            material: None,
+            mining: None,
+            loot: [Loot::Itself, Loot::Nothing],
+            replaceable: false,
+            contact: None,
         }
+    }
+
+    const fn invisible(name: &'static str) -> Self {
+        Self::base(name)
     }
 
     /// Одна текстура на всех сторонах.
     const fn uniform(name: &'static str, texture: TextureId) -> Self {
-        Self {
-            name,
-            shape: BlockShape::Cube,
-            opaque: true,
-            solid: true,
-            targetable: true,
-            light_filter: 15,
-            light_emission: 0,
-            layer: RenderLayer::Opaque,
-            textures: Some([texture; 6]),
-            waves: false,
-            wood: false,
-        }
+        Self::column(name, texture, texture, texture)
     }
 
     /// Разные текстуры для верха, боков и низа.
@@ -955,25 +1090,61 @@ impl BlockDef {
         side: TextureId,
         bottom: TextureId,
     ) -> Self {
-        Self {
-            name,
-            shape: BlockShape::Cube,
-            opaque: true,
-            solid: true,
-            targetable: true,
-            light_filter: 15,
-            light_emission: 0,
-            layer: RenderLayer::Opaque,
-            textures: Some([side, side, top, bottom, side, side]),
-            waves: false,
-            wood: false,
-        }
+        let mut def = Self::base(name);
+        def.opaque = true;
+        def.solid = true;
+        def.targetable = true;
+        def.light_filter = 15;
+        def.textures = Some([side, side, top, bottom, side, side]);
+        def
+    }
+
+    // Свойства поверх шаблона: `BlockDef::uniform(..).sound(..).mined(..)`.
+
+    const fn sound(mut self, material: Material) -> Self {
+        self.material = Some(material);
+        self
+    }
+
+    const fn mined(mut self, mining: Mining) -> Self {
+        self.mining = Some(mining);
+        self
+    }
+
+    /// Звук и добыча вместе — так задано большинство блоков.
+    const fn of(self, material: Material, mining: Mining) -> Self {
+        self.sound(material).mined(mining)
+    }
+
+    const fn drops(mut self, loot: Loot) -> Self {
+        self.loot = [loot, Loot::Nothing];
+        self
+    }
+
+    const fn drops_two(mut self, first: Loot, second: Loot) -> Self {
+        self.loot = [first, second];
+        self
+    }
+
+    const fn replaceable(mut self) -> Self {
+        self.replaceable = true;
+        self
+    }
+
+    const fn contact(mut self, damage: f32, interval: f32) -> Self {
+        self.contact = Some(Contact { damage, interval });
+        self
     }
 
     /// Полублок: нижняя половина блока. Свет проходит (верхняя половина клетки пуста),
-    /// соседей закрывает только снизу.
-    const fn slab(name: &'static str, top: TextureId, side: TextureId, bottom: TextureId) -> Self {
-        let mut def = Self::column(name, top, side, bottom);
+    /// соседей закрывает только снизу. Добыча — как у полного блока `mining`, вдвое быстрее.
+    const fn slab(
+        name: &'static str,
+        [top, side, bottom]: [TextureId; 3],
+        material: Material,
+        mining: Mining,
+    ) -> Self {
+        let mut def = Self::column(name, top, side, bottom).of(material, mining.half());
         def.shape = BlockShape::Slab;
         def.opaque = false;
         def.light_filter = 0;
@@ -1001,7 +1172,8 @@ impl BlockDef {
         textures[Face::PosY.index()] = top;
         textures[Face::NegY.index()] = TextureId::Planks;
         textures[outer.face().index()] = end;
-        let mut def = Self::column("Кровать", top, side, TextureId::Planks);
+        let mut def = Self::column("Кровать", top, side, TextureId::Planks)
+            .of(Material::Wood, by_hand(0.2));
         def.shape = BlockShape::Bed { head, facing };
         def.opaque = false;
         def.light_filter = 0;
@@ -1011,7 +1183,7 @@ impl BlockDef {
 
     /// Деревянный забор: свет проходит, соседей не закрывает.
     const fn fence() -> Self {
-        let mut def = Self::uniform("Забор", TextureId::Planks);
+        let mut def = Self::uniform("Забор", TextureId::Planks).of(Material::Wood, axe(2.0));
         def.shape = BlockShape::Fence;
         def.opaque = false;
         def.light_filter = 0;
@@ -1020,7 +1192,7 @@ impl BlockDef {
 
     /// Лестница: сквозь неё проходят (и по ней лезут), прицел ловит.
     const fn ladder(facing: Facing) -> Self {
-        let mut def = Self::uniform("Лестница", TextureId::Ladder);
+        let mut def = Self::uniform("Лестница", TextureId::Ladder).of(Material::Wood, axe(0.4));
         def.shape = BlockShape::Ladder { facing };
         def.opaque = false;
         def.solid = false;
@@ -1039,7 +1211,7 @@ impl BlockDef {
         let mut textures = [TextureId::Planks; 6];
         textures[normal.index()] = face;
         textures[normal.opposite().index()] = face;
-        let mut def = Self::uniform("Дверь", TextureId::Planks);
+        let mut def = Self::uniform("Дверь", TextureId::Planks).of(Material::Wood, axe(3.0));
         def.shape = BlockShape::Door {
             upper,
             facing,
@@ -1060,48 +1232,78 @@ impl BlockDef {
         def
     }
 
+    /// Тонкий ствол сгенерированного дерева: добывается как бревно и роняет бревно `log`.
+    const fn trunk(name: &'static str, side: TextureId, log: ItemId) -> Self {
+        Self::post(name, side, TRUNK_RADIUS).drops(Loot::item(log))
+    }
+
+    /// Ветвь: тоньше и мягче ствола, роняет две палки.
+    const fn branch(name: &'static str, side: TextureId) -> Self {
+        Self::post(name, side, BRANCH_RADIUS)
+            .mined(MINE_BRANCH)
+            .drops(Loot::items(ItemId::STICK, 2, 2))
+    }
+
     /// Бревно: древесина с кольцами на торцах — к нему тянутся ветви.
     const fn log(name: &'static str, side: TextureId) -> Self {
-        let mut def = Self::column(name, TextureId::LogTop, side, TextureId::LogTop);
+        let mut def = Self::column(name, TextureId::LogTop, side, TextureId::LogTop)
+            .of(Material::Wood, MINE_WOOD);
         def.wood = true;
         def
     }
 
     /// Листва: твёрдая, но с просветами в текстуре — соседей не закрывает (грани между
     /// листьями одного вида всё равно отсекаются) и пропускает ослабленный небесный свет.
+    /// Сама не выпадает.
     const fn foliage(name: &'static str, texture: TextureId) -> Self {
-        let mut def = Self::uniform(name, texture);
+        let mut def = Self::uniform(name, texture)
+            .of(Material::Plant, MINE_LEAVES)
+            .drops(Loot::Nothing);
         def.opaque = false;
         def.light_filter = 1;
         def.waves = true;
         def
     }
 
-    /// Растение-«крестик»: не мешает ходить и не задерживает свет.
+    /// Растение-«крестик»: не мешает ходить и не задерживает свет, ломается сразу.
     const fn plant(name: &'static str, texture: TextureId) -> Self {
-        Self {
-            name,
-            shape: BlockShape::Cross,
-            opaque: false,
-            solid: false,
-            targetable: true,
-            light_filter: 0,
-            light_emission: 0,
-            layer: RenderLayer::Opaque,
-            textures: Some([texture; 6]),
-            waves: true,
-            wood: false,
+        let mut def = Self::base(name).of(Material::Plant, INSTANT);
+        def.shape = BlockShape::Cross;
+        def.targetable = true;
+        def.textures = Some([texture; 6]);
+        def.waves = true;
+        def
+    }
+
+    /// Трава, которую вытесняет установка блока; семена — из каждой восьмой.
+    const fn grass_plant(name: &'static str, texture: TextureId) -> Self {
+        Self::plant(name, texture)
+            .replaceable()
+            .drops(Loot::Rare {
+                item: ItemId::SEEDS,
+                one_in: 8,
+            })
+    }
+
+    /// Стадия пшеницы: растение-«крестик». Незрелая роняет семя, спелая — пшеницу и ещё
+    /// 1–3 семени.
+    const fn crop(texture: TextureId, ripe: bool) -> Self {
+        let def = Self::plant("Пшеница", texture);
+        if ripe {
+            def.drops_two(
+                Loot::item(ItemId::WHEAT),
+                Loot::items(ItemId::SEEDS, 1, 3),
+            )
+        } else {
+            def.drops(Loot::item(ItemId::SEEDS))
         }
     }
 
-    /// Стадия пшеницы: растение-«крестик», которое не качается целиком — только верхушкой.
-    const fn crop(texture: TextureId) -> Self {
-        Self::plant("Пшеница", texture)
-    }
-
-    /// Лава: непрозрачная на вид, но сквозь неё можно провалиться; светится.
+    /// Лава: непрозрачная на вид, но сквозь неё можно провалиться; светится и обжигает.
     const fn lava(name: &'static str) -> Self {
-        let mut def = Self::uniform(name, TextureId::Lava);
+        let mut def = Self::uniform(name, TextureId::Lava)
+            .replaceable()
+            .contact(4.0, 0.5);
         def.solid = false;
         def.targetable = false;
         def.light_emission = 15;
@@ -1110,7 +1312,7 @@ impl BlockDef {
 
     /// Низкая трава: как растение, но рисуется пучками декора у игрока.
     const fn short_grass() -> Self {
-        let mut def = Self::plant("Низкая трава", TextureId::TallGrass);
+        let mut def = Self::grass_plant("Низкая трава", TextureId::TallGrass);
         def.shape = BlockShape::Tufts;
         def
     }
@@ -1123,34 +1325,37 @@ impl BlockDef {
         def
     }
 
-    /// Костёр: твёрдые брёвна (на них можно встать), свет проходит; горящий светит.
+    /// Костёр: твёрдые брёвна (на них можно встать), свет проходит; горящий светит и
+    /// обжигает. Прогорает в 1–2 угля.
     const fn campfire(lit: bool) -> Self {
-        Self {
-            name: if lit { "Костёр" } else { "Потухший костёр" },
-            shape: BlockShape::Campfire { lit },
-            opaque: false,
-            solid: true,
-            targetable: true,
-            light_filter: 0,
-            light_emission: if lit { 15 } else { 0 },
-            layer: RenderLayer::Opaque,
-            textures: Some([
-                TextureId::LogSide,
-                TextureId::LogSide,
-                TextureId::LogTop,
-                TextureId::LogTop,
-                TextureId::LogSide,
-                TextureId::LogSide,
-            ]),
-            waves: false,
-            wood: false,
+        let mut def = Self::base(if lit { "Костёр" } else { "Потухший костёр" })
+            .of(Material::Wood, axe(2.0))
+            .drops(Loot::items(ItemId::COAL, 1, 2));
+        def.shape = BlockShape::Campfire { lit };
+        def.solid = true;
+        def.targetable = true;
+        def.textures = Some([
+            TextureId::LogSide,
+            TextureId::LogSide,
+            TextureId::LogTop,
+            TextureId::LogTop,
+            TextureId::LogSide,
+            TextureId::LogSide,
+        ]);
+        if lit {
+            def.light_emission = 15;
+            def.contact(1.0, 1.0)
+        } else {
+            def
         }
     }
 
     /// Слой снега высотой `height` шестнадцатых: твёрдый (игрок заходит на него, как на
-    /// ступеньку), свет не задерживает.
+    /// ступеньку), свет не задерживает. Роняет столько «Слоёв снега», сколько в нём восьмых.
     const fn snow_layer(height: u8) -> Self {
-        let mut def = Self::uniform("Снег", TextureId::Snow);
+        let mut def = Self::uniform("Снег", TextureId::Snow)
+            .of(Material::Snow, shovel(0.1))
+            .drops(Loot::items(ItemId::SNOW_LAYER, height / 2, height / 2));
         def.shape = BlockShape::Layer { height };
         def.opaque = false;
         def.light_filter = 0;
@@ -1159,7 +1364,9 @@ impl BlockDef {
 
     /// Фонарь: светит, держится за пол или потолок.
     const fn lantern(parts: &'static [Cuboid]) -> Self {
-        let mut def = Self::plant("Фонарь", TextureId::Lantern);
+        let mut def = Self::plant("Фонарь", TextureId::Lantern)
+            .of(Material::Stone, pickaxe(1.0, ToolTier::Wood))
+            .drops(Loot::item(ItemId::LANTERN));
         def.shape = BlockShape::Fixture(parts);
         def.waves = false;
         def.solid = true;
@@ -1168,7 +1375,8 @@ impl BlockDef {
     }
 
     const fn chain() -> Self {
-        let mut def = Self::plant("Цепь", TextureId::Chain);
+        let mut def =
+            Self::plant("Цепь", TextureId::Chain).of(Material::Stone, pickaxe(1.0, ToolTier::Wood));
         def.shape = BlockShape::Fixture(&CHAIN_PARTS);
         def.waves = false;
         def
@@ -1176,7 +1384,7 @@ impl BlockDef {
 
     /// Люк: твёрдая пластина, свет проходит.
     const fn trapdoor(facing: Facing, open: bool) -> Self {
-        let mut def = Self::plant("Люк", TextureId::Trapdoor);
+        let mut def = Self::plant("Люк", TextureId::Trapdoor).of(Material::Wood, axe(1.0));
         def.shape = BlockShape::Trapdoor { facing, open };
         def.waves = false;
         def.solid = true;
@@ -1192,26 +1400,32 @@ impl BlockDef {
 
     /// Факел: «крестик», который светится.
     const fn torch(name: &'static str) -> Self {
-        let mut def = Self::plant(name, TextureId::Torch);
+        let mut def = Self::plant(name, TextureId::Torch).sound(Material::Wood);
         def.light_emission = 14;
         def.waves = false;
         def
     }
 
+    /// Горящая печь — та же печь с огнём в топке: светится, роняет обычную печь.
     const fn furnace_lit(name: &'static str) -> Self {
         let mut def = Self::column(
             name,
             TextureId::Cobblestone,
             TextureId::FurnaceFrontLit,
             TextureId::Cobblestone,
-        );
+        )
+        .of(Material::Stone, pickaxe(3.5, ToolTier::Wood))
+        .drops(Loot::item(ItemId::FURNACE));
         def.light_emission = 13;
         def
     }
 
     /// Стекло: прозрачные пиксели внутри рамки отбрасываются, как у листвы; свет проходит.
+    /// Разбивается без добычи.
     const fn glass(name: &'static str) -> Self {
-        let mut def = Self::uniform(name, TextureId::Glass);
+        let mut def = Self::uniform(name, TextureId::Glass)
+            .of(Material::Glass, by_hand(0.3))
+            .drops(Loot::Nothing);
         def.opaque = false;
         def.light_filter = 0;
         def
@@ -1219,59 +1433,69 @@ impl BlockDef {
 
     /// Лёд: твёрдый и полупрозрачный — рисуется вместе с водой, свет слегка гасит.
     const fn ice(name: &'static str) -> Self {
-        let mut def = Self::uniform(name, TextureId::Ice);
+        let mut def = Self::uniform(name, TextureId::Ice)
+            .of(Material::Glass, pickaxe_optional(0.5))
+            .drops(Loot::Nothing);
         def.opaque = false;
         def.light_filter = 1;
         def.layer = RenderLayer::Translucent;
         def
     }
 
-    /// Полупрозрачная жидкость: не закрывает соседей и не ловит прицел.
+    /// Полупрозрачная жидкость: не закрывает соседей, не ловит прицел, вытесняется блоком.
     const fn liquid(name: &'static str, texture: TextureId) -> Self {
-        Self {
-            name,
-            shape: BlockShape::Cube,
-            opaque: false,
-            solid: false,
-            targetable: false,
-            light_filter: 1,
-            light_emission: 0,
-            layer: RenderLayer::Translucent,
-            textures: Some([texture; 6]),
-            waves: false,
-            wood: false,
-        }
+        let mut def = Self::base(name).replaceable();
+        def.light_filter = 1;
+        def.layer = RenderLayer::Translucent;
+        def.textures = Some([texture; 6]);
+        def
     }
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
 static BLOCKS: [BlockDef; 150] = [
-    BlockDef::invisible("Воздух"),
-    BlockDef::uniform("Камень", TextureId::Stone),
-    BlockDef::uniform("Земля", TextureId::Dirt),
+    BlockDef::invisible("Воздух").replaceable(),
+    BlockDef::uniform("Камень", TextureId::Stone)
+        .of(Material::Stone, MINE_STONE)
+        .drops(Loot::item(ItemId::COBBLESTONE)),
+    BlockDef::uniform("Земля", TextureId::Dirt).of(Material::Earth, MINE_DIRT),
     BlockDef::column(
         "Трава",
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
-    ),
-    BlockDef::uniform("Песок", TextureId::Sand),
+    )
+    .of(Material::Grass, MINE_GRASS)
+    .drops(Loot::item(ItemId::DIRT)),
+    BlockDef::uniform("Песок", TextureId::Sand).of(Material::Sand, MINE_SAND),
     BlockDef::log("Бревно дуба", TextureId::LogSide),
-    BlockDef::foliage("Листва дуба", TextureId::Leaves),
-    BlockDef::uniform("Гравий", TextureId::Gravel),
-    BlockDef::uniform("Снег", TextureId::Snow),
+    BlockDef::foliage("Листва дуба", TextureId::Leaves).drops(Loot::Rare {
+        item: ItemId::APPLE,
+        one_in: 20,
+    }),
+    BlockDef::uniform("Гравий", TextureId::Gravel).of(Material::Earth, MINE_GRAVEL),
+    BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
     BlockDef::liquid("Вода", TextureId::Water),
-    BlockDef::uniform("Бедрок", TextureId::Bedrock),
-    BlockDef::uniform("Угольная руда", TextureId::CoalOre),
-    BlockDef::uniform("Железная руда", TextureId::IronOre),
-    BlockDef::uniform("Золотая руда", TextureId::GoldOre),
-    BlockDef::uniform("Алмазная руда", TextureId::DiamondOre),
+    BlockDef::uniform("Бедрок", TextureId::Bedrock)
+        .sound(Material::Stone)
+        .drops(Loot::Nothing),
+    BlockDef::uniform("Угольная руда", TextureId::CoalOre)
+        .of(Material::Stone, pickaxe(3.0, ToolTier::Wood))
+        .drops(Loot::item(ItemId::COAL)),
+    BlockDef::uniform("Железная руда", TextureId::IronOre)
+        .of(Material::Stone, pickaxe(3.0, ToolTier::Stone)),
+    BlockDef::uniform("Золотая руда", TextureId::GoldOre)
+        .of(Material::Stone, pickaxe(3.0, ToolTier::Iron)),
+    BlockDef::uniform("Алмазная руда", TextureId::DiamondOre)
+        .of(Material::Stone, pickaxe(3.0, ToolTier::Iron))
+        .drops(Loot::item(ItemId::DIAMOND)),
     BlockDef::column(
         "Песчаник",
         TextureId::SandstoneTop,
         TextureId::SandstoneSide,
         TextureId::SandstoneTop,
-    ),
+    )
+    .of(Material::Stone, MINE_SANDSTONE),
     BlockDef::log("Бревно берёзы", TextureId::BirchLogSide),
     BlockDef::foliage("Листва берёзы", TextureId::BirchLeaves),
     BlockDef::log("Бревно ели", TextureId::SpruceLogSide),
@@ -1281,161 +1505,178 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::CactusTop,
         TextureId::CactusSide,
         TextureId::CactusTop,
-    ),
-    BlockDef::plant("Высокая трава", TextureId::TallGrass),
+    )
+    .of(Material::Plant, by_hand(0.4)),
+    BlockDef::grass_plant("Высокая трава", TextureId::TallGrass),
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
     BlockDef::lava("Лава"),
-    BlockDef::uniform("Булыжник", TextureId::Cobblestone),
-    BlockDef::uniform("Доски", TextureId::Planks),
+    BlockDef::uniform("Булыжник", TextureId::Cobblestone).of(Material::Stone, MINE_COBBLESTONE),
+    BlockDef::uniform("Доски", TextureId::Planks).of(Material::Wood, MINE_WOOD),
     BlockDef::column(
         "Верстак",
         TextureId::CraftingTableTop,
         TextureId::CraftingTableSide,
         TextureId::Planks,
-    ),
+    )
+    .of(Material::Wood, axe(2.5)),
     BlockDef::torch("Факел"),
     BlockDef::column(
         "Сундук",
         TextureId::ChestTop,
         TextureId::ChestSide,
         TextureId::ChestTop,
-    ),
+    )
+    .of(Material::Wood, axe(2.5)),
     BlockDef::column(
         "Печь",
         TextureId::Cobblestone,
         TextureId::FurnaceFront,
         TextureId::Cobblestone,
-    ),
+    )
+    .of(Material::Stone, pickaxe(3.5, ToolTier::Wood)),
     BlockDef::furnace_lit("Горящая печь"),
     BlockDef::glass("Стекло"),
-    BlockDef::uniform("Шерсть", TextureId::Wool),
+    BlockDef::uniform("Шерсть", TextureId::Wool).of(Material::Wool, by_hand(0.8)),
     BlockDef::bed(false, Facing::North),
     BlockDef::slab(
         "Полублок травы",
-        TextureId::GrassTop,
-        TextureId::GrassSide,
-        TextureId::Dirt,
-    ),
+        [TextureId::GrassTop, TextureId::GrassSide, TextureId::Dirt],
+        Material::Grass,
+        MINE_GRASS,
+    )
+    .drops(Loot::item(ItemId::DIRT_SLAB)),
     BlockDef::slab(
         "Полублок земли",
-        TextureId::Dirt,
-        TextureId::Dirt,
-        TextureId::Dirt,
+        [TextureId::Dirt; 3],
+        Material::Earth,
+        MINE_DIRT,
     ),
     BlockDef::slab(
         "Полублок песка",
-        TextureId::Sand,
-        TextureId::Sand,
-        TextureId::Sand,
+        [TextureId::Sand; 3],
+        Material::Sand,
+        MINE_SAND,
     ),
     BlockDef::slab(
         "Полублок гравия",
-        TextureId::Gravel,
-        TextureId::Gravel,
-        TextureId::Gravel,
+        [TextureId::Gravel; 3],
+        Material::Earth,
+        MINE_GRAVEL,
     ),
     BlockDef::slab(
-        "Слой снега",
-        TextureId::Snow,
-        TextureId::Snow,
-        TextureId::Snow,
+        "Полублок снега",
+        [TextureId::Snow; 3],
+        Material::Snow,
+        MINE_SNOW,
     ),
     BlockDef::slab(
         "Полублок камня",
-        TextureId::Stone,
-        TextureId::Stone,
-        TextureId::Stone,
-    ),
+        [TextureId::Stone; 3],
+        Material::Stone,
+        MINE_STONE,
+    )
+    .drops(Loot::item(ItemId::COBBLESTONE_SLAB)),
     BlockDef::slab(
         "Полублок булыжника",
-        TextureId::Cobblestone,
-        TextureId::Cobblestone,
-        TextureId::Cobblestone,
+        [TextureId::Cobblestone; 3],
+        Material::Stone,
+        MINE_COBBLESTONE,
     ),
     BlockDef::slab(
         "Полублок досок",
-        TextureId::Planks,
-        TextureId::Planks,
-        TextureId::Planks,
+        [TextureId::Planks; 3],
+        Material::Wood,
+        MINE_WOOD,
     ),
     BlockDef::slab(
         "Полублок песчаника",
-        TextureId::SandstoneTop,
-        TextureId::SandstoneSide,
-        TextureId::SandstoneTop,
+        [
+            TextureId::SandstoneTop,
+            TextureId::SandstoneSide,
+            TextureId::SandstoneTop,
+        ],
+        Material::Stone,
+        MINE_SANDSTONE,
     ),
-    BlockDef::post("Ствол дуба", TextureId::LogSide, TRUNK_RADIUS),
-    BlockDef::post("Ствол берёзы", TextureId::BirchLogSide, TRUNK_RADIUS),
-    BlockDef::post("Ствол ели", TextureId::SpruceLogSide, TRUNK_RADIUS),
-    BlockDef::post("Ветвь дуба", TextureId::LogSide, BRANCH_RADIUS),
-    BlockDef::post("Ветвь берёзы", TextureId::BirchLogSide, BRANCH_RADIUS),
-    BlockDef::post("Ветвь ели", TextureId::SpruceLogSide, BRANCH_RADIUS),
-    BlockDef::uniform("Гранит", TextureId::Granite),
-    BlockDef::uniform("Диорит", TextureId::Diorite),
-    BlockDef::uniform("Андезит", TextureId::Andesite),
-    BlockDef::uniform("Глубинный сланец", TextureId::Deepslate),
-    BlockDef::uniform("Глина", TextureId::Clay),
-    BlockDef::uniform("Терракота", TextureId::Terracotta),
-    BlockDef::uniform("Белая терракота", TextureId::WhiteTerracotta),
-    BlockDef::uniform("Оранжевая терракота", TextureId::OrangeTerracotta),
-    BlockDef::uniform("Жёлтая терракота", TextureId::YellowTerracotta),
-    BlockDef::uniform("Красная терракота", TextureId::RedTerracotta),
-    BlockDef::uniform("Коричневая терракота", TextureId::BrownTerracotta),
-    BlockDef::uniform("Красный песок", TextureId::RedSand),
+    BlockDef::trunk("Ствол дуба", TextureId::LogSide, ItemId::OAK_LOG),
+    BlockDef::trunk("Ствол берёзы", TextureId::BirchLogSide, ItemId::BIRCH_LOG),
+    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG),
+    BlockDef::branch("Ветвь дуба", TextureId::LogSide),
+    BlockDef::branch("Ветвь берёзы", TextureId::BirchLogSide),
+    BlockDef::branch("Ветвь ели", TextureId::SpruceLogSide),
+    BlockDef::uniform("Гранит", TextureId::Granite).of(Material::Stone, MINE_STONE),
+    BlockDef::uniform("Диорит", TextureId::Diorite).of(Material::Stone, MINE_STONE),
+    BlockDef::uniform("Андезит", TextureId::Andesite).of(Material::Stone, MINE_STONE),
+    BlockDef::uniform("Глубинный сланец", TextureId::Deepslate)
+        .of(Material::Stone, pickaxe(3.0, ToolTier::Wood)),
+    BlockDef::uniform("Глина", TextureId::Clay).of(Material::Earth, shovel(0.6)),
+    BlockDef::uniform("Терракота", TextureId::Terracotta).of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Белая терракота", TextureId::WhiteTerracotta)
+        .of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Оранжевая терракота", TextureId::OrangeTerracotta)
+        .of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Жёлтая терракота", TextureId::YellowTerracotta)
+        .of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Красная терракота", TextureId::RedTerracotta)
+        .of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Коричневая терракота", TextureId::BrownTerracotta)
+        .of(Material::Stone, MINE_TERRACOTTA),
+    BlockDef::uniform("Красный песок", TextureId::RedSand).of(Material::Sand, MINE_SAND),
     BlockDef::column(
         "Базальт",
         TextureId::BasaltTop,
         TextureId::BasaltSide,
         TextureId::BasaltTop,
-    ),
+    )
+    .of(Material::Stone, pickaxe(1.25, ToolTier::Wood)),
     BlockDef::ice("Лёд"),
-    BlockDef::uniform("Плотный лёд", TextureId::PackedIce),
+    BlockDef::uniform("Плотный лёд", TextureId::PackedIce)
+        .of(Material::Glass, pickaxe_optional(0.5)),
     BlockDef::column(
         "Подзол",
         TextureId::PodzolTop,
         TextureId::Dirt,
         TextureId::Dirt,
-    ),
-    BlockDef::uniform("Ил", TextureId::Mud),
+    )
+    .of(Material::Grass, shovel(0.6))
+    .drops(Loot::item(ItemId::DIRT)),
+    BlockDef::uniform("Ил", TextureId::Mud).of(Material::Earth, shovel(0.6)),
     BlockDef::column(
         "Сухая трава",
         TextureId::DryGrassTop,
         TextureId::DryGrassSide,
         TextureId::Dirt,
-    ),
+    )
+    .of(Material::Grass, shovel(0.6))
+    .drops(Loot::item(ItemId::DIRT)),
     BlockDef::log("Бревно акации", TextureId::AcaciaLogSide),
     BlockDef::foliage("Листва акации", TextureId::AcaciaLeaves),
-    BlockDef::post("Ствол акации", TextureId::AcaciaLogSide, TRUNK_RADIUS),
-    BlockDef::post("Ветвь акации", TextureId::AcaciaLogSide, BRANCH_RADIUS),
+    BlockDef::trunk("Ствол акации", TextureId::AcaciaLogSide, ItemId::ACACIA_LOG),
+    BlockDef::branch("Ветвь акации", TextureId::AcaciaLogSide),
     BlockDef::log("Бревно тёмного дуба", TextureId::DarkOakLogSide),
     BlockDef::foliage("Листва тёмного дуба", TextureId::DarkOakLeaves),
-    BlockDef::post(
+    BlockDef::trunk(
         "Ствол тёмного дуба",
         TextureId::DarkOakLogSide,
-        TRUNK_RADIUS,
+        ItemId::DARK_OAK_LOG,
     ),
-    BlockDef::post(
-        "Ветвь тёмного дуба",
-        TextureId::DarkOakLogSide,
-        BRANCH_RADIUS,
-    ),
+    BlockDef::branch("Ветвь тёмного дуба", TextureId::DarkOakLogSide),
     BlockDef::log("Бревно тропического дерева", TextureId::JungleLogSide),
     BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves),
-    BlockDef::post(
+    BlockDef::trunk(
         "Ствол тропического дерева",
         TextureId::JungleLogSide,
-        TRUNK_RADIUS,
+        ItemId::JUNGLE_LOG,
     ),
-    BlockDef::post(
-        "Ветвь тропического дерева",
-        TextureId::JungleLogSide,
-        BRANCH_RADIUS,
-    ),
+    BlockDef::branch("Ветвь тропического дерева", TextureId::JungleLogSide),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves),
-    BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone),
-    BlockDef::plant("Папоротник", TextureId::Fern),
-    BlockDef::plant("Сухой куст", TextureId::DeadBush),
+    BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone)
+        .of(Material::Stone, MINE_COBBLESTONE),
+    BlockDef::grass_plant("Папоротник", TextureId::Fern),
+    BlockDef::plant("Сухой куст", TextureId::DeadBush)
+        .replaceable()
+        .drops(Loot::Nothing),
     BlockDef::bed(false, Facing::South),
     BlockDef::bed(false, Facing::West),
     BlockDef::bed(false, Facing::East),
@@ -1448,21 +1689,25 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::FarmlandTop,
         TextureId::Dirt,
         TextureId::Dirt,
-    ),
+    )
+    .of(Material::Earth, shovel(0.6))
+    .drops(Loot::item(ItemId::DIRT)),
     BlockDef::column(
         "Влажная пашня",
         TextureId::FarmlandWetTop,
         TextureId::Dirt,
         TextureId::Dirt,
-    ),
-    BlockDef::crop(TextureId::WheatStage0),
-    BlockDef::crop(TextureId::WheatStage1),
-    BlockDef::crop(TextureId::WheatStage2),
-    BlockDef::crop(TextureId::WheatStage3),
-    BlockDef::crop(TextureId::WheatStage4),
-    BlockDef::crop(TextureId::WheatStage5),
-    BlockDef::crop(TextureId::WheatStage6),
-    BlockDef::crop(TextureId::WheatStage7),
+    )
+    .of(Material::Earth, shovel(0.6))
+    .drops(Loot::item(ItemId::DIRT)),
+    BlockDef::crop(TextureId::WheatStage0, false),
+    BlockDef::crop(TextureId::WheatStage1, false),
+    BlockDef::crop(TextureId::WheatStage2, false),
+    BlockDef::crop(TextureId::WheatStage3, false),
+    BlockDef::crop(TextureId::WheatStage4, false),
+    BlockDef::crop(TextureId::WheatStage5, false),
+    BlockDef::crop(TextureId::WheatStage6, false),
+    BlockDef::crop(TextureId::WheatStage7, true),
     BlockDef::fence(),
     BlockDef::ladder(Facing::North),
     BlockDef::ladder(Facing::South),
@@ -1485,14 +1730,18 @@ static BLOCKS: [BlockDef; 150] = [
     BlockDef::door(true, Facing::West, true),
     BlockDef::door(true, Facing::East, true),
     BlockDef::short_grass(),
-    BlockDef::ground_parts("Камешки", TextureId::Stone, &PEBBLE_PARTS),
-    BlockDef::ground_parts("Веточки", TextureId::LogSide, &TWIG_PARTS),
+    BlockDef::ground_parts("Камешки", TextureId::Stone, &PEBBLE_PARTS)
+        .sound(Material::Stone)
+        .drops(Loot::item(ItemId::COBBLESTONE)),
+    BlockDef::ground_parts("Веточки", TextureId::LogSide, &TWIG_PARTS)
+        .sound(Material::Wood)
+        .drops(Loot::item(ItemId::STICK)),
     BlockDef::ground_parts("Клевер", TextureId::Clover, &CLOVER_PARTS),
     BlockDef::mushroom("Бурый гриб", TextureId::BrownMushroom),
     BlockDef::mushroom("Красный гриб", TextureId::RedMushroom),
     BlockDef::campfire(true),
     BlockDef::campfire(false),
-    BlockDef::snow_layer(2),
+    BlockDef::snow_layer(2).replaceable(),
     BlockDef::snow_layer(4),
     BlockDef::snow_layer(6),
     BlockDef::snow_layer(8),
@@ -1515,13 +1764,15 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::Planks,
         TextureId::BookshelfSide,
         TextureId::Planks,
-    ),
+    )
+    .of(Material::Wood, axe(1.5)),
     BlockDef::column(
         "Бочка",
         TextureId::BarrelTop,
         TextureId::BarrelSide,
         TextureId::BarrelTop,
-    ),
+    )
+    .of(Material::Wood, axe(2.0)),
 ];
 
 /// Фонарь на полу: корпус и крышка.
@@ -1561,3 +1812,58 @@ const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;
 const BRANCH_RADIUS: u8 = 2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_blocks() -> impl Iterator<Item = BlockId> {
+        (0..BLOCKS.len() as u16).map(BlockId)
+    }
+
+    /// Всё в мире добываемо: у каждого видимого блока, кроме бедрока и жидкостей, есть звук,
+    /// добыча и что-то, что может выпасть, — забытое свойство нового блока ловится здесь.
+    #[test]
+    fn every_visible_block_has_sound_mining_and_loot() {
+        for block in all_blocks() {
+            let def = block.def();
+            let liquid = !def.targetable && def.textures.is_some();
+            if def.textures.is_none() || liquid || block == BlockId::BEDROCK {
+                continue;
+            }
+            assert!(def.material.is_some(), "нет звука: {}", def.name);
+            assert!(def.mining.is_some(), "не добывается: {}", def.name);
+            for loot in def.loot {
+                match loot {
+                    Loot::Itself => assert!(
+                        ItemId::for_block(block.base()).is_some(),
+                        "нет предмета для добычи: {}",
+                        def.name
+                    ),
+                    Loot::Item { min, max, .. } => {
+                        assert!(0 < min && min <= max, "{}", def.name)
+                    }
+                    Loot::Rare { one_in, .. } => assert!(one_in > 0, "{}", def.name),
+                    Loot::Nothing => {}
+                }
+            }
+        }
+    }
+
+    /// Вытесняемое установкой не мешает ходить, а обжигающее касанием — не твёрдое
+    /// (иначе в него не войти), кроме костра, на котором стоят.
+    #[test]
+    fn replaceable_and_contact_blocks_are_passable() {
+        for block in all_blocks() {
+            let def = block.def();
+            if def.replaceable {
+                assert!(!def.solid || def.shape == BlockShape::Layer { height: 2 }, "{}", def.name);
+            }
+        }
+        assert!(BlockId::LAVA.def().contact.is_some());
+        assert!(BlockId::CAMPFIRE.def().contact.is_some());
+        assert!(BlockId::CAMPFIRE_OFF.def().contact.is_none());
+        assert!(!BlockId::TORCH.is_replaceable());
+        assert!(BlockId::WATER.is_replaceable());
+    }
+}

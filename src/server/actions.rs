@@ -5,7 +5,7 @@ use glam::{IVec3, Vec3};
 
 use super::{Server, ServerPlayer, Target};
 use crate::{
-    audio::{Material, Sound},
+    audio::Sound,
     containers::has_container,
     gameplay::{self, GameMode},
     hud::{InventoryTarget, WeatherChange},
@@ -18,7 +18,7 @@ use crate::{
     },
     streaming::column_of,
     world::{
-        block::{BlockId, BlockShape, Facing},
+        block::{BlockId, BlockShape, Facing, Material},
         chunk::ChunkPos,
         fixtures,
     },
@@ -373,30 +373,25 @@ impl Server {
         let Some(block) = player.gameplay.block_to_place() else {
             return;
         };
-        // Нулевая нормаль — камера внутри блока; ставить некуда.
-        if normal != IVec3::ZERO {
-            let (wall, cell) = (pos, pos + normal);
-            match block.def().shape {
-                BlockShape::Bed { .. } => return self.place_bed(player, cell, forward),
-                BlockShape::Door { .. } => return self.place_door(player, cell, forward),
-                BlockShape::Ladder { .. } => return self.place_ladder(player, wall, cell),
-                _ => {}
-            }
-        } else {
+        if normal == IVec3::ZERO {
             return;
         }
-        // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
-        let (target, block) = match block.stack_onto(self.world.block(pos), normal) {
-            Some(stacked) => (pos, stacked),
-            None => (pos + normal, block.placed_variant(normal, forward)),
+        let (wall, cell) = (pos, pos + normal);
+        match block.def().shape {
+            BlockShape::Bed { .. } => return self.place_bed(player, cell, forward),
+            BlockShape::Door { .. } => return self.place_door(player, cell, forward),
+            BlockShape::Ladder { .. } => return self.place_ladder(player, wall, cell),
+            _ => {}
+        }
+        let Some((target, block)) = gameplay::placement(&self.world, pos, normal, block, forward)
+        else {
+            return;
         };
-        // Другой игрок мог успеть поставить сюда блок — твёрдый не перезаписывается.
-        let replaceable = target == pos || !self.world.block(target).is_solid();
         let blocks_player = block.is_solid() && !self.free_of_players(target);
-        if self.loaded(target) && replaceable && !blocks_player {
+        if self.loaded(target) && !blocks_player {
             self.world.set_block(target, block);
             player.gameplay.consume_placed();
-            if let Some(material) = Material::of(block) {
+            if let Some(material) = block.def().material {
                 let center = target.as_vec3() + Vec3::splat(0.5);
                 self.sound_at(Sound::Place(material), center, Some(player.id));
             }
@@ -421,7 +416,7 @@ impl Server {
         }
         sleep::place_bed(&mut self.world, foot, facing);
         player.gameplay.consume_placed();
-        if let Some(material) = Material::of(BlockId::BED) {
+        if let Some(material) = BlockId::BED.def().material {
             self.sound_at(Sound::Place(material), foot.as_vec3(), None);
         }
     }

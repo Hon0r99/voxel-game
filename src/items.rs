@@ -3,7 +3,7 @@
 //! Предмет — не блок: блоки ставятся в мир, а предметы лежат в инвентаре. Блочный предмет
 //! ссылается на блок, остальные (материалы, инструменты, еда) существуют только в инвентаре.
 
-use crate::world::block::{BlockId, Face, TextureId, WHEAT_STAGES};
+use crate::world::block::{BlockId, Face, Loot, TextureId};
 
 /// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -401,7 +401,7 @@ static ITEMS: [ItemDef; 113] = [
     ItemDef::block("Полублок земли", BlockId::DIRT_SLAB),
     ItemDef::block("Полублок песка", BlockId::SAND_SLAB),
     ItemDef::block("Полублок гравия", BlockId::GRAVEL_SLAB),
-    ItemDef::block("Слой снега", BlockId::SNOW_SLAB),
+    ItemDef::block("Полублок снега", BlockId::SNOW_SLAB),
     ItemDef::block("Полублок камня", BlockId::STONE_SLAB),
     ItemDef::block("Полублок булыжника", BlockId::COBBLESTONE_SLAB),
     ItemDef::block("Полублок досок", BlockId::PLANKS_SLAB),
@@ -476,72 +476,27 @@ static ITEMS: [ItemDef; 113] = [
     ItemDef::block("Бочка", BlockId::BARREL),
 ];
 
-/// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
-/// для редких находок (яблоко из листвы).
-pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
-    let item = match block {
-        BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL => ItemId::DIRT,
-        BlockId::STONE => ItemId::COBBLESTONE,
-        BlockId::COAL_ORE => ItemId::COAL,
-        BlockId::DIAMOND_ORE => ItemId::DIAMOND,
-        BlockId::FURNACE_LIT => ItemId::FURNACE,
-        BlockId::GRASS_SLAB => ItemId::DIRT_SLAB,
-        BlockId::OAK_TRUNK => ItemId::OAK_LOG,
-        BlockId::BIRCH_TRUNK => ItemId::BIRCH_LOG,
-        BlockId::SPRUCE_TRUNK => ItemId::SPRUCE_LOG,
-        BlockId::ACACIA_TRUNK => ItemId::ACACIA_LOG,
-        BlockId::DARK_OAK_TRUNK => ItemId::DARK_OAK_LOG,
-        BlockId::JUNGLE_TRUNK => ItemId::JUNGLE_LOG,
-        BlockId::OAK_BRANCH
-        | BlockId::BIRCH_BRANCH
-        | BlockId::SPRUCE_BRANCH
-        | BlockId::ACACIA_BRANCH
-        | BlockId::DARK_OAK_BRANCH
-        | BlockId::JUNGLE_BRANCH => {
-            return Some((ItemId::STICK, 2));
-        }
-        BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
-        _ if block.base() != block => return block_drop(block.base(), roll),
-        BlockId::FARMLAND | BlockId::FARMLAND_WET => ItemId::DIRT,
-        _ if block.wheat_stage() == Some(WHEAT_STAGES - 1) => ItemId::WHEAT,
-        _ if block.wheat_stage().is_some() => ItemId::SEEDS,
-        // Семена — из каждой восьмой травы.
-        BlockId::TALL_GRASS | BlockId::SHORT_GRASS | BlockId::FERN if roll.is_multiple_of(8) => {
-            ItemId::SEEDS
-        }
-        BlockId::PEBBLES => ItemId::COBBLESTONE,
-        BlockId::LANTERN_HANGING => ItemId::LANTERN,
-        // Слой снега — столько слоёв, сколько в нём восьмых.
-        _ if block.snow_layer_eighths().is_some() => {
-            return Some((ItemId::SNOW_LAYER, block.snow_layer_eighths().unwrap_or(1)));
-        }
-        // Костёр прогорает в уголь.
-        BlockId::CAMPFIRE | BlockId::CAMPFIRE_OFF => return Some((ItemId::COAL, 1 + (roll % 2) as u8)),
-        BlockId::TWIGS => ItemId::STICK,
-        BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
-        BlockId::OAK_LEAVES
-        | BlockId::BIRCH_LEAVES
-        | BlockId::SPRUCE_LEAVES
-        | BlockId::ACACIA_LEAVES
-        | BlockId::DARK_OAK_LEAVES
-        | BlockId::JUNGLE_LEAVES
-        | BlockId::PALM_LEAVES
-        | BlockId::FERN
-        | BlockId::DEAD_BUSH
-        | BlockId::TALL_GRASS
-        | BlockId::SHORT_GRASS
-        | BlockId::GLASS
-        | BlockId::ICE
-        | BlockId::BEDROCK => return None,
-        other => ItemId::for_block(other)?,
-    };
-    Some((item, 1))
-}
-
-/// Вторая добыча вдобавок к `block_drop`: спелая пшеница роняет ещё 1–3 семени.
-pub fn bonus_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
-    (block.wheat_stage() == Some(WHEAT_STAGES - 1))
-        .then(|| (ItemId::SEEDS, 1 + (roll / 8 % 3) as u8))
+/// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:
+/// у каждого из выпадений свои биты, они не зависят друг от друга.
+pub fn block_loot(block: BlockId, roll: u64) -> impl Iterator<Item = (ItemId, u8)> {
+    block
+        .def()
+        .loot
+        .into_iter()
+        .enumerate()
+        .filter_map(move |(index, loot)| {
+            let roll = roll.rotate_right(32 * index as u32);
+            match loot {
+                Loot::Itself => ItemId::for_block(block.base()).map(|item| (item, 1)),
+                Loot::Nothing => None,
+                Loot::Item { item, min, max } => {
+                    Some((item, min + (roll % u64::from(max - min + 1)) as u8))
+                }
+                Loot::Rare { item, one_in } => {
+                    roll.is_multiple_of(u64::from(one_in)).then_some((item, 1))
+                }
+            }
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -814,6 +769,7 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::{Facing, WHEAT_STAGES};
 
     #[test]
     fn add_fills_existing_stacks_then_empty_slots() {
@@ -878,20 +834,24 @@ mod tests {
                 assert_eq!(ItemId::for_block(block), Some(item), "{}", item.def().name);
             }
         }
-        assert_eq!(
-            block_drop(BlockId::STONE, 1),
-            Some((ItemId::COBBLESTONE, 1))
-        );
-        assert_eq!(block_drop(BlockId::TALL_GRASS, 1), None);
-        assert_eq!(block_drop(BlockId::SHORT_GRASS, 1), None);
-        assert_eq!(block_drop(BlockId::SHORT_GRASS, 8), Some((ItemId::SEEDS, 1)));
-        assert_eq!(block_drop(BlockId::PEBBLES, 1), Some((ItemId::COBBLESTONE, 1)));
-        assert_eq!(block_drop(BlockId::TWIGS, 1), Some((ItemId::STICK, 1)));
-        assert_eq!(block_drop(BlockId::CLOVER, 1), Some((ItemId::CLOVER, 1)));
-        assert_eq!(
-            block_drop(BlockId::RED_MUSHROOM, 1),
-            Some((ItemId::RED_MUSHROOM, 1))
-        );
+        let loot = |block, roll| block_loot(block, roll).collect::<Vec<_>>();
+        assert_eq!(loot(BlockId::STONE, 1), [(ItemId::COBBLESTONE, 1)]);
+        assert_eq!(loot(BlockId::TALL_GRASS, 1), []);
+        assert_eq!(loot(BlockId::SHORT_GRASS, 1), []);
+        assert_eq!(loot(BlockId::SHORT_GRASS, 8), [(ItemId::SEEDS, 1)]);
+        assert_eq!(loot(BlockId::PEBBLES, 1), [(ItemId::COBBLESTONE, 1)]);
+        assert_eq!(loot(BlockId::TWIGS, 1), [(ItemId::STICK, 1)]);
+        assert_eq!(loot(BlockId::CLOVER, 1), [(ItemId::CLOVER, 1)]);
+        assert_eq!(loot(BlockId::RED_MUSHROOM, 1), [(ItemId::RED_MUSHROOM, 1)]);
+        assert_eq!(loot(BlockId::door(true, Facing::West, true), 1), [(ItemId::DOOR, 1)]);
+        assert_eq!(loot(BlockId::snow_layer(5), 1), [(ItemId::SNOW_LAYER, 5)]);
+        // Спелая пшеница: пшеница и 1–3 семени.
+        let ripe = BlockId::wheat(WHEAT_STAGES - 1);
+        for roll in 0..64u64 {
+            let drops = loot(ripe, roll.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            assert_eq!(drops[0], (ItemId::WHEAT, 1));
+            assert!(matches!(drops[1], (ItemId::SEEDS, 1..=3)));
+        }
     }
 
     #[test]

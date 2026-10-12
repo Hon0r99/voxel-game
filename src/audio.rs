@@ -17,7 +17,7 @@ use rodio::{
     buffer::SamplesBuffer,
 };
 
-use crate::world::{block::BlockId, noise::SplitMix64};
+use crate::world::{block::Material, noise::SplitMix64};
 
 const SAMPLE_RATE: u32 = 44_100;
 /// Сколько вариантов каждого синтезированного звука: повторы одного семпла режут слух.
@@ -25,122 +25,7 @@ const VARIANTS: usize = 4;
 /// Манифест звуков относительно рабочего каталога игры.
 pub const SOUND_MANIFEST: &str = "assets/sounds/sound_manifest.json";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Material {
-    Stone,
-    Earth,
-    /// Земля с травой сверху: шаги шуршат, а ломается как земля.
-    Grass,
-    Sand,
-    Snow,
-    Wood,
-    Plant,
-    /// Стекло и лёд.
-    Glass,
-    Wool,
-}
-
 impl Material {
-    pub fn of(block: BlockId) -> Option<Self> {
-        if let Some(full) = block.slab_full() {
-            return Self::of(full);
-        }
-        if block.base() != block {
-            return Self::of(block.base());
-        }
-        if block.wheat_stage().is_some() {
-            return Some(Self::Plant);
-        }
-        if block.is_farmland() {
-            return Some(Self::Earth);
-        }
-        Some(match block {
-            BlockId::STONE
-            | BlockId::COBBLESTONE
-            | BlockId::BEDROCK
-            | BlockId::SANDSTONE
-            | BlockId::COAL_ORE
-            | BlockId::IRON_ORE
-            | BlockId::GOLD_ORE
-            | BlockId::DIAMOND_ORE
-            | BlockId::FURNACE
-            | BlockId::FURNACE_LIT
-            | BlockId::GRANITE
-            | BlockId::DIORITE
-            | BlockId::ANDESITE
-            | BlockId::DEEPSLATE
-            | BlockId::TERRACOTTA
-            | BlockId::WHITE_TERRACOTTA
-            | BlockId::ORANGE_TERRACOTTA
-            | BlockId::YELLOW_TERRACOTTA
-            | BlockId::RED_TERRACOTTA
-            | BlockId::BROWN_TERRACOTTA
-            | BlockId::BASALT
-            | BlockId::MOSSY_COBBLESTONE
-            | BlockId::PEBBLES
-            | BlockId::LANTERN
-            | BlockId::LANTERN_HANGING
-            | BlockId::CHAIN => Self::Stone,
-            BlockId::DIRT | BlockId::GRAVEL | BlockId::CLAY | BlockId::MUD => Self::Earth,
-            BlockId::GRASS | BlockId::PODZOL | BlockId::DRY_GRASS => Self::Grass,
-            BlockId::SAND | BlockId::RED_SAND => Self::Sand,
-            BlockId::SNOW => Self::Snow,
-            _ if block.snow_layer_eighths().is_some() => Self::Snow,
-            BlockId::GLASS | BlockId::ICE | BlockId::PACKED_ICE => Self::Glass,
-            BlockId::WOOL => Self::Wool,
-            BlockId::OAK_LOG
-            | BlockId::BIRCH_LOG
-            | BlockId::SPRUCE_LOG
-            | BlockId::PLANKS
-            | BlockId::CRAFTING_TABLE
-            | BlockId::CHEST
-            | BlockId::OAK_TRUNK
-            | BlockId::BIRCH_TRUNK
-            | BlockId::SPRUCE_TRUNK
-            | BlockId::OAK_BRANCH
-            | BlockId::BIRCH_BRANCH
-            | BlockId::SPRUCE_BRANCH
-            | BlockId::BED
-            | BlockId::FENCE
-            | BlockId::LADDER
-            | BlockId::DOOR
-            | BlockId::ACACIA_LOG
-            | BlockId::ACACIA_TRUNK
-            | BlockId::ACACIA_BRANCH
-            | BlockId::DARK_OAK_LOG
-            | BlockId::DARK_OAK_TRUNK
-            | BlockId::DARK_OAK_BRANCH
-            | BlockId::JUNGLE_LOG
-            | BlockId::JUNGLE_TRUNK
-            | BlockId::JUNGLE_BRANCH
-            | BlockId::TWIGS
-            | BlockId::CAMPFIRE
-            | BlockId::CAMPFIRE_OFF
-            | BlockId::TRAPDOOR
-            | BlockId::BOOKSHELF
-            | BlockId::BARREL
-            | BlockId::TORCH => Self::Wood,
-            BlockId::OAK_LEAVES
-            | BlockId::BIRCH_LEAVES
-            | BlockId::SPRUCE_LEAVES
-            | BlockId::CACTUS
-            | BlockId::TALL_GRASS
-            | BlockId::YELLOW_FLOWER
-            | BlockId::RED_FLOWER
-            | BlockId::ACACIA_LEAVES
-            | BlockId::DARK_OAK_LEAVES
-            | BlockId::JUNGLE_LEAVES
-            | BlockId::PALM_LEAVES
-            | BlockId::FERN
-            | BlockId::DEAD_BUSH
-            | BlockId::SHORT_GRASS
-            | BlockId::CLOVER
-            | BlockId::BROWN_MUSHROOM
-            | BlockId::RED_MUSHROOM => Self::Plant,
-            _ => return None,
-        })
-    }
-
     /// Частота среза фильтра шума: камень звонкий, земля и песок глухие.
     fn cutoff(self) -> f32 {
         match self {

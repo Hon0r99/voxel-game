@@ -4,7 +4,7 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 
 use super::{
     pathfinding::find_path,
-    player::{Collision, body_touches, move_body},
+    player::{Collision, body_contact, body_touches, move_body},
 };
 use crate::{
     items::{ItemId, ItemStack},
@@ -393,8 +393,8 @@ impl Mobs {
                 mob.physics(world, wish, step);
                 remaining -= step;
             }
-            if body_touches(world, mob.position, mob.size(), BlockId::LAVA) {
-                mob.health -= 8.0 * dt;
+            if let Some(contact) = body_contact(world, mob.position, mob.size()) {
+                mob.health -= contact.rate() * dt;
             }
         }
         self.breed(&mut events);

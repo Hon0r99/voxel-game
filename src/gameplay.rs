@@ -1,15 +1,19 @@
 //! Правила игры поверх мира: режим, инвентарь, что выпадает из блоков и что тратится.
 
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 use crate::{
     crafting,
     hud::InventoryTarget,
     items::{
-        ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_drop,
-        bonus_drop, click_slot,
+        ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
+        click_slot,
     },
-    world::{block::BlockId, noise::hash2},
+    world::{
+        World,
+        block::{BlockId, Mining},
+        noise::hash2,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -18,127 +22,6 @@ pub enum GameMode {
     Survival,
     /// Бесконечные блоки, полёт, любые предметы из палитры.
     Creative,
-}
-
-/// Как добывается блок.
-struct Mining {
-    /// Секунд на добычу голыми руками без штрафа (как «прочность» в Minecraft).
-    hardness: f32,
-    /// Инструмент, который ускоряет добычу.
-    tool: Option<ToolKind>,
-    /// Без инструмента этого класса и не хуже этого материала блок ничего не роняет
-    /// и добывается втрое дольше.
-    required: Option<ToolTier>,
-}
-
-/// `None` — блок нельзя сломать (бедрок) или он не добывается (жидкости, воздух).
-fn mining(block: BlockId) -> Option<Mining> {
-    use ToolKind::{Axe, Pickaxe, Shovel};
-    // Полублок добывается как его полный блок, только вдвое быстрее.
-    if let Some(full) = block.slab_full() {
-        return mining(full).map(|full| Mining {
-            hardness: full.hardness * 0.5,
-            ..full
-        });
-    }
-    // Половины кровати и двери, лестницы по сторонам — как один блок.
-    if block.base() != block {
-        return mining(block.base());
-    }
-    if block.wheat_stage().is_some() {
-        return mining(BlockId::TALL_GRASS);
-    }
-    let (hardness, tool, required) = match block {
-        BlockId::DIRT | BlockId::SAND | BlockId::RED_SAND => (0.5, Some(Shovel), None),
-        BlockId::CLAY
-        | BlockId::MUD
-        | BlockId::PODZOL
-        | BlockId::DRY_GRASS
-        | BlockId::FARMLAND
-        | BlockId::FARMLAND_WET => (0.6, Some(Shovel), None),
-        BlockId::GRANITE | BlockId::DIORITE | BlockId::ANDESITE => {
-            (1.5, Some(Pickaxe), Some(ToolTier::Wood))
-        }
-        BlockId::DEEPSLATE => (3.0, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::TERRACOTTA
-        | BlockId::WHITE_TERRACOTTA
-        | BlockId::ORANGE_TERRACOTTA
-        | BlockId::YELLOW_TERRACOTTA
-        | BlockId::RED_TERRACOTTA
-        | BlockId::BROWN_TERRACOTTA
-        | BlockId::BASALT => (1.25, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::ICE | BlockId::PACKED_ICE => (0.5, Some(Pickaxe), None),
-        BlockId::GRASS | BlockId::GRAVEL => (0.6, Some(Shovel), None),
-        BlockId::SNOW => (0.2, Some(Shovel), None),
-        _ if block.snow_layer_eighths().is_some() => (0.1, Some(Shovel), None),
-        BlockId::STONE => (1.5, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::COBBLESTONE => (2.0, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::SANDSTONE => (0.8, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::COAL_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::IRON_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Stone)),
-        BlockId::GOLD_ORE | BlockId::DIAMOND_ORE => (3.0, Some(Pickaxe), Some(ToolTier::Iron)),
-        BlockId::OAK_LOG
-        | BlockId::BIRCH_LOG
-        | BlockId::SPRUCE_LOG
-        | BlockId::PLANKS
-        | BlockId::OAK_TRUNK
-        | BlockId::BIRCH_TRUNK
-        | BlockId::SPRUCE_TRUNK
-        | BlockId::ACACIA_LOG
-        | BlockId::ACACIA_TRUNK
-        | BlockId::DARK_OAK_LOG
-        | BlockId::DARK_OAK_TRUNK
-        | BlockId::JUNGLE_LOG
-        | BlockId::JUNGLE_TRUNK => (2.0, Some(Axe), None),
-        BlockId::OAK_BRANCH
-        | BlockId::BIRCH_BRANCH
-        | BlockId::SPRUCE_BRANCH
-        | BlockId::ACACIA_BRANCH
-        | BlockId::DARK_OAK_BRANCH
-        | BlockId::JUNGLE_BRANCH => (0.8, Some(Axe), None),
-        BlockId::CRAFTING_TABLE | BlockId::CHEST => (2.5, Some(Axe), None),
-        BlockId::FURNACE | BlockId::FURNACE_LIT => (3.5, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::GLASS => (0.3, None, None),
-        BlockId::WOOL => (0.8, None, None),
-        BlockId::BED => (0.2, None, None),
-        BlockId::FENCE => (2.0, Some(Axe), None),
-        BlockId::DOOR => (3.0, Some(Axe), None),
-        BlockId::LADDER => (0.4, Some(Axe), None),
-        BlockId::CAMPFIRE | BlockId::CAMPFIRE_OFF => (2.0, Some(Axe), None),
-        BlockId::LANTERN | BlockId::LANTERN_HANGING | BlockId::CHAIN => {
-            (1.0, Some(Pickaxe), Some(ToolTier::Wood))
-        }
-        BlockId::TRAPDOOR => (1.0, Some(Axe), None),
-        BlockId::BOOKSHELF => (1.5, Some(Axe), None),
-        BlockId::BARREL => (2.0, Some(Axe), None),
-        BlockId::OAK_LEAVES
-        | BlockId::BIRCH_LEAVES
-        | BlockId::SPRUCE_LEAVES
-        | BlockId::ACACIA_LEAVES
-        | BlockId::DARK_OAK_LEAVES
-        | BlockId::JUNGLE_LEAVES
-        | BlockId::PALM_LEAVES => (0.2, None, None),
-        BlockId::MOSSY_COBBLESTONE => (2.0, Some(Pickaxe), Some(ToolTier::Wood)),
-        BlockId::CACTUS => (0.4, None, None),
-        BlockId::TALL_GRASS
-        | BlockId::YELLOW_FLOWER
-        | BlockId::RED_FLOWER
-        | BlockId::FERN
-        | BlockId::DEAD_BUSH
-        | BlockId::TORCH
-        | BlockId::SHORT_GRASS
-        | BlockId::PEBBLES
-        | BlockId::TWIGS
-        | BlockId::CLOVER
-        | BlockId::BROWN_MUSHROOM
-        | BlockId::RED_MUSHROOM => (0.0, None, None),
-        _ => return None,
-    };
-    Some(Mining {
-        hardness,
-        tool,
-        required,
-    })
 }
 
 fn tool_speed(tier: ToolTier) -> f32 {
@@ -168,7 +51,7 @@ fn tool_matches(mining: &Mining, held: Option<ItemId>) -> (bool, bool) {
 
 /// Секунды на добычу блока предметом `held` (в выживании); `None` — блок не добывается.
 pub fn break_time(block: BlockId, held: Option<ItemId>) -> Option<f32> {
-    let mining = mining(block)?;
+    let mining = block.def().mining?;
     if mining.hardness == 0.0 {
         return Some(0.05);
     }
@@ -189,7 +72,10 @@ pub fn break_time(block: BlockId, held: Option<ItemId>) -> Option<f32> {
 
 /// Роняет ли блок добычу, если сломан предметом `held`.
 pub fn harvestable(block: BlockId, held: Option<ItemId>) -> bool {
-    mining(block).is_some_and(|mining| tool_matches(&mining, held).1)
+    block
+        .def()
+        .mining
+        .is_some_and(|mining| tool_matches(&mining, held).1)
 }
 
 /// Урон удара предметом `held`: меч бьёт сильнее прочих инструментов, рука слабее всего.
@@ -204,7 +90,7 @@ pub fn attack_damage(held: Option<ItemId>) -> f32 {
 /// Износ инструмента `held` за сломанный блок: мгновенно ломаемые (трава, факел) не изнашивают,
 /// меч — вдвое быстрее, рука и прочие предметы не изнашиваются.
 pub fn block_wear(block: BlockId, held: Option<ItemId>) -> u16 {
-    let instant = mining(block).is_none_or(|mining| mining.hardness == 0.0);
+    let instant = block.def().mining.is_none_or(|mining| mining.hardness == 0.0);
     match held.map(|item| item.def().kind) {
         _ if instant => 0,
         Some(ItemKind::Tool(ToolKind::Sword, _)) => 2,
@@ -220,6 +106,34 @@ pub fn attack_wear(held: Option<ItemId>) -> u16 {
         Some(ItemKind::Tool(..)) => 2,
         _ => 0,
     }
+}
+
+/// Куда и каким встанет блок `block`, поставленный по грани с нормалью `normal` блока `pos`
+/// взглядом `forward`: полублок на такой же — целый блок, снег на слой — слой выше; по
+/// заменяемому блоку (трава, тонкий снег) — на его место; иначе — в соседнюю клетку, если её
+/// можно занять (`BlockDef::replaceable`: факел, цветок или пшеница не затираются). `None` —
+/// ставить некуда. Загружена ли клетка и не занята ли телом — проверяет вызывающий; общая
+/// функция для сервера и предсказания клиента.
+pub fn placement(
+    world: &World,
+    pos: IVec3,
+    normal: IVec3,
+    block: BlockId,
+    forward: Vec3,
+) -> Option<(IVec3, BlockId)> {
+    // Нулевая нормаль — камера внутри блока; ставить некуда.
+    if normal == IVec3::ZERO {
+        return None;
+    }
+    let clicked = world.block(pos);
+    if let Some(stacked) = block.stack_onto(clicked, normal) {
+        return Some((pos, stacked));
+    }
+    let target = if clicked.is_replaceable() { pos } else { pos + normal };
+    world
+        .block(target)
+        .is_replaceable()
+        .then(|| (target, block.placed_variant(normal, forward)))
 }
 
 pub struct Gameplay {
@@ -300,9 +214,7 @@ impl Gameplay {
         }
         // Случайность редкой добычи зависит от места — без отдельного генератора.
         let roll = hash2(pos.y as u64, pos.x, pos.z);
-        block_drop(block, roll)
-            .into_iter()
-            .chain(bonus_drop(block, roll))
+        block_loot(block, roll)
             .map(|(item, count)| ItemStack::new(item, count))
             .collect()
     }
@@ -415,6 +327,33 @@ pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> 
 mod tests {
     use super::*;
     use crate::world::block::WHEAT_STAGES;
+
+    #[test]
+    fn placement_keeps_torches_and_crops_and_replaces_grass() {
+        let mut world = World::default();
+        let ground = IVec3::new(0, 0, 0);
+        world.set_block(ground, BlockId::STONE);
+        world.set_block(ground + IVec3::X, BlockId::STONE);
+        let forward = Vec3::NEG_Z;
+        // Над одним камнем факел, над другим пшеница: по верху камня блок их не затирает.
+        world.set_block(ground + IVec3::Y, BlockId::TORCH);
+        let side = ground + IVec3::X;
+        world.set_block(side + IVec3::Y, BlockId::wheat(2));
+        assert_eq!(placement(&world, side, IVec3::Y, BlockId::STONE, forward), None);
+        assert_eq!(placement(&world, ground, IVec3::Y, BlockId::STONE, forward), None);
+        // Клик по высокой траве ставит блок на её место.
+        world.set_block(side + IVec3::Y, BlockId::TALL_GRASS);
+        assert_eq!(
+            placement(&world, side + IVec3::Y, IVec3::Y, BlockId::STONE, forward),
+            Some((side + IVec3::Y, BlockId::STONE))
+        );
+        // В воду — можно.
+        world.set_block(side + IVec3::Y, BlockId::WATER);
+        assert_eq!(
+            placement(&world, side, IVec3::Y, BlockId::STONE, forward),
+            Some((side + IVec3::Y, BlockId::STONE))
+        );
+    }
 
     #[test]
     fn shovel_puts_out_campfire_and_torch_lights_it() {

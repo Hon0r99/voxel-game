@@ -22,7 +22,7 @@ use winit::{
 };
 
 use crate::{
-    audio::{Ambience, Audio, Material, Sound},
+    audio::{Ambience, Audio, Sound},
     containers::{Container, has_container},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{self, Gameplay},
@@ -64,7 +64,7 @@ use crate::{
     weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
-        block::{BlockId, BlockShape},
+        block::{BlockId, BlockShape, Material},
         chunk::{CHUNK_SIZE, ChunkPos},
         fixtures,
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
@@ -1034,7 +1034,7 @@ impl State {
             return;
         }
         self.particles.break_block(pos, block);
-        if let Some(material) = Material::of(block) {
+        if let Some(material) = block.def().material {
             self.audio.play(Sound::Break(material));
         }
         let seq = self.act(Action::Break(pos));
@@ -1175,22 +1175,20 @@ impl State {
         let Some(block) = self.gameplay.block_to_place() else {
             return;
         };
-        // Нулевая нормаль — камера внутри блока; ставить некуда.
-        if hit.normal == IVec3::ZERO
-            || matches!(
-                block.def().shape,
-                BlockShape::Bed { .. } | BlockShape::Door { .. } | BlockShape::Ladder { .. }
-            )
-        {
+        if matches!(
+            block.def().shape,
+            BlockShape::Bed { .. } | BlockShape::Door { .. } | BlockShape::Ladder { .. }
+        ) {
             return;
         }
-        // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
-        let (target, block) = match block.stack_onto(self.world.block(hit.block), hit.normal) {
-            Some(stacked) => (hit.block, stacked),
-            None => (
-                hit.block + hit.normal,
-                block.placed_variant(hit.normal, self.camera.forward()),
-            ),
+        let Some((target, block)) = gameplay::placement(
+            &self.world,
+            hit.block,
+            hit.normal,
+            block,
+            self.camera.forward(),
+        ) else {
+            return;
         };
         let loaded = self
             .streamer
@@ -1202,11 +1200,10 @@ impl State {
                     .players
                     .iter()
                     .any(|other| Player::new(other.position).intersects_block(target)));
-        let replaceable = target == hit.block || !self.world.block(target).is_solid();
-        if loaded && replaceable && !blocks_player {
+        if loaded && !blocks_player {
             self.predict(target, block, seq);
             self.gameplay.consume_placed();
-            if let Some(material) = Material::of(block) {
+            if let Some(material) = block.def().material {
                 self.audio.play(Sound::Place(material));
             }
         }
@@ -1924,7 +1921,7 @@ impl State {
                     && !self.player.flying
                 {
                     let below = (before - Vec3::Y * 0.1).floor().as_ivec3();
-                    if let Some(material) = Material::of(self.world.block(below)) {
+                    if let Some(material) = self.world.block(below).def().material {
                         self.audio.play(Sound::Jump(material));
                     }
                 }
@@ -2108,7 +2105,7 @@ impl State {
         let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
         self.particles.landing(feet, below, fall);
         if fall > LANDING_SOUND_HEIGHT
-            && let Some(material) = Material::of(below)
+            && let Some(material) = below.def().material
         {
             self.audio.play(Sound::Land(material));
         }
@@ -2410,7 +2407,7 @@ impl State {
         if (before == 0.0
             || (before * time / MINING_HIT_INTERVAL).floor()
                 != (progress * time / MINING_HIT_INTERVAL).floor())
-            && let Some(material) = Material::of(self.world.block(pos))
+            && let Some(material) = self.world.block(pos).def().material
         {
             self.audio.play(Sound::Hit(material));
             // Кирка по камню и рудам высекает искры.
@@ -2503,7 +2500,7 @@ impl State {
         self.stride = 0.0;
         let below = (self.player.position - Vec3::Y * 0.1).floor().as_ivec3();
         let block = self.world.block(below);
-        if let Some(material) = Material::of(block) {
+        if let Some(material) = block.def().material {
             self.audio.play(Sound::Step(material));
             let crumbs = step_crumbs(material, self.input.movement().sprint);
             self.particles
@@ -2531,7 +2528,7 @@ impl State {
                 let below = self
                     .world
                     .block((player.position - Vec3::Y * 0.1).floor().as_ivec3());
-                if let Some(material) = Material::of(below) {
+                if let Some(material) = below.def().material {
                     let crumbs = step_crumbs(material, speed > SPRINT_SPEED);
                     let forward = Vec3::new(player.yaw.sin(), 0.0, -player.yaw.cos());
                     self.particles
