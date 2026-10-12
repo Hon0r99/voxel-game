@@ -28,10 +28,16 @@ pub type EntityId = u32;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Первое сообщение подключения.
-    Hello { protocol: u32, name: String },
+    Hello {
+        protocol: u32,
+        name: String,
+    },
     Move(PlayerMove),
     /// Действие игрока; `seq` растёт с каждым действием, сервер подтверждает его `Ack`.
-    Action { seq: u32, action: Action },
+    Action {
+        seq: u32,
+        action: Action,
+    },
     /// Клиент сгенерировал столбец и ждёт его изменений; потом получает `BlockChanges` в нём.
     RequestColumn(IVec2),
     /// Клиент выгрузил столбец — изменения в нём больше не нужны.
@@ -106,9 +112,14 @@ pub enum CreativeCommand {
 pub enum ServerMessage {
     Welcome(Box<Welcome>),
     /// Сервер закрывает подключение.
-    Disconnect { reason: String },
+    Disconnect {
+        reason: String,
+    },
     /// Изменённые чанки столбца в формате сохранений; пусто — столбец как сгенерирован.
-    Column { column: IVec2, data: Vec<u8> },
+    Column {
+        column: IVec2,
+        data: Vec<u8>,
+    },
     BlockChanges(Vec<(IVec3, BlockId)>),
     /// Действие `seq` выполнено; итоговые блоки клеток, которые оно затронуло.
     Ack {
@@ -119,18 +130,35 @@ pub enum ServerMessage {
     /// Открытый игроком сундук или печь; `None` — закрыт (или сломан).
     Container(Option<(IVec3, Container)>),
     Entities(EntitySnapshot),
-    Clock { seconds: f64, frozen: bool },
+    Clock {
+        seconds: f64,
+        frozen: bool,
+    },
     Weather(Box<Weather>),
     /// Сервер переносит игрока; клиент отвечает этим `id` в `PlayerMove::teleport`.
-    Teleport { id: u32, position: Vec3 },
+    Teleport {
+        id: u32,
+        position: Vec3,
+    },
     /// Игрок лёг в кровать изголовьем `head`.
-    Sleep { head: IVec3, facing: Facing },
+    Sleep {
+        head: IVec3,
+        facing: Facing,
+    },
     /// Игрок встал с кровати; `slept` — проспал до утра.
-    Woke { slept: bool },
+    Woke {
+        slept: bool,
+    },
     Event(Event),
-    PlayerJoined { id: PlayerId, name: String },
+    PlayerJoined {
+        id: PlayerId,
+        name: String,
+    },
     PlayerLeft(PlayerId),
-    Chat { from: String, text: String },
+    Chat {
+        from: String,
+        text: String,
+    },
 }
 
 /// Ответ на `Hello`: всё, чтобы начать игру.
@@ -233,11 +261,20 @@ pub enum Event {
     /// Звук в точке мира — слышен рядом.
     SoundAt(Sound, Vec3),
     /// Блок сломан кем-то: крошки и звук.
-    BlockBroken { pos: IVec3, block: BlockId },
-    Hearts { position: Vec3, count: u32 },
+    BlockBroken {
+        pos: IVec3,
+        block: BlockId,
+    },
+    Hearts {
+        position: Vec3,
+        count: u32,
+    },
     Puff(Vec3),
     /// Игрока ударили: вспышка и отбрасывание.
-    Hurt { knockback: Vec3, heavy: bool },
+    Hurt {
+        knockback: Vec3,
+        heavy: bool,
+    },
     /// Молния: смещение от игрока по (x, z).
     Strike(glam::Vec2),
     /// Инструмент в руке сломался.

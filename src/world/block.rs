@@ -361,7 +361,9 @@ impl TextureId {
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(into = "u16", try_from = "u16")]
 #[repr(transparent)]
 pub struct BlockId(pub u16);

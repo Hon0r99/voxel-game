@@ -50,8 +50,14 @@ pub fn column_of(pos: ChunkPos) -> ColumnPos {
 /// Изменённые чанки столбца для записи.
 type ColumnSave = (ColumnPos, Vec<(ChunkPos, Chunk)>);
 
+/// Столбец и его изменённые чанки.
+pub type ColumnChunks = (ColumnPos, Vec<(ChunkPos, Chunk)>);
+
+#[allow(dead_code)]
 enum IoJob {
     Load(ColumnPos),
+    /// Изменения столбца для клиента сервера (сам столбец в мир не встраивается).
+    Read(ColumnPos),
     /// Пачка столбцов: каждый затронутый файл региона перезаписывается один раз.
     Save(Vec<ColumnSave>),
 }
@@ -61,9 +67,35 @@ enum IoResult {
         column: ColumnPos,
         result: io::Result<Vec<(ChunkPos, Chunk)>>,
     },
+    Read {
+        column: ColumnPos,
+        result: io::Result<Vec<(ChunkPos, Chunk)>>,
+    },
     Saved {
         columns: usize,
         result: io::Result<()>,
+    },
+}
+
+/// Откуда берутся изменения игроков поверх сгенерированного столбца.
+#[allow(dead_code)]
+enum Source {
+    /// Сохранения мира (одиночная игра до MP5 и сервер).
+    Disk {
+        /// Один поток и одинаковый приоритет у всех задач — строгий FIFO: чтение столбца,
+        /// поставленное после его записи, всегда видит записанные данные.
+        io: TaskPool<IoJob, IoResult>,
+        /// Столбцы, у которых есть файл на диске или запись уже стоит в очереди.
+        saved_columns: HashSet<ColumnPos>,
+        pending_saves: usize,
+        /// Прочитанные по `read_stored` изменения, ждущие `take_reads`.
+        reads: Vec<ColumnChunks>,
+    },
+    /// Сервер: клиент спрашивает изменения сгенерированного столбца (`take_requests`)
+    /// и встраивает ответ (`on_remote_column`). На диск клиент ничего не пишет.
+    Remote {
+        requests: Vec<ColumnPos>,
+        forgotten: Vec<ColumnPos>,
     },
 }
 
@@ -71,20 +103,18 @@ pub struct ChunkStreamer {
     /// Радиус загрузки в столбцах.
     view_distance: i32,
     loaded: HashSet<ColumnPos>,
-    /// Столбцы, заказанные, но ещё не встроенные в мир (генерация или чтение с диска).
+    /// Столбцы, заказанные, но ещё не встроенные в мир (генерация или чтение изменений).
     requested: HashSet<ColumnPos>,
-    center: Option<ColumnPos>,
-
-    /// Один поток и одинаковый приоритет у всех задач — строгий FIFO: чтение столбца,
-    /// поставленное после его записи, всегда видит записанные данные.
-    io: TaskPool<IoJob, IoResult>,
-    /// Столбцы, у которых есть файл на диске или запись уже стоит в очереди.
-    saved_columns: HashSet<ColumnPos>,
-    /// Сгенерированные столбцы, ждущие чтения изменений игрока с диска.
+    /// Вокруг чего загружается мир: камера клиента или все игроки сервера. Первый —
+    /// главный (по нему считаются приоритеты света и мешинга).
+    centers: Vec<ColumnPos>,
+    source: Source,
+    /// Сгенерированные столбцы, ждущие изменений игроков с диска или с сервера.
     awaiting_load: HashMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
-    pending_saves: usize,
 }
 
+// Сервер (MP4) и клиент сервера (MP5) пока не подключены к игре.
+#[allow(dead_code)]
 impl ChunkStreamer {
     pub fn new(view_distance: i32, storage: Arc<WorldStorage>) -> Self {
         let saved_columns = storage.saved_columns().unwrap_or_else(|err| {
@@ -97,34 +127,59 @@ impl ChunkStreamer {
                 column,
                 result: storage.load_column(column),
             },
+            IoJob::Read(column) => IoResult::Read {
+                column,
+                result: storage.load_column(column),
+            },
             IoJob::Save(columns) => IoResult::Saved {
                 columns: columns.len(),
                 result: storage.save_columns(&columns),
             },
         });
 
+        Self::with_source(
+            view_distance,
+            Source::Disk {
+                io,
+                saved_columns,
+                pending_saves: 0,
+                reads: Vec::new(),
+            },
+        )
+    }
+
+    /// Клиент сервера: изменения столбцов приходят по сети, на диск ничего не пишется.
+    pub fn remote(view_distance: i32) -> Self {
+        Self::with_source(
+            view_distance,
+            Source::Remote {
+                requests: Vec::new(),
+                forgotten: Vec::new(),
+            },
+        )
+    }
+
+    fn with_source(view_distance: i32, source: Source) -> Self {
         Self {
             view_distance,
             loaded: HashSet::new(),
             requested: HashSet::new(),
-            center: None,
-            io,
-            saved_columns,
+            centers: Vec::new(),
+            source,
             awaiting_load: HashMap::new(),
-            pending_saves: 0,
         }
     }
 
     /// Новый радиус загрузки; применяется на следующем `update`.
     pub fn set_view_distance(&mut self, view_distance: i32) {
         self.view_distance = view_distance;
-        // Сброс центра заставит `update` заново выгрузить лишнее и заказать недостающее.
-        self.center = None;
+        // Сброс центров заставит `update` заново выгрузить лишнее и заказать недостающее.
+        self.centers.clear();
     }
 
-    /// Столбец, вокруг которого сейчас загружается мир.
+    /// Столбец, вокруг которого сейчас загружается мир (главный центр).
     pub fn center(&self) -> Option<ColumnPos> {
-        self.center
+        self.centers.first().copied()
     }
 
     pub fn loaded_columns(&self) -> usize {
@@ -149,22 +204,32 @@ impl ChunkStreamer {
     /// дальние столбцы, пересчитывает приоритеты задач, отменяет ставшие ненужными
     /// и заказывает недостающие столбцы.
     pub fn update(&mut self, world: &mut World, tasks: &WorldTasks, camera_position: Vec3) {
+        self.update_around(world, tasks, &[camera_position]);
+    }
+
+    /// Как `update`, но мир держится вокруг нескольких точек (игроки сервера); первая —
+    /// главная. Пустой список выгружает всё.
+    pub fn update_around(&mut self, world: &mut World, tasks: &WorldTasks, positions: &[Vec3]) {
         self.process_io(world);
 
-        let center = column_of(ChunkPos::split(camera_position.floor().as_ivec3()).0);
-        if self.center == Some(center) {
+        let centers: Vec<ColumnPos> = positions
+            .iter()
+            .map(|position| column_of(ChunkPos::split(position.floor().as_ivec3()).0))
+            .collect();
+        if self.centers == centers && !centers.is_empty() {
             return;
         }
-        self.center = Some(center);
-        self.unload_far_columns(world, center);
+        self.centers = centers;
+        self.unload_far_columns(world);
 
         let mut cancelled = Vec::new();
         let loaded = &self.loaded;
         let keep_limit = self.unload_limit_sq();
+        let centers = &self.centers;
         tasks.reprioritize(|job| {
             let keep = match job {
                 WorldJob::Generate(column) => {
-                    let keep = (*column - center).length_squared() <= keep_limit;
+                    let keep = nearest_distance_sq(centers, *column) <= keep_limit;
                     if !keep {
                         cancelled.push(*column);
                     }
@@ -176,28 +241,30 @@ impl ChunkStreamer {
                 // Ненужные плитки отбрасывает `LodStreamer` при приёме.
                 WorldJob::Lod(_) | WorldJob::FoliageTint(_) => true,
             };
-            keep.then(|| job_priority(job, center))
+            keep.then(|| nearest_priority(job, centers))
         });
         for column in cancelled {
             self.requested.remove(&column);
         }
 
         let radius = self.view_distance;
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let column = center + IVec2::new(dx, dz);
-                let inside = dx * dx + dz * dz <= radius * radius;
-                if inside && !self.loaded.contains(&column) && self.requested.insert(column) {
-                    let job = WorldJob::Generate(column);
-                    let priority = job_priority(&job, center);
-                    tasks.submit(job, priority);
+        for center in self.centers.clone() {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let column = center + IVec2::new(dx, dz);
+                    let inside = dx * dx + dz * dz <= radius * radius;
+                    if inside && !self.loaded.contains(&column) && self.requested.insert(column) {
+                        let job = WorldJob::Generate(column);
+                        let priority = nearest_priority(&job, &self.centers);
+                        tasks.submit(job, priority);
+                    }
                 }
             }
         }
     }
 
-    /// Принимает сгенерированный столбец. Если у него есть сохранённые изменения,
-    /// сначала дочитывает их с диска.
+    /// Принимает сгенерированный столбец. Если у него есть изменения игроков,
+    /// сначала дочитывает их с диска или спрашивает у сервера.
     pub fn on_generated(
         &mut self,
         world: &mut World,
@@ -207,17 +274,94 @@ impl ChunkStreamer {
         if !self.requested.contains(&column) {
             return;
         }
-        if self.saved_columns.contains(&column) {
-            self.awaiting_load.insert(column, chunks);
-            self.io.submit(IoJob::Load(column), 0);
-        } else {
-            self.finish_load(world, column, chunks, Vec::new());
+        match &mut self.source {
+            Source::Disk {
+                io, saved_columns, ..
+            } => {
+                if saved_columns.contains(&column) {
+                    self.awaiting_load.insert(column, chunks);
+                    io.submit(IoJob::Load(column), 0);
+                } else {
+                    self.finish_load(world, column, chunks, Vec::new());
+                }
+            }
+            Source::Remote { requests, .. } => {
+                self.awaiting_load.insert(column, chunks);
+                requests.push(column);
+            }
+        }
+    }
+
+    /// Столбцы, чьи изменения нужно спросить у сервера (`ClientMessage::RequestColumn`).
+    pub fn take_requests(&mut self) -> Vec<ColumnPos> {
+        match &mut self.source {
+            Source::Remote { requests, .. } => std::mem::take(requests),
+            Source::Disk { .. } => Vec::new(),
+        }
+    }
+
+    /// Столбцы, выгруженные или ставшие ненужными, — серверу больше не слать их изменения
+    /// (`ClientMessage::ForgetColumn`).
+    pub fn take_forgotten(&mut self) -> Vec<ColumnPos> {
+        match &mut self.source {
+            Source::Remote { forgotten, .. } => std::mem::take(forgotten),
+            Source::Disk { .. } => Vec::new(),
+        }
+    }
+
+    /// Изменения столбца пришли с сервера.
+    pub fn on_remote_column(
+        &mut self,
+        world: &mut World,
+        column: ColumnPos,
+        stored: Vec<(ChunkPos, Chunk)>,
+    ) {
+        match self.awaiting_load.remove(&column) {
+            Some(generated) => self.finish_load(world, column, generated, stored),
+            // Столбец уже не нужен: пусть сервер не шлёт изменения.
+            None => self.forget(column),
+        }
+    }
+
+    fn forget(&mut self, column: ColumnPos) {
+        if let Source::Remote { forgotten, .. } = &mut self.source {
+            forgotten.push(column);
+        }
+    }
+
+    /// Сервер: прочитать сохранённые изменения столбца для клиента. `false` — сохранений
+    /// нет, столбец таков, как сгенерирован; `true` — чтение в очереди (после всех записей),
+    /// результат вернёт `take_reads`.
+    pub fn read_stored(&mut self, column: ColumnPos) -> bool {
+        match &mut self.source {
+            Source::Disk {
+                io, saved_columns, ..
+            } if saved_columns.contains(&column) => {
+                io.submit(IoJob::Read(column), 0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Прочитанные по `read_stored` изменения.
+    pub fn take_reads(&mut self) -> Vec<ColumnChunks> {
+        match &mut self.source {
+            Source::Disk { reads, .. } => std::mem::take(reads),
+            Source::Remote { .. } => Vec::new(),
         }
     }
 
     /// Неблокирующий разбор готовых результатов чтения и записи.
     pub fn process_io(&mut self, world: &mut World) {
-        while let Some(result) = self.io.try_recv() {
+        loop {
+            let result = match &self.source {
+                Source::Disk { io, .. } => io.try_recv(),
+                Source::Remote { .. } => None,
+            };
+            let Some(result) = result else {
+                break;
+            };
             self.handle_io_result(world, result);
         }
     }
@@ -238,11 +382,20 @@ impl ChunkStreamer {
         self.save_loaded(world);
 
         let started = Instant::now();
-        while self.pending_saves > 0 {
+        loop {
+            let Source::Disk {
+                io, pending_saves, ..
+            } = &self.source
+            else {
+                return;
+            };
+            if *pending_saves == 0 {
+                return;
+            }
             let remaining = FLUSH_TIMEOUT.saturating_sub(started.elapsed());
-            let Some(result) = self.io.recv_timeout(remaining) else {
+            let Some(result) = io.recv_timeout(remaining) else {
                 tracing::error!(
-                    pending = self.pending_saves,
+                    pending = *pending_saves,
                     "Не все изменения успели записаться на диск"
                 );
                 return;
@@ -266,8 +419,19 @@ impl ChunkStreamer {
                 });
                 self.finish_load(world, column, generated, stored);
             }
+            IoResult::Read { column, result } => {
+                let stored = result.unwrap_or_else(|err| {
+                    tracing::warn!(?column, "Сохранение столбца повреждено: {err}");
+                    Vec::new()
+                });
+                if let Source::Disk { reads, .. } = &mut self.source {
+                    reads.push((column, stored));
+                }
+            }
             IoResult::Saved { columns, result } => {
-                self.pending_saves -= 1;
+                if let Source::Disk { pending_saves, .. } = &mut self.source {
+                    *pending_saves -= 1;
+                }
                 if let Err(err) = result {
                     tracing::error!(columns, "Не удалось сохранить столбцы: {err}");
                 }
@@ -284,9 +448,10 @@ impl ChunkStreamer {
     ) {
         self.requested.remove(&column);
         // Камера могла уйти, пока столбец генерировался или читался.
-        if let Some(center) = self.center
-            && (column - center).length_squared() > self.unload_limit_sq()
+        if !self.centers.is_empty()
+            && nearest_distance_sq(&self.centers, column) > self.unload_limit_sq()
         {
+            self.forget(column);
             return;
         }
 
@@ -304,13 +469,21 @@ impl ChunkStreamer {
     }
 
     fn save_columns(&mut self, columns: Vec<ColumnSave>) {
+        let Source::Disk {
+            io,
+            saved_columns,
+            pending_saves,
+            ..
+        } = &mut self.source
+        else {
+            return;
+        };
         if columns.is_empty() {
             return;
         }
-        self.saved_columns
-            .extend(columns.iter().map(|(column, _)| *column));
-        self.pending_saves += 1;
-        self.io.submit(IoJob::Save(columns), 0);
+        saved_columns.extend(columns.iter().map(|(column, _)| *column));
+        *pending_saves += 1;
+        io.submit(IoJob::Save(columns), 0);
     }
 
     fn unload_limit_sq(&self) -> i32 {
@@ -318,13 +491,13 @@ impl ChunkStreamer {
         limit * limit
     }
 
-    fn unload_far_columns(&mut self, world: &mut World, center: ColumnPos) {
+    fn unload_far_columns(&mut self, world: &mut World) {
         let limit_sq = self.unload_limit_sq();
         let far: Vec<_> = self
             .loaded
             .iter()
             .copied()
-            .filter(|column| (*column - center).length_squared() > limit_sq)
+            .filter(|column| nearest_distance_sq(&self.centers, *column) > limit_sq)
             .collect();
 
         let saves = far
@@ -344,11 +517,30 @@ impl ChunkStreamer {
             }
         }
         self.loaded.remove(&column);
+        self.forget(column);
         world.remove_column_light(column);
         // Соседи перестают быть отрисовываемыми — их меши будут убраны.
         mark_neighborhood_dirty(world, column);
         (!modified.is_empty()).then_some((column, modified))
     }
+}
+
+/// Квадрат расстояния до ближайшего центра; без центров — бесконечность (всё выгружается).
+fn nearest_distance_sq(centers: &[ColumnPos], column: ColumnPos) -> i32 {
+    centers
+        .iter()
+        .map(|center| (column - *center).length_squared())
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+/// Приоритет задачи по ближайшему центру.
+fn nearest_priority(job: &WorldJob, centers: &[ColumnPos]) -> u32 {
+    centers
+        .iter()
+        .map(|center| job_priority(job, *center))
+        .min()
+        .unwrap_or(u32::MAX)
 }
 
 fn mark_neighborhood_dirty(world: &mut World, column: ColumnPos) {
@@ -397,7 +589,10 @@ mod tests {
                 column.y as f32 * 16.0 + 8.0,
             );
             self.streamer.update(&mut self.world, &self.tasks, camera);
+            self.wait_for_columns();
+        }
 
+        fn wait_for_columns(&mut self) {
             let started = Instant::now();
             while self.streamer.pending_columns() > 0 {
                 assert!(
@@ -659,6 +854,109 @@ mod tests {
         assert!(!harness.streamer.is_loaded(IVec2::ZERO));
         assert!(harness.world.chunk(ChunkPos(IVec3::ZERO)).is_none());
         assert_eq!(harness.streamer.loaded_columns(), 13);
+    }
+
+    #[test]
+    fn keeps_columns_around_every_center() {
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
+        let at = |column: IVec2| {
+            Vec3::new(
+                column.x as f32 * 16.0 + 8.0,
+                64.0,
+                column.y as f32 * 16.0 + 8.0,
+            )
+        };
+        let (a, b) = (IVec2::ZERO, IVec2::new(40, 0));
+        harness
+            .streamer
+            .update_around(&mut harness.world, &harness.tasks, &[at(a), at(b)]);
+        harness.wait_for_columns();
+        assert_eq!(harness.streamer.loaded_columns(), 26);
+        assert!(harness.streamer.is_loaded(a) && harness.streamer.is_loaded(b));
+
+        // Второй игрок ушёл — его область выгружается, первая остаётся.
+        harness
+            .streamer
+            .update_around(&mut harness.world, &harness.tasks, &[at(a)]);
+        assert_eq!(harness.streamer.loaded_columns(), 13);
+        assert!(!harness.streamer.is_loaded(b));
+    }
+
+    #[test]
+    fn stored_columns_are_read_after_their_saves() {
+        let dir = TempDir::new();
+        let mut harness = Harness::new(2, &dir.0);
+        harness.move_to(IVec2::ZERO);
+        let pos = IVec3::new(3, 120, 5);
+        harness.world.set_block(pos, BlockId::OAK_LOG);
+        // Выгрузка ставит запись в очередь; чтение после неё видит правку.
+        harness.move_to(IVec2::new(50, 0));
+        assert!(!harness.streamer.read_stored(IVec2::new(1, 1)));
+        assert!(harness.streamer.read_stored(IVec2::ZERO));
+        let started = Instant::now();
+        let reads = loop {
+            harness.streamer.process_io(&mut harness.world);
+            let reads = harness.streamer.take_reads();
+            if !reads.is_empty() {
+                break reads;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "чтение зависло"
+            );
+            std::thread::yield_now();
+        };
+        let (column, chunks) = &reads[0];
+        assert_eq!(*column, IVec2::ZERO);
+        let (chunk_pos, local) = ChunkPos::split(pos);
+        let (_, chunk) = chunks.iter().find(|(p, _)| *p == chunk_pos).unwrap();
+        assert_eq!(chunk.get_local(local), BlockId::OAK_LOG);
+    }
+
+    #[test]
+    fn remote_streamer_asks_server_for_edits() {
+        let mut streamer = ChunkStreamer::remote(1);
+        let mut world = World::default();
+        let tasks = spawn_world_tasks(Arc::new(TerrainGenerator::new(5)));
+        streamer.update(&mut world, &tasks, Vec3::new(8.0, 64.0, 8.0));
+        let mut requested = Vec::new();
+        let started = Instant::now();
+        while requested.len() < 5 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "генерация зависла"
+            );
+            if let Some(WorldJobResult::Generated { column, chunks }) =
+                tasks.recv_timeout(Duration::from_millis(10))
+            {
+                streamer.on_generated(&mut world, column, chunks);
+            }
+            requested.extend(streamer.take_requests());
+        }
+        // Пока сервер не ответил, столбцы не встроены.
+        assert_eq!(streamer.loaded_columns(), 0);
+        let pos = IVec3::new(2, 200, 2);
+        let (chunk_pos, local) = ChunkPos::split(pos);
+        let mut chunk = Chunk::default();
+        chunk.set_local(local, BlockId::GLASS);
+        for column in requested {
+            let stored = if column == IVec2::ZERO {
+                vec![(chunk_pos, chunk.clone())]
+            } else {
+                Vec::new()
+            };
+            streamer.on_remote_column(&mut world, column, stored);
+        }
+        assert_eq!(streamer.loaded_columns(), 5);
+        assert_eq!(world.block(pos), BlockId::GLASS);
+
+        // Ушли далеко: выгруженные столбцы больше не нужны серверу.
+        streamer.update(&mut world, &tasks, Vec3::new(800.0, 64.0, 8.0));
+        let mut forgotten = streamer.take_forgotten();
+        forgotten.sort_by_key(|column| (column.x, column.y));
+        assert_eq!(forgotten.len(), 5);
+        assert!(streamer.take_requests().is_empty());
     }
 
     #[test]
