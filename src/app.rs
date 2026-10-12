@@ -236,7 +236,7 @@ impl Shell {
         renderer.set_volumetric_clouds(settings.volumetric_clouds);
         renderer.set_color_grading(settings.color_grading);
         renderer.set_antialiasing(settings.antialiasing);
-        renderer.set_render_scale(settings.render_scale_fraction());
+        renderer.apply_render_scale(&settings);
 
         Self {
             window,
@@ -377,8 +377,8 @@ impl MenuMode {
                         self.shell.renderer.set_antialiasing(antialiasing);
                     }
                     SettingChange::RenderScale(_) => {
-                        let scale = self.shell.settings.render_scale_fraction();
-                        self.shell.renderer.set_render_scale(scale);
+                        let settings = &self.shell.settings;
+                        self.shell.renderer.apply_render_scale(settings);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();
@@ -1422,8 +1422,7 @@ impl State {
                         self.renderer.set_antialiasing(self.settings.antialiasing);
                     }
                     SettingChange::RenderScale(_) => {
-                        self.renderer
-                            .set_render_scale(self.settings.render_scale_fraction());
+                        self.renderer.apply_render_scale(&self.settings);
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
@@ -2546,7 +2545,8 @@ impl State {
                     "{fps:.0} FPS (запас ~{potential:.0})  кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2})"
                 ));
                 lines.push(format!(
-                    "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс"
+                    "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс  3D {}%",
+                    self.renderer.render_scale_percent()
                 ));
                 if let Some(sections) = gpu_sections_ms {
                     lines.push(format!("GPU: {}", gpu_sections_text(&sections)));

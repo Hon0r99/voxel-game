@@ -85,7 +85,7 @@
 | `src/renderer/mod.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `gpu_timer.rs` | [renderer.md](renderer.md) |
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [performance-plan.md](performance-plan.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |
-| `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
+| `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `dynamic_resolution.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
 | `src/renderer/texture.rs`, `texture_pack.rs`, `placeholder_textures.rs`, `biome_tint.rs`, `assets/textures/` | [renderer-textures.md](renderer-textures.md) |
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |

@@ -4,6 +4,7 @@ mod chunk_pool;
 mod cloud_volume;
 mod clouds;
 mod crosshair;
+mod dynamic_resolution;
 mod font;
 mod gpu_timer;
 mod map_view;
@@ -56,6 +57,7 @@ use crate::world::{
 use cloud_volume::{CloudLight, CloudVolume};
 use clouds::CloudLayer;
 use crosshair::Crosshair;
+use dynamic_resolution::DynamicResolution;
 pub use font::has_glyph;
 pub use gpu_timer::{GpuFrameTime, SECTION_NAMES, SECTIONS as GPU_SECTIONS};
 use gpu_timer::{GpuTimer, Mark};
@@ -468,6 +470,8 @@ pub struct Renderer {
     ssao_enabled: bool,
     /// Доля разрешения экрана для кадра мира (`set_render_scale`).
     render_scale: f32,
+    /// «Разрешение 3D: авто» — доля подбирается по времени GPU (`set_auto_render_scale`).
+    dynamic_resolution: Option<DynamicResolution>,
     /// Объёмные облака; без них — плоский слой `clouds`.
     cloud_volume: CloudVolume,
     volumetric_clouds: bool,
@@ -695,6 +699,7 @@ impl Renderer {
             ssao,
             ssao_enabled: true,
             render_scale: 1.0,
+            dynamic_resolution: None,
             cloud_volume,
             volumetric_clouds: true,
             color_grading: true,
@@ -758,6 +763,41 @@ impl Renderer {
             self.render_scale = scale;
             self.resize_scene_targets();
         }
+    }
+
+    /// «Разрешение 3D» из настроек: ручная доля или «авто».
+    pub fn apply_render_scale(&mut self, settings: &crate::settings::Settings) {
+        self.set_auto_render_scale(settings.auto_render_scale);
+        if !settings.auto_render_scale {
+            self.set_render_scale(settings.render_scale_fraction());
+        }
+    }
+
+    /// Подбирать долю разрешения кадра мира по времени GPU, чтобы кадр укладывался в период
+    /// монитора (`dynamic_resolution`); начинает с текущей доли. Выключение оставляет
+    /// текущую — ручную задаёт `set_render_scale`.
+    pub fn set_auto_render_scale(&mut self, auto: bool) {
+        if auto != self.dynamic_resolution.is_some() {
+            self.dynamic_resolution =
+                auto.then(|| DynamicResolution::new((self.render_scale * 100.0).round() as i32));
+        }
+    }
+
+    /// Текущая доля разрешения кадра мира в процентах.
+    pub fn render_scale_percent(&self) -> i32 {
+        (self.render_scale * 100.0).round() as i32
+    }
+
+    /// Бюджет кадра для динамического разрешения: период монитора окна (60 Гц, если он
+    /// неизвестен).
+    fn frame_budget_ms(&self) -> f64 {
+        let refresh = self
+            .presentation
+            .as_ref()
+            .and_then(|presentation| presentation.window.current_monitor())
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .unwrap_or(60_000);
+        1.0e6 / f64::from(refresh.max(1))
     }
 
     /// Размер кадра мира: экран, умноженный на `render_scale`.
@@ -1133,7 +1173,23 @@ impl Renderer {
             presentation.window.pre_present_notify();
         }
         self.queue.present(frame);
+        self.adjust_render_scale(&stats);
         stats
+    }
+
+    /// Динамическое разрешение: время GPU кадра → новая доля, если пора.
+    fn adjust_render_scale(&mut self, stats: &RenderStats) {
+        let Some(gpu_time) = stats.gpu_time.filter(|_| self.dynamic_resolution.is_some()) else {
+            return;
+        };
+        let budget = self.frame_budget_ms();
+        let Some(control) = &mut self.dynamic_resolution else {
+            return;
+        };
+        if let Some(percent) = control.record(gpu_time.total.as_secs_f64() * 1000.0, budget) {
+            self.render_scale = percent as f32 / 100.0;
+            self.resize_scene_targets();
+        }
     }
 
     /// Записывает и отправляет кадр в `view` с замером времени GPU; показ — у вызывающего.

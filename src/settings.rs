@@ -31,6 +31,9 @@ pub struct Settings {
     pub antialiasing: bool,
     /// Разрешение кадра мира в процентах от экрана (интерфейс — всегда в родном).
     pub render_scale: i32,
+    /// «Разрешение 3D: авто» — доля подбирается по времени GPU (динамическое разрешение);
+    /// `render_scale` — ручное значение, к которому возвращает шаг вниз.
+    pub auto_render_scale: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +51,7 @@ impl Default for Settings {
             color_grading: true,
             antialiasing: false,
             render_scale: 100,
+            auto_render_scale: false,
         }
     }
 }
@@ -68,7 +72,7 @@ pub enum SettingChange {
     ToggleClouds,
     ToggleGrading,
     ToggleAntialiasing,
-    /// Шаг `RENDER_SCALE_STEP` процентов.
+    /// Шаг `RENDER_SCALE_STEP` процентов; за 100 % — «авто».
     RenderScale(i32),
 }
 
@@ -115,7 +119,7 @@ impl Settings {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
              lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\nrender_scale={}\n",
+             color_grading={}\nantialiasing={}\nrender_scale={}\nauto_render_scale={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -127,7 +131,8 @@ impl Settings {
             self.volumetric_clouds,
             self.color_grading,
             self.antialiasing,
-            self.render_scale
+            self.render_scale,
+            self.auto_render_scale
         )
     }
 
@@ -199,6 +204,11 @@ impl Settings {
                         settings.render_scale = v;
                     }
                 }
+                "auto_render_scale" => {
+                    if let Ok(v) = value.parse() {
+                        settings.auto_render_scale = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -229,7 +239,18 @@ impl Settings {
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
             SettingChange::ToggleAntialiasing => self.antialiasing = !self.antialiasing,
             SettingChange::RenderScale(delta) => {
-                self.render_scale += delta * Self::RENDER_SCALE_STEP;
+                let max = Self::RENDER_SCALE_RANGE.1;
+                if self.auto_render_scale {
+                    // Из «авто» вниз — к ручному максимуму.
+                    if delta < 0 {
+                        self.auto_render_scale = false;
+                        self.render_scale = max;
+                    }
+                } else if delta > 0 && self.render_scale >= max {
+                    self.auto_render_scale = true;
+                } else {
+                    self.render_scale += delta * Self::RENDER_SCALE_STEP;
+                }
             }
         }
         self.clamp();
@@ -282,6 +303,7 @@ mod tests {
             color_grading: false,
             antialiasing: false,
             render_scale: 70,
+            auto_render_scale: true,
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 
@@ -292,9 +314,18 @@ mod tests {
         assert_eq!(scaled.render_scale, 50);
         scaled.change(SettingChange::RenderScale(1));
         assert_eq!(scaled.render_scale_fraction(), 0.6);
-        for _ in 0..9 {
+        for _ in 0..4 {
             scaled.change(SettingChange::RenderScale(1));
         }
+        assert_eq!(scaled.render_scale, 100);
+        assert!(!scaled.auto_render_scale);
+        // За 100 % — «авто», шаг вниз из него — снова 100 %.
+        scaled.change(SettingChange::RenderScale(1));
+        assert!(scaled.auto_render_scale);
+        scaled.change(SettingChange::RenderScale(1));
+        assert!(scaled.auto_render_scale);
+        scaled.change(SettingChange::RenderScale(-1));
+        assert!(!scaled.auto_render_scale);
         assert_eq!(scaled.render_scale, 100);
 
         let wild = Settings::parse("view_distance=999\nfov=1\nunknown=5\nsensitivity=abc\n");

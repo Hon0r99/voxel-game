@@ -959,7 +959,11 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleAntialiasing)),
         ),
         (
-            format!("Разрешение 3D: {}%", settings.render_scale),
+            if settings.auto_render_scale {
+                "Разрешение 3D: авто".into()
+            } else {
+                format!("Разрешение 3D: {}%", settings.render_scale)
+            },
             Some((
                 wrap(SettingChange::RenderScale(-1)),
                 wrap(SettingChange::RenderScale(1)),
