@@ -53,6 +53,8 @@ pub enum ParticleKind {
     Firefly,
     /// Розовое сердечко над накормленным животным: медленно всплывает.
     Heart,
+    /// Красная капелька удара по мобу: падает и гаснет.
+    Hit,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +86,7 @@ impl Particle {
             ParticleKind::Leaf { .. } => (1.6, 2.6),
             ParticleKind::Firefly => (0.0, 1.0),
             ParticleKind::Heart => (-1.0, 3.0),
+            ParticleKind::Hit => (16.0, 0.5),
         }
     }
 }
@@ -214,6 +217,73 @@ impl Particles {
         }
     }
 
+    /// Шаг бегущего (или идущего по песку и снегу): `count` крошек блока под ногами
+    /// отлетают назад и вверх от скорости `velocity`.
+    pub fn step(&mut self, feet: Vec3, block: BlockId, velocity: Vec3, count: usize) {
+        let back = -velocity.with_y(0.0).normalize_or_zero();
+        for _ in 0..count {
+            let Some(kind) = self.crumb(block) else {
+                return;
+            };
+            let offset = self.spread() * Vec3::new(0.25, 0.0, 0.25);
+            let velocity = back * (0.8 + self.unit()) + offset * 2.0 + Vec3::Y * (1.2 + self.unit());
+            let (life, size) = (0.35 + self.unit() * 0.3, 0.03 + self.unit() * 0.025);
+            self.push(Particle {
+                kind,
+                position: feet + offset + Vec3::Y * 0.05,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Удар по мобу: красные капельки и маленькое облачко.
+    pub fn hit(&mut self, center: Vec3) {
+        for _ in 0..8 {
+            let offset = self.spread() * 0.25;
+            let velocity = offset * 6.0 + Vec3::Y * (1.5 + self.unit() * 1.5);
+            let (life, size) = (0.4 + self.unit() * 0.3, 0.025 + self.unit() * 0.02);
+            self.push(Particle {
+                kind: ParticleKind::Hit,
+                position: center + offset,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+        for _ in 0..3 {
+            let offset = self.spread() * 0.2;
+            let (life, size) = (0.25 + self.unit() * 0.15, 0.06 + self.unit() * 0.04);
+            self.push(Particle {
+                kind: ParticleKind::Puff,
+                position: center + offset,
+                velocity: offset * 2.0,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
+    /// Кирка бьёт по камню: пара искр с грани.
+    pub fn pick_sparks(&mut self, point: Vec3, normal: Vec3) {
+        for _ in 0..2 {
+            let velocity = normal * (1.5 + self.unit() * 1.5) + self.spread() * 1.5 + Vec3::Y;
+            let life = 0.15 + self.unit() * 0.15;
+            self.push(Particle {
+                kind: ParticleKind::Spark,
+                position: point + normal * 0.03,
+                velocity,
+                age: 0.0,
+                life,
+                size: 0.018,
+            });
+        }
+    }
+
     /// Всплеск при погружении в воду.
     pub fn splash(&mut self, surface: Vec3) {
         for _ in 0..28 {
@@ -324,7 +394,8 @@ impl Particles {
                 | ParticleKind::Smoke
                 | ParticleKind::Puff
                 | ParticleKind::Firefly
-                | ParticleKind::Heart => {
+                | ParticleKind::Heart
+                | ParticleKind::Hit => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.
@@ -683,6 +754,26 @@ mod tests {
             night.update(&world, camera, 1.0 / 60.0);
         }
         assert!(count(&night, is_firefly) <= MAX_FIREFLIES);
+    }
+
+    /// Шаг бегущего бросает крошки назад; удар по мобу — красные капли падают и гаснут.
+    #[test]
+    fn steps_kick_crumbs_back_and_hits_drip_away() {
+        let world = floor_world();
+        let mut particles = Particles::new(3);
+        let feet = Vec3::new(0.5, 62.0, 0.5);
+        particles.step(feet, BlockId::DIRT, Vec3::new(0.0, 0.0, -5.0), 4);
+        assert_eq!(particles.list.len(), 4);
+        assert!(particles.list.iter().all(|p| p.velocity.z > 0.0));
+
+        particles.list.clear();
+        particles.hit(Vec3::new(0.5, 63.0, 0.5));
+        assert!(particles.list.iter().any(|p| p.kind == ParticleKind::Hit));
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        for _ in 0..90 {
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        assert!(!particles.list.iter().any(|p| p.kind == ParticleKind::Hit));
     }
 
     #[test]

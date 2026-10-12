@@ -113,7 +113,7 @@ Pixel Perfection, если в паке есть.
 **Документы.** [world-generation.md](world-generation.md), [world-meshing.md](world-meshing.md),
 [world-blocks-chunks.md](world-blocks-chunks.md), [gameplay.md](gameplay.md).
 
-## 6. Частицы движения и удара (п. 17, 19)
+## 6. Частицы движения и удара (п. 17, 19) ✅
 
 - Бег по земле — крошки блока под ногами (≈ 8/с), ходьба по снегу и песку — реже.
 - Удар по мобу — крошки красного «урона» и короткое белое пятно; удар киркой по камню и

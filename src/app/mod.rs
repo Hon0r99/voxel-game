@@ -32,12 +32,14 @@ use crate::{
         WeatherChange, WeatherHud,
     },
     input::InputState,
-    items::{ClickButton, ItemId},
+    items::{ClickButton, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
     mob_models::{mob_boxes, player_boxes, player_item},
     net::{
         ClientLink,
-        protocol::{Action, Aim, ClientMessage, CreativeCommand, MobView, PlayerId, Welcome},
+        protocol::{
+            Action, Aim, ClientMessage, CreativeCommand, EntityId, MobView, PlayerId, Welcome,
+        },
         snapshots::{Sampled, Snapshots},
         tcp,
     },
@@ -93,6 +95,18 @@ const MESH_DISPATCH_BUDGET: Duration = Duration::from_millis(2);
 
 /// Время кадра на отправку столбцов на пересчёт света (сбор ссылок на чанки — дёшево).
 const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
+
+/// Скорость бега другого игрока: быстрее — шаги поднимают крошки (ходьба — 4.3).
+const SPRINT_SPEED: f32 = 5.0;
+
+/// Крошек из-под ног за шаг: при беге — всегда, при ходьбе — только по сыпучему.
+fn step_crumbs(material: Material, sprinting: bool) -> usize {
+    match (sprinting, material) {
+        (true, _) => 4,
+        (false, Material::Sand | Material::Snow) => 2,
+        _ => 0,
+    }
+}
 
 /// Стадия трещин 0–9 по доле добычи.
 pub(super) fn crack_stage(progress: f32) -> u8 {
@@ -598,6 +612,10 @@ struct State {
     /// прошло с начала замаха.
     hand: Hand,
     remote_swings: HashMap<PlayerId, (u16, f32)>,
+    /// Фаза шага других игроков с прошлого кадра (крошки из-под ног бегущих) и вспышка
+    /// удара мобов (новый удар — частицы).
+    remote_steps: HashMap<PlayerId, f32>,
+    mob_hurt: HashMap<EntityId, f32>,
     selection_changed: Instant,
     /// Короткая подсказка над хотбаром (режим, скорость полёта, время) и когда она появилась.
     notice: Option<(String, Instant)>,
@@ -847,6 +865,8 @@ impl State {
             mining: None,
             hand: Hand::default(),
             remote_swings: HashMap::new(),
+            remote_steps: HashMap::new(),
+            mob_hurt: HashMap::new(),
             selection_changed: Instant::now(),
             notice: None,
             last_jump_press: None,
@@ -1887,6 +1907,7 @@ impl State {
             self.mob_hearts(dt);
             self.update_particles(dt);
             self.update_hands(dt);
+            self.entity_effects(dt);
         }
         self.send_move_if_due();
         self.audio.update(dt);
@@ -2336,6 +2357,27 @@ impl State {
             && let Some(material) = Material::of(self.world.block(pos))
         {
             self.audio.play(Sound::Hit(material));
+            // Кирка по камню и рудам высекает искры.
+            let pickaxe = held.is_some_and(|item| {
+                matches!(item.def().kind, ItemKind::Tool(ToolKind::Pickaxe, _))
+            });
+            if pickaxe
+                && material == Material::Stone
+                && let Some(hit) = &self.target
+            {
+                // Точка попадания взгляда на грани.
+                let normal = hit.normal.as_vec3();
+                let face = pos.as_vec3() + Vec3::splat(0.5) + normal * 0.5;
+                let (eye, forward) = (self.camera.position, self.camera.forward());
+                let along = forward.dot(normal);
+                let point = if along.abs() > 1e-3 {
+                    eye + forward * ((face - eye).dot(normal) / along)
+                } else {
+                    face
+                };
+                let point = point.clamp(pos.as_vec3(), pos.as_vec3() + Vec3::ONE);
+                self.particles.pick_sparks(point, normal);
+            }
         }
         if progress >= 1.0 {
             self.break_block();
@@ -2404,8 +2446,54 @@ impl State {
         }
         self.stride = 0.0;
         let below = (self.player.position - Vec3::Y * 0.1).floor().as_ivec3();
-        if let Some(material) = Material::of(self.world.block(below)) {
+        let block = self.world.block(below);
+        if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Step(material));
+            let crumbs = step_crumbs(material, self.input.movement().sprint);
+            self.particles
+                .step(self.player.position, block, self.player.velocity, crumbs);
+        }
+    }
+
+    /// Частицы от чужих действий по снимкам: крошки из-под ног бегущих игроков (шаг —
+    /// каждые полпериода фазы ходьбы) и брызги удара по мобу (вспышка удара выросла).
+    fn entity_effects(&mut self, dt: f32) {
+        let players = &self.entities.players;
+        self.remote_steps
+            .retain(|id, _| players.iter().any(|player| player.id == *id));
+        for index in 0..self.entities.players.len() {
+            let player = self.entities.players[index];
+            let before = self
+                .remote_steps
+                .insert(player.id, player.walk_phase)
+                .unwrap_or(player.walk_phase);
+            let step = (player.walk_phase / std::f32::consts::PI).floor()
+                != (before / std::f32::consts::PI).floor();
+            // Фаза растёт на 3 за блок пути (`Server::move_player`).
+            let speed = (player.walk_phase - before) / 3.0 / dt.max(1e-3);
+            if step && !player.sleeping {
+                let below = self
+                    .world
+                    .block((player.position - Vec3::Y * 0.1).floor().as_ivec3());
+                if let Some(material) = Material::of(below) {
+                    let crumbs = step_crumbs(material, speed > SPRINT_SPEED);
+                    let forward = Vec3::new(player.yaw.sin(), 0.0, -player.yaw.cos());
+                    self.particles
+                        .step(player.position, below, forward * speed, crumbs);
+                }
+            }
+        }
+
+        let mobs = &self.entities.mobs;
+        self.mob_hurt
+            .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
+        for index in 0..self.entities.mobs.len() {
+            let mob = self.entities.mobs[index];
+            let before = self.mob_hurt.insert(mob.id, mob.hurt).unwrap_or(mob.hurt);
+            if mob.hurt > before + 0.05 {
+                let height = mob.kind.size().1 * mob.scale();
+                self.particles.hit(mob.position + Vec3::Y * height * 0.6);
+            }
         }
     }
 

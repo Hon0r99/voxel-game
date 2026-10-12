@@ -97,6 +97,11 @@ impl ParticleInstance {
                     [0.9 * light, 0.85 * light, 0.75 * light, alpha],
                 )
             }
+            ParticleKind::Hit => Self::soft(
+                position,
+                particle.size,
+                [0.75 * light, 0.06 * light, 0.05 * light, fade],
+            ),
             ParticleKind::Heart => Self::soft(
                 position,
                 particle.size,
