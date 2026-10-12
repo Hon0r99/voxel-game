@@ -110,6 +110,9 @@ const DOUBLE_TAP: Duration = Duration::from_millis(300);
 
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
 
+/// Как часто клиент со свёрнутым окном разбирает сообщения сервера и шлёт своё положение.
+const OCCLUDED_NETWORK_PERIOD: Duration = Duration::from_millis(100);
+
 /// Через сколько повторить кадр, если поверхность недоступна, а winit не сообщил о перекрытии окна.
 const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
 
@@ -550,6 +553,8 @@ struct State {
     /// Последний принятый перенос с сервера.
     teleport: u32,
     last_move: Instant,
+    /// Когда сервер присылал что-нибудь последний раз.
+    last_heard: Instant,
     /// Падение, о котором сервер ещё не знает.
     pending_fall: Option<f32>,
     /// Пауза, о которой знает сервер.
@@ -809,6 +814,7 @@ impl State {
             predicted: HashMap::new(),
             teleport: 0,
             last_move: Instant::now(),
+            last_heard: Instant::now(),
             pending_fall: None,
             paused_sent: false,
             disconnected: None,
@@ -965,12 +971,8 @@ impl State {
         if screen == Screen::Inventory && self.screen != Screen::Inventory {
             self.audio.play(Sound::InventoryOpen);
         }
-        let paused = screen == Screen::Paused;
-        if paused != self.paused_sent {
-            self.paused_sent = paused;
-            self.link.send(ClientMessage::Pause(paused));
-        }
         self.screen = screen;
+        self.sync_pause();
         self.input.reset();
         self.attack_held = false;
         self.mining = None;
@@ -2372,6 +2374,7 @@ impl State {
         }
         self.occluded = occluded;
         tracing::debug!(occluded, "Видимость окна изменилась");
+        self.sync_pause();
         if !occluded {
             self.last_frame = Instant::now();
             self.frame_stats = FrameStats::new();
@@ -2657,7 +2660,16 @@ impl ApplicationHandler for App {
             }
             Some(Mode::Game(state)) => {
                 if state.occluded {
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    // Кадры не рисуются, но связь с сервером идёт: сообщения не копятся,
+                    // сервер видит, что игрок на месте.
+                    state.network_idle();
+                    if state.disconnected.is_some() {
+                        self.leave_world();
+                        return;
+                    }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(
+                        Instant::now() + OCCLUDED_NETWORK_PERIOD,
+                    ));
                     return;
                 }
                 if state.retry_at.is_none() && !state.vsync {

@@ -347,3 +347,46 @@ fn threaded_server_serves_a_generating_client() {
     let (_, chunk) = chunks.iter().find(|(pos, _)| *pos == chunk_pos).unwrap();
     assert_eq!(chunk.get_local(local), BlockId::AIR);
 }
+
+#[test]
+fn survival_players_cannot_teleport() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    // Хозяин в творческом режиме — переключиться на выживание.
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::ToggleMode,
+    });
+    let state = harness.wait(&host, |message| match message {
+        ServerMessage::PlayerState(state) if state.ack == 1 => Some(state),
+        _ => None,
+    });
+    assert_eq!(state.mode, GameMode::Survival);
+
+    let step = welcome.position + glam::Vec3::new(3.0, 0.0, 0.0);
+    host.send(ClientMessage::Move(PlayerMove {
+        position: step,
+        ..PlayerMove::default()
+    }));
+    host.send(ClientMessage::Move(PlayerMove {
+        position: welcome.position + glam::Vec3::new(500.0, 0.0, 0.0),
+        ..PlayerMove::default()
+    }));
+    let (id, position) = harness.wait(&host, |message| match message {
+        ServerMessage::Teleport { id, position } => Some((id, position)),
+        _ => None,
+    });
+    assert_eq!(id, 1);
+    assert!(position.distance(step) < 1e-4, "{position}");
+
+    // Старые положения после переноса не принимаются, новые — с его номером.
+    host.send(ClientMessage::Move(PlayerMove {
+        position: step + glam::Vec3::X,
+        teleport: 0,
+        ..PlayerMove::default()
+    }));
+    harness.step();
+    let player = harness.server.players().next().unwrap();
+    assert!(player.position.distance(step) < 1e-4);
+}

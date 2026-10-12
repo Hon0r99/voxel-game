@@ -72,6 +72,12 @@ const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 const RESULTS_BUDGET: Duration = Duration::from_millis(4);
 const LIGHT_BUDGET: Duration = Duration::from_millis(2);
 const MAX_NAME_CHARS: usize = 16;
+/// Столько без сообщений от игрока — связь пропала; без приветствия — меньше.
+const CLIENT_SILENCE: Duration = Duration::from_secs(30);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Больше этого игрок в выживании за одно сообщение не перемещается (падение — 3 блока
+/// за 50 мс, долгий кадр — до секунды падения). Дальше — перенос обратно.
+const MAX_STEP: f32 = 64.0;
 const MAX_CHAT_CHARS: usize = 256;
 
 /// Что открыть и как.
@@ -162,6 +168,10 @@ enum Target {
 struct Connection {
     outgoing: Sender<ServerMessage>,
     player: Option<Box<ServerPlayer>>,
+    /// Когда от клиента приходило что-нибудь последний раз.
+    last_heard: Instant,
+    /// Когда подключился — без приветствия долго не держим.
+    connected: Instant,
     /// Отправка не удалась — клиент ушёл; подключение закроется в конце прохода.
     closed: bool,
 }
@@ -497,6 +507,8 @@ impl Server {
                     Connection {
                         outgoing,
                         player: None,
+                        last_heard: Instant::now(),
+                        connected: Instant::now(),
                         closed: false,
                     },
                 );
@@ -533,6 +545,7 @@ impl Server {
         let Some(connection) = self.connections.get_mut(&id) else {
             return;
         };
+        connection.last_heard = Instant::now();
         let Some(mut player) = connection.player.take() else {
             if let ClientMessage::Hello { protocol, name } = message {
                 self.join(id, protocol, name);
@@ -702,6 +715,16 @@ impl Server {
         {
             return;
         }
+        if !player.gameplay.is_creative()
+            && !player.dead
+            && player.sleep.is_none()
+            && movement.position.distance(player.position) > MAX_STEP
+        {
+            tracing::warn!(name = %player.name, "Слишком далёкий шаг, игрок возвращён");
+            let back = player.position;
+            self.teleport(player, back);
+            return;
+        }
         if player.sleep.is_none() && !player.dead {
             let stride = (movement.position - player.position).with_y(0.0).length();
             if stride < 10.0 {
@@ -868,8 +891,38 @@ impl Server {
             self.update_mobs(dt);
         }
         self.send_snapshots();
+        self.drop_silent();
         if self.last_autosave.elapsed() >= AUTOSAVE_INTERVAL {
             self.save(false);
+        }
+    }
+
+    /// Клиенты шлют положение 20 раз в секунду, свёрнутые — 10: долгая тишина — связь
+    /// пропала. Подключение без приветствия держится недолго.
+    fn drop_silent(&mut self) {
+        let silent: Vec<ConnectionId> = self
+            .connections
+            .iter()
+            .filter(|(_, connection)| {
+                let limit = if connection.player.is_some() {
+                    CLIENT_SILENCE
+                } else {
+                    HELLO_TIMEOUT
+                };
+                connection.last_heard.elapsed() > limit
+                    || (connection.player.is_none() && connection.connected.elapsed() > limit)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in silent {
+            tracing::info!(id, "Клиент не отвечает, отключение");
+            self.queue_to(
+                id,
+                ServerMessage::Disconnect {
+                    reason: "Нет ответа от клиента".into(),
+                },
+            );
+            self.disconnect(id);
         }
     }
 

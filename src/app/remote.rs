@@ -29,6 +29,8 @@ const MOVE_PERIOD: Duration = Duration::from_millis(50);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Звуки в мире слышны в этом радиусе.
 const HEARING: f32 = 24.0;
+/// Столько без сообщений сервера — связь потеряна.
+const SERVER_SILENCE: Duration = Duration::from_secs(30);
 
 /// Войти на сервер под именем `name`: приветствие или причина отказа.
 pub fn handshake(link: &ClientLink, name: &str) -> Result<Welcome, String> {
@@ -112,7 +114,10 @@ impl State {
     pub(super) fn poll_server(&mut self) {
         loop {
             match self.link.try_recv() {
-                Ok(Some(message)) => self.handle_message(message),
+                Ok(Some(message)) => {
+                    self.last_heard = Instant::now();
+                    self.handle_message(message);
+                }
                 Ok(None) => break,
                 Err(_) => {
                     self.disconnected
@@ -121,7 +126,28 @@ impl State {
                 }
             }
         }
+        // Сервер шлёт время каждый тик: тишина — значит, он завис или сеть пропала.
+        if self.last_heard.elapsed() > SERVER_SILENCE {
+            self.disconnected
+                .get_or_insert_with(|| "Сервер не отвечает".into());
+        }
         self.entities = self.snapshots.sample();
+    }
+
+    /// Окно свёрнуто: только связь — приём сообщений и своё положение.
+    pub(super) fn network_idle(&mut self) {
+        self.poll_server();
+        self.send_move_if_due();
+    }
+
+    /// Пауза у сервера: меню паузы или свёрнутое окно. Одиночная игра в это время стоит,
+    /// сетевая — нет (сервер стоит, только когда в паузе все).
+    pub(super) fn sync_pause(&mut self) {
+        let paused = self.screen == Screen::Paused || self.occluded;
+        if paused != self.paused_sent {
+            self.paused_sent = paused;
+            self.link.send(ClientMessage::Pause(paused));
+        }
     }
 
     fn handle_message(&mut self, message: ServerMessage) {
