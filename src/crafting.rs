@@ -94,6 +94,12 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::FURNACE,
                 1,
             ),
+            shaped(
+                &[" S ", "SCS", "LLL"],
+                &[('S', stick), ('C', Item(ItemId::COAL)), ('L', AnyLog)],
+                ItemId::CAMPFIRE,
+                1,
+            ),
         ];
 
         // Три блока в ряд — шесть полублоков.
@@ -264,6 +270,17 @@ mod tests {
         let c = Some(ItemId::COBBLESTONE);
         let cells = [c, c, c, c, None, c, c, c, c];
         assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::FURNACE, 1)));
+    }
+
+    #[test]
+    fn sticks_coal_and_logs_make_campfire() {
+        let (s, c, l) = (
+            Some(ItemId::STICK),
+            Some(ItemId::COAL),
+            Some(ItemId::OAK_LOG),
+        );
+        let cells = [None, s, None, s, c, s, l, l, l];
+        assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::CAMPFIRE, 1)));
     }
 
     #[test]

@@ -241,6 +241,25 @@ impl Server {
             return;
         }
         let targeted = hit.map(|(pos, _)| self.world.block(pos));
+        let held = player
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        if let (Some((pos, _)), Some(block)) = (hit, targeted)
+            && let Some(toggled) = gameplay::campfire_toggle(block, held)
+        {
+            self.world.set_block(pos, toggled);
+            self.sound_at(
+                Sound::Hit(Material::Wood),
+                pos.as_vec3() + Vec3::splat(0.5),
+                None,
+            );
+            if toggled == BlockId::CAMPFIRE_OFF {
+                self.wear_held(player, 1);
+            }
+            return;
+        }
         if let Some((pos, _)) = hit
             && let Some((head, _, facing)) = sleep::bed_at(&self.world, pos)
         {
@@ -258,11 +277,6 @@ impl Server {
             player.gameplay.open_crafting(3);
             return;
         }
-        let held = player
-            .gameplay
-            .inventory
-            .selected_stack()
-            .map(|stack| stack.item);
         match (held.map(|item| item.def().kind), hit) {
             // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
             (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {

@@ -96,6 +96,10 @@ impl Player {
         self.touches(world, BlockId::LAVA)
     }
 
+    pub fn in_fire(&self, world: &World) -> bool {
+        self.touches(world, BlockId::CAMPFIRE)
+    }
+
     /// Перенос игрока (возрождение): скорость и падение сбрасываются.
     pub fn teleport(&mut self, position: Vec3) {
         self.position = position;

@@ -103,6 +103,7 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::FENCE => (2.0, Some(Axe), None),
         BlockId::DOOR => (3.0, Some(Axe), None),
         BlockId::LADDER => (0.4, Some(Axe), None),
+        BlockId::CAMPFIRE | BlockId::CAMPFIRE_OFF => (2.0, Some(Axe), None),
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
         | BlockId::SPRUCE_LEAVES
@@ -392,10 +393,37 @@ impl Gameplay {
     }
 }
 
+/// Костёр от правой кнопки: лопата тушит горящий, факел зажигает потухший. `None` —
+/// с этим предметом костёр не меняется.
+pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> {
+    let held = held?;
+    match (block, held.def().kind) {
+        (BlockId::CAMPFIRE, ItemKind::Tool(ToolKind::Shovel, _)) => Some(BlockId::CAMPFIRE_OFF),
+        (BlockId::CAMPFIRE_OFF, _) if held == ItemId::TORCH => Some(BlockId::CAMPFIRE),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::block::WHEAT_STAGES;
+
+    #[test]
+    fn shovel_puts_out_campfire_and_torch_lights_it() {
+        let shovel = ItemId::tool(ToolKind::Shovel, crate::items::ToolTier::Wood);
+        assert_eq!(
+            campfire_toggle(BlockId::CAMPFIRE, Some(shovel)),
+            Some(BlockId::CAMPFIRE_OFF)
+        );
+        assert_eq!(
+            campfire_toggle(BlockId::CAMPFIRE_OFF, Some(ItemId::TORCH)),
+            Some(BlockId::CAMPFIRE)
+        );
+        assert_eq!(campfire_toggle(BlockId::CAMPFIRE, Some(ItemId::TORCH)), None);
+        assert_eq!(campfire_toggle(BlockId::CAMPFIRE_OFF, None), None);
+        assert_eq!(campfire_toggle(BlockId::STONE, Some(shovel)), None);
+    }
 
     #[test]
     fn survival_collects_drops_and_spends_blocks() {

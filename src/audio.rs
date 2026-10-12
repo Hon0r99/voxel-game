@@ -110,6 +110,8 @@ impl Material {
             | BlockId::JUNGLE_TRUNK
             | BlockId::JUNGLE_BRANCH
             | BlockId::TWIGS
+            | BlockId::CAMPFIRE
+            | BlockId::CAMPFIRE_OFF
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES

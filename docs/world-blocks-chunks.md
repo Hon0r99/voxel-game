@@ -72,6 +72,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `Door { upper, facing, open }` | пластина 3/16: закрытая — у края со стороны игрока (`facing.opposite()`), открытая — у петель слева (`facing.left()`) | нет |
 | `Tufts` | низкая трава: пучки строит `build_decor` только у чанков рядом с игроком, в основном меше нет | нет |
 | `Parts(&[Cuboid])` | неподвижный набор параллелепипедов: камешки, веточки, клевер | нет |
+| `Campfire { lit }` | брёвна колодцем `CAMPFIRE_LOGS` (твёрдые); у горящего мешер добавляет пламя-«крестик» | нет |
 
 `BlockShape::is_ground_cover` (`Cross`, `Tufts`, `Parts`) — мелкое на земле: ломается с
 опорой снизу (`Server::break_block`) и не считается поверхностью (`World::surface_height`).

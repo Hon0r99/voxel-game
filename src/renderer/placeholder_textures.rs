@@ -259,6 +259,8 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DoorItem
         | TextureId::FenceItem => woodwork(texture, x * 16 / size, y * 16 / size, n),
         TextureId::Clover => clover(x * 16 / size, y * 16 / size),
+        TextureId::CampfireFlame => flame(x * 16 / size, y * 16 / size).unwrap_or(CLEAR),
+        TextureId::CampfireItem => campfire_icon(x * 16 / size, y * 16 / size),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::Crack0
@@ -845,4 +847,42 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Язык пламени во весь рост текстуры: широкий у основания, острый вверху; жёлтая
+/// сердцевина, оранжевые и красные края. `None` — вне пламени.
+fn flame(x: u32, y: u32) -> Option<[u8; 4]> {
+    let height = 1.0 - y as f32 / 15.0;
+    let width = 6.5 * (1.0 - height).powf(0.7) + 0.6;
+    let jitter = (noise(x / 2, y / 3, 5900) - 0.5) * 2.5;
+    let away = (x as f32 - 7.5).abs() + jitter * height;
+    if away > width || y < 1 {
+        return None;
+    }
+    let core = 1.0 - away / width;
+    let color = if core > 0.55 && height < 0.75 {
+        [255, 236, 140]
+    } else if core > 0.25 {
+        [250, 160, 40]
+    } else {
+        [215, 70, 25]
+    };
+    Some(opaque(color))
+}
+
+/// Иконка костра: два бревна накрест и пламя над ними.
+fn campfire_icon(x: u32, y: u32) -> [u8; 4] {
+    let (fx, fy) = (x as i32, y as i32);
+    let log = (11..=14).contains(&fy) && ((fx - fy + 9).abs() <= 1 || (fx + fy - 24).abs() <= 1);
+    if log && (1..=14).contains(&fx) {
+        return opaque(tint(BARK, 0.8 + 0.25 * noise(x, y, 6000)));
+    }
+    // Пламя — вдвое уже, в верхних 12 рядах.
+    if (4..12).contains(&x)
+        && y <= 11
+        && let Some(color) = flame((x - 4) * 2, y * 15 / 11)
+    {
+        return color;
+    }
+    CLEAR
 }

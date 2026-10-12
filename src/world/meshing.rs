@@ -672,6 +672,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                         | BlockShape::Ladder { .. }
                         | BlockShape::Door { .. }
                         | BlockShape::Parts(_)
+                        | BlockShape::Campfire { .. }
                 ) {
                     continue;
                 }
@@ -700,11 +701,11 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
             for x in 0..SIZE as i32 {
                 let cell = IVec3::new(x, y, z);
                 let def = neighborhood.get(cell).def();
-                if def.shape != BlockShape::Cross {
-                    continue;
-                }
-                let Some(textures) = def.textures else {
-                    continue;
+                // Пламя горящего костра — тот же «крестик» над брёвнами.
+                let layer = match (def.shape, def.textures) {
+                    (BlockShape::Cross, Some(textures)) => textures[0].layer(),
+                    (BlockShape::Campfire { lit: true }, _) => TextureId::CampfireFlame.layer(),
+                    _ => continue,
                 };
                 let packed = neighborhood.light(cell);
                 let light = CornerLight {
@@ -715,7 +716,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                 let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
                 parts.cutout().push_cross(
                     cell.as_uvec3(),
-                    textures[0].layer(),
+                    layer,
                     light,
                     def.waves,
                     lowered,

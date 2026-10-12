@@ -57,6 +57,7 @@ var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_VARIED: u32 = 4u;
+const LAYER_FLOWING: u32 = 8u;
 
 fn layer_has(layer: u32, flag: u32) -> bool {
     return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
@@ -183,7 +184,8 @@ fn fs_beyond(input: VertexOutput) -> @location(0) vec4<f32> {
 
 fn shade(input: VertexOutput) -> vec4<f32> {
     let layer = band_layer(input);
-    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), layer == WATER_LAYER);
+    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), layer == WATER_LAYER)
+        + select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.011, frame.time * -0.007), layer_has(layer, LAYER_FLOWING));
     let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
     var tint = vec3<f32>(1.0);

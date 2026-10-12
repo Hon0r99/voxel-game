@@ -98,6 +98,8 @@ enum Emitter {
     Furnace,
     /// Лава с воздухом сверху.
     Lava,
+    /// Горящий костёр: столб дыма и искры.
+    Campfire,
 }
 
 pub struct Particles {
@@ -452,7 +454,12 @@ impl Particles {
                         continue;
                     };
                     let palette = chunk.palette();
-                    let wanted = [BlockId::TORCH, BlockId::FURNACE_LIT, BlockId::LAVA];
+                    let wanted = [
+                        BlockId::TORCH,
+                        BlockId::FURNACE_LIT,
+                        BlockId::LAVA,
+                        BlockId::CAMPFIRE,
+                    ];
                     if !palette.iter().any(|block| wanted.contains(block)) {
                         continue;
                     }
@@ -468,6 +475,9 @@ impl Particles {
                                     }
                                     BlockId::FURNACE_LIT => {
                                         self.emitters.push((world_pos, Emitter::Furnace))
+                                    }
+                                    BlockId::CAMPFIRE => {
+                                        self.emitters.push((world_pos, Emitter::Campfire))
                                     }
                                     BlockId::LAVA
                                         if world.block(world_pos + IVec3::Y) == BlockId::AIR =>
@@ -518,6 +528,35 @@ impl Particles {
                             age: 0.0,
                             life: 0.5,
                             size: 0.03,
+                        });
+                    }
+                }
+                Emitter::Campfire => {
+                    let center = base + Vec3::new(0.5, 0.6, 0.5);
+                    if self.unit() < dt * 4.0 {
+                        let offset = self.spread() * Vec3::new(0.15, 0.0, 0.15);
+                        let velocity = Vec3::Y * (0.9 + self.unit() * 0.4) + self.spread() * 0.06;
+                        let life = 3.0 + self.unit() * 1.5;
+                        let size = 0.08 + self.unit() * 0.04;
+                        self.push(Particle {
+                            kind: ParticleKind::Smoke,
+                            position: center + Vec3::Y * 0.4 + offset,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size,
+                        });
+                    }
+                    if self.unit() < dt * 2.5 {
+                        let velocity = Vec3::Y * (1.0 + self.unit()) + self.spread() * 0.4;
+                        let life = 0.6 + self.unit() * 0.6;
+                        self.push(Particle {
+                            kind: ParticleKind::Spark,
+                            position: center,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size: 0.025,
                         });
                     }
                 }

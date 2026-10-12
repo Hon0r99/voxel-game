@@ -207,11 +207,14 @@ pub enum TextureId {
     Clover,
     BrownMushroom,
     RedMushroom,
+    // Костёр.
+    CampfireFlame,
+    CampfireItem,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 137] = [
+    pub const ALL: [TextureId; 139] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -349,6 +352,8 @@ impl TextureId {
         TextureId::Clover,
         TextureId::BrownMushroom,
         TextureId::RedMushroom,
+        TextureId::CampfireFlame,
+        TextureId::CampfireItem,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -380,6 +385,7 @@ impl TextureId {
         matches!(
             self,
             Leaves
+                | CampfireFlame
                 | Clover
                 | BrownMushroom
                 | RedMushroom
@@ -542,6 +548,9 @@ impl BlockId {
     pub const CLOVER: Self = Self(125);
     pub const BROWN_MUSHROOM: Self = Self(126);
     pub const RED_MUSHROOM: Self = Self(127);
+    /// Горящий костёр: светит, дымит, обжигает; лопата тушит, факел зажигает.
+    pub const CAMPFIRE: Self = Self(128);
+    pub const CAMPFIRE_OFF: Self = Self(129);
     const FIRST_LADDER: u16 = 102;
     const FIRST_DOOR: u16 = 106;
     /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
@@ -707,6 +716,8 @@ pub enum BlockShape {
     Tufts,
     /// Неподвижный набор параллелепипедов (камешки, веточки, клевер).
     Parts(&'static [Cuboid]),
+    /// Костёр: брёвна колодцем, у горящего — пламя «крестиком» (`CampfireFlame`).
+    Campfire { lit: bool },
 }
 
 impl BlockShape {
@@ -1012,6 +1023,30 @@ impl BlockDef {
         def
     }
 
+    /// Костёр: твёрдые брёвна (на них можно встать), свет проходит; горящий светит.
+    const fn campfire(lit: bool) -> Self {
+        Self {
+            name: if lit { "Костёр" } else { "Потухший костёр" },
+            shape: BlockShape::Campfire { lit },
+            opaque: false,
+            solid: true,
+            targetable: true,
+            light_filter: 0,
+            light_emission: if lit { 15 } else { 0 },
+            layer: RenderLayer::Opaque,
+            textures: Some([
+                TextureId::LogSide,
+                TextureId::LogSide,
+                TextureId::LogTop,
+                TextureId::LogTop,
+                TextureId::LogSide,
+                TextureId::LogSide,
+            ]),
+            waves: false,
+            wood: false,
+        }
+    }
+
     /// Гриб — «крестик» без качания.
     const fn mushroom(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::plant(name, texture);
@@ -1074,7 +1109,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 128] = [
+static BLOCKS: [BlockDef; 130] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -1319,6 +1354,8 @@ static BLOCKS: [BlockDef; 128] = [
     BlockDef::ground_parts("Клевер", TextureId::Clover, &CLOVER_PARTS),
     BlockDef::mushroom("Бурый гриб", TextureId::BrownMushroom),
     BlockDef::mushroom("Красный гриб", TextureId::RedMushroom),
+    BlockDef::campfire(true),
+    BlockDef::campfire(false),
 ];
 
 const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {

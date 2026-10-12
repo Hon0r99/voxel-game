@@ -198,6 +198,8 @@ fn source(texture: TextureId) -> Option<Source> {
         | Crack9 => None,
         // Мелочи на земле в наборе файлов пака нет — процедурные.
         Clover | BrownMushroom | RedMushroom => None,
+        // Пламени и иконки костра в наборе файлов пака нет.
+        CampfireFlame | CampfireItem => None,
     }
 }
 

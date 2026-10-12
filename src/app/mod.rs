@@ -1127,8 +1127,14 @@ impl State {
             return;
         };
         let block = self.world.block(pos);
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
         if fixtures::door_at(&self.world, pos).is_some()
             || sleep::bed_at(&self.world, pos).is_some()
+            || gameplay::campfire_toggle(block, held).is_some()
         {
             return;
         }

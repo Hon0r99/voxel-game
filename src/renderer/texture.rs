@@ -14,14 +14,17 @@ pub const MAX_LAYERS: usize = 256;
 pub const LAYER_TINTED: u32 = 1;
 pub const LAYER_EMISSIVE: u32 = 2;
 pub const LAYER_VARIED: u32 = 4;
+/// Текстура медленно течёт (лава): сдвиг UV по времени.
+pub const LAYER_FLOWING: u32 = 8;
 
-/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, `VARIED_TEXTURES`.
+/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, `VARIED_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
     let mut flags = [0u32; MAX_LAYERS];
-    let lists: [(&[TextureId], u32); 3] = [
+    let lists: [(&[TextureId], u32); 4] = [
         (&super::biome_tint::TINTED_TEXTURES, LAYER_TINTED),
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
         (&super::VARIED_TEXTURES, LAYER_VARIED),
+        (&[TextureId::Lava], LAYER_FLOWING),
     ];
     for (textures, flag) in lists {
         for texture in textures {

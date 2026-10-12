@@ -87,6 +87,7 @@ var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_VARIED: u32 = 4u;
+const LAYER_FLOWING: u32 = 8u;
 
 fn layer_has(layer: u32, flag: u32) -> bool {
     return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
@@ -302,8 +303,9 @@ struct Shaded {
 
 // Цвет текстуры грани без решений об отбрасывании.
 fn surface_texture(input: VertexOutput) -> vec4<f32> {
-    // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
-    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
+    // Вода медленно течёт, лава — ещё медленнее: сдвиг UV по времени (текстура повторяется).
+    let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER)
+        + select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.011, frame.time * -0.007), layer_has(input.layer, LAYER_FLOWING));
     let uv = input.uv + flow;
     // Производные — до ветвления (в неоднородном потоке они не определены).
     var ddx = dpdx(uv);
@@ -462,7 +464,7 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
 
     var rgb = color.rgb * biome_tint(input.layer, input.world_position) * light;
     if emissive {
-        rgb *= emission(color.rgb);
+        rgb *= emission(color.rgb, flicker(input));
     }
     if !emissive && input.layer != WATER_LAYER {
         rgb = wet_surface(rgb, input.world_position, input.face, openness);
@@ -624,10 +626,22 @@ fn is_emissive(layer: u32) -> bool {
 }
 
 // Множитель яркости светящегося пикселя: яркие (пламя, лава) выходят за порог свечения
-// bloom, тёмные (камень печи, древко факела) остаются как есть.
-fn emission(color: vec3<f32>) -> f32 {
+// bloom, тёмные (камень печи, древко факела) остаются как есть. `flicker` — мерцание.
+fn emission(color: vec3<f32>, flicker: f32) -> f32 {
     let brightest = max(color.r, max(color.g, color.b));
-    return 1.0 + EMISSIVE_GLOW * smoothstep(0.45, 0.85, brightest);
+    return 1.0 + EMISSIVE_GLOW * flicker * smoothstep(0.45, 0.85, brightest);
+}
+
+// Мерцание огня ~0.55..1.35: волны яркости бегут по текселям вверх, у каждого блока своя
+// фаза — пламя «пляшет» без кадров анимации в текстуре.
+fn flicker(input: VertexOutput) -> f32 {
+    let texel = floor(fract(input.uv) * TEXTURE_SIZE);
+    let cell = floor(input.world_position);
+    let phase = fract(sin(dot(cell, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547) * 6.283;
+    let t = frame.time;
+    return 0.95
+        + 0.25 * sin(t * 9.0 + texel.y * 1.1 + texel.x * 0.4 + phase)
+        + 0.15 * sin(t * 14.3 + texel.y * 2.3 - texel.x * 0.9 + phase * 1.7);
 }
 
 // Проход теней: только глубина из положения светила.

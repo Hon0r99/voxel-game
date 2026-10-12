@@ -33,8 +33,8 @@
   в точке взгляда на грани), `rain_splashes(dt, rate, point)` (капли по точкам
   `WeatherView::splash_point`, `splash_rate` = 90·дождь в секунду).
 - Источники (`read_emitters`, раз в `EMITTER_PERIOD` = 0.5 с): чанки ±`EMITTER_CHUNK_RADIUS` = 2
-  от камеры; чанк без `TORCH`/`FURNACE_LIT`/`LAVA` в палитре пропускается. Факел — дым 1.6/с и
-  огонёк 0.8/с, горящая печь — дым 2/с, лава с воздухом сверху — искры 0.12/с на блок (до
+  от камеры; чанк без `TORCH`/`FURNACE_LIT`/`LAVA`/`CAMPFIRE` в палитре пропускается. Факел —
+  дым 1.6/с и огонёк 0.8/с, горящая печь — дым 2/с, костёр — столб дыма 4/с и искры 2.5/с, лава с воздухом сверху — искры 0.12/с на блок (до
   `MAX_LAVA_EMITTERS` = 96 ближайших).
 - Листья и светлячки (`emit_ambient(world, camera, dt, night, rain)`, из `update_particles`):
   без обхода чанков — `AMBIENT_SAMPLES_PER_SECOND` = 900 случайных клеток в радиусе

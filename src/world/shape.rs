@@ -13,6 +13,30 @@ use super::{
 /// Доли блока в координатах форм.
 pub const SUB: u8 = 16;
 
+/// Брёвна костра колодцем: два вдоль X снизу, два вдоль Z на них, зола в середине.
+const CAMPFIRE_LOGS: [Cuboid; 5] = [
+    Cuboid {
+        min: [1, 0, 2],
+        max: [15, 4, 6],
+    },
+    Cuboid {
+        min: [1, 0, 10],
+        max: [15, 4, 14],
+    },
+    Cuboid {
+        min: [2, 3, 1],
+        max: [6, 7, 15],
+    },
+    Cuboid {
+        min: [10, 3, 1],
+        max: [14, 7, 15],
+    },
+    Cuboid {
+        min: [6, 0, 6],
+        max: [10, 1, 10],
+    },
+];
+
 /// Параллелепипед внутри блока, `[min, max)` в 1/16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cuboid {
@@ -77,6 +101,11 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
         BlockShape::Cross | BlockShape::Tufts => {}
         BlockShape::Parts(list) => {
             for &cuboid in list {
+                parts.push(cuboid);
+            }
+        }
+        BlockShape::Campfire { .. } => {
+            for cuboid in CAMPFIRE_LOGS {
                 parts.push(cuboid);
             }
         }
@@ -250,6 +279,7 @@ pub fn covers(block: BlockId, face: Face) -> bool {
         BlockShape::Cross
         | BlockShape::Tufts
         | BlockShape::Parts(_)
+        | BlockShape::Campfire { .. }
         | BlockShape::Post { .. }
         | BlockShape::Bed { .. }
         | BlockShape::Fence

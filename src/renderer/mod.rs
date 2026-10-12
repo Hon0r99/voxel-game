@@ -298,10 +298,11 @@ const VARIED_TEXTURES: [TextureId; 22] = [
     TextureId::MossyCobblestone,
 ];
 
-const EMISSIVE_TEXTURES: [TextureId; 3] = [
+const EMISSIVE_TEXTURES: [TextureId; 4] = [
     TextureId::Lava,
     TextureId::Torch,
     TextureId::FurnaceFrontLit,
+    TextureId::CampfireFlame,
 ];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -2386,6 +2387,7 @@ mod tests {
             for (name, value) in [
                 ("LAYER_EMISSIVE", texture::LAYER_EMISSIVE),
                 ("LAYER_VARIED", texture::LAYER_VARIED),
+                ("LAYER_FLOWING", texture::LAYER_FLOWING),
             ] {
                 let line = format!("const {name}: u32 = {value}u;");
                 assert!(shader.contains(&line), "{line}");
@@ -2983,6 +2985,7 @@ mod tests {
             (3, -1, BlockId::TORCH),
             (0, -3, BlockId::TORCH),
             (-2, 3, BlockId::FURNACE_LIT),
+            (3, 3, BlockId::CAMPFIRE),
         ] {
             let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
             edits.push((pos, block));

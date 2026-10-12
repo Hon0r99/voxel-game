@@ -21,6 +21,8 @@ const DROWN_INTERVAL: f32 = 1.0;
 const DROWN_DAMAGE: f32 = 2.0;
 const LAVA_INTERVAL: f32 = 0.5;
 const LAVA_DAMAGE: f32 = 4.0;
+const FIRE_INTERVAL: f32 = 1.0;
+const FIRE_DAMAGE: f32 = 1.0;
 
 /// Что происходит с игроком в этом кадре.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +31,8 @@ pub struct Exposure {
     pub sprinting: bool,
     pub head_in_water: bool,
     pub in_lava: bool,
+    /// Стоит в горящем костре.
+    pub in_fire: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +45,7 @@ pub struct Vitals {
     starve_timer: f32,
     drown_timer: f32,
     lava_timer: f32,
+    fire_timer: f32,
 }
 
 impl Default for Vitals {
@@ -60,6 +65,7 @@ impl Vitals {
             starve_timer: 0.0,
             drown_timer: 0.0,
             lava_timer: 0.0,
+            fire_timer: 0.0,
         }
     }
 
@@ -131,6 +137,17 @@ impl Vitals {
             self.lava_timer = LAVA_INTERVAL;
         }
 
+        // Огонь костра обжигает слабее лавы и реже (в лаве он не считается).
+        if exposure.in_fire && !exposure.in_lava {
+            self.fire_timer += dt;
+            if self.fire_timer >= FIRE_INTERVAL {
+                self.fire_timer = 0.0;
+                self.health -= FIRE_DAMAGE;
+            }
+        } else {
+            self.fire_timer = FIRE_INTERVAL;
+        }
+
         self.health = self.health.max(0.0);
         (health_before - self.health).max(0.0)
     }
@@ -195,6 +212,18 @@ mod tests {
         run(&mut starving, 60.0, Exposure::default());
         assert_eq!(starving.health, 1.0);
         assert!(!starving.is_dead());
+    }
+
+    #[test]
+    fn campfire_burns_slowly() {
+        let mut vitals = Vitals::default();
+        let fire = Exposure {
+            in_fire: true,
+            ..Default::default()
+        };
+        run(&mut vitals, 2.5, fire);
+        let lost = Vitals::default().health - vitals.health;
+        assert!((2.0..=3.0).contains(&lost), "{lost}");
     }
 
     #[test]
