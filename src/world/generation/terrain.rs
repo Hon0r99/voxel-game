@@ -253,7 +253,7 @@ impl TerrainGenerator {
         let crest = self.ridged(fx / 300.0, fz / 300.0);
         let chain_height = chain * chain * 230.0 * massif * (1.0 - 0.6 * flat);
         let highland = 70.0 * rugged;
-        let mountains = crest.powf(1.3) * (chain_height * inland + highland);
+        let mountains = libm::powf(crest, 1.3) * (chain_height * inland + highland);
         let peaks_and_valleys =
             climate.ridges.max(0.0) * 40.0 * rugged + climate.ridges * 8.0 * inland * (1.0 - flat);
 
@@ -302,7 +302,7 @@ impl TerrainGenerator {
         let canyon = self.canyons.fbm2(wx / 500.0, wz / 500.0, 3).abs();
         if canyon < 0.035 {
             let floor = (SEA_LEVEL + 5) as f32;
-            let cut = (1.0 - canyon / 0.035).powf(0.4);
+            let cut = libm::powf(1.0 - canyon / 0.035, 0.4);
             lifted -= (lifted - floor).max(0.0) * cut;
         }
         let terraced = terrace(lifted, 9.0);
@@ -370,7 +370,7 @@ impl TerrainGenerator {
             bed + (bank - bed) * t * t
         } else {
             let t = smoothstep(width, valley, distance);
-            bank + (height - bank).max(0.0) * t.powf(1.5)
+            bank + (height - bank).max(0.0) * libm::powf(t, 1.5)
         };
         let carved = carved.min(height);
         height + (carved - height) * land
@@ -434,8 +434,8 @@ impl TerrainGenerator {
         for i in 0..8 {
             let angle = i as f32 * std::f32::consts::TAU / 8.0;
             let (x, z) = (
-                cx + (angle.cos() * radius) as i32,
-                cz + (angle.sin() * radius) as i32,
+                cx + (libm::cosf(angle) * radius) as i32,
+                cz + (libm::sinf(angle) * radius) as i32,
             );
             let climate = self.climate(x, z);
             level = level.min(self.carve_river(self.land_height(x, z, &climate), &climate));

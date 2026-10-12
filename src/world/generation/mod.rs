@@ -317,6 +317,32 @@ impl TerrainGenerator {
         }
     }
 
+    /// Отпечаток генератора: хеш блоков нескольких контрольных столбцов. Клиент генерирует
+    /// мир сам и при подключении сверяет отпечаток с сервером — так ловится и другая версия
+    /// игры, и платформа, где генерация разошлась бы (см. docs/multiplayer-plan.md).
+    #[allow(dead_code)] // Сервер (этап MP4) сообщает его клиентам.
+    pub fn fingerprint(&self) -> u64 {
+        const COLUMNS: [(i32, i32); 3] = [(0, 0), (7, -5), (-23, 41)];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        };
+        for (cx, cz) in COLUMNS {
+            for (pos, chunk) in self.generate_column(cx, cz) {
+                mix(pos.0.y as u64);
+                for y in 0..CHUNK_SIZE {
+                    for z in 0..CHUNK_SIZE {
+                        for x in 0..CHUNK_SIZE {
+                            mix(u64::from(chunk.get(x, y, z).0));
+                        }
+                    }
+                }
+            }
+        }
+        hash
+    }
+
     /// Все непустые чанки столбца `(cx, cz)`.
     pub fn generate_column(&self, cx: i32, cz: i32) -> Vec<(ChunkPos, Chunk)> {
         let mut column = ColumnBuilder::new(cx, cz);
@@ -521,6 +547,13 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn fingerprint_depends_only_on_seed() {
+        let a = TerrainGenerator::new(77).fingerprint();
+        assert_eq!(a, TerrainGenerator::new(77).fingerprint());
+        assert_ne!(a, TerrainGenerator::new(78).fingerprint());
+    }
 
     fn column_blocks(
         generator: &TerrainGenerator,

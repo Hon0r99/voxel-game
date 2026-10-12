@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 glam = "0.34.1"
+libm = "0.2.16"
 png = "0.18.1"
 pollster = "1.0.1"
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "vorbis", "mp3", "flac"] }

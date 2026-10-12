@@ -327,7 +327,7 @@ impl TerrainGenerator {
                 .iter()
                 .filter(|lake| {
                     let (dx, dz) = (x as f32 - lake.center.0, z as f32 - lake.center.2);
-                    dx * dx + dz * dz < (lake.rx * LAKE_SHELL).powi(2)
+                    dx * dx + dz * dz < (lake.rx * LAKE_SHELL) * (lake.rx * LAKE_SHELL)
                 })
                 .collect(),
         }
@@ -371,7 +371,7 @@ impl TerrainGenerator {
             && (ravine.bottom..=ravine.top).contains(&y)
         {
             let t = (y - ravine.bottom) as f32 / (ravine.top - ravine.bottom) as f32;
-            if ravine.distance < ravine.width * (0.25 + 0.75 * t.powf(0.7)) {
+            if ravine.distance < ravine.width * (0.25 + 0.75 * libm::powf(t, 0.7)) {
                 return open();
             }
         }
