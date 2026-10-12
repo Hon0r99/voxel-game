@@ -486,14 +486,25 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
     let block = neighborhood.get(cell);
     let def = block.def();
     let textures = def.textures?;
-    // Листва строится отдельно — пышными гранями (`push_leaf_face`).
+    // Листва строится отдельно — пышными гранями (`push_leaf_face`), течение ниже клетки —
+    // по клетке (`push_liquid_faces`).
     if def.shape != BlockShape::Cube || is_foliage(def) {
+        return None;
+    }
+    if def.liquid.is_some_and(|liquid| liquid.height(block) < shape::SUB) {
         return None;
     }
 
     let front = cell + IVec3::from(face.normal());
     let neighbor = neighborhood.get(front);
-    if neighbor.is_opaque() || neighbor == block || shape::covers(neighbor, face.opposite()) {
+    // Своя жидкость любого уровня закрывает грань; полоску над более низким течением
+    // достраивает `push_liquid_faces`.
+    let same_liquid = def.liquid.is_some() && neighbor.liquid() == def.liquid;
+    if neighbor.is_opaque()
+        || neighbor == block
+        || same_liquid
+        || shape::covers(neighbor, face.opposite())
+    {
         return None;
     }
 
@@ -658,6 +669,15 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    // Жидкости: течение ниже клетки и полоски над более низкой своей жидкостью.
+    for y in 0..SIZE as i32 {
+        for z in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                push_liquid_faces(&mut mesh.translucent, &mut parts, neighborhood, IVec3::new(x, y, z));
+            }
+        }
+    }
+
     // Листва: наружные грани — увеличенные и вынесенные наружу пластины, силуэт кроны
     // неровный и «лохматый»; на части верхних граней — наклонная пластинка для объёма.
     for y in 0..SIZE as i32 {
@@ -772,6 +792,59 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         *end = mesh.quads.len() as u32;
     }
     mesh
+}
+
+/// Грани жидкости, которые не строит жадный проход: у течения (поверхность ниже клетки —
+/// `LiquidDef::height`) — верх, низ и бока по высоте; у полной клетки — только полоски
+/// боков над более низкой своей жидкостью рядом. Вода — в полупрозрачный меш, лава — в
+/// непрозрачный.
+fn push_liquid_faces(
+    translucent: &mut MeshData,
+    parts: &mut OpaqueParts,
+    neighborhood: &ChunkNeighborhood,
+    cell: IVec3,
+) {
+    let block = neighborhood.get(cell);
+    let def = block.def();
+    let (Some(liquid), Some(textures)) = (def.liquid, def.textures) else {
+        return;
+    };
+    let full = u32::from(shape::SUB);
+    let height = u32::from(liquid.height(block));
+    for face in Face::ALL {
+        let front = cell + IVec3::from(face.normal());
+        let neighbor = neighborhood.get(front);
+        let same = neighbor.liquid() == Some(liquid);
+        let hidden = neighbor.is_opaque() || shape::covers(neighbor, face.opposite());
+        // Высота, с которой грань видна (бока), или пропуск.
+        let from = match face {
+            Face::PosY if height < full && !same => 0,
+            Face::NegY if height < full && !same && !hidden => 0,
+            Face::PosY | Face::NegY => continue,
+            _ if same => u32::from(liquid.height(neighbor)),
+            _ if height < full && !hidden => 0,
+            _ => continue,
+        };
+        if from >= height {
+            continue;
+        }
+        let corners =
+            std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner));
+        let texture = textures[face.index()];
+        let target = if def.layer == RenderLayer::Translucent {
+            &mut *translucent
+        } else {
+            parts.for_texture(face, false)
+        };
+        target.push_box_face(
+            cell,
+            [0, from, 0],
+            [full, height, full],
+            face,
+            texture.layer(),
+            corners,
+        );
+    }
 }
 
 /// Непрозрачный меш, пока он строится: порции по отдельности (`OPAQUE_PARTS`).
@@ -1166,6 +1239,49 @@ impl MeshData {
         }
     }
 
+    /// Грань `face` параллелепипеда `min..max` (в 1/16) клетки `cell` со сглаженным светом
+    /// углов; текстура привязана к блоку, как у целой грани куба.
+    fn push_box_face(
+        &mut self,
+        cell: IVec3,
+        min: [u32; 3],
+        max: [u32; 3],
+        face: Face,
+        layer: u32,
+        corners: [CornerLight; 4],
+    ) {
+        let base = self.vertices.len() as u16;
+        let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+        let face_corners = FACE_CORNERS[face.index()];
+        let flip_u = face_corners
+            .iter()
+            .zip(CORNER_UVS)
+            .any(|(corner, uv)| corner[u_axis] == 0 && uv[0] == 1);
+        let flip_v = face_corners
+            .iter()
+            .zip(CORNER_UVS)
+            .any(|(corner, uv)| corner[v_axis] == 0 && uv[1] == 1);
+        let origin = cell.as_uvec3() * SUB;
+        for (corner, light) in face_corners.iter().zip(corners) {
+            let local: [u32; 3] =
+                std::array::from_fn(|i| if corner[i] == 1 { max[i] } else { min[i] });
+            let along = |axis: usize, flip: bool| {
+                if flip { SUB - local[axis] } else { local[axis] }
+            };
+            self.vertices.push(BlockVertex::new(
+                (origin + UVec3::from(local)).as_ivec3(),
+                [along(u_axis, flip_u), along(v_axis, flip_v)],
+                face.index() as u32,
+                layer,
+                light,
+                false,
+            ));
+        }
+        let indices = quad_indices(split_through_1_3(&corners));
+        self.indices
+            .extend(indices.into_iter().map(|offset| base + offset));
+    }
+
     fn push_cross(
         &mut self,
         cell: UVec3,
@@ -1430,6 +1546,33 @@ mod tests {
         assert_eq!(quads(&mesh.translucent), 6);
         // Песок под водой виден через неё: все 6 граней.
         assert_eq!(quads(&mesh.opaque), 6);
+    }
+
+    /// Течение ниже клетки строится по клетке на своей высоте; источник рядом с ним
+    /// достраивает полоску бока над течением, но не грань внутри воды.
+    #[test]
+    fn flowing_water_surface_is_lowered_and_source_gets_a_strip() {
+        use crate::world::block::Level;
+        let mut world = World::default();
+        let flow = BlockId::WATER.with(Level(4));
+        world.set_block(IVec3::new(3, 4, 5), BlockId::WATER);
+        world.set_block(IVec3::new(4, 4, 5), flow);
+        for x in 3..=4 {
+            world.set_block(IVec3::new(x, 3, 5), BlockId::STONE);
+        }
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        let tops: Vec<i32> = mesh
+            .translucent
+            .vertices
+            .iter()
+            .map(|vertex| (vertex.position >> 9 & 0x1ff) as i32 - POSITION_BIAS)
+            .collect();
+        let height = i32::from(crate::world::block::WATER_LIQUID.height(flow));
+        assert!(height < 16);
+        // Верх течения — на его высоте (позиции в 1/16).
+        assert!(tops.contains(&(4 * 16 + height)), "{tops:?}");
+        // Источник: верх, торец −X, ±Z и полоска над течением; течение: верх, торец +X, ±Z.
+        assert_eq!(quads(&mesh.translucent), 9);
     }
 
     /// Низкая трава — только пучками декора, в основном меше её нет; мелочь из
