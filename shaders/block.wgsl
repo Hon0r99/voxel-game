@@ -309,31 +309,35 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
         return sample_crisp_grad(uv, input.layer, ddx, ddy);
     }
     // Блок грани — по середине клетки текстуры (UV целые на границах блоков): точка в мире
-    // сдвигается к середине по осям UV (знак оси — по производным), внутрь — по нормали.
+    // сдвигается к середине по осям UV, внутрь — по нормали. Оси UV — как `FACE_UV_AXES`
+    // (бока ±X: z и y, верх и низ: x и z, ±Z: x и y), знак оси в мире — по производным; без
+    // индексации векторов и массивов (на Metal она дорогая).
     let tile = floor(uv);
-    let axes = FACE_UV_AXES[input.face];
-    var center = input.world_position - FACE_NORMAL[input.face] * 0.5;
     let to_middle = tile + 0.5 - uv;
-    let sign_u = sign(world_dx[axes.x] * ddx.x + world_dy[axes.x] * ddy.x);
-    let sign_v = sign(world_dx[axes.y] * ddx.y + world_dy[axes.y] * ddy.y);
-    center[axes.x] += sign_u * to_middle.x;
-    center[axes.y] += sign_v * to_middle.y;
+    let side_x = input.face < 2u;
+    let top = input.face == 2u || input.face == 3u;
+    let axis_u = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), side_x);
+    let axis_v = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), top);
+    let normal = vec3<f32>(1.0) - axis_u - axis_v;
+    // Знак нормали: точка на грани блока, середина блока — внутрь (против нормали).
+    let facing = select(-1.0, 1.0, (input.face & 1u) == 0u);
+    let sign_u = sign(dot(world_dx * ddx.x + world_dy * ddy.x, axis_u));
+    let sign_v = sign(dot(world_dx * ddx.y + world_dy * ddy.y, axis_v));
+    let center = input.world_position - normal * (0.5 * facing)
+        + axis_u * (sign_u * to_middle.x)
+        + axis_v * (sign_v * to_middle.y);
     let hash = cell_hash(vec3<i32>(floor(center)));
-    var local = uv - tile;
-    // Отражение по u — у всех сторон; повороты на четверть — только у верха и низа (у боков
-    // есть верх: трава, снег).
-    if (hash & 1u) == 1u {
-        local.x = 1.0 - local.x;
-        ddx.x = -ddx.x;
-        ddy.x = -ddy.x;
-    }
-    if input.face == 2u || input.face == 3u {
-        for (var turn = 0u; turn < ((hash >> 1u) & 3u); turn += 1u) {
-            local = vec2<f32>(1.0 - local.y, local.x);
-            ddx = vec2<f32>(-ddx.y, ddx.x);
-            ddy = vec2<f32>(-ddy.y, ddy.x);
-        }
-    }
+    // Отражение по u — у всех сторон; поворот на 0–3 четверти — только у верха и низа (у
+    // боков есть верх: трава, снег). Поворот (c, s) вокруг середины клетки.
+    let mirror = select(1.0, -1.0, (hash & 1u) == 1u);
+    let turns = select(0u, (hash >> 1u) & 3u, top);
+    let c = select(select(0.0, -1.0, turns == 2u), 1.0, turns == 0u);
+    let s = select(select(0.0, -1.0, turns == 3u), 1.0, turns == 1u);
+    let flip = vec2<f32>(mirror, 1.0);
+    let rotate = mat2x2<f32>(c, s, -s, c);
+    let local = vec2<f32>(0.5) + rotate * ((uv - tile - 0.5) * flip);
+    ddx = rotate * (ddx * flip);
+    ddy = rotate * (ddy * flip);
     return sample_crisp_grad(tile + local, input.layer, ddx, ddy);
 }
 
