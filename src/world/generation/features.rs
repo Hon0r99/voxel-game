@@ -8,7 +8,7 @@ use super::{
 };
 use crate::world::{
     WORLD_MIN_Y,
-    block::BlockId,
+    block::{BlockId, BlockShape},
     chunk::CHUNK_SIZE,
     noise::{SplitMix64, derive_seed, hash2},
 };
@@ -21,6 +21,8 @@ const TREE_CELL: i32 = 6;
 /// Кусты, валуны и поваленные стволы — не чаще одного на клетку `DECOR_CELL × DECOR_CELL`;
 /// они не выступают от места дальше `MAX_REACH`, как и деревья.
 const DECOR_CELL: i32 = 10;
+/// Насколько выше рельефа искать верх столба для снега (самые высокие кроны).
+const SNOW_SCAN_ABOVE: i32 = 40;
 
 /// Дерево для дальнего рельефа: ствол (углы `[min, max)`) и его блок, крона (углы
 /// габаритов листвы и блок листвы).
@@ -571,6 +573,56 @@ impl TerrainGenerator {
                 continue;
             };
             column.set(ground + IVec3::Y, plant);
+        }
+    }
+
+    /// Снежный покров в морозных биомах — после деревьев: слой 2–4/16 на верхнем блоке
+    /// (земле, камне, кроне), у стволов и стен — сугроб повыше; растения под снегом
+    /// заменяются слоем.
+    pub(super) fn place_snow(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
+        let salt = derive_seed(self.seed, 79);
+        for (index, info) in infos.iter().enumerate() {
+            if !info.biome.freezes() {
+                continue;
+            }
+            let x = column.origin.x + (index % CHUNK_SIZE) as i32;
+            let z = column.origin.z + (index / CHUNK_SIZE) as i32;
+            // Верхний непустой блок — до высоты самых высоких крон над рельефом.
+            let Some(top) = (info.height - 3..=info.height + SNOW_SCAN_ABOVE)
+                .rev()
+                .map(|y| IVec3::new(x, y, z))
+                .find(|&pos| !matches!(column.get(pos), Some(BlockId::AIR) | None))
+            else {
+                continue;
+            };
+            let Some(block) = column.get(top) else {
+                continue;
+            };
+            let def = block.def();
+            let cell = if def.shape.is_ground_cover() {
+                top
+            } else if def.shape == BlockShape::Cube && (def.opaque || def.waves) {
+                top + IVec3::Y
+            } else {
+                continue;
+            };
+            if cell != top && column.get(cell) != Some(BlockId::AIR) {
+                continue;
+            }
+            let below = column.get(cell - IVec3::Y);
+            if !below.is_some_and(|below| below.is_solid() || below.def().waves) {
+                continue;
+            }
+            let hash = hash2(salt, x, z);
+            let mut eighths = 1 + (hash & 1) as u8;
+            // Сугроб у ствола или стены.
+            let sheltered = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
+                .into_iter()
+                .any(|side| column.get(cell + side).is_some_and(|block| block.is_opaque()));
+            if sheltered {
+                eighths += 2;
+            }
+            column.set(cell, BlockId::snow_layer(eighths));
         }
     }
 

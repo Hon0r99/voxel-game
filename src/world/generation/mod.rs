@@ -351,6 +351,7 @@ impl TerrainGenerator {
         self.place_ground_cover(&mut column, &infos);
         self.place_clutter(&mut column, &infos);
         self.plant_trees(&mut column);
+        self.place_snow(&mut column, &infos);
         column.finish()
     }
 
@@ -722,6 +723,7 @@ mod bench {
             generator.place_ground_cover(&mut column, &infos);
             generator.place_clutter(&mut column, &infos);
             generator.plant_trees(&mut column);
+            generator.place_snow(&mut column, &infos);
             phases[3] += lap.elapsed();
             lap = Instant::now();
             std::hint::black_box(column.finish());

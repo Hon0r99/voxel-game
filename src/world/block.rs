@@ -551,6 +551,26 @@ impl BlockId {
     /// Горящий костёр: светит, дымит, обжигает; лопата тушит, факел зажигает.
     pub const CAMPFIRE: Self = Self(128);
     pub const CAMPFIRE_OFF: Self = Self(129);
+    /// Тонкий слой снега 2/16; выше — `BlockId::snow_layer` (до 14/16, дальше — `SNOW`).
+    pub const SNOW_LAYER: Self = Self(130);
+    const FIRST_SNOW_LAYER: u16 = 130;
+    /// Слоёв снега по 2/16: от 1 до `SNOW_LAYERS`, восемь — целый блок снега.
+    pub const SNOW_LAYERS: u8 = 7;
+
+    /// Снег высотой `eighths` восьмых блока: 1–7 — слой, 8 и больше — целый `SNOW`.
+    pub fn snow_layer(eighths: u8) -> Self {
+        match eighths {
+            0 => Self::AIR,
+            1..=Self::SNOW_LAYERS => Self(Self::FIRST_SNOW_LAYER + u16::from(eighths) - 1),
+            _ => Self::SNOW,
+        }
+    }
+
+    /// Высота слоя снега в восьмых; `None` — не слой.
+    pub fn snow_layer_eighths(self) -> Option<u8> {
+        let index = self.0.checked_sub(Self::FIRST_SNOW_LAYER)?;
+        (index < u16::from(Self::SNOW_LAYERS)).then(|| index as u8 + 1)
+    }
     const FIRST_LADDER: u16 = 102;
     const FIRST_DOOR: u16 = 106;
     /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
@@ -646,12 +666,27 @@ impl BlockId {
             BlockId::AIR
                 | BlockId::TALL_GRASS
                 | BlockId::SHORT_GRASS
+                | BlockId::SNOW_LAYER
                 | BlockId::FERN
                 | BlockId::DEAD_BUSH
         )
     }
 
     /// Полный блок, в который превращаются два полублока одного вида.
+    /// Блок, который получится, если поставить `self` в клетку с блоком `existing` по грани с
+    /// нормалью `normal`: полублок на верх такого же — целый блок, слой снега на слой —
+    /// слой выше. `None` — ставится в соседнюю клетку.
+    pub fn stack_onto(self, existing: BlockId, normal: glam::IVec3) -> Option<BlockId> {
+        if let Some(full) = self.slab_full()
+            && normal == glam::IVec3::Y
+            && existing == self
+        {
+            return Some(full);
+        }
+        let eighths = existing.snow_layer_eighths()?;
+        (self == BlockId::SNOW_LAYER).then(|| BlockId::snow_layer(eighths + 1))
+    }
+
     pub fn slab_full(self) -> Option<BlockId> {
         Some(match self {
             BlockId::GRASS_SLAB => BlockId::GRASS,
@@ -718,6 +753,8 @@ pub enum BlockShape {
     Parts(&'static [Cuboid]),
     /// Костёр: брёвна колодцем, у горящего — пламя «крестиком» (`CampfireFlame`).
     Campfire { lit: bool },
+    /// Слой во всю клетку высотой `height` шестнадцатых (снег).
+    Layer { height: u8 },
 }
 
 impl BlockShape {
@@ -1047,6 +1084,16 @@ impl BlockDef {
         }
     }
 
+    /// Слой снега высотой `height` шестнадцатых: твёрдый (игрок заходит на него, как на
+    /// ступеньку), свет не задерживает.
+    const fn snow_layer(height: u8) -> Self {
+        let mut def = Self::uniform("Снег", TextureId::Snow);
+        def.shape = BlockShape::Layer { height };
+        def.opaque = false;
+        def.light_filter = 0;
+        def
+    }
+
     /// Гриб — «крестик» без качания.
     const fn mushroom(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::plant(name, texture);
@@ -1109,7 +1156,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 130] = [
+static BLOCKS: [BlockDef; 137] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -1356,6 +1403,13 @@ static BLOCKS: [BlockDef; 130] = [
     BlockDef::mushroom("Красный гриб", TextureId::RedMushroom),
     BlockDef::campfire(true),
     BlockDef::campfire(false),
+    BlockDef::snow_layer(2),
+    BlockDef::snow_layer(4),
+    BlockDef::snow_layer(6),
+    BlockDef::snow_layer(8),
+    BlockDef::snow_layer(10),
+    BlockDef::snow_layer(12),
+    BlockDef::snow_layer(14),
 ];
 
 const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {

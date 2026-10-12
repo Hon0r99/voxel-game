@@ -673,6 +673,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                         | BlockShape::Door { .. }
                         | BlockShape::Parts(_)
                         | BlockShape::Campfire { .. }
+                        | BlockShape::Layer { .. }
                 ) {
                     continue;
                 }
@@ -1051,9 +1052,16 @@ impl MeshData {
             let light_cell = if on_border {
                 let front = cell + IVec3::from(face.normal());
                 let neighbor = neighborhood.get(front);
-                // Соседние полублоки (и половины кроватей) закрывают друг другу бока.
-                let same_slab =
-                    neighbor == block && axis != 1 && block.def().shape == BlockShape::Slab;
+                // Соседние полублоки (и половины кроватей) закрывают друг другу бока; слой
+                // снега закрыт сбоку слоем не ниже себя.
+                let same_slab = axis != 1
+                    && match (block.def().shape, neighbor.def().shape) {
+                        (BlockShape::Slab, _) => neighbor == block,
+                        (BlockShape::Layer { height }, BlockShape::Layer { height: other }) => {
+                            other >= height
+                        }
+                        _ => false,
+                    };
                 let beds = axis != 1 && block.bed_part().is_some() && neighbor.bed_part().is_some();
                 if neighbor.is_opaque()
                     || shape::covers(neighbor, face.opposite())

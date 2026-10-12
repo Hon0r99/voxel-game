@@ -9,7 +9,7 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 use crate::{
     audio::Audio,
     renderer::{WeatherKind, WeatherStrip},
-    simulation::weather::Weather,
+    simulation::weather::{SNOW_HEIGHT, Weather},
     world::{WORLD_MAX_Y, World, generation::Precipitation, noise::SplitMix64},
 };
 
@@ -18,8 +18,6 @@ const RAIN_RADIUS: i32 = 10;
 /// Столбы осадков — от этой глубины под камерой до высоты над ней.
 const RAIN_BELOW: f32 = 10.0;
 const RAIN_ABOVE: f32 = 12.0;
-/// Выше этой высоты вместо дождя идёт снег.
-const SNOW_HEIGHT: i32 = 190;
 /// Как часто перечитываются высоты осадков вокруг камеры.
 const HEIGHTS_PERIOD: Duration = Duration::from_millis(200);
 /// Радиус, по которому решается, слышен ли дождь открыто или через крышу.

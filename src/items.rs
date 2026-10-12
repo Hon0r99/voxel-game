@@ -202,6 +202,7 @@ impl ItemId {
     pub const BROWN_MUSHROOM: Self = Self(104);
     pub const RED_MUSHROOM: Self = Self(105);
     pub const CAMPFIRE: Self = Self(106);
+    pub const SNOW_LAYER: Self = Self(107);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -254,7 +255,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 107] = [
+static ITEMS: [ItemDef; 108] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -462,6 +463,7 @@ static ITEMS: [ItemDef; 107] = [
     ItemDef::block("Бурый гриб", BlockId::BROWN_MUSHROOM),
     ItemDef::block("Красный гриб", BlockId::RED_MUSHROOM),
     ItemDef::block_icon("Костёр", BlockId::CAMPFIRE, TextureId::CampfireItem),
+    ItemDef::block("Слой снега", BlockId::SNOW_LAYER),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -498,6 +500,10 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
             ItemId::SEEDS
         }
         BlockId::PEBBLES => ItemId::COBBLESTONE,
+        // Слой снега — столько слоёв, сколько в нём восьмых.
+        _ if block.snow_layer_eighths().is_some() => {
+            return Some((ItemId::SNOW_LAYER, block.snow_layer_eighths().unwrap_or(1)));
+        }
         // Костёр прогорает в уголь.
         BlockId::CAMPFIRE | BlockId::CAMPFIRE_OFF => return Some((ItemId::COAL, 1 + (roll % 2) as u8)),
         BlockId::TWIGS => ItemId::STICK,

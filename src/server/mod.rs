@@ -36,6 +36,7 @@ use crate::{
     simulation::{
         entities::Entities,
         farming::Farming,
+        snowfall::Snowfall,
         mobs::{MobContext, Mobs},
         player::Player,
         sleep::{self, Sleep},
@@ -354,6 +355,9 @@ pub struct Server {
     mobs: Mobs,
     entities: Entities,
     farming: Farming,
+    snowfall: Snowfall,
+    /// Генератор мира — для биома (копится ли снег).
+    generator: Arc<TerrainGenerator>,
     rng: SplitMix64,
     connections: HashMap<ConnectionId, Connection>,
     outbox: Vec<(Target, ServerMessage)>,
@@ -434,6 +438,8 @@ impl Server {
             mobs,
             entities: Entities::default(),
             farming: Farming::new(seed),
+            snowfall: Snowfall::new(seed),
+            generator: generator.clone(),
             rng: SplitMix64(seed ^ 0x7365_7276),
             connections: HashMap::new(),
             outbox: Vec::new(),
@@ -907,6 +913,13 @@ impl Server {
                 .map(|player| player.position.floor().as_ivec3())
                 .collect();
             self.farming.update(&mut self.world, &centers, dt);
+            self.snowfall.update(
+                &mut self.world,
+                &self.generator,
+                self.weather.rain(),
+                &centers,
+                dt,
+            );
             self.update_players(dt);
             self.update_entities(dt);
             self.update_mobs(dt);

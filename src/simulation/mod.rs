@@ -7,6 +7,7 @@ pub mod particles;
 pub mod pathfinding;
 pub mod player;
 pub mod sleep;
+pub mod snowfall;
 pub mod time;
 pub mod vitals;
 pub mod weather;

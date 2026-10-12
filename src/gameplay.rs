@@ -70,6 +70,7 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::ICE | BlockId::PACKED_ICE => (0.5, Some(Pickaxe), None),
         BlockId::GRASS | BlockId::GRAVEL => (0.6, Some(Shovel), None),
         BlockId::SNOW => (0.2, Some(Shovel), None),
+        _ if block.snow_layer_eighths().is_some() => (0.1, Some(Shovel), None),
         BlockId::STONE => (1.5, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::COBBLESTONE => (2.0, Some(Pickaxe), Some(ToolTier::Wood)),
         BlockId::SANDSTONE => (0.8, Some(Pickaxe), Some(ToolTier::Wood)),

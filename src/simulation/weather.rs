@@ -6,6 +6,9 @@ use glam::Vec2;
 
 use crate::world::noise::SplitMix64;
 
+/// Выше этой высоты вместо дождя идёт снег (и копится).
+pub const SNOW_HEIGHT: i32 = 190;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sky {
     Clear,

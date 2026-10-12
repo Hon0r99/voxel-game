@@ -1168,12 +1168,10 @@ impl State {
         {
             return;
         }
-        // Полублок на верх такого же полублока — вместе целый блок.
-        let (target, block) = match block.slab_full() {
-            Some(full) if hit.normal == IVec3::Y && self.world.block(hit.block) == block => {
-                (hit.block, full)
-            }
-            _ => (hit.block + hit.normal, block),
+        // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
+        let (target, block) = match block.stack_onto(self.world.block(hit.block), hit.normal) {
+            Some(stacked) => (hit.block, stacked),
+            None => (hit.block + hit.normal, block),
         };
         let loaded = self
             .streamer

@@ -82,6 +82,7 @@ impl Material {
             BlockId::GRASS | BlockId::PODZOL | BlockId::DRY_GRASS => Self::Grass,
             BlockId::SAND | BlockId::RED_SAND => Self::Sand,
             BlockId::SNOW => Self::Snow,
+            _ if block.snow_layer_eighths().is_some() => Self::Snow,
             BlockId::GLASS | BlockId::ICE | BlockId::PACKED_ICE => Self::Glass,
             BlockId::WOOL => Self::Wool,
             BlockId::OAK_LOG

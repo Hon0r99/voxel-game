@@ -109,6 +109,10 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
                 parts.push(cuboid);
             }
         }
+        BlockShape::Layer { height } => parts.push(Cuboid {
+            min: [0; 3],
+            max: [SUB, height, SUB],
+        }),
         BlockShape::Slab => parts.push(Cuboid {
             min: [0; 3],
             max: [SUB, SUB / 2, SUB],
@@ -275,7 +279,7 @@ pub fn covers(block: BlockId, face: Face) -> bool {
     let def = block.def();
     match def.shape {
         BlockShape::Cube => def.opaque,
-        BlockShape::Slab => face == Face::NegY,
+        BlockShape::Slab | BlockShape::Layer { .. } => face == Face::NegY,
         BlockShape::Cross
         | BlockShape::Tufts
         | BlockShape::Parts(_)

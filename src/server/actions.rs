@@ -370,10 +370,10 @@ impl Server {
         } else {
             return;
         }
-        // Полублок на верх такого же полублока — вместе целый блок.
-        let (target, block) = match block.slab_full() {
-            Some(full) if normal == IVec3::Y && self.world.block(pos) == block => (pos, full),
-            _ => (pos + normal, block),
+        // Полублок на такой же полублок — целый блок, снег на слой снега — слой выше.
+        let (target, block) = match block.stack_onto(self.world.block(pos), normal) {
+            Some(stacked) => (pos, stacked),
+            None => (pos + normal, block),
         };
         // Другой игрок мог успеть поставить сюда блок — твёрдый не перезаписывается.
         let replaceable = target == pos || !self.world.block(target).is_solid();

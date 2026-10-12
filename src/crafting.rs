@@ -94,6 +94,7 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::FURNACE,
                 1,
             ),
+            shapeless(&[Item(ItemId::SNOW_SLAB)], ItemId::SNOW_LAYER, 4),
             shaped(
                 &[" S ", "SCS", "LLL"],
                 &[('S', stick), ('C', Item(ItemId::COAL)), ('L', AnyLog)],
