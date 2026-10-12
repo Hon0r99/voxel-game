@@ -48,6 +48,9 @@ pub struct World {
     /// Небесный свет столбцов — производные данные, как меши.
     light: HashMap<IVec2, Arc<ColumnLight>>,
     light_dirty: HashSet<IVec2>,
+    /// Клетки, изменённые `set_block`, — сервер рассылает их клиентам. `None` — не нужно
+    /// (клиент), иначе копится до `take_changes`.
+    changes: Option<Vec<IVec3>>,
 }
 
 /// Память под данные загруженного мира, байт (см. `World::memory_usage`).
@@ -165,6 +168,24 @@ impl World {
         }
     }
 
+    /// Сервер: запоминать изменённые `set_block` клетки (см. `take_changes`).
+    pub fn record_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
+    }
+
+    /// Клетки, изменённые с прошлого вызова (могут повторяться).
+    pub fn take_changes(&mut self) -> Vec<IVec3> {
+        self.changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Сервер не строит меши: пометки для мешинга ему не нужны.
+    pub fn clear_dirty(&mut self) {
+        self.dirty.clear();
+    }
+
     /// Изменение блока игроком. Блоки за пределами высоты мира игнорируются.
     pub fn set_block(&mut self, pos: IVec3, block: BlockId) {
         if !(WORLD_MIN_Y..WORLD_MAX_Y).contains(&pos.y) {
@@ -178,6 +199,9 @@ impl World {
                 chunk.set_local(local, block);
                 self.insert_chunk(chunk_pos, chunk);
                 self.modified.insert(chunk_pos);
+                if let Some(changes) = &mut self.changes {
+                    changes.push(pos);
+                }
             }
             return;
         };
@@ -186,6 +210,9 @@ impl World {
             return;
         }
         Arc::make_mut(chunk).set_local(local, block);
+        if let Some(changes) = &mut self.changes {
+            changes.push(pos);
+        }
         self.modified.insert(chunk_pos);
         self.dirty.insert(chunk_pos);
         // Свет меняется в пределах 15 блоков — это сам столбец и его соседи.

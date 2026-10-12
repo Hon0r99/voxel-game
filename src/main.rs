@@ -13,6 +13,7 @@ mod menu;
 mod mob_models;
 mod net;
 mod renderer;
+mod server;
 mod settings;
 mod simulation;
 mod storage;

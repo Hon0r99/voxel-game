@@ -16,6 +16,8 @@ const LIFETIME: f32 = 300.0;
 
 #[derive(Clone, Debug)]
 pub struct ItemEntity {
+    /// Номер для клиентов сервера.
+    pub id: u32,
     pub position: Vec3,
     pub velocity: Vec3,
     pub stack: ItemStack,
@@ -25,11 +27,14 @@ pub struct ItemEntity {
 #[derive(Default)]
 pub struct Entities {
     pub items: Vec<ItemEntity>,
+    last_id: u32,
 }
 
 impl Entities {
     pub fn spawn_item(&mut self, position: Vec3, stack: ItemStack, velocity: Vec3) {
+        self.last_id = self.last_id.wrapping_add(1).max(1);
         self.items.push(ItemEntity {
+            id: self.last_id,
             position,
             velocity,
             stack,
@@ -37,22 +42,35 @@ impl Entities {
         });
     }
 
-    /// Физика предметов. `collector` — точка, к которой они тянутся (середина тела игрока);
-    /// `None` — подбор отключён (смерть, творческий режим не мешает).
-    /// Возвращает индексы предметов, которые игрок может подобрать в этом кадре.
-    pub fn update(&mut self, world: &World, dt: f32, collector: Option<Vec3>) -> Vec<usize> {
+    /// Физика предметов. `collectors` — точки, к которым они тянутся (середина тела каждого
+    /// игрока); `None` — подбор отключён (смерть, творческий режим не мешает).
+    /// Возвращает пары «индекс предмета, индекс игрока», которые можно подобрать в этом кадре.
+    pub fn update(
+        &mut self,
+        world: &World,
+        dt: f32,
+        collectors: &[Option<Vec3>],
+    ) -> Vec<(usize, usize)> {
         let mut reachable = Vec::new();
         for (index, item) in self.items.iter_mut().enumerate() {
             item.age += dt;
 
-            let attracted = collector.filter(|target| {
-                item.age >= PICKUP_DELAY && item.position.distance(*target) < MAGNET_RADIUS
-            });
-            if let Some(target) = attracted {
+            let attracted = collectors
+                .iter()
+                .enumerate()
+                .filter_map(|(player, target)| Some((player, (*target)?)))
+                .filter(|(_, target)| {
+                    item.age >= PICKUP_DELAY && item.position.distance(*target) < MAGNET_RADIUS
+                })
+                .min_by(|a, b| {
+                    a.1.distance(item.position)
+                        .total_cmp(&b.1.distance(item.position))
+                });
+            if let Some((player, target)) = attracted {
                 let pull = (target - item.position).normalize_or_zero() * 8.0;
                 item.velocity = item.velocity.lerp(pull, (dt * 10.0).min(1.0));
                 if item.position.distance(target) < PICKUP_RADIUS {
-                    reachable.push(index);
+                    reachable.push((index, player));
                 }
             } else {
                 item.velocity.y -= GRAVITY * dt;
@@ -119,10 +137,10 @@ mod tests {
         world: &World,
         seconds: f32,
         collector: Option<Vec3>,
-    ) -> Vec<usize> {
+    ) -> Vec<(usize, usize)> {
         let mut reachable = Vec::new();
         for _ in 0..(seconds * 60.0) as usize {
-            reachable = entities.update(world, 1.0 / 60.0, collector);
+            reachable = entities.update(world, 1.0 / 60.0, &[None, collector]);
         }
         reachable
     }
@@ -153,6 +171,9 @@ mod tests {
         let player = Vec3::new(1.8, 11.9, 0.5);
 
         assert!(simulate(&mut entities, &world, 0.5, Some(player)).is_empty());
-        assert_eq!(simulate(&mut entities, &world, 1.5, Some(player)), vec![0]);
+        assert_eq!(
+            simulate(&mut entities, &world, 1.5, Some(player)),
+            vec![(0, 1)]
+        );
     }
 }

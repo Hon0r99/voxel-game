@@ -4,7 +4,9 @@
 //! с игроком, в палитре которых есть пашня или пшеница, и каждая стадия растёт со своей
 //! вероятностью. Состояние — только блоки (стадия пшеницы — её ID), сохранять нечего.
 
-use glam::IVec3;
+use std::collections::HashSet;
+
+use glam::{IVec2, IVec3};
 
 use crate::world::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, World,
@@ -112,8 +114,9 @@ impl Farming {
         }
     }
 
-    /// Раз в `TICK`: влажность пашни и рост пшеницы в чанках вокруг `center`.
-    pub fn update(&mut self, world: &mut World, center: IVec3, dt: f32) {
+    /// Раз в `TICK`: влажность пашни и рост пшеницы в чанках вокруг игроков `centers`
+    /// (каждый столбец — один раз, даже если рядом несколько игроков).
+    pub fn update(&mut self, world: &mut World, centers: &[IVec3], dt: f32) {
         self.timer += dt;
         if self.timer < TICK {
             return;
@@ -121,15 +124,23 @@ impl Farming {
         // Без догоняющих обходов после паузы: рост — вероятностный, пропуск незаметен.
         self.timer = 0.0;
 
-        let (center_chunk, _) = ChunkPos::split(center);
-        let mut changes = Vec::new();
-        for dx in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
-            for dz in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
-                for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
-                    let chunk_pos =
-                        ChunkPos(IVec3::new(center_chunk.0.x + dx, cy, center_chunk.0.z + dz));
-                    self.tick_chunk(world, chunk_pos, &mut changes);
+        let mut columns = HashSet::new();
+        for center in centers {
+            let column = ChunkPos::split(*center).0.column();
+            for dx in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
+                for dz in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
+                    columns.insert(column + IVec2::new(dx, dz));
                 }
+            }
+        }
+        // Порядок обхода задаёт случайность роста — один и тот же при тех же столбцах.
+        let mut columns: Vec<IVec2> = columns.into_iter().collect();
+        columns.sort_unstable_by_key(|column| (column.x, column.y));
+        let mut changes = Vec::new();
+        for column in columns {
+            for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
+                let chunk_pos = ChunkPos(IVec3::new(column.x, cy, column.y));
+                self.tick_chunk(world, chunk_pos, &mut changes);
             }
         }
         for (pos, block) in changes {
@@ -138,10 +149,10 @@ impl Farming {
     }
 
     /// Наверстать рост за `seconds` пропущенного времени (сон до утра).
-    pub fn catch_up(&mut self, world: &mut World, center: IVec3, seconds: f32) {
+    pub fn catch_up(&mut self, world: &mut World, centers: &[IVec3], seconds: f32) {
         let ticks = ((seconds / TICK) as usize).min(MAX_CATCH_UP_TICKS);
         for _ in 0..ticks {
-            self.update(world, center, TICK);
+            self.update(world, centers, TICK);
         }
     }
 
@@ -265,7 +276,7 @@ mod tests {
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND_WET);
         world.set_block(IVec3::new(2, 0, 0), BlockId::DIRT);
         let mut farming = Farming::new(1);
-        farming.update(&mut world, IVec3::ZERO, TICK);
+        farming.update(&mut world, &[IVec3::ZERO], TICK);
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND);
     }
 }

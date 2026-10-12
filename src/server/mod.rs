@@ -1,0 +1,1292 @@
+//! Сервер — единственный источник истины об игре: блоки, мобы, предметы, инвентари,
+//! здоровье, время и погода. Работает в своём потоке; одиночная игра подключается к нему
+//! каналами внутри процесса, сетевая — по TCP. Клиенты генерируют мир сами и получают
+//! только изменения игроков. Устройство — docs/multiplayer.md.
+
+// Клиент игры подключится к серверу на этапе MP5 (docs/multiplayer-plan.md).
+#![allow(dead_code)]
+
+mod actions;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use glam::{IVec2, IVec3, Vec3};
+
+use crate::{
+    containers::{Container, Containers},
+    gameplay::{GameMode, Gameplay},
+    items::{Inventory, ItemStack},
+    net::{
+        ClientLink, ConnectionId, ServerInput,
+        protocol::{
+            ClientMessage, EntitySnapshot, Event, PROTOCOL_VERSION, PlayerId, PlayerMove,
+            PlayerState, PlayerView, ServerMessage, Welcome,
+        },
+    },
+    simulation::{
+        entities::Entities,
+        farming::Farming,
+        mobs::{MobContext, Mobs},
+        player::Player,
+        sleep::{self, Sleep},
+        time::WorldClock,
+        vitals::{Exposure, Vitals},
+        weather::{Sky, Weather},
+    },
+    storage::{PlayerRecord, WorldMeta, WorldStorage, encode_column},
+    streaming::{
+        ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks, column_of,
+        spawn_world_tasks_with,
+    },
+    world::{World, chunk::ChunkPos, generation::TerrainGenerator, noise::SplitMix64},
+};
+
+/// Шаг симуляции: 20 тиков в секунду.
+const TICK: Duration = Duration::from_millis(50);
+const TICK_SECONDS: f32 = 0.05;
+/// Радиус мира, который сервер держит вокруг каждого игрока, в столбцах: мобы исчезают
+/// дальше 96 блоков, появляются не дальше 56.
+pub const SIMULATION_DISTANCE: i32 = 7;
+/// Клиент не может спросить столбец дальше этого от себя (дальность обзора 32 + запас).
+const MAX_REQUEST_DISTANCE: i32 = 40;
+/// Радиусы снимков сущностей и событий вокруг игрока, блоки.
+const MOB_RANGE: f32 = 112.0;
+const ITEM_RANGE: f32 = 64.0;
+const EVENT_RANGE: f32 = 32.0;
+/// Погода меняется плавно — её снимок реже, чем тик.
+const WEATHER_PERIOD: u64 = 5;
+const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// Время одного прохода цикла на встраивание результатов и отправку света.
+const RESULTS_BUDGET: Duration = Duration::from_millis(4);
+const LIGHT_BUDGET: Duration = Duration::from_millis(2);
+const MAX_NAME_CHARS: usize = 16;
+const MAX_CHAT_CHARS: usize = 256;
+
+/// Что открыть и как.
+pub struct ServerConfig {
+    /// Каталог мира.
+    pub dir: PathBuf,
+    /// Seed нового мира (у существующего — из `world.meta`).
+    pub seed: u64,
+    /// Хозяина начать в творческом режиме (`--creative`).
+    pub creative: bool,
+    /// Имя игрока-хозяина (одиночная игра): его данные — в `world.meta`, остальных —
+    /// в `players/`. У выделенного сервера хозяина нет.
+    pub owner: Option<String>,
+    /// Потоков генерации и света.
+    pub world_threads: usize,
+}
+
+/// Запущенный в своём потоке сервер.
+pub struct ServerHandle {
+    input: Sender<ServerInput>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn start(config: ServerConfig) -> io::Result<Self> {
+        let server = Server::open(config)?;
+        let (input, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("server".into())
+            .spawn(move || server.run(receiver))?;
+        Ok(Self {
+            input,
+            thread: Some(thread),
+        })
+    }
+
+    /// Подключение из этого же процесса (одиночная игра, хозяин сетевой).
+    pub fn connect_local(&self) -> ClientLink {
+        ClientLink::local(self.input.clone())
+    }
+
+    /// Канал для сетевых подключений.
+    pub fn input(&self) -> Sender<ServerInput> {
+        self.input.clone()
+    }
+
+    /// Сохранить мир и дождаться остановки.
+    pub fn stop(&mut self) {
+        let _ = self.input.send(ServerInput::Shutdown);
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("Поток сервера завершился с паникой");
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Кому отправить сообщение.
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Player(PlayerId),
+    All,
+    /// Игрокам ближе `EVENT_RANGE` к точке, кроме `except`.
+    Near {
+        position: Vec3,
+        except: Option<PlayerId>,
+    },
+}
+
+struct Connection {
+    outgoing: Sender<ServerMessage>,
+    player: Option<Box<ServerPlayer>>,
+    /// Отправка не удалась — клиент ушёл; подключение закроется в конце прохода.
+    closed: bool,
+}
+
+/// Игрок на сервере.
+struct ServerPlayer {
+    id: PlayerId,
+    name: String,
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    flying: bool,
+    moving: bool,
+    sprinting: bool,
+    walk_phase: f32,
+    gameplay: Gameplay,
+    vitals: Vitals,
+    dead: bool,
+    bed: Option<IVec3>,
+    sleep: Option<Sleep>,
+    open_container: Option<IVec3>,
+    paused: bool,
+    /// Последнее выполненное действие.
+    ack: u32,
+    /// Номер последнего переноса: позиции из более старых `Move` не принимаются.
+    teleport: u32,
+    /// Подписки на столбцы: `true` — изменения шлются, `false` — ждёт ответа с диска.
+    columns: HashMap<ColumnPos, bool>,
+    sent_state: Option<PlayerState>,
+    sent_container: Option<(IVec3, Container)>,
+}
+
+impl ServerPlayer {
+    fn new(id: PlayerId, name: String, record: PlayerRecord) -> Self {
+        let mode = if record.creative {
+            GameMode::Creative
+        } else {
+            GameMode::Survival
+        };
+        let vitals = Vitals::new(record.health, record.food);
+        Self {
+            id,
+            name,
+            position: record.position,
+            yaw: record.yaw,
+            pitch: record.pitch,
+            flying: record.flying && mode == GameMode::Creative,
+            moving: false,
+            sprinting: false,
+            walk_phase: 0.0,
+            gameplay: Gameplay::new(mode, record.inventory),
+            dead: vitals.is_dead(),
+            vitals,
+            bed: record.bed,
+            sleep: None,
+            open_container: None,
+            paused: false,
+            ack: 0,
+            teleport: 0,
+            columns: HashMap::new(),
+            sent_state: None,
+            sent_container: None,
+        }
+    }
+
+    fn record(&self) -> PlayerRecord {
+        PlayerRecord {
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            flying: self.flying,
+            creative: self.gameplay.is_creative(),
+            inventory: self.gameplay.inventory.clone(),
+            health: self.vitals.health,
+            food: self.vitals.food,
+            bed: self.bed,
+        }
+    }
+
+    fn state(&self) -> PlayerState {
+        PlayerState {
+            ack: self.ack,
+            mode: self.gameplay.mode,
+            inventory: self.gameplay.inventory.clone(),
+            cursor_stack: self.gameplay.cursor_stack,
+            craft_grid: self.gameplay.craft_grid,
+            craft_size: self.gameplay.craft_size as u8,
+            health: self.vitals.health,
+            food: self.vitals.food,
+            air: self.vitals.air,
+            dead: self.dead,
+        }
+    }
+
+    /// Тело игрока для проверок по миру (вода, лава, место под блок).
+    fn body(&self) -> Player {
+        Player::new(self.position)
+    }
+
+    fn eye(&self) -> Vec3 {
+        self.body().eye_position()
+    }
+
+    fn view(&self) -> PlayerView {
+        PlayerView {
+            id: self.id,
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            sleeping: self.sleep.is_some(),
+            walk_phase: self.walk_phase,
+        }
+    }
+
+    /// Мобы его видят и бьют.
+    fn targetable(&self) -> bool {
+        !self.dead && !self.gameplay.is_creative()
+    }
+}
+
+/// Отличается ли состояние так, что клиенту нужно его прислать: здоровье, сытость и
+/// воздух на экране — половинки значков, мелкие изменения не видны.
+fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
+    let shown = |state: &PlayerState| {
+        (
+            state.health.ceil() as i32,
+            state.food.ceil() as i32,
+            state.air.ceil() as i32,
+        )
+    };
+    a.ack != b.ack
+        || a.mode != b.mode
+        || a.dead != b.dead
+        || a.inventory != b.inventory
+        || a.cursor_stack != b.cursor_stack
+        || a.craft_grid != b.craft_grid
+        || a.craft_size != b.craft_size
+        || shown(a) != shown(b)
+}
+
+/// Имя игрока — оно же имя файла в `players/`.
+pub fn valid_name(name: &str) -> bool {
+    let count = name.chars().count();
+    (1..=MAX_NAME_CHARS).contains(&count)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+pub struct Server {
+    world: World,
+    world_name: String,
+    storage: Arc<WorldStorage>,
+    /// Состояние мира на диске; поля игрока — хозяин мира.
+    meta: WorldMeta,
+    owner: Option<String>,
+    owner_creative: bool,
+    generator: Arc<TerrainGenerator>,
+    fingerprint: u64,
+    streamer: ChunkStreamer,
+    light_scheduler: LightScheduler,
+    tasks: WorldTasks,
+    clock: WorldClock,
+    time_frozen: bool,
+    weather: Weather,
+    containers: Containers,
+    mobs: Mobs,
+    entities: Entities,
+    farming: Farming,
+    rng: SplitMix64,
+    connections: HashMap<ConnectionId, Connection>,
+    outbox: Vec<(Target, ServerMessage)>,
+    /// Столбцы, которые сейчас читаются с диска для клиентов.
+    reading: HashSet<ColumnPos>,
+    tick: u64,
+    next_player: PlayerId,
+    last_autosave: Instant,
+}
+
+impl Server {
+    pub fn open(config: ServerConfig) -> io::Result<Self> {
+        let storage = Arc::new(WorldStorage::open(&config.dir)?);
+        let world_name = config
+            .dir
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let saved = storage.load_meta().unwrap_or_else(|err| {
+            tracing::error!("Метаданные мира повреждены, мир начнётся заново: {err}");
+            None
+        });
+        let seed = saved.as_ref().map_or(config.seed, |meta| meta.seed);
+        let generator = Arc::new(TerrainGenerator::new(seed));
+        let meta = saved.clone().unwrap_or_else(|| {
+            let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+            WorldMeta {
+                seed,
+                player_position: spawn,
+                yaw: 0.0,
+                pitch: 0.0,
+                flying: false,
+                creative: config.creative,
+                inventory: Inventory::default(),
+                world_time: WorldClock::default().seconds,
+                health: 20.0,
+                food: 20.0,
+                spawn,
+                bed: None,
+                weather: None,
+            }
+        });
+        let containers =
+            Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
+                tracing::error!("Не удалось прочитать сундуки и печи: {err}");
+                String::new()
+            }));
+        let mut mobs = Mobs::new(seed);
+        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать прирученных животных: {err}");
+            String::new()
+        }));
+        let mut world = World::default();
+        world.record_changes();
+        let tasks = spawn_world_tasks_with("server", generator.clone(), config.world_threads);
+        tracing::info!(
+            seed,
+            world = %storage.root().display(),
+            restored = saved.is_some(),
+            "Сервер открыл мир"
+        );
+        let server = Self {
+            world,
+            world_name,
+            streamer: ChunkStreamer::new(SIMULATION_DISTANCE, storage.clone()),
+            storage,
+            clock: WorldClock {
+                seconds: meta.world_time,
+            },
+            time_frozen: false,
+            weather: meta.weather.clone().unwrap_or_else(|| Weather::new(seed)),
+            meta,
+            owner: config.owner,
+            owner_creative: config.creative,
+            fingerprint: generator.fingerprint(),
+            generator,
+            light_scheduler: LightScheduler::default(),
+            tasks,
+            containers,
+            mobs,
+            entities: Entities::default(),
+            farming: Farming::new(seed),
+            rng: SplitMix64(seed ^ 0x7365_7276),
+            connections: HashMap::new(),
+            outbox: Vec::new(),
+            reading: HashSet::new(),
+            tick: 0,
+            next_player: 1,
+            last_autosave: Instant::now(),
+        };
+        // Новый мир сразу получает метаданные: в списке миров виден его seed и режим.
+        if saved.is_none() {
+            server.write_meta();
+        }
+        Ok(server)
+    }
+
+    fn run(mut self, input: Receiver<ServerInput>) {
+        let mut next_tick = Instant::now() + TICK;
+        'serve: loop {
+            let timeout = next_tick.saturating_duration_since(Instant::now());
+            let first = match input.recv_timeout(timeout) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            // Всё, что уже пришло, — сразу, без ожидания тика: отклик на действия игроков
+            // не зависит от частоты тиков.
+            for event in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| input.try_recv().ok()))
+            {
+                if matches!(event, ServerInput::Shutdown) {
+                    break 'serve;
+                }
+                self.handle_input(event);
+            }
+            self.update_world();
+            if Instant::now() >= next_tick {
+                self.tick();
+                next_tick += TICK;
+                // Отстали больше чем на секунду (сон ноутбука, отладчик) — без догоняющих тиков.
+                if Instant::now() > next_tick + Duration::from_secs(1) {
+                    next_tick = Instant::now() + TICK;
+                }
+            }
+            self.flush();
+        }
+        self.shutdown();
+    }
+
+    /// Один проход без ожидания — для тестов: входящее, мир, тик (если `tick`), рассылка.
+    #[cfg(test)]
+    fn step(&mut self, input: &Receiver<ServerInput>, tick: bool) {
+        while let Ok(event) = input.try_recv() {
+            self.handle_input(event);
+        }
+        self.update_world();
+        if tick {
+            self.tick();
+        }
+        self.flush();
+    }
+
+    fn shutdown(&mut self) {
+        let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
+        for id in ids {
+            self.queue_to(
+                id,
+                ServerMessage::Disconnect {
+                    reason: "Сервер остановлен".into(),
+                },
+            );
+            self.disconnect(id);
+        }
+        self.save(true);
+        tracing::info!("Сервер остановлен, мир сохранён");
+    }
+
+    // --- Подключения ---
+
+    fn handle_input(&mut self, event: ServerInput) {
+        match event {
+            ServerInput::Connected { id, outgoing } => {
+                self.connections.insert(
+                    id,
+                    Connection {
+                        outgoing,
+                        player: None,
+                        closed: false,
+                    },
+                );
+            }
+            ServerInput::Message { id, message } => self.handle_message(id, message),
+            ServerInput::Disconnected { id } => self.disconnect(id),
+            ServerInput::Shutdown => {}
+        }
+    }
+
+    /// Сообщение подключению напрямую (до входа игрока).
+    fn queue_to(&mut self, id: ConnectionId, message: ServerMessage) {
+        if let Some(connection) = self.connections.get_mut(&id)
+            && connection.outgoing.send(message).is_err()
+        {
+            connection.closed = true;
+        }
+    }
+
+    fn disconnect(&mut self, id: ConnectionId) {
+        let Some(connection) = self.connections.remove(&id) else {
+            return;
+        };
+        let Some(mut player) = connection.player else {
+            return;
+        };
+        player.gameplay.close_inventory();
+        self.store_player(&player);
+        tracing::info!(name = %player.name, "Игрок вышел");
+        self.send(Target::All, ServerMessage::PlayerLeft(player.id));
+    }
+
+    fn handle_message(&mut self, id: ConnectionId, message: ClientMessage) {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return;
+        };
+        let Some(mut player) = connection.player.take() else {
+            if let ClientMessage::Hello { protocol, name } = message {
+                self.join(id, protocol, name);
+            }
+            return;
+        };
+        match message {
+            ClientMessage::Hello { .. } => {}
+            ClientMessage::Move(movement) => self.move_player(&mut player, movement),
+            ClientMessage::Action { seq, action } => {
+                let touched = self.act(&mut player, action);
+                player.ack = seq;
+                let blocks = touched
+                    .into_iter()
+                    .map(|pos| (pos, self.world.block(pos)))
+                    .collect();
+                self.send(
+                    Target::Player(player.id),
+                    ServerMessage::Ack { seq, blocks },
+                );
+            }
+            ClientMessage::RequestColumn(column) => self.request_column(&mut player, column),
+            ClientMessage::ForgetColumn(column) => {
+                player.columns.remove(&column);
+            }
+            ClientMessage::Pause(paused) => player.paused = paused,
+            ClientMessage::Chat(text) => {
+                let text: String = text.trim().chars().take(MAX_CHAT_CHARS).collect();
+                if !text.is_empty() {
+                    let from = player.name.clone();
+                    self.send(Target::All, ServerMessage::Chat { from, text });
+                }
+            }
+        }
+        if let Some(connection) = self.connections.get_mut(&id) {
+            connection.player = Some(player);
+        }
+    }
+
+    fn join(&mut self, id: ConnectionId, protocol: u32, name: String) {
+        let refuse = if protocol != PROTOCOL_VERSION {
+            Some(format!(
+                "Другая версия игры: протокол {protocol}, у сервера {PROTOCOL_VERSION}"
+            ))
+        } else if !valid_name(&name) {
+            Some("Имя — до 16 букв, цифр, «_» и «-»".to_string())
+        } else if self.players().any(|player| player.name == name) {
+            Some(format!("Игрок {name} уже на сервере"))
+        } else {
+            None
+        };
+        if let Some(reason) = refuse {
+            self.queue_to(id, ServerMessage::Disconnect { reason });
+            if let Some(connection) = self.connections.get_mut(&id) {
+                connection.closed = true;
+            }
+            return;
+        }
+
+        let record = self.load_record(&name);
+        let player_id = self.next_player;
+        self.next_player += 1;
+        let player = ServerPlayer::new(player_id, name.clone(), record);
+        let players = self
+            .players()
+            .map(|other| (other.id, other.name.clone()))
+            .collect();
+        let welcome = Welcome {
+            player: player_id,
+            seed: self.meta.seed,
+            fingerprint: self.fingerprint,
+            world_name: self.world_name.clone(),
+            position: player.position,
+            yaw: player.yaw,
+            pitch: player.pitch,
+            flying: player.flying,
+            state: player.state(),
+            clock: self.clock.seconds,
+            weather: self.weather.clone(),
+            players,
+        };
+        self.queue_to(id, ServerMessage::Welcome(Box::new(welcome)));
+        self.send(
+            Target::All,
+            ServerMessage::PlayerJoined {
+                id: player_id,
+                name: name.clone(),
+            },
+        );
+        tracing::info!(%name, "Игрок вошёл");
+        if let Some(connection) = self.connections.get_mut(&id) {
+            connection.player = Some(Box::new(player));
+        }
+    }
+
+    /// Данные игрока: хозяин — из `world.meta`, остальные — из `players/`, новые — у точки
+    /// возрождения.
+    fn load_record(&self, name: &str) -> PlayerRecord {
+        if self.owner.as_deref() == Some(name) {
+            let mut record = self.meta.player();
+            if self.owner_creative {
+                record.creative = true;
+            }
+            return record;
+        }
+        let stored = self.storage.load_player(name).unwrap_or_else(|err| {
+            tracing::error!(%name, "Данные игрока повреждены, он начнёт заново: {err}");
+            None
+        });
+        stored.unwrap_or_else(|| PlayerRecord {
+            position: self.meta.spawn,
+            yaw: 0.0,
+            pitch: 0.0,
+            flying: false,
+            creative: self.meta.creative,
+            inventory: Inventory::default(),
+            health: 20.0,
+            food: 20.0,
+            bed: None,
+        })
+    }
+
+    fn players(&self) -> impl Iterator<Item = &ServerPlayer> {
+        self.connections
+            .values()
+            .filter_map(|connection| connection.player.as_deref())
+    }
+
+    /// Для каждого игрока по очереди — с доступом ко всему серверу.
+    fn for_each_player(&mut self, mut f: impl FnMut(&mut Self, &mut ServerPlayer)) {
+        let ids: Vec<ConnectionId> = self
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.player.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            let Some(mut player) = self
+                .connections
+                .get_mut(&id)
+                .and_then(|connection| connection.player.take())
+            else {
+                continue;
+            };
+            f(self, &mut player);
+            if let Some(connection) = self.connections.get_mut(&id) {
+                connection.player = Some(player);
+            }
+        }
+    }
+
+    fn send(&mut self, target: Target, message: ServerMessage) {
+        self.outbox.push((target, message));
+    }
+
+    fn event(&mut self, target: Target, event: Event) {
+        self.send(target, ServerMessage::Event(event));
+    }
+
+    // --- Движение и столбцы ---
+
+    fn move_player(&mut self, player: &mut ServerPlayer, movement: PlayerMove) {
+        if movement.teleport != player.teleport
+            || !movement.position.is_finite()
+            || !movement.yaw.is_finite()
+            || !movement.pitch.is_finite()
+        {
+            return;
+        }
+        if player.sleep.is_none() && !player.dead {
+            let stride = (movement.position - player.position).with_y(0.0).length();
+            if stride < 10.0 {
+                player.walk_phase += stride * 3.0;
+            }
+            player.position = movement.position;
+        }
+        player.yaw = movement.yaw;
+        player.pitch = movement.pitch;
+        player.flying = movement.flying && player.gameplay.is_creative();
+        player.moving = movement.moving;
+        player.sprinting = movement.sprinting;
+        if let Some(fall) = movement.fall.filter(|fall| fall.is_finite())
+            && !player.gameplay.is_creative()
+            && !player.dead
+        {
+            let damage = player.vitals.land(fall);
+            if damage > 0.0 {
+                self.event(
+                    Target::Player(player.id),
+                    Event::Hurt {
+                        knockback: Vec3::ZERO,
+                        sound: Some(crate::audio::Sound::HurtHeavy),
+                    },
+                );
+                self.check_death(player);
+            }
+        }
+    }
+
+    fn request_column(&mut self, player: &mut ServerPlayer, column: ColumnPos) {
+        let own = column_of(ChunkPos::split(player.position.floor().as_ivec3()).0);
+        if (column - own).abs().max_element() > MAX_REQUEST_DISTANCE {
+            return;
+        }
+        if self.streamer.is_loaded(column) {
+            self.send_column(player.id, column, None);
+            player.columns.insert(column, true);
+        } else if self.reading.contains(&column) || self.streamer.read_stored(column) {
+            self.reading.insert(column);
+            player.columns.insert(column, false);
+        } else {
+            // Сохранений нет: столбец таков, как сгенерирован.
+            self.send(
+                Target::Player(player.id),
+                ServerMessage::Column {
+                    column,
+                    data: Vec::new(),
+                },
+            );
+            player.columns.insert(column, true);
+        }
+    }
+
+    /// Изменения столбца игроку: из памяти, если столбец загружен, иначе — прочитанные.
+    fn send_column(
+        &mut self,
+        player: PlayerId,
+        column: ColumnPos,
+        stored: Option<&[(ChunkPos, crate::world::chunk::Chunk)]>,
+    ) {
+        let in_memory;
+        let chunks = if self.streamer.is_loaded(column) {
+            in_memory = self.world.modified_chunks_in_column(column);
+            &in_memory[..]
+        } else {
+            stored.unwrap_or_default()
+        };
+        let data = if chunks.is_empty() {
+            Vec::new()
+        } else {
+            encode_column(chunks).unwrap_or_else(|err| {
+                tracing::error!(?column, "Не удалось сжать столбец: {err}");
+                Vec::new()
+            })
+        };
+        self.send(
+            Target::Player(player),
+            ServerMessage::Column { column, data },
+        );
+    }
+
+    /// Загрузка мира вокруг игроков, генерация, свет, ответы с диска. Каждый проход цикла.
+    fn update_world(&mut self) {
+        let positions: Vec<Vec3> = self.players().map(|player| player.position).collect();
+        if !positions.is_empty() || self.streamer.loaded_columns() > 0 {
+            self.streamer
+                .update_around(&mut self.world, &self.tasks, &positions);
+        } else {
+            self.streamer.process_io(&mut self.world);
+        }
+
+        let started = Instant::now();
+        while started.elapsed() < RESULTS_BUDGET {
+            let Some(result) = self.tasks.try_recv() else {
+                break;
+            };
+            match result {
+                WorldJobResult::Generated { column, chunks } => {
+                    self.streamer.on_generated(&mut self.world, column, chunks);
+                }
+                WorldJobResult::Lit {
+                    column,
+                    revision,
+                    light,
+                } => {
+                    if self.light_scheduler.accept(column, revision)
+                        && self.streamer.is_loaded(column)
+                    {
+                        self.world.set_column_light(column, light);
+                    }
+                }
+                WorldJobResult::Meshed { .. }
+                | WorldJobResult::Lod { .. }
+                | WorldJobResult::FoliageTint { .. } => {}
+            }
+        }
+        self.light_scheduler
+            .dispatch(&mut self.world, &self.streamer, &self.tasks, LIGHT_BUDGET);
+        self.world.clear_dirty();
+
+        for (column, stored) in self.streamer.take_reads() {
+            self.reading.remove(&column);
+            let waiting: Vec<PlayerId> = self
+                .players()
+                .filter(|player| player.columns.get(&column) == Some(&false))
+                .map(|player| player.id)
+                .collect();
+            for id in waiting {
+                self.send_column(id, column, Some(&stored));
+            }
+            for connection in self.connections.values_mut() {
+                if let Some(player) = &mut connection.player
+                    && let Some(active) = player.columns.get_mut(&column)
+                {
+                    *active = true;
+                }
+            }
+        }
+    }
+
+    // --- Тик ---
+
+    fn tick(&mut self) {
+        self.tick += 1;
+        let dt = TICK_SECONDS;
+        // Одиночная игра в паузе стоит; в сетевой пауза одного ничего не останавливает.
+        let active = self.players().any(|player| !player.paused);
+        if active {
+            if !self.time_frozen {
+                self.clock.advance(dt);
+            }
+            if let Some(offset) = self.weather.update(dt) {
+                self.event(Target::All, Event::Strike(offset));
+            }
+            self.update_containers(dt);
+            let centers: Vec<IVec3> = self
+                .players()
+                .map(|player| player.position.floor().as_ivec3())
+                .collect();
+            self.farming.update(&mut self.world, &centers, dt);
+            self.update_players(dt);
+            self.update_entities(dt);
+            self.update_mobs(dt);
+        }
+        self.send_snapshots();
+        if self.last_autosave.elapsed() >= AUTOSAVE_INTERVAL {
+            self.save(false);
+        }
+    }
+
+    /// Множитель небесного света: время суток и тучи.
+    fn daylight(&self) -> f32 {
+        self.clock.daylight() * self.weather.daylight_factor()
+    }
+
+    /// Печи горят и без игроков рядом; при смене огня блок меняется на горящий или потухший.
+    fn update_containers(&mut self, dt: f32) {
+        use crate::world::block::BlockId;
+        for (pos, lit) in self.containers.tick(dt) {
+            let block = self.world.block(pos);
+            if block == BlockId::FURNACE || block == BlockId::FURNACE_LIT {
+                let next = if lit {
+                    BlockId::FURNACE_LIT
+                } else {
+                    BlockId::FURNACE
+                };
+                self.world.set_block(pos, next);
+            }
+        }
+    }
+
+    /// Здоровье, сытость, воздух; сон: когда спят все, наступает утро.
+    fn update_players(&mut self, dt: f32) {
+        self.for_each_player(|server, player| {
+            if let Some(sleep) = &mut player.sleep {
+                sleep.update(dt);
+            }
+            if player.dead || player.gameplay.is_creative() {
+                return;
+            }
+            let body = player.body();
+            let exposure = Exposure {
+                moving: player.moving,
+                sprinting: player.moving && player.sprinting,
+                head_in_water: body.head_in_water(&server.world),
+                in_lava: body.in_lava(&server.world),
+            };
+            if player.vitals.tick(dt, exposure) > 0.0 {
+                server.event(
+                    Target::Player(player.id),
+                    Event::Hurt {
+                        knockback: Vec3::ZERO,
+                        sound: None,
+                    },
+                );
+                server.check_death(player);
+            }
+        });
+
+        let everyone_asleep = self.players().count() > 0
+            && self
+                .players()
+                .all(|player| player.sleep.is_some_and(|mut sleep| sleep.update(0.0)));
+        if everyone_asleep {
+            let night_start = self.clock.seconds;
+            self.clock.sleep_until_morning();
+            // Пшеница растёт и пока игроки спят.
+            let slept_for = (self.clock.seconds - night_start) as f32;
+            let beds: Vec<IVec3> = self
+                .players()
+                .filter_map(|player| player.sleep.map(|sleep| sleep.head))
+                .collect();
+            self.farming.catch_up(&mut self.world, &beds, slept_for);
+            if self.weather.rain() > 0.0 {
+                self.weather.set(Sky::Clear);
+            }
+            self.for_each_player(|server, player| server.wake(player, true));
+        }
+    }
+
+    /// Встать с кровати: на её выход, если она цела.
+    fn wake(&mut self, player: &mut ServerPlayer, slept: bool) {
+        let Some(sleep) = player.sleep.take() else {
+            return;
+        };
+        self.send(Target::Player(player.id), ServerMessage::Woke { slept });
+        if sleep::bed_at(&self.world, sleep.head).is_some() {
+            let exit = sleep::bed_exit(&self.world, sleep.head, sleep.facing);
+            self.teleport(player, exit);
+        }
+    }
+
+    fn teleport(&mut self, player: &mut ServerPlayer, position: Vec3) {
+        player.teleport += 1;
+        player.position = position;
+        self.send(
+            Target::Player(player.id),
+            ServerMessage::Teleport {
+                id: player.teleport,
+                position,
+            },
+        );
+    }
+
+    /// Здоровье кончилось: всё, что было при себе, рассыпается на месте смерти.
+    fn check_death(&mut self, player: &mut ServerPlayer) {
+        if player.dead || !player.vitals.is_dead() {
+            return;
+        }
+        player.dead = true;
+        self.wake(player, false);
+        player.open_container = None;
+        let position = player.position + Vec3::Y;
+        for stack in player.gameplay.take_all_items() {
+            self.drop_item(position, stack, Vec3::Y * 4.0);
+        }
+    }
+
+    /// Предмет выпадает в мир с небольшим случайным разлётом.
+    fn drop_item(&mut self, position: Vec3, stack: ItemStack, velocity: Vec3) {
+        let mut jitter = || ((self.rng.next() % 1000) as f32 / 1000.0 - 0.5) * 2.0;
+        let spread = Vec3::new(jitter(), 0.0, jitter());
+        self.entities.spawn_item(position, stack, velocity + spread);
+    }
+
+    /// Физика выпавших предметов и подбор их ближайшим игроком.
+    fn update_entities(&mut self, dt: f32) {
+        let (ids, collectors): (Vec<ConnectionId>, Vec<Option<Vec3>>) = self
+            .connections
+            .iter()
+            .filter_map(|(id, connection)| {
+                let player = connection.player.as_ref()?;
+                Some((*id, (!player.dead).then(|| player.position + Vec3::Y * 0.9)))
+            })
+            .unzip();
+        let mut reachable = self.entities.update(&self.world, dt, &collectors);
+        // С конца, чтобы удаление не сдвигало ещё не обработанные индексы.
+        reachable.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
+        for (index, collector) in reachable {
+            let Some(player) = self
+                .connections
+                .get_mut(&ids[collector])
+                .and_then(|connection| connection.player.as_mut())
+            else {
+                continue;
+            };
+            let stack = self.entities.items[index].stack;
+            let leftover = player.gameplay.inventory.add_stack(stack);
+            let id = player.id;
+            if leftover == 0 {
+                self.entities.items.swap_remove(index);
+            } else {
+                self.entities.items[index].stack.count = leftover;
+            }
+            if leftover < stack.count {
+                self.event(
+                    Target::Player(id),
+                    Event::Sound(crate::audio::Sound::Pickup),
+                );
+            }
+        }
+    }
+
+    /// Мобы: ИИ и физика, удары по игрокам, добыча с убитых, детёныши.
+    fn update_mobs(&mut self, dt: f32) {
+        let (ids, players): (Vec<ConnectionId>, Vec<(Vec3, bool)>) = self
+            .connections
+            .iter()
+            .filter_map(|(id, connection)| {
+                let player = connection.player.as_ref()?;
+                Some((*id, (player.position, player.targetable())))
+            })
+            .unzip();
+        let context = MobContext {
+            players: &players,
+            daylight: self.daylight(),
+        };
+        let events = self.mobs.update(&self.world, dt, context);
+        for (index, damage, direction) in events.hits {
+            let Some(mut player) = self
+                .connections
+                .get_mut(&ids[index])
+                .and_then(|connection| connection.player.take())
+            else {
+                continue;
+            };
+            player.vitals.health = (player.vitals.health - damage).max(0.0);
+            self.event(
+                Target::Player(player.id),
+                Event::Hurt {
+                    knockback: direction * 6.0 + Vec3::Y * 4.0,
+                    sound: Some(crate::audio::Sound::Hurt),
+                },
+            );
+            self.wake(&mut player, false);
+            self.check_death(&mut player);
+            if let Some(connection) = self.connections.get_mut(&ids[index]) {
+                connection.player = Some(player);
+            }
+        }
+        for birth in events.births {
+            self.event(
+                Target::Near {
+                    position: birth,
+                    except: None,
+                },
+                Event::Hearts {
+                    position: birth + Vec3::Y * 0.6,
+                    count: 7,
+                },
+            );
+        }
+        let mut puffs: Vec<Vec3> = Vec::new();
+        for (position, stack) in events.drops {
+            if !puffs.contains(&position) {
+                puffs.push(position);
+                self.event(
+                    Target::Near {
+                        position,
+                        except: None,
+                    },
+                    Event::Puff(position + Vec3::Y * 0.5),
+                );
+            }
+            self.drop_item(position, stack, Vec3::Y * 3.0);
+        }
+    }
+
+    /// Каждому игроку — сущности вокруг него, время; погода — реже.
+    fn send_snapshots(&mut self) {
+        let views: Vec<PlayerView> = self.players().map(ServerPlayer::view).collect();
+        let snapshots: Vec<(PlayerId, EntitySnapshot)> = self
+            .players()
+            .map(|player| {
+                let near = |position: Vec3, range: f32| position.distance(player.position) < range;
+                let snapshot = EntitySnapshot {
+                    tick: self.tick,
+                    mobs: self
+                        .mobs
+                        .list
+                        .iter()
+                        .filter(|mob| near(mob.position, MOB_RANGE))
+                        .map(|mob| mob.view())
+                        .collect(),
+                    items: self
+                        .entities
+                        .items
+                        .iter()
+                        .filter(|item| near(item.position, ITEM_RANGE))
+                        .map(|item| crate::net::protocol::ItemView {
+                            id: item.id,
+                            item: item.stack.item,
+                            position: item.position,
+                            age: item.age,
+                        })
+                        .collect(),
+                    players: views
+                        .iter()
+                        .filter(|view| view.id != player.id)
+                        .copied()
+                        .collect(),
+                };
+                (player.id, snapshot)
+            })
+            .collect();
+        for (id, snapshot) in snapshots {
+            self.send(Target::Player(id), ServerMessage::Entities(snapshot));
+        }
+        self.send(
+            Target::All,
+            ServerMessage::Clock {
+                seconds: self.clock.seconds,
+                frozen: self.time_frozen,
+            },
+        );
+        if self.tick.is_multiple_of(WEATHER_PERIOD) {
+            let weather = Box::new(self.weather.clone());
+            self.send(Target::All, ServerMessage::Weather(weather));
+        }
+    }
+
+    // --- Рассылка ---
+
+    /// Очередь сообщений, изменения блоков подписчикам, состояние игроков и открытых
+    /// сундуков — тем, у кого оно изменилось.
+    fn flush(&mut self) {
+        // Сначала очередь: ответ со столбцом должен прийти раньше изменений в нём.
+        for (target, message) in std::mem::take(&mut self.outbox) {
+            for connection in self.connections.values_mut() {
+                let Some(player) = &connection.player else {
+                    continue;
+                };
+                let wanted = match target {
+                    Target::Player(id) => player.id == id,
+                    Target::All => true,
+                    Target::Near { position, except } => {
+                        except != Some(player.id)
+                            && player.position.distance(position) < EVENT_RANGE
+                    }
+                };
+                if wanted && connection.outgoing.send(message.clone()).is_err() {
+                    connection.closed = true;
+                }
+            }
+        }
+
+        let mut changed = self.world.take_changes();
+        if !changed.is_empty() {
+            changed.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+            changed.dedup();
+            let changes: Vec<(IVec3, crate::world::block::BlockId)> = changed
+                .into_iter()
+                .map(|pos| (pos, self.world.block(pos)))
+                .collect();
+            for connection in self.connections.values_mut() {
+                let Some(player) = &connection.player else {
+                    continue;
+                };
+                let visible: Vec<_> = changes
+                    .iter()
+                    .copied()
+                    .filter(|(pos, _)| {
+                        let column = IVec2::new(pos.x.div_euclid(16), pos.z.div_euclid(16));
+                        player.columns.get(&column) == Some(&true)
+                    })
+                    .collect();
+                if !visible.is_empty()
+                    && connection
+                        .outgoing
+                        .send(ServerMessage::BlockChanges(visible))
+                        .is_err()
+                {
+                    connection.closed = true;
+                }
+            }
+        }
+
+        let containers = &self.containers;
+        for connection in self.connections.values_mut() {
+            let Some(player) = &mut connection.player else {
+                continue;
+            };
+            let state = player.state();
+            if player
+                .sent_state
+                .as_ref()
+                .is_none_or(|sent| state_differs(sent, &state))
+            {
+                player.sent_state = Some(state.clone());
+                if connection
+                    .outgoing
+                    .send(ServerMessage::PlayerState(Box::new(state)))
+                    .is_err()
+                {
+                    connection.closed = true;
+                }
+            }
+
+            let open = player
+                .open_container
+                .and_then(|pos| Some((pos, containers.get(pos)?.clone())));
+            if player.open_container.is_some() && open.is_none() {
+                player.open_container = None;
+            }
+            if open != player.sent_container {
+                player.sent_container = open.clone();
+                if connection
+                    .outgoing
+                    .send(ServerMessage::Container(open))
+                    .is_err()
+                {
+                    connection.closed = true;
+                }
+            }
+        }
+
+        let closed: Vec<ConnectionId> = self
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.closed)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in closed {
+            self.disconnect(id);
+        }
+    }
+
+    // --- Сохранение ---
+
+    fn store_player(&mut self, player: &ServerPlayer) {
+        let record = player.record();
+        if self.owner.as_deref() == Some(player.name.as_str()) {
+            self.meta.set_player(&record);
+            self.write_meta();
+        } else if let Err(err) = self.storage.save_player(&player.name, &record) {
+            tracing::error!(name = %player.name, "Не удалось сохранить игрока: {err}");
+        }
+    }
+
+    fn write_meta(&self) {
+        if let Err(err) = self.storage.save_meta(&self.meta) {
+            tracing::error!("Не удалось сохранить метаданные мира: {err}");
+        }
+    }
+
+    /// Всё на диск. `wait` — дождаться записи столбцов (остановка сервера).
+    fn save(&mut self, wait: bool) {
+        self.last_autosave = Instant::now();
+        let started = Instant::now();
+        self.meta.world_time = self.clock.seconds;
+        self.meta.weather = Some(self.weather.clone());
+        let records: Vec<(String, PlayerRecord)> = self
+            .players()
+            .map(|player| (player.name.clone(), player.record()))
+            .collect();
+        for (name, record) in records {
+            if self.owner.as_deref() == Some(name.as_str()) {
+                self.meta.set_player(&record);
+            } else if let Err(err) = self.storage.save_player(&name, &record) {
+                tracing::error!(%name, "Не удалось сохранить игрока: {err}");
+            }
+        }
+        if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
+            tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
+        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
+            tracing::error!("Не удалось сохранить прирученных животных: {err}");
+        }
+        self.write_meta();
+        if wait {
+            self.streamer.flush(&mut self.world);
+            tracing::info!(elapsed = ?started.elapsed(), "Мир сохранён");
+        } else {
+            self.streamer.save_loaded(&self.world);
+        }
+    }
+}

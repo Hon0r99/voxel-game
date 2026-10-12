@@ -270,10 +270,10 @@ pub enum Event {
         count: u32,
     },
     Puff(Vec3),
-    /// Игрока ударили: вспышка и отбрасывание.
+    /// Игрок получил урон: красная вспышка, отбрасывание (у мобов) и звук удара.
     Hurt {
         knockback: Vec3,
-        heavy: bool,
+        sound: Option<Sound>,
     },
     /// Молния: смещение от игрока по (x, z).
     Strike(glam::Vec2),

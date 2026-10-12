@@ -36,6 +36,8 @@ type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 const CONTAINERS_FILE: &str = "containers.txt";
 const MOBS_FILE: &str = "mobs.txt";
 const META_FILE: &str = "world.meta";
+/// Игроки сетевой игры — по файлу на имя (`<имя>.meta`, ключи как у игрока в `world.meta`).
+const PLAYERS_DIR: &str = "players";
 const COLUMNS_DIR: &str = "columns";
 const REGIONS_DIR: &str = "regions";
 
@@ -59,6 +61,88 @@ pub struct WorldMeta {
     pub bed: Option<IVec3>,
     /// Погода; `None` — мир сохранён до появления погоды.
     pub weather: Option<Weather>,
+}
+
+/// Игрок мира: где он, что у него с собой. Хозяин мира (одиночная игра) хранится в
+/// `world.meta`, остальные игроки сервера — в `players/<имя>.meta`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerRecord {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    pub creative: bool,
+    pub inventory: Inventory,
+    pub health: f32,
+    pub food: f32,
+    pub bed: Option<IVec3>,
+}
+
+impl WorldMeta {
+    /// Хозяин мира.
+    pub fn player(&self) -> PlayerRecord {
+        PlayerRecord {
+            position: self.player_position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            flying: self.flying,
+            creative: self.creative,
+            inventory: self.inventory.clone(),
+            health: self.health,
+            food: self.food,
+            bed: self.bed,
+        }
+    }
+
+    pub fn set_player(&mut self, player: &PlayerRecord) {
+        self.player_position = player.position;
+        self.yaw = player.yaw;
+        self.pitch = player.pitch;
+        self.flying = player.flying;
+        self.creative = player.creative;
+        self.inventory = player.inventory.clone();
+        self.health = player.health;
+        self.food = player.food;
+        self.bed = player.bed;
+    }
+}
+
+/// Изменённые чанки столбца в формате сохранений (RLE + zstd) — так их получает клиент
+/// сервера.
+pub fn encode_column(chunks: &[(ChunkPos, Chunk)]) -> io::Result<Vec<u8>> {
+    format::compress_column(chunks)
+}
+
+#[allow(dead_code)] // Клиент сервера — этап MP5.
+pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+    format::decompress_column(column, bytes)
+}
+
+/// Строки игрока в формате `world.meta`.
+fn player_text(player: &PlayerRecord) -> String {
+    let p = player.position;
+    let mut text = format!(
+        "player={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\nhealth={}\nfood={}\n",
+        p.x,
+        p.y,
+        p.z,
+        player.yaw,
+        player.pitch,
+        player.flying,
+        if player.creative {
+            "creative"
+        } else {
+            "survival"
+        },
+        player.inventory.selected,
+        player.inventory.serialize(),
+        player.health,
+        player.food,
+    );
+    if let Some(bed) = player.bed {
+        text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
+    }
+    text
 }
 
 /// Каталог одного мира. Делится между потоками: столбцы читает и пишет поток ввода-вывода,
@@ -232,38 +316,39 @@ impl WorldStorage {
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
-        let p = meta.player_position;
-        let text = format!(
-            "seed={}\nplayer={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\ntime={}\nhealth={}\nfood={}\nspawn={},{},{}\n",
+        let mut text = format!(
+            "seed={}\n{}time={}\nspawn={},{},{}\n",
             meta.seed,
-            p.x,
-            p.y,
-            p.z,
-            meta.yaw,
-            meta.pitch,
-            meta.flying,
-            if meta.creative {
-                "creative"
-            } else {
-                "survival"
-            },
-            meta.inventory.selected,
-            meta.inventory.serialize(),
+            player_text(&meta.player()),
             meta.world_time,
-            meta.health,
-            meta.food,
             meta.spawn.x,
             meta.spawn.y,
             meta.spawn.z,
         );
-        let mut text = match &meta.weather {
-            Some(weather) => format!("{text}weather={}\n", weather.serialize()),
-            None => text,
-        };
-        if let Some(bed) = meta.bed {
-            text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
+        if let Some(weather) = &meta.weather {
+            text += &format!("weather={}\n", weather.serialize());
         }
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
+    }
+
+    fn player_path(&self, name: &str) -> PathBuf {
+        self.root.join(PLAYERS_DIR).join(format!("{name}.meta"))
+    }
+
+    /// Игрок сервера по имени; `None` — ещё не заходил. Имя проверяет сервер
+    /// (`server::valid_name`): только буквы, цифры, `_` и `-`.
+    pub fn load_player(&self, name: &str) -> io::Result<Option<PlayerRecord>> {
+        let text = match fs::read_to_string(self.player_path(name)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        parse_fields(&text, false).map(|meta| Some(meta.player()))
+    }
+
+    pub fn save_player(&self, name: &str, player: &PlayerRecord) -> io::Result<()> {
+        fs::create_dir_all(self.root.join(PLAYERS_DIR))?;
+        write_atomically(&self.player_path(name), player_text(player).as_bytes())
     }
 }
 
@@ -380,6 +465,11 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn parse_meta(text: &str) -> io::Result<WorldMeta> {
+    parse_fields(text, true)
+}
+
+/// Разбор `world.meta` или файла игрока (`world_file = false`: seed не нужен).
+fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
     let invalid =
         |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("world.meta: {what}"));
 
@@ -442,7 +532,11 @@ fn parse_meta(text: &str) -> io::Result<WorldMeta> {
     }
 
     Ok(WorldMeta {
-        seed: seed.ok_or_else(|| invalid("нет seed"))?,
+        seed: match seed {
+            Some(seed) => seed,
+            None if !world_file => 0,
+            None => return Err(invalid("нет seed")),
+        },
         player_position,
         yaw,
         pitch,
@@ -582,7 +676,15 @@ pub(crate) mod tests {
             }),
         };
         storage.save_meta(&meta).unwrap();
-        assert_eq!(storage.load_meta().unwrap(), Some(meta));
+        assert_eq!(storage.load_meta().unwrap(), Some(meta.clone()));
+
+        // Игрок сервера — в своём файле, те же поля.
+        assert_eq!(storage.load_player("Друг_1").unwrap(), None);
+        let mut player = meta.player();
+        player.bed = None;
+        player.creative = false;
+        storage.save_player("Друг_1", &player).unwrap();
+        assert_eq!(storage.load_player("Друг_1").unwrap(), Some(player));
     }
 
     #[test]

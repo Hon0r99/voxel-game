@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     items::{ItemId, ItemStack},
+    net::protocol::MobView,
     world::{
         WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, lighting,
         noise::SplitMix64, raycast::ray_box,
@@ -115,6 +116,8 @@ impl MobKind {
 
 #[derive(Clone, Debug)]
 pub struct Mob {
+    /// Номер для клиентов сервера; выдаёт `Mobs`.
+    pub id: u32,
     pub kind: MobKind,
     /// Центр основания.
     pub position: Vec3,
@@ -145,6 +148,7 @@ pub struct Mob {
 impl Mob {
     pub fn new(kind: MobKind, position: Vec3) -> Self {
         Self {
+            id: 0,
             kind,
             position,
             velocity: Vec3::ZERO,
@@ -194,6 +198,20 @@ impl Mob {
             self.position - Vec3::new(half_width, 0.0, half_width),
             self.position + Vec3::new(half_width, height, half_width),
         )
+    }
+
+    /// Что видит о мобе клиент.
+    pub fn view(&self) -> MobView {
+        MobView {
+            id: self.id,
+            kind: self.kind,
+            position: self.position,
+            yaw: self.yaw,
+            hurt: self.hurt,
+            walk_phase: self.walk_phase,
+            baby: self.is_baby(),
+            love: self.love > 0.0,
+        }
     }
 
     fn feet_cell(&self) -> IVec3 {
@@ -283,19 +301,38 @@ impl Mob {
 
 /// Что видят мобы о мире вокруг на этом кадре.
 #[derive(Clone, Copy, Debug)]
-pub struct MobContext {
-    /// Центр ступней игрока; `None` — игрок мёртв или в творческом режиме: зомби его не видят.
-    pub target: Option<Vec3>,
-    /// Позиция игрока для появления и исчезновения мобов.
-    pub player: Vec3,
+pub struct MobContext<'a> {
+    /// Центры ступней игроков и можно ли их бить (`false` — мёртв или в творческом режиме:
+    /// зомби его не видят). Вокруг игроков мобы появляются и вдали от всех исчезают.
+    pub players: &'a [(Vec3, bool)],
     pub daylight: f32,
 }
 
-/// Итоги кадра для игры: урон игроку, добыча с убитых мобов, новорождённые.
+impl MobContext<'_> {
+    /// Ближайший игрок, которого можно бить: его индекс и позиция.
+    fn target_near(&self, position: Vec3) -> Option<(usize, Vec3)> {
+        self.players
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, targetable))| *targetable)
+            .map(|(index, (player, _))| (index, *player))
+            .min_by(|a, b| a.1.distance(position).total_cmp(&b.1.distance(position)))
+    }
+
+    /// Расстояние до ближайшего игрока; без игроков — бесконечность.
+    fn nearest_player(&self, position: Vec3) -> f32 {
+        self.players
+            .iter()
+            .map(|(player, _)| player.distance(position))
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// Итоги кадра для игры: урон игрокам, добыча с убитых мобов, новорождённые.
 #[derive(Debug, Default)]
 pub struct MobEvents {
-    /// Удары по игроку: урон и направление отбрасывания.
-    pub hits: Vec<(f32, Vec3)>,
+    /// Удары по игрокам: индекс игрока в `MobContext::players`, урон и направление отбрасывания.
+    pub hits: Vec<(usize, f32, Vec3)>,
     pub drops: Vec<(Vec3, ItemStack)>,
     /// Где появились детёныши.
     pub births: Vec<Vec3>,
@@ -305,6 +342,7 @@ pub struct Mobs {
     pub list: Vec<Mob>,
     rng: SplitMix64,
     spawn_timer: f32,
+    next_id: u32,
 }
 
 impl Mobs {
@@ -313,7 +351,20 @@ impl Mobs {
             list: Vec::new(),
             rng: SplitMix64(seed ^ 0x6d0b_5eed),
             spawn_timer: 0.0,
+            next_id: 1,
         }
+    }
+
+    /// Новый моб с собственным номером.
+    fn add(&mut self, mut mob: Mob) {
+        mob.id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.list.push(mob);
+    }
+
+    /// Индекс моба по номеру.
+    pub fn index_of(&self, id: u32) -> Option<usize> {
+        self.list.iter().position(|mob| mob.id == id)
     }
 
     pub fn update(&mut self, world: &World, dt: f32, context: MobContext) -> MobEvents {
@@ -323,7 +374,9 @@ impl Mobs {
         self.spawn_timer -= dt;
         if self.spawn_timer <= 0.0 {
             self.spawn_timer = SPAWN_INTERVAL;
-            self.try_spawn(world, context);
+            for &(player, _) in context.players {
+                self.try_spawn(world, player, context);
+            }
         }
 
         let partners = self.partners();
@@ -358,7 +411,7 @@ impl Mobs {
             }
             // Выпавший из мира исчезает; ушедший далеко — если не приручён.
             mob.position.y > (WORLD_MIN_Y - 16) as f32
-                && (mob.persistent || mob.position.distance(context.player) < DESPAWN_DISTANCE)
+                && (mob.persistent || context.nearest_player(mob.position) < DESPAWN_DISTANCE)
         });
         events
     }
@@ -426,7 +479,7 @@ impl Mobs {
                     parent.love = 0.0;
                     parent.breed_cooldown = BREED_COOLDOWN;
                 }
-                self.list.push(Mob::baby(kind, middle));
+                self.add(Mob::baby(kind, middle));
                 events.births.push(middle);
             }
         }
@@ -474,7 +527,7 @@ impl Mobs {
                 mob.health = health.clamp(1.0, kind.max_health());
                 mob.age = age.min(0.0);
                 mob.persistent = true;
-                self.list.push(mob);
+                self.add(mob);
             }
         }
     }
@@ -502,8 +555,10 @@ impl Mobs {
         self.list.iter().filter(|mob| mob.kind == kind).count()
     }
 
-    fn try_spawn(&mut self, world: &World, context: MobContext) {
-        let around = context.player.floor().as_ivec3();
+    /// Попытка появления моба около игрока `player`; пределы растут с числом игроков.
+    fn try_spawn(&mut self, world: &World, player: Vec3, context: MobContext) {
+        let around = player.floor().as_ivec3();
+        let players = context.players.len().max(1);
         let angle = (self.rng.next() % 3600) as f32 / 3600.0 * std::f32::consts::TAU;
         let span = (SPAWN_MAX_DISTANCE - SPAWN_MIN_DISTANCE) as u64;
         let distance = SPAWN_MIN_DISTANCE as f32 + (self.rng.next() % span) as f32;
@@ -519,7 +574,7 @@ impl Mobs {
             .iter()
             .filter(|mob| mob.kind.is_passive() && !mob.persistent)
             .count();
-        if animals < MAX_ANIMALS && self.rng.next().is_multiple_of(4) {
+        if animals < MAX_ANIMALS * players && self.rng.next().is_multiple_of(4) {
             let kind = [MobKind::Pig, MobKind::Sheep, MobKind::Cow][(self.rng.next() % 3) as usize];
             if let Some(feet) = surface(world, column)
                 && world.block(feet - IVec3::Y) == BlockId::GRASS
@@ -527,7 +582,7 @@ impl Mobs {
             {
                 for offset in [IVec3::ZERO, IVec3::X, IVec3::Z] {
                     if pathable(world, feet + offset) {
-                        self.list.push(Mob::new(kind, center_of(feet + offset)));
+                        self.add(Mob::new(kind, center_of(feet + offset)));
                     }
                 }
             }
@@ -535,7 +590,7 @@ impl Mobs {
         }
 
         // Зомби — в любой тёмной клетке столбца: ночью на поверхности, днём в пещерах.
-        if self.count(MobKind::Zombie) >= MAX_ZOMBIES {
+        if self.count(MobKind::Zombie) >= MAX_ZOMBIES * players {
             return;
         }
         let y = around.y - 24 + (self.rng.next() % 48) as i32;
@@ -551,7 +606,7 @@ impl Mobs {
             && light_ready(world, feet)
             && can_spawn_zombie(world.light_at(feet), context.daylight)
         {
-            self.list.push(Mob::new(MobKind::Zombie, center_of(feet)));
+            self.add(Mob::new(MobKind::Zombie, center_of(feet)));
         }
     }
 }
@@ -584,9 +639,9 @@ fn think(
             }
 
             let target = context
-                .target
-                .filter(|target| target.distance(mob.position) < ZOMBIE_SIGHT);
-            if let Some(target) = target {
+                .target_near(mob.position)
+                .filter(|(_, target)| target.distance(mob.position) < ZOMBIE_SIGHT);
+            if let Some((player, target)) = target {
                 let reach = target.with_y(0.0).distance(mob.position.with_y(0.0));
                 if reach < ZOMBIE_REACH
                     && (target.y - mob.position.y).abs() < 1.5
@@ -594,7 +649,7 @@ fn think(
                 {
                     mob.attack_cooldown = ATTACK_COOLDOWN;
                     let direction = (target - mob.position).with_y(0.0).normalize_or_zero();
-                    events.hits.push((ZOMBIE_DAMAGE, direction));
+                    events.hits.push((player, ZOMBIE_DAMAGE, direction));
                 }
                 if mob.repath <= 0.0 {
                     mob.repath = 0.5 + (rng.next() % 500) as f32 / 1000.0;
@@ -647,7 +702,7 @@ fn desired_velocity(mob: &mut Mob, context: MobContext) -> Vec2 {
     // Вплотную к игроку зомби идёт прямо на него: путь кончается в клетке рядом.
     if mob.kind == MobKind::Zombie
         && wish == Vec2::ZERO
-        && let Some(target) = context.target
+        && let Some((_, target)) = context.target_near(mob.position)
     {
         let offset = Vec2::new(target.x - mob.position.x, target.z - mob.position.z);
         if offset.length() > 0.8 && offset.length() < 3.0 {
@@ -725,10 +780,9 @@ mod tests {
         world
     }
 
-    fn day(player: Vec3) -> MobContext {
+    fn day(players: &[(Vec3, bool)]) -> MobContext<'_> {
         MobContext {
-            target: None,
-            player,
+            players,
             daylight: 1.0,
         }
     }
@@ -750,8 +804,12 @@ mod tests {
         let mut births = Vec::new();
         for _ in 0..(10 * 60) {
             births.extend(
-                mobs.update(&world, 1.0 / 60.0, day(Vec3::new(0.5, 11.0, 0.5)))
-                    .births,
+                mobs.update(
+                    &world,
+                    1.0 / 60.0,
+                    day(&[(Vec3::new(0.5, 11.0, 0.5), false)]),
+                )
+                .births,
             );
         }
         assert_eq!(births.len(), 1);
@@ -765,7 +823,7 @@ mod tests {
         assert!(mobs.feed(2, ItemId::WHEAT));
         assert!(mobs.list[2].age > before);
         mobs.list[2].age = -0.01;
-        mobs.update(&world, 0.05, day(Vec3::ZERO));
+        mobs.update(&world, 0.05, day(&[(Vec3::ZERO, false)]));
         assert!(!mobs.list[2].is_baby());
     }
 
@@ -780,7 +838,7 @@ mod tests {
             .push(Mob::new(MobKind::Pig, Vec3::new(2.5, 11.0, 0.5)));
         mobs.feed(0, ItemId::WHEAT);
         // Игрок далеко: дикая свинья исчезает, прирученная овца остаётся.
-        mobs.update(&world, 0.05, day(Vec3::new(500.0, 11.0, 0.0)));
+        mobs.update(&world, 0.05, day(&[(Vec3::new(500.0, 11.0, 0.0), false)]));
         assert_eq!(mobs.list.len(), 1);
         assert_eq!(mobs.list[0].kind, MobKind::Sheep);
 
@@ -813,18 +871,20 @@ mod tests {
         mobs.list
             .push(Mob::new(MobKind::Zombie, Vec3::new(-5.5, 11.0, 0.5)));
         let player = Vec3::new(4.5, 11.0, 0.5);
+        // Второй игрок далеко и в творческом режиме: зомби идёт к первому.
+        let players = [(Vec3::new(-60.0, 11.0, 0.5), false), (player, true)];
         let context = MobContext {
-            target: Some(player),
-            player,
+            players: &players,
             daylight: 0.2,
         };
 
-        let mut hits = 0;
+        let mut hits = Vec::new();
         for _ in 0..(8 * 60) {
-            hits += mobs.update(&world, 1.0 / 60.0, context).hits.len();
+            hits.extend(mobs.update(&world, 1.0 / 60.0, context).hits);
         }
         assert!(mobs.list[0].position.distance(player) < 2.0);
-        assert!(hits > 0);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|(index, _, _)| *index == 1));
     }
 
     #[test]
@@ -838,9 +898,9 @@ mod tests {
         let (index, _) = mobs.raycast(origin, Vec3::NEG_Z, 6.0).unwrap();
         assert!(mobs.list[index].hurt(20.0, origin));
 
+        let players = [(origin, true)];
         let context = MobContext {
-            target: None,
-            player: origin,
+            players: &players,
             daylight: 1.0,
         };
         let events = mobs.update(&world, 1.0 / 60.0, context);

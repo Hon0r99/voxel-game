@@ -1,0 +1,258 @@
+//! Сервер с ботами-клиентами через каналы: вход, изменения столбцов, правки блоков,
+//! сохранение игроков.
+
+use std::{
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+
+use glam::{IVec2, IVec3};
+
+use super::*;
+use crate::{
+    net::protocol::{Action, Aim},
+    storage::{decode_column, tests::TempDir},
+    world::{WORLD_MAX_Y, WORLD_MIN_Y, block::BlockId},
+};
+
+struct Harness {
+    server: Server,
+    input: Receiver<ServerInput>,
+    sender: Sender<ServerInput>,
+}
+
+impl Harness {
+    fn new(dir: &std::path::Path, owner: &str) -> Self {
+        let server = Server::open(ServerConfig {
+            dir: dir.to_path_buf(),
+            seed: 11,
+            creative: true,
+            owner: Some(owner.into()),
+            world_threads: 2,
+        })
+        .unwrap();
+        let (sender, input) = mpsc::channel();
+        Self {
+            server,
+            input,
+            sender,
+        }
+    }
+
+    fn step(&mut self) {
+        self.server.step(&self.input, true);
+    }
+
+    /// Входит игрок `name`; возвращает подключение и приветствие.
+    fn join(&mut self, name: &str) -> (ClientLink, Welcome) {
+        let link = ClientLink::local(self.sender.clone());
+        link.send(ClientMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            name: name.into(),
+        });
+        let welcome = self.wait(&link, |message| match message {
+            ServerMessage::Welcome(welcome) => Some(*welcome),
+            _ => None,
+        });
+        (link, welcome)
+    }
+
+    /// Шаги сервера, пока клиент не получит подходящее сообщение.
+    fn wait<T>(
+        &mut self,
+        link: &ClientLink,
+        mut pick: impl FnMut(ServerMessage) -> Option<T>,
+    ) -> T {
+        let started = Instant::now();
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "сервер не ответил"
+            );
+            self.step();
+            while let Some(message) = link.try_recv().unwrap() {
+                if let Some(found) = pick(message) {
+                    return found;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Шаги, пока у сервера не загрузится столбец.
+    fn wait_loaded(&mut self, column: IVec2) {
+        let started = Instant::now();
+        while !self.server.streamer.is_loaded(column) {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "столбец не загрузился"
+            );
+            self.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Верхний твёрдый блок в точке.
+    fn ground(&self, x: i32, z: i32) -> IVec3 {
+        (WORLD_MIN_Y..WORLD_MAX_Y)
+            .rev()
+            .map(|y| IVec3::new(x, y, z))
+            .find(|cell| self.server.world.block(*cell).is_solid())
+            .unwrap()
+    }
+}
+
+fn column_at(position: glam::Vec3) -> IVec2 {
+    column_of(ChunkPos::split(position.floor().as_ivec3()).0)
+}
+
+/// Изменённый блок в ответе на запрос столбца.
+fn stored_block(column: IVec2, data: &[u8], pos: IVec3) -> Option<BlockId> {
+    let (chunk_pos, local) = ChunkPos::split(pos);
+    decode_column(column, data)
+        .unwrap()
+        .into_iter()
+        .find(|(p, _)| *p == chunk_pos)
+        .map(|(_, chunk)| chunk.get_local(local))
+}
+
+#[test]
+fn players_join_and_see_each_others_edits() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    assert_eq!(welcome.fingerprint, TerrainGenerator::new(11).fingerprint());
+    assert_eq!(welcome.state.mode, GameMode::Creative);
+
+    let column = column_at(welcome.position);
+    harness.wait_loaded(column);
+    let (guest, guest_welcome) = harness.join("Гость");
+    assert_eq!(guest_welcome.players.len(), 1);
+    assert_eq!(guest_welcome.state.mode, GameMode::Creative);
+
+    // Гость подписывается на столбец: изменений ещё нет.
+    guest.send(ClientMessage::RequestColumn(column));
+    let data = harness.wait(&guest, |message| match message {
+        ServerMessage::Column { column: c, data } if c == column => Some(data),
+        _ => None,
+    });
+    assert!(data.is_empty());
+
+    // Хозяин ставит стекло на землю под собой.
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 1, feet.z);
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::PickBlock(BlockId::GLASS),
+    });
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(Aim {
+            eye: welcome.position,
+            forward: glam::Vec3::X,
+            block: Some((ground, IVec3::Y)),
+        }),
+    });
+    let placed = ground + IVec3::Y;
+    let blocks = harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 2, blocks } => Some(blocks),
+        _ => None,
+    });
+    assert!(blocks.contains(&(placed, BlockId::GLASS)), "{blocks:?}");
+
+    // Гость получает изменение, потому что подписан на столбец.
+    let changes = harness.wait(&guest, |message| match message {
+        ServerMessage::BlockChanges(changes) => Some(changes),
+        _ => None,
+    });
+    assert_eq!(changes, vec![(placed, BlockId::GLASS)]);
+
+    // Новый запрос столбца уже содержит правку.
+    let placed_column = column_at(placed.as_vec3());
+    guest.send(ClientMessage::RequestColumn(placed_column));
+    let data = harness.wait(&guest, |message| match message {
+        ServerMessage::Column { column: c, data } if c == placed_column => Some(data),
+        _ => None,
+    });
+    assert_eq!(
+        stored_block(placed_column, &data, placed),
+        Some(BlockId::GLASS)
+    );
+
+    // Второй игрок с тем же именем не входит.
+    let twin = ClientLink::local(harness.sender.clone());
+    twin.send(ClientMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        name: "Гость".into(),
+    });
+    let reason = harness.wait(&twin, |message| match message {
+        ServerMessage::Disconnect { reason } => Some(reason),
+        _ => None,
+    });
+    assert!(reason.contains("уже на сервере"), "{reason}");
+}
+
+#[test]
+fn edits_and_players_survive_restart() {
+    let dir = TempDir::new();
+    let placed;
+    let guest_position;
+    {
+        let mut harness = Harness::new(&dir.0, "Хозяин");
+        let (host, welcome) = harness.join("Хозяин");
+        harness.wait_loaded(column_at(welcome.position));
+        let feet = welcome.position.floor().as_ivec3();
+        let ground = harness.ground(feet.x, feet.z + 1);
+        placed = ground + IVec3::Y;
+        host.send(ClientMessage::Action {
+            seq: 1,
+            action: Action::PickBlock(BlockId::PLANKS),
+        });
+        host.send(ClientMessage::Action {
+            seq: 2,
+            action: Action::Use(Aim {
+                eye: welcome.position,
+                forward: glam::Vec3::Z,
+                block: Some((ground, IVec3::Y)),
+            }),
+        });
+        harness.wait(&host, |message| match message {
+            ServerMessage::Ack { seq: 2, .. } => Some(()),
+            _ => None,
+        });
+
+        let (guest, guest_welcome) = harness.join("Гость");
+        guest_position = guest_welcome.position + glam::Vec3::new(3.0, 0.0, 0.0);
+        guest.send(ClientMessage::Move(PlayerMove {
+            position: guest_position,
+            ..PlayerMove::default()
+        }));
+        harness.step();
+        harness.server.shutdown();
+    }
+
+    // Хозяин — в world.meta, гость — в players/.
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    assert!(dir.0.join("players").join("Гость.meta").exists());
+    let (_guest, welcome) = harness.join("Гость");
+    assert!(welcome.position.distance(guest_position) < 1e-3);
+
+    let column = column_at(placed.as_vec3());
+    let (host, _) = harness.join("Хозяин");
+    host.send(ClientMessage::RequestColumn(column));
+    let data = harness.wait(&host, |message| match message {
+        ServerMessage::Column { column: c, data } if c == column => Some(data),
+        _ => None,
+    });
+    assert_eq!(stored_block(column, &data, placed), Some(BlockId::PLANKS));
+}
+
+#[test]
+fn names_are_safe_file_names() {
+    assert!(valid_name("Игрок_1"));
+    assert!(valid_name("steve-2"));
+    assert!(!valid_name(""));
+    assert!(!valid_name("../world"));
+    assert!(!valid_name("a b"));
+    assert!(!valid_name("очень_длинное_имя_игрока"));
+}

@@ -1175,7 +1175,7 @@ impl State {
             // Пшеница растёт и пока игрок спит.
             let slept_for = (self.clock.seconds - night_start) as f32;
             self.farming
-                .catch_up(&mut self.world, sleep.head, slept_for);
+                .catch_up(&mut self.world, &[sleep.head], slept_for);
             if self.weather.rain() > 0.0 {
                 self.weather.set(Sky::Clear);
             }
@@ -1934,8 +1934,11 @@ impl State {
                 &mut self.audio,
             );
             self.update_containers(dt);
-            self.farming
-                .update(&mut self.world, self.player.position.floor().as_ivec3(), dt);
+            self.farming.update(
+                &mut self.world,
+                &[self.player.position.floor().as_ivec3()],
+                dt,
+            );
             if let Some(sleep) = &mut self.sleep {
                 let movement = self.input.movement();
                 let leaving = movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump;
@@ -2184,10 +2187,10 @@ impl State {
     /// Физика выпавших предметов и подбор тех, что долетели до игрока.
     fn update_entities(&mut self, dt: f32) {
         let collector = (self.screen != Screen::Dead).then(|| self.player.position + Vec3::Y * 0.9);
-        let mut reachable = self.entities.update(&self.world, dt, collector);
+        let mut reachable = self.entities.update(&self.world, dt, &[collector]);
         // С конца, чтобы удаление не сдвигало ещё не обработанные индексы.
         reachable.sort_unstable_by(|a, b| b.cmp(a));
-        for index in reachable {
+        for (index, _) in reachable {
             let stack = self.entities.items[index].stack;
             let leftover = self.gameplay.inventory.add_stack(stack);
             if leftover < stack.count {
@@ -2233,9 +2236,9 @@ impl State {
     /// Мобы: их ИИ и физика, удары по игроку, добыча с убитых.
     fn update_mobs(&mut self, dt: f32) {
         let alive = self.screen != Screen::Dead && !self.gameplay.is_creative();
+        let players = [(self.player.position, alive)];
         let context = MobContext {
-            target: alive.then_some(self.player.position),
-            player: self.player.position,
+            players: &players,
             daylight: self.daylight(),
         };
         let events = self.mobs.update(&self.world, dt, context);
@@ -2252,7 +2255,7 @@ impl State {
                 self.particles.hearts(mob.position + Vec3::Y * height, 1);
             }
         }
-        for (damage, direction) in events.hits {
+        for (_, damage, direction) in events.hits {
             self.vitals.health = (self.vitals.health - damage).max(0.0);
             self.damage_flash = 0.35;
             self.player.velocity += direction * 6.0 + Vec3::Y * 4.0;

@@ -72,8 +72,17 @@ pub fn spawn_world_tasks(generator: Arc<TerrainGenerator>) -> WorldTasks {
         .map_or(2, |count| count.get())
         .saturating_sub(1)
         .max(1);
+    spawn_world_tasks_with("world", generator, threads)
+}
 
-    TaskPool::new("world", threads, move |job| match job {
+/// Пул с заданным числом потоков: встроенному серверу хватает пары — он держит только
+/// радиус симуляции, а ядра нужны клиенту.
+pub fn spawn_world_tasks_with(
+    name: &str,
+    generator: Arc<TerrainGenerator>,
+    threads: usize,
+) -> WorldTasks {
+    TaskPool::new(name, threads, move |job| match job {
         WorldJob::Generate(column) => WorldJobResult::Generated {
             column,
             chunks: generator.generate_column(column.x, column.y),

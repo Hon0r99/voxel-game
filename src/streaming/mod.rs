@@ -7,7 +7,7 @@ mod light_scheduler;
 mod lod;
 mod mesh_scheduler;
 
-pub use jobs::{WorldJob, WorldJobResult, WorldTasks, spawn_world_tasks};
+pub use jobs::{WorldJob, WorldJobResult, WorldTasks, spawn_world_tasks, spawn_world_tasks_with};
 pub use light_scheduler::LightScheduler;
 pub use lod::LodStreamer;
 #[cfg(test)]
