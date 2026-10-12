@@ -669,15 +669,6 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
-    // Жидкости: течение ниже клетки и полоски над более низкой своей жидкостью.
-    for y in 0..SIZE as i32 {
-        for z in 0..SIZE as i32 {
-            for x in 0..SIZE as i32 {
-                push_liquid_faces(&mut mesh.translucent, &mut parts, neighborhood, IVec3::new(x, y, z));
-            }
-        }
-    }
-
     // Листва: наружные грани — увеличенные и вынесенные наружу пластины, силуэт кроны
     // неровный и «лохматый»; на части верхних граней — наклонная пластинка для объёма.
     for y in 0..SIZE as i32 {
@@ -714,13 +705,18 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
-    // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно.
+    // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно; жидкости —
+    // течение ниже клетки и полоски над более низкой своей жидкостью.
     for y in 0..SIZE as i32 {
         for z in 0..SIZE as i32 {
             for x in 0..SIZE as i32 {
                 let cell = IVec3::new(x, y, z);
                 let block = neighborhood.get(cell);
                 let def = block.def();
+                if def.liquid.is_some() {
+                    push_liquid_faces(&mut mesh.translucent, &mut parts, neighborhood, cell);
+                    continue;
+                }
                 if !matches!(
                     def.shape,
                     BlockShape::Slab
@@ -814,6 +810,10 @@ fn push_liquid_faces(
     for face in Face::ALL {
         let front = cell + IVec3::from(face.normal());
         let neighbor = neighborhood.get(front);
+        // Такая же клетка рядом (толща моря) — граней нет.
+        if neighbor == block {
+            continue;
+        }
         let same = neighbor.liquid() == Some(liquid);
         let hidden = neighbor.is_opaque() || shape::covers(neighbor, face.opposite());
         // Высота, с которой грань видна (бока), или пропуск.

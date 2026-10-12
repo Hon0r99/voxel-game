@@ -1173,6 +1173,10 @@ impl LiquidDef {
     /// Высота поверхности в 1/16 блока: источник и стекающая — во всю клетку, течение тем
     /// ниже, чем дальше от источника (14/16 … 2/16 у воды).
     pub fn height(&self, block: BlockId) -> u8 {
+        // Источник — частый случай (моря): без поиска по семейству.
+        if block == self.source {
+            return 16;
+        }
         match (block.get::<Level>(), block.get::<Falling>()) {
             (Some(Level(level)), Some(Falling(false))) if level > 0 => {
                 let reach = u16::from(self.reach);
