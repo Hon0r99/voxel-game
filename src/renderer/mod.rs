@@ -230,6 +230,8 @@ struct FrameUniform {
     ambient_bounce: [f32; 4],
     /// x — отладочный режим отображения чанков (`DebugView`).
     debug_view: [f32; 4],
+    /// Слои, текстура которых поворачивается и отражается по блоку (`VARIED_TEXTURES`).
+    varied_layers: [u32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -275,6 +277,33 @@ impl DebugView {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
+/// Текстуры без направления: у каждого блока своё отражение (и поворот у верха и низа) —
+/// по хешу клетки в `block.wgsl` (`surface_texture`), без повторяющегося узора.
+const VARIED_TEXTURES: [TextureId; 22] = [
+    TextureId::GrassTop,
+    TextureId::Dirt,
+    TextureId::Stone,
+    TextureId::Sand,
+    TextureId::Gravel,
+    TextureId::Snow,
+    TextureId::Bedrock,
+    TextureId::CoalOre,
+    TextureId::IronOre,
+    TextureId::GoldOre,
+    TextureId::DiamondOre,
+    TextureId::Cobblestone,
+    TextureId::Granite,
+    TextureId::Diorite,
+    TextureId::Andesite,
+    TextureId::Deepslate,
+    TextureId::Clay,
+    TextureId::RedSand,
+    TextureId::PodzolTop,
+    TextureId::Mud,
+    TextureId::DryGrassTop,
+    TextureId::MossyCobblestone,
+];
+
 const EMISSIVE_TEXTURES: [TextureId; 3] = [
     TextureId::Lava,
     TextureId::Torch,
@@ -1405,6 +1434,7 @@ impl Renderer {
             ambient_ground,
             ambient_bounce,
             debug_view: [self.debug_view as u32 as f32, 0.0, 0.0, 0.0],
+            varied_layers: texture::layer_mask(&VARIED_TEXTURES),
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers

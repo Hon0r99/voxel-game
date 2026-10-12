@@ -47,6 +47,8 @@ struct Frame {
     ambient_bounce: vec4<f32>,
     // x — отладочный режим отображения чанков (`DebugView` в renderer/mod.rs, 0 — обычный).
     debug_view: vec4<f32>,
+    // Слои с поворотом и отражением по блоку (`VARIED_TEXTURES` в renderer/mod.rs).
+    varied_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -296,7 +298,53 @@ struct Shaded {
 fn surface_texture(input: VertexOutput) -> vec4<f32> {
     // Вода медленно течёт: сдвиг UV по времени (текстура повторяется).
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), input.layer == WATER_LAYER);
-    return sample_crisp(input.uv + flow, input.layer);
+    let uv = input.uv + flow;
+    // Производные — до ветвления (в неоднородном потоке они не определены).
+    var ddx = dpdx(uv);
+    var ddy = dpdy(uv);
+    let world_dx = dpdx(input.world_position);
+    let world_dy = dpdy(input.world_position);
+    let varied = ((frame.varied_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    if !varied || input.face >= 6u {
+        return sample_crisp_grad(uv, input.layer, ddx, ddy);
+    }
+    // Блок грани — по середине клетки текстуры (UV целые на границах блоков): точка в мире
+    // сдвигается к середине по осям UV (знак оси — по производным), внутрь — по нормали.
+    let tile = floor(uv);
+    let axes = FACE_UV_AXES[input.face];
+    var center = input.world_position - FACE_NORMAL[input.face] * 0.5;
+    let to_middle = tile + 0.5 - uv;
+    let sign_u = sign(world_dx[axes.x] * ddx.x + world_dy[axes.x] * ddy.x);
+    let sign_v = sign(world_dx[axes.y] * ddx.y + world_dy[axes.y] * ddy.y);
+    center[axes.x] += sign_u * to_middle.x;
+    center[axes.y] += sign_v * to_middle.y;
+    let hash = cell_hash(vec3<i32>(floor(center)));
+    var local = uv - tile;
+    // Отражение по u — у всех сторон; повороты на четверть — только у верха и низа (у боков
+    // есть верх: трава, снег).
+    if (hash & 1u) == 1u {
+        local.x = 1.0 - local.x;
+        ddx.x = -ddx.x;
+        ddy.x = -ddy.x;
+    }
+    if input.face == 2u || input.face == 3u {
+        for (var turn = 0u; turn < ((hash >> 1u) & 3u); turn += 1u) {
+            local = vec2<f32>(1.0 - local.y, local.x);
+            ddx = vec2<f32>(-ddx.y, ddx.x);
+            ddy = vec2<f32>(-ddy.y, ddy.x);
+        }
+    }
+    return sample_crisp_grad(tile + local, input.layer, ddx, ddy);
+}
+
+// Хеш целой клетки мира: случайный поворот текстуры блока.
+fn cell_hash(cell: vec3<i32>) -> u32 {
+    var h = bitcast<u32>(cell.x) * 0x8da6b343u ^ bitcast<u32>(cell.y) * 0xd8163841u
+        ^ bitcast<u32>(cell.z) * 0xcb1ab31fu;
+    h ^= h >> 15u;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12u;
+    return h;
 }
 
 // Цвет текстуры грани; отбрасывает пиксель там, где грани нет. Общее для прохода глубины и

@@ -23,11 +23,17 @@ const TEXTURE_SIZE: f32 = 16.0;
 // пиксельной (сглажен только шов между текселями шириной в пиксель экрана), вдали работают
 // мипмапы и анизотропия — без ряби и муара. Мип выбирается по исходным производным.
 fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    return sample_crisp_grad(uv, layer, dpdx(uv), dpdy(uv));
+}
+
+// То же с заданными производными UV — когда UV разрывны (повёрнутая текстура блока),
+// а производные взяты от непрерывных и повёрнуты вместе с ними.
+fn sample_crisp_grad(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     let texel = uv * TEXTURE_SIZE;
     let seam = floor(texel + 0.5);
-    let width = max(fwidth(texel), vec2<f32>(1e-5));
+    let width = max((abs(ddx) + abs(ddy)) * TEXTURE_SIZE, vec2<f32>(1e-5));
     let crisp = (seam + clamp((texel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / TEXTURE_SIZE;
-    return textureSampleGrad(block_textures, block_sampler, crisp, layer, dpdx(uv), dpdy(uv));
+    return textureSampleGrad(block_textures, block_sampler, crisp, layer, ddx, ddy);
 }
 
 // Переход от чанков к дальнему рельефу (`frame.lod`: центр загруженного мира, край чанков
