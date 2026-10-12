@@ -50,14 +50,13 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
-// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, поворот
-// текстуры по блоку. По слову на слой, 256 слоёв.
+// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, течение
+// (лава). По слову на слой, 256 слоёв.
 @group(1) @binding(2)
 var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 const LAYER_EMISSIVE: u32 = 2u;
-const LAYER_VARIED: u32 = 4u;
-const LAYER_FLOWING: u32 = 8u;
+const LAYER_FLOWING: u32 = 4u;
 
 fn layer_has(layer: u32, flag: u32) -> bool {
     return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;

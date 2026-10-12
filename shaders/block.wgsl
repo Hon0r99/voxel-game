@@ -84,14 +84,13 @@ var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1)
 var block_sampler: sampler;
 
-// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, поворот
-// текстуры по блоку. По слову на слой, 256 слоёв.
+// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, течение
+// (лава). По слову на слой, 256 слоёв.
 @group(1) @binding(2)
 var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 const LAYER_EMISSIVE: u32 = 2u;
-const LAYER_VARIED: u32 = 4u;
-const LAYER_FLOWING: u32 = 8u;
+const LAYER_FLOWING: u32 = 4u;
 
 fn layer_has(layer: u32, flag: u32) -> bool {
     return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
@@ -317,10 +316,8 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
         + select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.011, frame.time * -0.007), layer_has(input.layer, LAYER_FLOWING));
     let uv = input.uv + flow;
     // Производные — до ветвления (в неоднородном потоке они не определены).
-    var ddx = dpdx(uv);
-    var ddy = dpdy(uv);
-    let world_dx = dpdx(input.world_position);
-    let world_dy = dpdy(input.world_position);
+    let ddx = dpdx(uv);
+    let ddy = dpdy(uv);
     // Соединённое стекло: крайний ряд текселей у края, за которым такое же стекло, — пустой.
     if input.joins != 0u {
         let texel = floor(fract(uv) * TEXTURE_SIZE);
@@ -333,51 +330,7 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
             return vec4<f32>(0.0);
         }
     }
-    let varied = layer_has(input.layer, LAYER_VARIED);
-    if !varied || input.face >= 6u {
-        return sample_crisp_grad(uv, input.layer, ddx, ddy);
-    }
-    // Блок грани — по середине клетки текстуры (UV целые на границах блоков): точка в мире
-    // сдвигается к середине по осям UV, внутрь — по нормали. Оси UV — как `FACE_UV_AXES`
-    // (бока ±X: z и y, верх и низ: x и z, ±Z: x и y), знак оси в мире — по производным; без
-    // индексации векторов и массивов (на Metal она дорогая).
-    let tile = floor(uv);
-    let to_middle = tile + 0.5 - uv;
-    let side_x = input.face < 2u;
-    let top = input.face == 2u || input.face == 3u;
-    let axis_u = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), side_x);
-    let axis_v = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), top);
-    let normal = vec3<f32>(1.0) - axis_u - axis_v;
-    // Знак нормали: точка на грани блока, середина блока — внутрь (против нормали).
-    let facing = select(-1.0, 1.0, (input.face & 1u) == 0u);
-    let sign_u = sign(dot(world_dx * ddx.x + world_dy * ddy.x, axis_u));
-    let sign_v = sign(dot(world_dx * ddx.y + world_dy * ddy.y, axis_v));
-    let center = input.world_position - normal * (0.5 * facing)
-        + axis_u * (sign_u * to_middle.x)
-        + axis_v * (sign_v * to_middle.y);
-    let hash = cell_hash(vec3<i32>(floor(center)));
-    // Отражение по u — у всех сторон; поворот на 0–3 четверти — только у верха и низа (у
-    // боков есть верх: трава, снег). Поворот (c, s) вокруг середины клетки.
-    let mirror = select(1.0, -1.0, (hash & 1u) == 1u);
-    let turns = select(0u, (hash >> 1u) & 3u, top);
-    let c = select(select(0.0, -1.0, turns == 2u), 1.0, turns == 0u);
-    let s = select(select(0.0, -1.0, turns == 3u), 1.0, turns == 1u);
-    let flip = vec2<f32>(mirror, 1.0);
-    let rotate = mat2x2<f32>(c, s, -s, c);
-    let local = vec2<f32>(0.5) + rotate * ((uv - tile - 0.5) * flip);
-    ddx = rotate * (ddx * flip);
-    ddy = rotate * (ddy * flip);
-    return sample_crisp_grad(tile + local, input.layer, ddx, ddy);
-}
-
-// Хеш целой клетки мира: случайный поворот текстуры блока.
-fn cell_hash(cell: vec3<i32>) -> u32 {
-    var h = bitcast<u32>(cell.x) * 0x8da6b343u ^ bitcast<u32>(cell.y) * 0xd8163841u
-        ^ bitcast<u32>(cell.z) * 0xcb1ab31fu;
-    h ^= h >> 15u;
-    h *= 0x2c1b3c6du;
-    h ^= h >> 12u;
-    return h;
+    return sample_crisp_grad(uv, input.layer, ddx, ddy);
 }
 
 // Цвет текстуры грани; отбрасывает пиксель там, где грани нет. Общее для прохода глубины и

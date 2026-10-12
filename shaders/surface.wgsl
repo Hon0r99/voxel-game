@@ -26,8 +26,8 @@ fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
     return sample_crisp_grad(uv, layer, dpdx(uv), dpdy(uv));
 }
 
-// То же с заданными производными UV — когда UV разрывны (повёрнутая текстура блока),
-// а производные взяты от непрерывных и повёрнуты вместе с ними.
+// То же с заданными производными UV — когда выборка идёт после ветвления (производные
+// берутся до него).
 fn sample_crisp_grad(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     let texel = uv * TEXTURE_SIZE;
     let seam = floor(texel + 0.5);

@@ -9,21 +9,18 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const MAX_LAYERS: usize = 256;
 
 /// Флаги слоя в `layer_flags` (группа 1, binding 2 — рядом с массивом текстур): окраска по
-/// климату, свечение, поворот по блоку. Как `LAYER_*` в block.wgsl, lod.wgsl, particles.wgsl
-/// и items.wgsl.
+/// климату, свечение. Как `LAYER_*` в block.wgsl, lod.wgsl, particles.wgsl и items.wgsl.
 pub const LAYER_TINTED: u32 = 1;
 pub const LAYER_EMISSIVE: u32 = 2;
-pub const LAYER_VARIED: u32 = 4;
 /// Текстура медленно течёт (лава): сдвиг UV по времени.
-pub const LAYER_FLOWING: u32 = 8;
+pub const LAYER_FLOWING: u32 = 4;
 
-/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, `VARIED_TEXTURES`, лава течёт.
+/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
     let mut flags = [0u32; MAX_LAYERS];
-    let lists: [(&[TextureId], u32); 4] = [
+    let lists: [(&[TextureId], u32); 3] = [
         (&super::biome_tint::TINTED_TEXTURES, LAYER_TINTED),
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
-        (&super::VARIED_TEXTURES, LAYER_VARIED),
         (&[TextureId::Lava], LAYER_FLOWING),
     ];
     for (textures, flag) in lists {

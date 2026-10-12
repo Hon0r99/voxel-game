@@ -38,7 +38,7 @@
 - Генерация — чистая функция seed и координат; никакой зависимости от порядка генерации или загруженных чанков ([docs/world-generation.md](docs/world-generation.md)).
 - Свет и мешинг отправляют только `LightScheduler` / `MeshScheduler`; принимается только последняя ревизия ([docs/streaming.md](docs/streaming.md)).
 - Новые блоки, текстуры, предметы — только в конец таблиц (ID на диске); изменение формата столбца — новая `FORMAT_VERSION` и тест ([docs/storage.md](docs/storage.md)).
-- Флаги слоёв текстур (оттенок, свечение, поворот, течение) — в `layer_flags` (группа 1, binding 2, до 256 слоёв), не в `FrameUniform` ([docs/renderer-textures.md](docs/renderer-textures.md)). Всё в мире добываемо: мелочь и трава — настоящие блоки.
+- Флаги слоёв текстур (оттенок, свечение, течение) — в `layer_flags` (группа 1, binding 2, до 256 слоёв), не в `FrameUniform` ([docs/renderer-textures.md](docs/renderer-textures.md)). Всё в мире добываемо: мелочь и трава — настоящие блоки.
 - `FrameUniform` растёт только дописыванием в конец; упаковка `BlockVertex` и `PackedQuad` совпадает с `block.wgsl` (`decode`, `quad_vertex`); после правок шейдеров — `cargo test` ([docs/shaders.md](docs/shaders.md)).
 - Непрозрачный меш чанка — порции по сторонам (`SIDE_ORDER`) + вырезанное; сплошные грани кубов — упакованные квады. Текстура блока с прозрачными пикселями — в `TextureId::has_holes`, иначе просветы станут сплошными в тенях ([docs/world-meshing.md](docs/world-meshing.md)).
 - Цикл кадра: с vsync — `RedrawRequested` + `ControlFlow::Wait`, без vsync — из `about_to_wait`; не возвращать `ControlFlow::Poll` с безусловным `request_redraw` ([docs/app.md](docs/app.md)).

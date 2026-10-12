@@ -278,33 +278,6 @@ impl DebugView {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
-/// Текстуры без направления: у каждого блока своё отражение (и поворот у верха и низа) —
-/// по хешу клетки в `block.wgsl` (`surface_texture`), без повторяющегося узора.
-const VARIED_TEXTURES: [TextureId; 22] = [
-    TextureId::GrassTop,
-    TextureId::Dirt,
-    TextureId::Stone,
-    TextureId::Sand,
-    TextureId::Gravel,
-    TextureId::Snow,
-    TextureId::Bedrock,
-    TextureId::CoalOre,
-    TextureId::IronOre,
-    TextureId::GoldOre,
-    TextureId::DiamondOre,
-    TextureId::Cobblestone,
-    TextureId::Granite,
-    TextureId::Diorite,
-    TextureId::Andesite,
-    TextureId::Deepslate,
-    TextureId::Clay,
-    TextureId::RedSand,
-    TextureId::PodzolTop,
-    TextureId::Mud,
-    TextureId::DryGrassTop,
-    TextureId::MossyCobblestone,
-];
-
 const EMISSIVE_TEXTURES: [TextureId; 5] = [
     TextureId::Lava,
     TextureId::Torch,
@@ -2409,7 +2382,6 @@ mod tests {
         for shader in &shaders[..2] {
             for (name, value) in [
                 ("LAYER_EMISSIVE", texture::LAYER_EMISSIVE),
-                ("LAYER_VARIED", texture::LAYER_VARIED),
                 ("LAYER_FLOWING", texture::LAYER_FLOWING),
             ] {
                 let line = format!("const {name}: u32 = {value}u;");
@@ -2419,7 +2391,7 @@ mod tests {
         let flags = texture::layer_flags();
         assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
         assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_EMISSIVE, 0);
-        assert_ne!(flags[TextureId::Stone.layer() as usize] & texture::LAYER_VARIED, 0);
+        assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_FLOWING, 0);
     }
 
     #[test]
