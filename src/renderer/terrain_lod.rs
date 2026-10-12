@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use super::{
     camera::Frustum,
-    chunk_pool::{ChunkPool, MeshRange},
+    chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange},
     shadows::{self, CASCADE_COUNT},
     texture::DEPTH_FORMAT,
 };
@@ -34,6 +34,23 @@ struct GpuTile {
 }
 
 impl GpuTile {
+    fn is_visible(&self, frustum: &Frustum) -> bool {
+        frustum.intersects_aabb(self.min - TREE_REACH, self.max + TREE_REACH)
+    }
+
+    /// Расстояние по горизонтали от точки (x, z) до ближайшей точки плитки с кронами.
+    fn nearest_distance(&self, x: f32, z: f32) -> f32 {
+        let (min, max) = (self.min - TREE_REACH, self.max + TREE_REACH);
+        let dx = (min.x - x).max(x - max.x).max(0.0);
+        let dz = (min.z - z).max(z - max.z).max(0.0);
+        dx.hypot(dz)
+    }
+
+    /// Отрисовки сторон плитки, отмеченных в `sides` (`SIDE_ORDER`).
+    fn push_parts(&self, draws: &mut Vec<DrawIndexedIndirectArgs>, sides: u32) {
+        self.range.push_parts(draws, 0, &self.side_ends, sides);
+    }
+
     /// Стороны (`SIDE_ORDER`), повёрнутые к точке `eye` хотя бы у части граней плитки.
     fn sides_seen_from(&self, eye: Vec3) -> u32 {
         // Кроны деревьев выступают за плитку — стороны считаются по коробке с запасом.
@@ -56,13 +73,18 @@ impl GpuTile {
 const TREE_REACH: Vec3 = Vec3::new(10.0, 0.0, 10.0);
 
 pub struct LodRenderer {
+    /// Плитки в полосе перехода к чанкам: `fs_main` с отбрасыванием пикселей.
     pipeline: wgpu::RenderPipeline,
+    /// Плитки целиком за краем чанков: `fs_beyond` без `discard`.
+    beyond_pipeline: wgpu::RenderPipeline,
     /// Глубина плиток в дальние каскады теней: горы затеняют долины.
     shadow_pipeline: wgpu::RenderPipeline,
     pool: ChunkPool,
     tiles: HashMap<LodTile, GpuTile>,
-    /// Подготовленные в этом кадре отрисовки: видимые плитки и плитки каждого каскада.
+    /// Подготовленные в этом кадре отрисовки: видимые плитки в полосе перехода и за ней
+    /// (от ближних к дальним) и плитки каждого каскада.
     draws: Range<usize>,
+    beyond_draws: Range<usize>,
     shadow_draws: [Range<usize>; CASCADE_COUNT],
 }
 
@@ -78,41 +100,47 @@ impl LodRenderer {
             label: Some("lod-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lod-pipeline"),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |label, fragment_entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(vertex_layout())],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (pipeline, beyond_pipeline) = (
+            pipeline("lod-pipeline", "fs_main"),
+            pipeline("lod-beyond-pipeline", "fs_beyond"),
+        );
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("lod-shadow-pipeline"),
             layout: Some(shadow_layout),
@@ -131,10 +159,12 @@ impl LodRenderer {
         });
         Self {
             pipeline,
+            beyond_pipeline,
             shadow_pipeline,
             pool: ChunkPool::absolute(device, std::mem::size_of::<LodVertex>() as u64),
             tiles: HashMap::new(),
             draws: 0..0,
+            beyond_draws: 0..0,
             shadow_draws: std::array::from_fn(|_| 0..0),
         }
     }
@@ -182,35 +212,51 @@ impl LodRenderer {
     /// Отбирает видимые плитки и плитки в коробках обновляемых каскадов теней (`cascades`,
     /// `None` — каскад в этом кадре не рисуется) и пишет аргументы отрисовки (до начала
     /// проходов): в основной проход — стороны, видимые из `eye`, в тени — `light_sides`
-    /// (стороны к светилу, `SIDE_ORDER`). Возвращает число треугольников видимых плиток.
+    /// (стороны к светилу, `SIDE_ORDER`). `lod_clip` — как в `Renderer::set_lod_clip`: плитки
+    /// целиком за краем чанков рисуются без отбрасывания пикселей. Возвращает число
+    /// треугольников видимых плиток.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frustum: &Frustum,
         eye: Vec3,
+        lod_clip: [f32; 4],
         cascades: &[Option<Frustum>; CASCADE_COUNT],
         light_sides: u32,
     ) -> u32 {
+        let mut visible: Vec<(&GpuTile, f32)> = self
+            .tiles
+            .values()
+            .filter(|tile| tile.is_visible(frustum))
+            .map(|tile| (tile, tile.nearest_distance(eye.x, eye.z)))
+            .collect();
+        // От ближних к дальним: перекрытое дальше отсекается тестом глубины до шейдера.
+        visible.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        let [x, z, edge, _] = lod_clip;
+        let (band, beyond): (Vec<_>, Vec<_>) = visible
+            .into_iter()
+            .map(|(tile, _)| tile)
+            .partition(|tile| tile.nearest_distance(x, z) < edge);
         let mut draws = Vec::new();
-        let push_tiles =
-            |draws: &mut Vec<_>, frustum: &Frustum, sides: &dyn Fn(&GpuTile) -> u32| {
-                for tile in self.tiles.values() {
-                    if frustum.intersects_aabb(tile.min - TREE_REACH, tile.max + TREE_REACH) {
-                        tile.range
-                            .push_parts(draws, 0, &tile.side_ends, sides(tile));
-                    }
-                }
-            };
-        push_tiles(&mut draws, frustum, &|tile| tile.sides_seen_from(eye));
-        let triangles = draws.iter().map(|args| args.index_count / 3).sum();
+        for tile in band {
+            tile.push_parts(&mut draws, tile.sides_seen_from(eye));
+        }
         self.draws = 0..draws.len();
+        for tile in beyond {
+            tile.push_parts(&mut draws, tile.sides_seen_from(eye));
+        }
+        self.beyond_draws = self.draws.end..draws.len();
+        let triangles = draws.iter().map(|args| args.index_count / 3).sum();
         for (index, cascade) in cascades.iter().enumerate() {
             let start = draws.len();
             if let Some(cascade) = cascade
                 && index >= shadows::FIRST_LOD_CASCADE
             {
-                push_tiles(&mut draws, cascade, &|_| light_sides);
+                for tile in self.tiles.values().filter(|tile| tile.is_visible(cascade)) {
+                    tile.push_parts(&mut draws, light_sides);
+                }
             }
             self.shadow_draws[index] = start..draws.len();
         }
@@ -228,11 +274,15 @@ impl LodRenderer {
 
     /// Рисует подготовленные плитки при уже установленных группах привязок мира.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.draws.is_empty() {
-            return;
+        for (pipeline, draws) in [
+            (&self.pipeline, &self.draws),
+            (&self.beyond_pipeline, &self.beyond_draws),
+        ] {
+            if !draws.is_empty() {
+                pass.set_pipeline(pipeline);
+                self.pool.draw(pass, draws.clone());
+            }
         }
-        pass.set_pipeline(&self.pipeline);
-        self.pool.draw(pass, self.draws.clone());
     }
 
     /// Рисует плитки каскада `cascade` в его проходе теней (привязки кадра каскада уже стоят).

@@ -1457,6 +1457,7 @@ impl Renderer {
             &self.queue,
             &frustum,
             camera.position,
+            self.lod_clip,
             &cascade_frustums,
             light_sides,
         );

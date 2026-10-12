@@ -156,13 +156,24 @@ fn face_uv(position: vec3<f32>, face: u32) -> vec2<f32> {
     }
 }
 
+// Плитки, задевающие полосу перехода: ближе края рисуют чанки (в полосе — вперемешку по шуму).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let layer = band_layer(input);
-    // Ближе края рисуют чанки (в полосе перехода — вперемешку по шуму).
     if !far_terrain_here(input.clip_position.xy, input.world_position.xz) {
         discard;
     }
+    return shade(input);
+}
+
+// Плитки целиком за краем чанков: отбрасывать нечего, а без `discard` GPU Apple отсекает
+// перекрытые пиксели до шейдера (HSR).
+@fragment
+fn fs_beyond(input: VertexOutput) -> @location(0) vec4<f32> {
+    return shade(input);
+}
+
+fn shade(input: VertexOutput) -> vec4<f32> {
+    let layer = band_layer(input);
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), layer == WATER_LAYER);
     let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
