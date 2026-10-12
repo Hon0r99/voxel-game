@@ -186,6 +186,13 @@ fn source(texture: TextureId) -> Option<Source> {
         MossyCobblestone => tinted("cobblestone.png", [0.85, 1.12, 0.78]),
         Fern => tinted("tall_grass.png", [0.75, 1.0, 0.8]),
         DeadBush => file("dead_bush.png"),
+        // Дверь пака — развёртка модели Luanti; лицевые половины вырезаны в 16×16.
+        Ladder => file("ladder.png"),
+        DoorLower => file("door_lower.png"),
+        DoorUpper => file("door_upper.png"),
+        DoorItem => file("door_item.png"),
+        // Иконки забора в паке нет (у Luanti она рисуется из модели) — процедурная.
+        FenceItem => None,
     }
 }
 

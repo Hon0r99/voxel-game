@@ -253,6 +253,11 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::WheatStage5
         | TextureId::WheatStage6
         | TextureId::WheatStage7 => farm(texture, x * 16 / size, y * 16 / size, n),
+        TextureId::Ladder
+        | TextureId::DoorLower
+        | TextureId::DoorUpper
+        | TextureId::DoorItem
+        | TextureId::FenceItem => woodwork(texture, x * 16 / size, y * 16 / size, n),
         TextureId::Granite => opaque(tint_rgb(stone(x, y), [1.25, 0.92, 0.82])),
         TextureId::Diorite => opaque(tint_rgb(stone(x, y), [1.45, 1.45, 1.42])),
         TextureId::Andesite => opaque(tint_rgb(stone(x, y), [0.86, 0.89, 0.95])),
@@ -426,6 +431,63 @@ fn bed(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
             5..=8 => blanket(if y == 5 { 1.1 } else { 1.0 }),
             9..=10 => opaque(planks(x, y, n)),
             11..=13 if !(2..=13).contains(&x) => leg,
+            _ => CLEAR,
+        },
+    }
+}
+
+/// Лестница, половины двери и иконки двери и забора.
+fn woodwork(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
+    let wood = |shade: f32| opaque(tint(WOOD_LIGHT, shade * (0.85 + 0.12 * n)));
+    let frame = |x: u32, y: u32| x <= 1 || x >= 14 || y <= 1 || y >= 14;
+    match texture {
+        // Две тетивы и ступени через четыре пикселя.
+        TextureId::Ladder => match (x, y % 4) {
+            (2..=3 | 12..=13, _) => wood(0.8),
+            (4..=11, 1..=2) => wood(1.0),
+            _ => CLEAR,
+        },
+        TextureId::DoorLower => {
+            if frame(x, y) {
+                wood(0.7)
+            } else {
+                opaque(planks(x, y, n))
+            }
+        }
+        // Окно 4 × 2 стекла в раме.
+        TextureId::DoorUpper => {
+            let glass = (3..=12).contains(&x)
+                && (3..=12).contains(&y)
+                && x != 7
+                && x != 8
+                && y != 7
+                && y != 8;
+            if glass {
+                CLEAR
+            } else if frame(x, y) || (3..=12).contains(&x) && (3..=12).contains(&y) {
+                wood(0.7)
+            } else {
+                opaque(planks(x, y, n))
+            }
+        }
+        // Дверь целиком: окно сверху.
+        TextureId::DoorItem => match (x, y) {
+            (4..=11, 0..=15) => {
+                let glass = (6..=9).contains(&x) && (2..=6).contains(&y);
+                if glass {
+                    opaque([190, 220, 235])
+                } else if x == 4 || x == 11 || y == 0 || y == 15 {
+                    wood(0.7)
+                } else {
+                    wood(1.0)
+                }
+            }
+            _ => CLEAR,
+        },
+        // Забор: два столба и две перекладины.
+        _ => match (x, y) {
+            (2..=4 | 11..=13, 1..=15) => wood(0.8),
+            (0..=15, 4..=5 | 10..=11) => wood(1.0),
             _ => CLEAR,
         },
     }

@@ -36,20 +36,12 @@ pub fn bed_at(world: &World, cell: IVec3) -> Option<(IVec3, IVec3, Facing)> {
     (world.block(other) == BlockId::bed(!head, facing)).then_some((head_cell, foot_cell, facing))
 }
 
-/// Клетку под кроватью занимает воздух или трава — их кровать вытесняет.
-fn replaceable(block: BlockId) -> bool {
-    matches!(
-        block,
-        BlockId::AIR | BlockId::TALL_GRASS | BlockId::FERN | BlockId::DEAD_BUSH
-    )
-}
-
 /// Можно ли поставить кровать изножьем в `foot` и изголовьем в сторону `facing`:
 /// обе клетки свободны и стоят на твёрдом.
 pub fn can_place_bed(world: &World, foot: IVec3, facing: Facing) -> bool {
     [foot, foot + step(facing)]
         .into_iter()
-        .all(|cell| replaceable(world.block(cell)) && world.block(cell - IVec3::Y).is_solid())
+        .all(|cell| world.block(cell).is_replaceable() && world.block(cell - IVec3::Y).is_solid())
 }
 
 /// Ставит обе половины.

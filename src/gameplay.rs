@@ -41,9 +41,9 @@ fn mining(block: BlockId) -> Option<Mining> {
             ..full
         });
     }
-    // Все половины кровати — как один блок.
-    if block != BlockId::BED && block.bed_part().is_some() {
-        return mining(BlockId::BED);
+    // Половины кровати и двери, лестницы по сторонам — как один блок.
+    if block.base() != block {
+        return mining(block.base());
     }
     if block.wheat_stage().is_some() {
         return mining(BlockId::TALL_GRASS);
@@ -100,6 +100,9 @@ fn mining(block: BlockId) -> Option<Mining> {
         BlockId::GLASS => (0.3, None, None),
         BlockId::WOOL => (0.8, None, None),
         BlockId::BED => (0.2, None, None),
+        BlockId::FENCE => (2.0, Some(Axe), None),
+        BlockId::DOOR => (3.0, Some(Axe), None),
+        BlockId::LADDER => (0.4, Some(Axe), None),
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
         | BlockId::SPRUCE_LEAVES
@@ -328,7 +331,7 @@ impl Gameplay {
         if !self.is_creative() {
             return;
         }
-        if let Some(item) = ItemId::for_block(block) {
+        if let Some(item) = ItemId::for_block(block.base()) {
             let selected = self.inventory.selected;
             self.inventory.slots[selected] = Some(ItemStack::new(item, item.def().max_stack));
         }

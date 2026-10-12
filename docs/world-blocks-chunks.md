@@ -5,7 +5,7 @@
 
 **Файлы:** [`src/world/block.rs`](../src/world/block.rs) · [`src/world/chunk.rs`](../src/world/chunk.rs) ·
 [`src/world/mod.rs`](../src/world/mod.rs) · [`src/world/shape.rs`](../src/world/shape.rs) ·
-[`src/world/raycast.rs`](../src/world/raycast.rs)
+[`src/world/raycast.rs`](../src/world/raycast.rs) · [`src/world/fixtures.rs`](../src/world/fixtures.rs)
 
 **Связано:** [world-lighting.md](world-lighting.md) · [world-meshing.md](world-meshing.md) ·
 [streaming.md](streaming.md) · [storage.md](storage.md) · [renderer-textures.md](renderer-textures.md)
@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 101]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 122]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -33,7 +33,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 - Конструкторы-шаблоны: `invisible`, `uniform`, `column` (верх/бока/низ), `slab`, `bed`, `post`
   (тонкий ствол/ветвь), `log`, `foliage` (не opaque, `light_filter 1`, качается), `plant`
   (крестик), `lava` (свет 15, не solid), `torch` (свет 14), `furnace_lit` (свет 13), `glass`,
-  `ice` (полупрозрачный), `liquid` (вода).
+  `ice` (полупрозрачный), `liquid` (вода), `fence`, `ladder` (не solid), `door` (дверь на
+  широких сторонах пластины, доски на торцах).
 - `slab_full()` — какой целый блок дают два одинаковых полублока.
 - Кровать — 8 блоков: `BlockId::bed(head, facing)` (изножье на север — старый `BED` = 34,
   остальные 84–90), `bed_part()` → `(head, facing)`. Добыча, звук и прочность любой половины —
@@ -41,11 +42,19 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 - Фермерство: `FARMLAND` / `FARMLAND_WET` (91, 92; `is_farmland`), пшеница —
   `WHEAT_STAGES` = 8 стадий подряд с 93 (`WHEAT_SEEDLING`, `BlockId::wheat(stage)`,
   `wheat_stage()`), конструктор `crop` (растение-крестик).
-- `Facing` — `North` (−Z), `South`, `West`, `East`: `face()`, `opposite()`,
+- Строительство: `FENCE` (101), лестница — 4 блока с 102 (`LADDER` — лицом на север,
+  `BlockId::ladder(facing)`), дверь — 16 блоков с 106 (`DOOR` — нижняя закрытая, взгляд на
+  север; `BlockId::door(upper, facing, open)`, индекс `upper·8 + open·4 + facing`,
+  `door_part()`).
+- `base()` — блок, которым ставится вариант (половины кровати и двери, лестницы по сторонам):
+  через него идут предмет, добыча, прочность и звук. `is_replaceable()` — воздух и трава,
+  их вытесняют кровать, дверь и лестница.
+- `Facing` — `North` (−Z), `South`, `West`, `East` (порядок = смещение в ID кровати,
+  лестницы, двери): `face()`, `opposite()`, `left()` (петли двери), `from_face()`,
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 119]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 124]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -58,13 +67,28 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `Slab` | нижняя половина `[0,16)×[0,8)×[0,16)` | только `NegY` |
 | `Post { radius }` | брус `2·radius`/16 + отростки к соседям | нет |
 | `Bed { head, facing }` | матрас `[3,9)/16` по высоте + две ножки 3×3 у внешнего торца | нет |
+| `Fence` | столб 4×4 (`FENCE_POST`) + по две перекладины 2×3 (`FENCE_RAILS`) к заборам и непрозрачным кубам | нет |
+| `Ladder { facing }` | пластина 1/16 у стены за лестницей (лицо — в `facing`) | нет |
+| `Door { upper, facing, open }` | пластина 3/16: закрытая — у края со стороны игрока (`facing.opposite()`), открытая — у петель слева (`facing.left()`) | нет |
 
 Формы задаются параллелепипедами в 1/16 (`Cuboid`, `SUB = 16`), `cuboids(shape, arms)` —
-до 7 частей без аллокаций. `connections(block, cell, get)` — отростки бруса: к другому брусу —
+до 9 частей без аллокаций. `connections(block, cell, get)` — отростки бруса: к другому брусу —
 по более тонкому (`arm_toward`, ствол сужается в ветвь без ступеньки), к древесине — своей
 толщины, вниз к непрозрачной опоре — корень. Одна геометрия для меша (`push_cuboid`),
 коллизий (`solid_boxes`) и прицела (`target_boxes`; у растения — коробка вокруг стеблей,
-на полублоке ниже). Радиусы: ствол `TRUNK_RADIUS = 4`, ветвь `BRANCH_RADIUS = 2`.
+на полублоке ниже; у лестницы — пластина толщиной 3/16, легче попасть). Радиусы: ствол
+`TRUNK_RADIUS = 4`, ветвь `BRANCH_RADIUS = 2`. У забора `connections` — 1 у горизонтальных
+сторон с соседним забором или непрозрачным кубом; в `solid_boxes` все его части — от 0 до
+`FENCE_COLLISION_HEIGHT` = 24/16 (полтора блока), поэтому `move_body` перебирает клетки и
+на одну ниже тела.
+
+### Двери и лестницы (`fixtures.rs`)
+
+`door_at(world, cell)` → `Door { lower, facing, open }` по любой половине (без пары — `None`),
+`can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
+(обе половины). `ladder_for(world, wall, cell)` — какая лестница встанет в `cell` у бока
+`wall` (стена — непрозрачный куб, сверху/снизу нельзя). `supported_by(world, pos)` —
+лестницы на боках `pos` и дверь на нём: ломаются вместе с ним (`App::break_unsupported`).
 
 ## Чанк (`chunk.rs`)
 
@@ -141,4 +165,6 @@ pub struct World {
 `world/mod.rs`: координаты с отрицательными чанками, создание чанка в `set_block`, какие
 соседи помечаются, `modified` при удалении, границы высоты. `chunk.rs`: однородный чанк без
 данных, круговая упаковка для всех ширин индекса, рост палитры, проверки через палитру.
-`raycast.rs`: грань входа, отрицательные координаты, сквозь воду, дальность. `shape.rs`: отростки.
+`raycast.rs`: грань входа, отрицательные координаты, сквозь воду, дальность. `shape.rs`: отростки,
+перекладины и высота коллизии забора, пластины лестницы и двери. `fixtures.rs`: дверь
+открывается целиком, лестницы и дверь падают с опорой.

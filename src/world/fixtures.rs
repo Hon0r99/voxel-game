@@ -1,0 +1,143 @@
+//! Двери и лестницы: установка, открывание двери и опора — что ломается вместе со
+//! сломанным блоком (лестница без стены, дверь без пола).
+
+use glam::IVec3;
+
+use super::{
+    World,
+    block::{BlockId, BlockShape, Facing},
+};
+
+/// Дверь из двух половин: нижняя клетка, направление и открыта ли.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Door {
+    pub lower: IVec3,
+    pub facing: Facing,
+    pub open: bool,
+}
+
+impl Door {
+    pub fn upper(self) -> IVec3 {
+        self.lower + IVec3::Y
+    }
+}
+
+/// Дверь по любой половине; `None` — не дверь или вторая половина потеряна.
+pub fn door_at(world: &World, cell: IVec3) -> Option<Door> {
+    let (upper, facing, open) = world.block(cell).door_part()?;
+    let lower = if upper { cell - IVec3::Y } else { cell };
+    let other = if upper { lower } else { lower + IVec3::Y };
+    (world.block(other) == BlockId::door(!upper, facing, open)).then_some(Door {
+        lower,
+        facing,
+        open,
+    })
+}
+
+/// Можно ли поставить дверь нижней половиной в `lower`: обе клетки свободны, внизу твёрдое.
+pub fn can_place_door(world: &World, lower: IVec3) -> bool {
+    world.block(lower).is_replaceable()
+        && world.block(lower + IVec3::Y).is_replaceable()
+        && world.block(lower - IVec3::Y).is_solid()
+}
+
+/// Ставит закрытую дверь; `facing` — куда смотрит игрок.
+pub fn place_door(world: &mut World, lower: IVec3, facing: Facing) {
+    world.set_block(lower, BlockId::door(false, facing, false));
+    world.set_block(lower + IVec3::Y, BlockId::door(true, facing, false));
+}
+
+/// Открывает или закрывает дверь целиком; возвращает новое состояние.
+pub fn toggle_door(world: &mut World, door: Door) -> bool {
+    let open = !door.open;
+    world.set_block(door.lower, BlockId::door(false, door.facing, open));
+    world.set_block(door.upper(), BlockId::door(true, door.facing, open));
+    open
+}
+
+/// Лестница в `cell` на стене `wall` (клетка, к которой прицелились) и лицом от неё:
+/// стена — непрозрачный куб, сбоку от него свободно. `None` — поставить нельзя.
+pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
+    let offset = cell - wall;
+    let facing = Facing::from_face(
+        super::block::Face::ALL
+            .into_iter()
+            .find(|face| IVec3::from(face.normal()) == offset)?,
+    )?;
+    let support = world.block(wall);
+    let wall_ok = support.is_opaque() && support.def().shape == BlockShape::Cube;
+    (wall_ok && world.block(cell).is_replaceable()).then_some(BlockId::ladder(facing))
+}
+
+/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках и
+/// дверь, стоящая на нём.
+pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
+    let mut cells = Vec::new();
+    for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
+        let cell = pos + IVec3::from(facing.face().normal());
+        if world.block(cell) == BlockId::ladder(facing) {
+            cells.push(cell);
+        }
+    }
+    let above = pos + IVec3::Y;
+    if let Some((false, _, _)) = world.block(above).door_part() {
+        cells.push(above);
+    }
+    cells
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn door_opens_and_closes_as_a_whole() {
+        let mut world = World::default();
+        let lower = IVec3::new(0, 70, 0);
+        world.set_block(lower - IVec3::Y, BlockId::STONE);
+        assert!(can_place_door(&world, lower));
+        place_door(&mut world, lower, Facing::East);
+        assert!(!can_place_door(&world, lower));
+        let door = door_at(&world, lower + IVec3::Y).unwrap();
+        assert_eq!(door, door_at(&world, lower).unwrap());
+        assert_eq!(
+            (door.lower, door.facing, door.open),
+            (lower, Facing::East, false)
+        );
+        assert!(toggle_door(&mut world, door));
+        assert!(door_at(&world, lower).unwrap().open);
+        assert_eq!(
+            world.block(lower + IVec3::Y),
+            BlockId::door(true, Facing::East, true)
+        );
+        // Одна половина без пары — не дверь.
+        world.set_block(lower + IVec3::Y, BlockId::AIR);
+        assert_eq!(door_at(&world, lower), None);
+    }
+
+    #[test]
+    fn ladders_and_doors_fall_with_their_support() {
+        let mut world = World::default();
+        let wall = IVec3::new(0, 70, 0);
+        world.set_block(wall, BlockId::STONE);
+        assert_eq!(
+            ladder_for(&world, wall, wall + IVec3::X),
+            Some(BlockId::ladder(Facing::East))
+        );
+        // На верх стены и на стекло лестницу не ставят.
+        assert_eq!(ladder_for(&world, wall, wall + IVec3::Y), None);
+        world.set_block(wall + IVec3::Z, BlockId::GLASS);
+        assert_eq!(
+            ladder_for(&world, wall + IVec3::Z, wall + IVec3::new(1, 0, 1)),
+            None
+        );
+
+        world.set_block(wall + IVec3::X, BlockId::ladder(Facing::East));
+        world.set_block(wall - IVec3::X, BlockId::ladder(Facing::East));
+        place_door(&mut world, wall + IVec3::Y, Facing::North);
+        let mut cells = supported_by(&world, wall);
+        cells.sort_by_key(|cell| (cell.x, cell.y));
+        // Лестница с запада смотрит на восток — к стене спиной не прислонена.
+        assert_eq!(cells, vec![wall + IVec3::Y, wall + IVec3::X]);
+    }
+}

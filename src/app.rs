@@ -54,6 +54,7 @@ use crate::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::{BlockId, BlockShape, Facing},
         chunk::{CHUNK_SIZE, ChunkPos},
+        fixtures,
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
         lighting,
         map::{self, MapView},
@@ -913,17 +914,32 @@ impl State {
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
-        // Кровать ломается целиком, добыча — одна.
-        let bed = sleep::bed_at(&self.world, pos);
+        // Кровать и дверь ломаются целиком, добыча — одна.
+        let other = sleep::bed_at(&self.world, pos)
+            .map(|(head, foot, _)| if head == pos { foot } else { head })
+            .or_else(|| {
+                fixtures::door_at(&self.world, pos).map(|door| {
+                    if door.lower == pos {
+                        door.upper()
+                    } else {
+                        door.lower
+                    }
+                })
+            });
         self.world.set_block(pos, BlockId::AIR);
         self.particles.break_block(pos, block);
-        if let Some((head, foot, _)) = bed {
-            let other = if head == pos { foot } else { head };
+        if let Some(other) = other {
             self.particles.break_block(other, self.world.block(other));
             self.world.set_block(other, BlockId::AIR);
         }
         for stack in self.gameplay.on_block_broken(block, pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
+        }
+        // Лестницы на боках и дверь сверху без опоры ломаются с добычей.
+        for cell in [Some(pos), other].into_iter().flatten() {
+            for attached in fixtures::supported_by(&self.world, cell) {
+                self.break_unsupported(attached);
+            }
         }
         // Растение, пшеница или факел без опоры снизу ломаются вместе с ней.
         let above = pos + IVec3::Y;
@@ -942,6 +958,21 @@ impl State {
             self.audio.play(Sound::Break(material));
         }
         self.wear_held(gameplay::block_wear(block, held));
+    }
+
+    /// Блок, потерявший опору, ломается с добычей; дверь — целиком.
+    fn break_unsupported(&mut self, cell: IVec3) {
+        let block = self.world.block(cell);
+        if let Some(door) = fixtures::door_at(&self.world, cell) {
+            let upper = door.upper();
+            self.particles.break_block(upper, self.world.block(upper));
+            self.world.set_block(upper, BlockId::AIR);
+        }
+        self.world.set_block(cell, BlockId::AIR);
+        self.particles.break_block(cell, block);
+        for stack in self.gameplay.on_block_broken(block, cell) {
+            self.drop_item(cell.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
+        }
     }
 
     /// Износ инструмента в руке; сломанный исчезает со звуком.
@@ -1029,10 +1060,18 @@ impl State {
         true
     }
 
-    /// Правая кнопка: животное ест пшеницу, кровать — сон, сундук и печь открываются,
-    /// верстак открывает крафт 3×3, еда съедается (если голоден), иначе ставится блок.
+    /// Правая кнопка: животное ест пшеницу, дверь открывается или закрывается, кровать —
+    /// сон, сундук и печь открываются, верстак открывает крафт 3×3, еда съедается (если
+    /// голоден), иначе ставится блок.
     fn use_item(&mut self) {
         if self.feed_mob() {
+            return;
+        }
+        if let Some(hit) = &self.target
+            && let Some(door) = fixtures::door_at(&self.world, hit.block)
+        {
+            fixtures::toggle_door(&mut self.world, door);
+            self.audio.play(Sound::Hit(Material::Wood));
             return;
         }
         let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
@@ -1169,6 +1208,37 @@ impl State {
         }
     }
 
+    /// Дверь ставится нижней половиной в `lower`, закрытой к игроку.
+    fn place_door(&mut self, lower: IVec3) {
+        let forward = self.camera.forward();
+        let facing = Facing::from_direction(forward.x, forward.z);
+        let upper = lower + IVec3::Y;
+        let loaded = [lower, upper]
+            .into_iter()
+            .all(|cell| self.streamer.is_loaded(column_of(ChunkPos::split(cell).0)));
+        let blocks_player =
+            self.player.intersects_block(lower) || self.player.intersects_block(upper);
+        if !loaded || blocks_player || !fixtures::can_place_door(&self.world, lower) {
+            self.notify("Для двери нужно два свободных блока на твёрдом полу");
+            return;
+        }
+        fixtures::place_door(&mut self.world, lower, facing);
+        self.gameplay.consume_placed();
+        self.audio.play(Sound::Place(Material::Wood));
+    }
+
+    /// Лестница ставится на бок стены `wall`, в клетку `cell` перед ним.
+    fn place_ladder(&mut self, wall: IVec3, cell: IVec3) {
+        let loaded = self.streamer.is_loaded(column_of(ChunkPos::split(cell).0));
+        let Some(ladder) = fixtures::ladder_for(&self.world, wall, cell).filter(|_| loaded) else {
+            self.notify("Лестницу ставят на бок сплошного блока");
+            return;
+        };
+        self.world.set_block(cell, ladder);
+        self.gameplay.consume_placed();
+        self.audio.play(Sound::Place(Material::Wood));
+    }
+
     fn place_block(&mut self) {
         let Some(hit) = self.target.as_ref() else {
             return;
@@ -1176,11 +1246,16 @@ impl State {
         let Some(block) = self.gameplay.block_to_place() else {
             return;
         };
-        if block.bed_part().is_some() {
-            // Нулевая нормаль — камера внутри блока; ставить некуда.
-            if hit.normal != IVec3::ZERO {
-                self.place_bed(hit.block + hit.normal);
+        // Нулевая нормаль — камера внутри блока; ставить некуда.
+        if hit.normal != IVec3::ZERO {
+            let (wall, cell) = (hit.block, hit.block + hit.normal);
+            match block.def().shape {
+                BlockShape::Bed { .. } => return self.place_bed(cell),
+                BlockShape::Door { .. } => return self.place_door(cell),
+                BlockShape::Ladder { .. } => return self.place_ladder(wall, cell),
+                _ => {}
             }
+        } else if block.base() != block {
             return;
         }
         // Полублок на верх такого же полублока — вместе целый блок.

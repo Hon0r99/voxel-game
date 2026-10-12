@@ -1,5 +1,6 @@
 pub mod block;
 pub mod chunk;
+pub mod fixtures;
 pub mod generation;
 pub mod lighting;
 pub mod lod;

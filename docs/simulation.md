@@ -27,7 +27,12 @@ winit (ввод приходит как `MovementInput`).
 - Интегрирование шагами `MAX_STEP` = 1/120 с — при предельной скорости за шаг меньше блока.
 - `move_body(world, position, velocity, size, ...)` — **общая физика тела игрока и мобов**:
   сдвиг по одной оси и выталкивание из твёрдых параллелепипедов (`shape::solid_boxes` —
-  учитывает полублоки и брусья). `body_touches(world, pos, size, kind)` — вода/лава.
+  учитывает полублоки, брусья, двери; забор — высотой 1.5, поэтому перебираются и клетки
+  на одну ниже тела). `body_touches(world, pos, size, kind)` — вода/лава.
+- Лестница (`on_ladder` — тело в клетке лестницы, не в воде): прыжок или шаг вперёд в стену
+  (`against_wall` — в прошлом шаге упёрся сбоку) — подъём `CLIMB_SPEED` = 2.4 блока/с,
+  приседание — держится на месте, иначе скользит вниз не быстрее 2.4; падение на лестнице
+  не копится (урона нет).
 - `take_fall_distance` — высота завершённого падения (урон в `vitals`); `teleport`,
   `intersects_block` (нельзя ставить блок в себя), `head_in_water`, `in_lava`.
 - Физика ждёт загрузки столбца под игроком (проверка в `App::redraw`).
@@ -82,7 +87,8 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 
 `find_path(world, start, goal, max_nodes) -> Option<Vec<IVec3>>` — A* по клеткам ног для
 мобов ростом до 2 блоков: шаги по 4 направлениям, подъём на блок, спуск до `MAX_DROP` = 3;
-полублок и кровать — пол, а не стена. Если цель недостижима за `max_nodes` — путь к ближайшей
+полублок и кровать — пол, а не стена; клетка над забором занята (он в полтора блока —
+мобы его не перепрыгивают). Двери (и открытые) — стена: мобы их не открывают. Если цель недостижима за `max_nodes` — путь к ближайшей
 достигнутой клетке.
 
 ## Модели мобов (`mob_models.rs` → `renderer/models.rs`)
@@ -103,13 +109,15 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 - `player.rs`: `falls_and_lands_on_floor`, `walks_onto_slab_without_jumping_but_not_onto_block`,
   `wall_stops_horizontal_movement`, `jump_reaches_about_one_and_a_quarter_blocks`,
   `can_jump_onto_one_block_step`, `ceiling_stops_jump`, `flying_ignores_gravity`,
-  `sinks_slowly_in_water`, `reports_fall_height_on_landing`, `player_cell_blocks_placement`.
+  `sinks_slowly_in_water`, `reports_fall_height_on_landing`, `player_cell_blocks_placement`,
+  `fence_cannot_be_jumped_over`, `climbs_ladder_holds_on_and_slides_down_softly`.
 - `vitals.rs`: падение сверх 3 блоков, утопление, регенерация и голод, лава.
 - `entities.rs`: падение и покой на земле, полёт к игроку после задержки.
 - `mobs.rs`: `zombies_spawn_only_in_darkness`, `zombie_walks_to_player_and_attacks`,
   `killed_pig_drops_meat_and_disappears`, `fed_animals_pair_up_and_have_a_baby_that_grows`,
   `tamed_animals_stay_and_are_saved` (тестовый мир освещён — иначе мобы замирают).
-- `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели.
+- `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели,
+  забор — не ступенька (`fence_is_not_a_step`).
 - `time.rs`: сон до утра, полдень/полночь, тёплый закат.
 - `farming.rs`: вспашка и влажность, посадка только на пашню, рост от света и влаги до спелой,
   высыхание без воды.

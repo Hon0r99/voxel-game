@@ -45,8 +45,8 @@ impl Material {
         if let Some(full) = block.slab_full() {
             return Self::of(full);
         }
-        if block != BlockId::BED && block.bed_part().is_some() {
-            return Self::of(BlockId::BED);
+        if block.base() != block {
+            return Self::of(block.base());
         }
         if block.wheat_stage().is_some() {
             return Some(Self::Plant);
@@ -96,6 +96,9 @@ impl Material {
             | BlockId::BIRCH_BRANCH
             | BlockId::SPRUCE_BRANCH
             | BlockId::BED
+            | BlockId::FENCE
+            | BlockId::LADDER
+            | BlockId::DOOR
             | BlockId::ACACIA_LOG
             | BlockId::ACACIA_TRUNK
             | BlockId::ACACIA_BRANCH

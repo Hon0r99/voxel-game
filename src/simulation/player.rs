@@ -1,6 +1,10 @@
 use glam::{IVec3, Vec2, Vec3};
 
-use crate::world::{World, block::BlockId, shape};
+use crate::world::{
+    World,
+    block::{BlockId, BlockShape},
+    shape,
+};
 
 /// Размеры игрока в блоках, как в Minecraft.
 const HALF_WIDTH: f32 = 0.3;
@@ -25,6 +29,9 @@ const WATER_GRAVITY: f32 = 6.0;
 const WATER_SINK_SPEED: f32 = 2.0;
 const SWIM_UP_SPEED: f32 = 4.0;
 const WATER_SPEED_FACTOR: f32 = 0.6;
+
+/// Скорость подъёма по лестнице и предел скольжения вниз, блоков в секунду.
+const CLIMB_SPEED: f32 = 2.4;
 
 /// Шаг интегрирования. При предельной скорости за шаг пройдено меньше блока,
 /// поэтому проверки пересечения в конечной точке достаточно, чтобы не пролететь сквозь блок.
@@ -57,6 +64,8 @@ pub struct Player {
     fall_peak: Option<f32>,
     /// Высота последнего завершённого падения — забирается через `take_fall_distance`.
     landed_fall: Option<f32>,
+    /// В прошлом шаге упёрся сбоку — с шагом вперёд на лестнице лезет вверх.
+    against_wall: bool,
 }
 
 impl Player {
@@ -70,6 +79,7 @@ impl Player {
             noclip: false,
             fall_peak: None,
             landed_fall: None,
+            against_wall: false,
         }
     }
 
@@ -181,15 +191,29 @@ impl Player {
                 }
                 self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_VELOCITY);
             }
+            // Лестница: прыжок или шаг в стену — вверх, приседание — держаться, иначе
+            // медленно соскальзывать.
+            if !in_water && self.on_ladder(world) {
+                let climbing = input.jump || (self.against_wall && input.forward > 0.0);
+                self.velocity.y = if climbing {
+                    CLIMB_SPEED
+                } else if input.descend {
+                    0.0
+                } else {
+                    self.velocity.y.max(-CLIMB_SPEED)
+                };
+            }
         }
 
         // Вертикаль первой: так игрок «приземляется» до горизонтального шага.
         let was_on_ground = self.on_ground;
         self.on_ground = false;
+        self.against_wall = false;
         for axis in [1, 0, 2] {
             let delta = self.velocity[axis] * dt;
             let before = (self.position, self.velocity);
             let blocked = self.move_axis(world, axis, delta);
+            self.against_wall |= blocked;
             // Невысокую ступеньку (полублок) игрок проходит без прыжка.
             if blocked && axis != 1 && was_on_ground && !self.flying {
                 self.try_step_up(world, axis, delta, before);
@@ -201,7 +225,7 @@ impl Player {
     /// Падение отсчитывается от наивысшей точки в воздухе; вода и полёт его обнуляют.
     fn track_fall(&mut self, world: &World) {
         let y = self.position.y;
-        if self.flying || self.touches(world, BlockId::WATER) {
+        if self.flying || self.touches(world, BlockId::WATER) || self.on_ladder(world) {
             self.fall_peak = None;
         } else if self.on_ground {
             if let Some(peak) = self.fall_peak.take() {
@@ -252,6 +276,16 @@ impl Player {
     fn touches(&self, world: &World, kind: BlockId) -> bool {
         body_touches(world, self.position, (HALF_WIDTH, HEIGHT), kind)
     }
+
+    /// Тело в клетке лестницы — держится за неё.
+    pub fn on_ladder(&self, world: &World) -> bool {
+        let (min, max) = self.aabb();
+        let mut found = false;
+        for_each_block(min, max, |block| {
+            found |= matches!(world.block(block).def().shape, BlockShape::Ladder { .. })
+        });
+        found
+    }
 }
 
 /// Чем закончился шаг тела по одной оси.
@@ -288,9 +322,10 @@ pub fn move_body(
     position[axis] += delta;
 
     // Ближайшая по ходу движения граница твёрдых частей блоков, с которыми тело пересеклось.
+    // Клетки снизу — на блок ниже тела: забор выше своей клетки.
     let (min, max) = body_aabb(*position, size);
     let mut limit: Option<f32> = None;
-    for_each_block(min, max, |block| {
+    for_each_block(min - Vec3::Y, max, |block| {
         for (box_min, box_max) in shape::solid_boxes(world, block) {
             let overlaps = (0..3).all(|i| box_min[i] < max[i] && box_max[i] > min[i]);
             if !overlaps {
@@ -357,6 +392,7 @@ fn move_towards(current: Vec2, target: Vec2, max_delta: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::block::Facing;
 
     const FLOOR: i32 = 10;
 
@@ -479,6 +515,59 @@ mod tests {
 
         assert!(player.position.x > 4.0);
         assert!(player.position.y >= FLOOR as f32 + 2.0 - 0.01);
+    }
+
+    #[test]
+    fn fence_cannot_be_jumped_over() {
+        let mut world = world_with_floor();
+        for z in -16..16 {
+            world.set_block(IVec3::new(3, FLOOR + 1, z), BlockId::FENCE);
+        }
+        let mut player = standing_player(&world);
+        let input = MovementInput {
+            strafe: 1.0,
+            jump: true,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 2.0);
+        assert!(player.position.x < 3.5, "{}", player.position.x);
+    }
+
+    #[test]
+    fn climbs_ladder_holds_on_and_slides_down_softly() {
+        let mut world = world_with_floor();
+        for y in FLOOR + 1..FLOOR + 9 {
+            for x in -16..16 {
+                world.set_block(IVec3::new(x, y, -2), BlockId::STONE);
+            }
+            if y < FLOOR + 7 {
+                world.set_block(IVec3::new(0, y, -1), BlockId::ladder(Facing::South));
+            }
+        }
+        let mut player = standing_player(&world);
+        // Взгляд на север (yaw 0): шаг в стену с лестницей — подъём.
+        let forward = MovementInput {
+            forward: 1.0,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, forward, 1.5);
+        let top = player.position.y;
+        assert!(top > FLOOR as f32 + 3.5, "{top}");
+
+        let hold = MovementInput {
+            descend: true,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, hold, 1.0);
+        assert!(
+            (player.position.y - top).abs() < 0.05,
+            "{}",
+            player.position.y
+        );
+
+        simulate(&mut player, &world, MovementInput::default(), 3.0);
+        assert!(player.on_ground);
+        assert!(player.take_fall_distance().is_none_or(|fall| fall < 1.0));
     }
 
     #[test]

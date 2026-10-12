@@ -665,7 +665,12 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                 let def = block.def();
                 if !matches!(
                     def.shape,
-                    BlockShape::Slab | BlockShape::Post { .. } | BlockShape::Bed { .. }
+                    BlockShape::Slab
+                        | BlockShape::Post { .. }
+                        | BlockShape::Bed { .. }
+                        | BlockShape::Fence
+                        | BlockShape::Ladder { .. }
+                        | BlockShape::Door { .. }
                 ) {
                     continue;
                 }
@@ -774,11 +779,20 @@ enum CuboidRole {
 
 impl CuboidRole {
     /// Роль части по её номеру в `shape::cuboids`: у бруса центр, затем отростки
-    /// в порядке `Face::ALL`.
+    /// в порядке `Face::ALL`; у забора столб, затем по две перекладины на сторону.
     fn of(block_shape: BlockShape, index: usize, arms: shape::Arms) -> Self {
         let radius = match block_shape {
             BlockShape::Post { radius } => radius,
             BlockShape::Bed { .. } if index > 0 => return Self::Leg,
+            // Торцы перекладины: у столба и у соседа.
+            BlockShape::Fence if index > 0 => {
+                let face = Face::ALL
+                    .into_iter()
+                    .filter(|face| arms[face.index()] > 0)
+                    .nth((index - 1) / 2)
+                    .expect("перекладина есть в маске");
+                return Self::Arm(face);
+            }
             _ => return Self::Whole,
         };
         if index == 0 {
@@ -1626,6 +1640,42 @@ mod tests {
         assert_eq!(plant.len(), 8);
         // Растение не закрывает верх камня под собой.
         assert_eq!(side_quads(&mesh.opaque, Face::PosY).len(), 1);
+    }
+
+    #[test]
+    fn fences_join_with_rails_and_doors_and_ladders_keep_holes_in_cutout() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(4, 4, 4), BlockId::FENCE);
+        // Одиночный столб — шесть граней.
+        assert_eq!(quad_count(&world, IVec3::ZERO), 6);
+        // Два забора: у каждого столб и две перекладины без торцов (по 4 грани).
+        world.set_block(IVec3::new(5, 4, 4), BlockId::FENCE);
+        assert_eq!(quad_count(&world, IVec3::ZERO), 2 * (6 + 2 * 4));
+
+        let mut world = World::default();
+        world.set_block(IVec3::new(4, 4, 4), BlockId::ladder(Facing::North));
+        world.set_block(
+            IVec3::new(8, 4, 4),
+            BlockId::door(false, Facing::East, false),
+        );
+        world.set_block(
+            IVec3::new(8, 5, 4),
+            BlockId::door(true, Facing::East, false),
+        );
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let layers_in = |range: std::ops::Range<usize>| -> Vec<TextureId> {
+            mesh.opaque.indices[range]
+                .iter()
+                .map(|&index| TextureId::ALL[mesh.opaque.vertices[index as usize].layer() as usize])
+                .collect()
+        };
+        let cutout_start = mesh.opaque_parts[CUTOUT_PART - 1] as usize;
+        let cutout = layers_in(cutout_start..mesh.opaque.indices.len());
+        let solid = layers_in(0..cutout_start);
+        assert!(cutout.contains(&TextureId::Ladder));
+        assert!(cutout.contains(&TextureId::DoorUpper));
+        assert!(solid.contains(&TextureId::DoorLower));
+        assert!(solid.iter().all(|texture| !texture.has_holes()));
     }
 
     #[test]

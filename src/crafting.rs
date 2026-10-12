@@ -80,6 +80,14 @@ fn recipes() -> &'static [Recipe] {
                 1,
             ),
             shaped(&["WWW"], &[('W', Item(ItemId::WHEAT))], ItemId::BREAD, 1),
+            shaped(&["PP", "PP", "PP"], &[('P', planks)], ItemId::DOOR, 3),
+            shaped(&["S S", "SSS", "S S"], &[('S', stick)], ItemId::LADDER, 3),
+            shaped(
+                &["PSP", "PSP"],
+                &[('P', planks), ('S', stick)],
+                ItemId::FENCE,
+                3,
+            ),
             shaped(
                 &["CCC", "C C", "CCC"],
                 &[('C', Item(ItemId::COBBLESTONE))],
@@ -256,5 +264,26 @@ mod tests {
         let c = Some(ItemId::COBBLESTONE);
         let cells = [c, c, c, c, None, c, c, c, c];
         assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::FURNACE, 1)));
+    }
+
+    #[test]
+    fn planks_and_sticks_make_door_ladder_and_fence() {
+        assert_eq!(
+            grid3([P, P, N, P, P, N, P, P, N]),
+            Some(ItemStack::new(ItemId::DOOR, 3))
+        );
+        // Верстак — 2 × 2, не путается с дверью.
+        assert_eq!(
+            grid3([P, P, N, P, P, N, N, N, N]).map(|s| s.item),
+            Some(ItemId::CRAFTING_TABLE)
+        );
+        assert_eq!(
+            grid3([S, N, S, S, S, S, S, N, S]),
+            Some(ItemStack::new(ItemId::LADDER, 3))
+        );
+        assert_eq!(
+            grid3([N, N, N, P, S, P, P, S, P]),
+            Some(ItemStack::new(ItemId::FENCE, 3))
+        );
     }
 }

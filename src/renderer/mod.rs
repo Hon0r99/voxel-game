@@ -2781,6 +2781,47 @@ mod tests {
             let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
             edits.push((pos, block));
         }
+        // Постройка тринадцатого кадра на своей площадке у центра (у ночной площадки чанки
+        // уже растворяются в дальнем рельефе): стена из досок с закрытой и открытой дверью,
+        // лестница на стене, забор с углом.
+        // Суша не дальше ~45 блоков от центра: дальше чанки переходят в дальний рельеф.
+        let yard = (-40..=0)
+            .flat_map(|z| (-40..=0).map(move |x| glam::IVec2::new(x, z)))
+            .filter(|column| generator.height(column.x, column.y) > sea + 3)
+            .min_by_key(|column| (*column - glam::IVec2::new(-25, -25)).length_squared())
+            .unwrap_or(glam::IVec2::new(-25, -25));
+        let yard_ground = generator.height(yard.x, yard.y);
+        {
+            use crate::world::block::Facing;
+            let at = |x: i32, y: i32, z: i32| {
+                glam::IVec3::new(yard.x + x, yard_ground + 1 + y, yard.y + z)
+            };
+            for z in -10..=4 {
+                for x in -8..=8 {
+                    for y in 0..12 {
+                        edits.push((at(x, y, z), BlockId::AIR));
+                    }
+                    edits.push((at(x, -1, z), BlockId::GRASS));
+                }
+            }
+            for x in -7..=7 {
+                for y in 0..4 {
+                    edits.push((at(x, y, -8), BlockId::PLANKS));
+                }
+            }
+            for (x, open) in [(0, false), (3, true)] {
+                edits.push((at(x, 0, -8), BlockId::door(false, Facing::North, open)));
+                edits.push((at(x, 1, -8), BlockId::door(true, Facing::North, open)));
+            }
+            for y in 0..4 {
+                edits.push((at(-4, y, -7), BlockId::ladder(Facing::South)));
+            }
+            for x in 2..=6 {
+                edits.push((at(x, 0, -5), BlockId::FENCE));
+            }
+            edits.push((at(6, 0, -6), BlockId::FENCE));
+            edits.push((at(6, 0, -7), BlockId::FENCE));
+        }
         let world = load_preview_world(
             &mut renderer,
             &generator,
@@ -2893,6 +2934,18 @@ mod tests {
         let pixels = renderer.render_to_pixels(&camera);
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-4.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+
+        // Тринадцатый кадр (снят после четвёртого, при том же солнце): у постройки на площадке —
+        // двери, лестница, забор.
+        let ground = yard_ground as f32;
+        let pixels = renderer.render_to_pixels(&Camera::looking_at(
+            Vec3::new(yard.x as f32 + 1.5, ground + 3.2, yard.y as f32 + 1.0),
+            Vec3::new(yard.x as f32 + 0.5, ground + 1.5, yard.y as f32 - 8.0),
+        ));
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-13.png");
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
 

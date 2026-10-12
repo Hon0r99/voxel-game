@@ -1,12 +1,13 @@
-//! Геометрия блоков неполной формы: полублоки и тонкие брусья (стволы, ветви).
-//! Форма — набор параллелепипедов в 1/16 блока; по ним строятся меш, коллизии и попадание
-//! прицела. Брус соединяется отростками с соседней древесиной, как забор.
+//! Геометрия блоков неполной формы: полублоки, тонкие брусья (стволы, ветви), кровати,
+//! заборы, лестницы и двери. Форма — набор параллелепипедов в 1/16 блока; по ним строятся
+//! меш, коллизии и попадание прицела. Брус соединяется отростками с соседней древесиной,
+//! забор — перекладинами с соседними заборами и стенами.
 
 use glam::{IVec3, Vec3};
 
 use super::{
     World,
-    block::{BlockId, BlockShape, Face},
+    block::{BlockId, BlockShape, Face, Facing},
 };
 
 /// Доли блока в координатах форм.
@@ -36,17 +37,18 @@ impl Cuboid {
     }
 }
 
-/// До семи параллелепипедов (центр бруса и шесть отростков) без выделения памяти.
+/// До девяти параллелепипедов (столб забора и по две перекладины на четыре стороны)
+/// без выделения памяти.
 #[derive(Clone, Copy, Debug)]
 pub struct Cuboids {
-    items: [Cuboid; 7],
+    items: [Cuboid; 9],
     len: usize,
 }
 
 impl Cuboids {
     fn new() -> Self {
         Self {
-            items: [Cuboid::FULL; 7],
+            items: [Cuboid::FULL; 9],
             len: 0,
         }
     }
@@ -62,9 +64,11 @@ impl Cuboids {
 }
 
 /// Отростки бруса по сторонам (`Face::index`): полутолщина в 1/16, 0 — нет отростка.
+/// У забора — не 0 у сторон с перекладинами.
 pub type Arms = [u8; 6];
 
-/// Части формы блока: у бруса — центр, затем отростки в порядке `Face::ALL`.
+/// Части формы блока: у бруса — центр, затем отростки в порядке `Face::ALL`; у забора —
+/// столб, затем по две перекладины (нижняя, верхняя) на сторону в том же порядке.
 /// `arms` для других форм не важны.
 pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
     let mut parts = Cuboids::new();
@@ -128,9 +132,73 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
                 parts.push(leg);
             }
         }
+        BlockShape::Fence => {
+            let (low, high) = (SUB / 2 - FENCE_POST, SUB / 2 + FENCE_POST);
+            parts.push(Cuboid {
+                min: [low, 0, low],
+                max: [high, SUB, high],
+            });
+            for face in Face::ALL {
+                if arms[face.index()] == 0 {
+                    continue;
+                }
+                let axis = face.axis();
+                let across = 2 - axis;
+                let (start, end) = if face.normal()[axis] > 0 {
+                    (high, SUB)
+                } else {
+                    (0, low)
+                };
+                for (bottom, top) in FENCE_RAILS {
+                    let mut rail = Cuboid {
+                        min: [0, bottom, 0],
+                        max: [0, top, 0],
+                    };
+                    (rail.min[axis], rail.max[axis]) = (start, end);
+                    (rail.min[across], rail.max[across]) = (SUB / 2 - 1, SUB / 2 + 1);
+                    parts.push(rail);
+                }
+            }
+        }
+        BlockShape::Ladder { facing } => {
+            // Пластина вплотную к стене за лестницей.
+            parts.push(plate(facing.opposite(), LADDER_THICKNESS));
+        }
+        BlockShape::Door { facing, open, .. } => {
+            // Закрытая — у края клетки со стороны игрока, открытая — у петель слева.
+            let edge = if open {
+                facing.left()
+            } else {
+                facing.opposite()
+            };
+            parts.push(plate(edge, DOOR_THICKNESS));
+        }
     }
     parts
 }
+
+/// Пластина во всю клетку толщиной `thickness` у её стороны `edge`.
+fn plate(edge: Facing, thickness: u8) -> Cuboid {
+    let face = edge.face();
+    let axis = face.axis();
+    let mut cuboid = Cuboid::FULL;
+    if face.normal()[axis] > 0 {
+        cuboid.min[axis] = SUB - thickness;
+    } else {
+        cuboid.max[axis] = thickness;
+    }
+    cuboid
+}
+
+/// Полутолщина столба забора и высоты его перекладин в 1/16.
+const FENCE_POST: u8 = 2;
+const FENCE_RAILS: [(u8, u8); 2] = [(6, 9), (12, 15)];
+/// Высота коллизии забора в 1/16: полтора блока — не перепрыгнуть.
+pub const FENCE_COLLISION_HEIGHT: u8 = 24;
+const LADDER_THICKNESS: u8 = 1;
+/// Толщина лестницы для прицела — потолще, чтобы легко попадать.
+const LADDER_TARGET_THICKNESS: u8 = 3;
+const DOOR_THICKNESS: u8 = 3;
 
 /// Высота кровати и её ножек в 1/16.
 pub const BED_HEIGHT: u8 = 9;
@@ -148,12 +216,24 @@ fn arm_toward(radius: u8, neighbor: BlockId, face: Face) -> u8 {
     }
 }
 
-/// Отростки бруса в `cell` по соседям (для других форм — нет).
+/// Забор тянет перекладину к забору и к непрозрачному кубу (стене).
+fn fence_connects(neighbor: BlockId) -> bool {
+    let def = neighbor.def();
+    def.shape == BlockShape::Fence || (def.shape == BlockShape::Cube && def.opaque)
+}
+
+/// Отростки бруса или перекладины забора в `cell` по соседям (для других форм — нет).
 pub fn connections(block: BlockId, cell: IVec3, get: impl Fn(IVec3) -> BlockId) -> Arms {
-    let BlockShape::Post { radius } = block.def().shape else {
-        return [0; 6];
-    };
-    Face::ALL.map(|face| arm_toward(radius, get(cell + IVec3::from(face.normal())), face))
+    match block.def().shape {
+        BlockShape::Post { radius } => {
+            Face::ALL.map(|face| arm_toward(radius, get(cell + IVec3::from(face.normal())), face))
+        }
+        BlockShape::Fence => Face::ALL.map(|face| {
+            let horizontal = face.axis() != 1;
+            (horizontal && fence_connects(get(cell + IVec3::from(face.normal())))) as u8
+        }),
+        _ => [0; 6],
+    }
 }
 
 /// Полностью ли блок закрывает свою сторону `face` (сосед за ней её грань не рисует).
@@ -162,19 +242,30 @@ pub fn covers(block: BlockId, face: Face) -> bool {
     match def.shape {
         BlockShape::Cube => def.opaque,
         BlockShape::Slab => face == Face::NegY,
-        BlockShape::Cross | BlockShape::Post { .. } | BlockShape::Bed { .. } => false,
+        BlockShape::Cross
+        | BlockShape::Post { .. }
+        | BlockShape::Bed { .. }
+        | BlockShape::Fence
+        | BlockShape::Ladder { .. }
+        | BlockShape::Door { .. } => false,
     }
 }
 
-/// Твёрдые параллелепипеды блока в мире — для коллизий.
+/// Твёрдые параллелепипеды блока в мире — для коллизий. Забор выше своей клетки
+/// (`FENCE_COLLISION_HEIGHT`): коллизии смотрят и клетку под телом.
 pub fn solid_boxes(world: &World, cell: IVec3) -> impl Iterator<Item = (Vec3, Vec3)> {
     let block = world.block(cell);
     let def = block.def();
-    let parts = if def.solid {
+    let mut parts = if def.solid {
         cuboids(def.shape, connections(block, cell, |p| world.block(p)))
     } else {
         Cuboids::new()
     };
+    if def.shape == BlockShape::Fence {
+        for part in &mut parts.items[..parts.len] {
+            (part.min[1], part.max[1]) = (0, FENCE_COLLISION_HEIGHT);
+        }
+    }
     parts
         .items
         .into_iter()
@@ -204,6 +295,11 @@ pub fn target_boxes(world: &World, cell: IVec3) -> Cuboids {
             });
             parts
         }
+        BlockShape::Ladder { facing } => {
+            let mut parts = Cuboids::new();
+            parts.push(plate(facing.opposite(), LADDER_TARGET_THICKNESS));
+            parts
+        }
         shape => cuboids(shape, connections(block, cell, |p| world.block(p))),
     }
 }
@@ -230,5 +326,65 @@ mod tests {
             min: [4, 12, 4],
             max: [12, 16, 12]
         }));
+    }
+
+    #[test]
+    fn fence_rails_reach_fences_and_walls_and_block_jumping() {
+        let mut world = World::default();
+        let cell = IVec3::new(0, 70, 0);
+        world.set_block(cell, BlockId::FENCE);
+        world.set_block(cell + IVec3::X, BlockId::FENCE);
+        world.set_block(cell - IVec3::Z, BlockId::STONE);
+        world.set_block(cell + IVec3::Z, BlockId::GLASS);
+        let arms = connections(BlockId::FENCE, cell, |p| world.block(p));
+        assert_eq!(arms[Face::PosX.index()], 1);
+        assert_eq!(arms[Face::NegZ.index()], 1);
+        assert_eq!(arms[Face::PosZ.index()], 0, "к стеклу перекладины нет");
+        assert_eq!(arms[Face::NegX.index()], 0);
+        assert_eq!(arms[Face::PosY.index()], 0);
+        // Столб и по две перекладины на сторону.
+        assert_eq!(cuboids(BlockShape::Fence, arms).iter().count(), 5);
+        let top = solid_boxes(&world, cell)
+            .map(|(_, max)| max.y)
+            .fold(f32::MIN, f32::max);
+        assert_eq!(top, cell.y as f32 + 1.5);
+    }
+
+    #[test]
+    fn ladder_and_door_plates_sit_at_their_edges() {
+        let ladder = cuboids(
+            BlockShape::Ladder {
+                facing: Facing::North,
+            },
+            [0; 6],
+        )
+        .iter()
+        .next()
+        .unwrap();
+        // Лицом на север — стена с юга (+Z).
+        assert_eq!(
+            (ladder.min[2], ladder.max[2]),
+            (SUB - LADDER_THICKNESS, SUB)
+        );
+        let door = |open| {
+            cuboids(
+                BlockShape::Door {
+                    upper: false,
+                    facing: Facing::North,
+                    open,
+                },
+                [0; 6],
+            )
+            .iter()
+            .next()
+            .unwrap()
+        };
+        // Игрок смотрел на север: закрытая — у южного края, открытая — у западного.
+        assert_eq!(
+            (door(false).min[2], door(false).max[2]),
+            (SUB - DOOR_THICKNESS, SUB)
+        );
+        assert_eq!((door(true).min[0], door(true).max[0]), (0, DOOR_THICKNESS));
+        assert_eq!(door(true).max[2], SUB);
     }
 }

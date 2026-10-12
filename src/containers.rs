@@ -42,7 +42,9 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
         | ItemId::DARK_OAK_LOG
         | ItemId::JUNGLE_LOG
         | ItemId::PLANKS => 15.0,
-        ItemId::CRAFTING_TABLE | ItemId::CHEST => 15.0,
+        ItemId::CRAFTING_TABLE | ItemId::CHEST | ItemId::FENCE | ItemId::LADDER | ItemId::DOOR => {
+            15.0
+        }
         ItemId::STICK => 5.0,
         _ => return None,
     })

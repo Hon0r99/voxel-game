@@ -13,10 +13,12 @@ use crate::world::{World, block::BlockShape};
 const MAX_DROP: i32 = 3;
 const DIRECTIONS: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
 
-/// Клетка занята по всей высоте (полублок и кровать — это пол, а не стена).
+/// Клетка занята по всей высоте (полублок и кровать — это пол, а не стена). Над забором
+/// тоже занято: он в полтора блока, на него не встать.
 fn solid(world: &World, cell: IVec3) -> bool {
     let block = world.block(cell);
-    block.is_solid() && !slab(world, cell)
+    (block.is_solid() && !slab(world, cell))
+        || world.block(cell - IVec3::Y).def().shape == BlockShape::Fence
 }
 
 /// Низкий блок, на который встают, как на полублок.
@@ -168,6 +170,16 @@ mod tests {
         world.set_block(IVec3::new(1, 11, 0), BlockId::STONE);
         let path = find_path(&world, IVec3::new(0, 11, 0), IVec3::new(2, 11, 0), 100).unwrap();
         assert_eq!(path, vec![IVec3::new(1, 12, 0), IVec3::new(2, 11, 0)]);
+    }
+
+    #[test]
+    fn fence_is_not_a_step() {
+        let mut world = flat_world();
+        for z in -8..8 {
+            world.set_block(IVec3::new(0, 11, z), BlockId::FENCE);
+        }
+        let path = find_path(&world, IVec3::new(-2, 11, 0), IVec3::new(2, 11, 0), 500).unwrap();
+        assert!(path.iter().all(|cell| cell.x < 0), "{path:?}");
     }
 
     #[test]

@@ -72,9 +72,15 @@ impl ItemDef {
 
     /// Блочный предмет со своей иконкой (кровать — не боковая грань половины).
     const fn block_with_icon(name: &'static str, block: BlockId, icon: TextureId) -> Self {
+        let mut def = Self::block_icon(name, block, icon);
+        def.max_stack = 1;
+        def
+    }
+
+    /// Блок со своей иконкой вместо грани (забор, дверь).
+    const fn block_icon(name: &'static str, block: BlockId, icon: TextureId) -> Self {
         let mut def = Self::block(name, block);
         def.icon = Some(icon);
-        def.max_stack = 1;
         def
     }
 
@@ -173,6 +179,9 @@ impl ItemId {
     pub const SEEDS: Self = Self(97);
     pub const WHEAT: Self = Self(98);
     pub const BREAD: Self = Self(99);
+    pub const FENCE: Self = Self(100);
+    pub const LADDER: Self = Self(101);
+    pub const DOOR: Self = Self(102);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -225,7 +234,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 100] = [
+static ITEMS: [ItemDef; 103] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -426,6 +435,9 @@ static ITEMS: [ItemDef; 100] = [
     ItemDef::seed("Семена пшеницы", BlockId::WHEAT_SEEDLING, TextureId::Seeds),
     ItemDef::material("Пшеница", TextureId::Wheat),
     ItemDef::food("Хлеб", 5, TextureId::Bread),
+    ItemDef::block_icon("Забор", BlockId::FENCE, TextureId::FenceItem),
+    ItemDef::block("Лестница", BlockId::LADDER),
+    ItemDef::block_icon("Дверь", BlockId::DOOR, TextureId::DoorItem),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -453,7 +465,7 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
             return Some((ItemId::STICK, 2));
         }
         BlockId::STONE_SLAB => ItemId::COBBLESTONE_SLAB,
-        _ if block.bed_part().is_some() => ItemId::BED,
+        _ if block.base() != block => return block_drop(block.base(), roll),
         BlockId::FARMLAND | BlockId::FARMLAND_WET => ItemId::DIRT,
         _ if block.wheat_stage() == Some(WHEAT_STAGES - 1) => ItemId::WHEAT,
         _ if block.wheat_stage().is_some() => ItemId::SEEDS,

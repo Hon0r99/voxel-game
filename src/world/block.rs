@@ -184,11 +184,17 @@ pub enum TextureId {
     WheatStage5,
     WheatStage6,
     WheatStage7,
+    // Дверь, лестница, забор.
+    Ladder,
+    DoorLower,
+    DoorUpper,
+    DoorItem,
+    FenceItem,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 119] = [
+    pub const ALL: [TextureId; 124] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -308,6 +314,11 @@ impl TextureId {
         TextureId::WheatStage5,
         TextureId::WheatStage6,
         TextureId::WheatStage7,
+        TextureId::Ladder,
+        TextureId::DoorLower,
+        TextureId::DoorUpper,
+        TextureId::DoorItem,
+        TextureId::FenceItem,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -343,6 +354,8 @@ impl TextureId {
                 | WheatStage5
                 | WheatStage6
                 | WheatStage7
+                | Ladder
+                | DoorUpper
         )
     }
 }
@@ -448,6 +461,14 @@ impl BlockId {
     /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (ID подряд).
     pub const WHEAT_SEEDLING: Self = Self(93);
     const FIRST_WHEAT: u16 = 93;
+    /// Деревянный забор: столб с перекладинами к соседним заборам и стенам.
+    pub const FENCE: Self = Self(101);
+    /// Лестница лицом на север (на стене с юга); остальные стороны — `BlockId::ladder`.
+    pub const LADDER: Self = Self(102);
+    /// Нижняя половина закрытой двери, поставленной взглядом на север; остальные — `BlockId::door`.
+    pub const DOOR: Self = Self(106);
+    const FIRST_LADDER: u16 = 102;
+    const FIRST_DOOR: u16 = 106;
     /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
     /// восток, затем изголовья на север, юг, запад, восток.
     const FIRST_BED: u16 = 84;
@@ -459,6 +480,39 @@ impl BlockId {
             Self::BED
         } else {
             Self(Self::FIRST_BED + index - 1)
+        }
+    }
+
+    /// Лестница лицом в сторону `facing` (стена — с противоположной стороны).
+    pub fn ladder(facing: Facing) -> Self {
+        Self(Self::FIRST_LADDER + facing as u16)
+    }
+
+    /// Половина двери: `upper` — верхняя, `facing` — куда смотрел игрок, ставя её.
+    pub fn door(upper: bool, facing: Facing, open: bool) -> Self {
+        Self(Self::FIRST_DOOR + upper as u16 * 8 + open as u16 * 4 + facing as u16)
+    }
+
+    /// Половина двери: (верхняя ли, направление, открыта ли).
+    pub fn door_part(self) -> Option<(bool, Facing, bool)> {
+        match self.def().shape {
+            BlockShape::Door {
+                upper,
+                facing,
+                open,
+            } => Some((upper, facing, open)),
+            _ => None,
+        }
+    }
+
+    /// Блок, которым ставится этот: половины кровати и двери, лестницы по сторонам —
+    /// один предмет, одна добыча и звук.
+    pub fn base(self) -> Self {
+        match self.def().shape {
+            BlockShape::Bed { .. } => Self::BED,
+            BlockShape::Ladder { .. } => Self::LADDER,
+            BlockShape::Door { .. } => Self::DOOR,
+            _ => self,
         }
     }
 
@@ -499,6 +553,14 @@ impl BlockId {
 
     pub fn is_solid(self) -> bool {
         self.def().solid
+    }
+
+    /// Воздух или трава — их вытесняют кровать, дверь и лестница.
+    pub fn is_replaceable(self) -> bool {
+        matches!(
+            self,
+            BlockId::AIR | BlockId::TALL_GRASS | BlockId::FERN | BlockId::DEAD_BUSH
+        )
     }
 
     /// Полный блок, в который превращаются два полублока одного вида.
@@ -548,6 +610,20 @@ pub enum BlockShape {
         head: bool,
         facing: Facing,
     },
+    /// Забор: столб с двумя перекладинами к соседним заборам и непрозрачным блокам;
+    /// коллизия — полтора блока (не перепрыгнуть).
+    Fence,
+    /// Лестница — тонкая пластина у стены; `facing` — куда смотрит лицо (от стены).
+    Ladder {
+        facing: Facing,
+    },
+    /// Половина двери — пластина толщиной 3/16: закрытая — у края клетки со стороны
+    /// игрока, открытая — повёрнута на петлях (слева) вдоль клетки.
+    Door {
+        upper: bool,
+        facing: Facing,
+        open: bool,
+    },
 }
 
 /// Горизонтальное направление блока (изголовье кровати).
@@ -577,6 +653,27 @@ impl Facing {
             Facing::West => Facing::East,
             Facing::East => Facing::West,
         }
+    }
+
+    /// Налево, если смотреть в этом направлении (петли двери).
+    pub const fn left(self) -> Facing {
+        match self {
+            Facing::North => Facing::West,
+            Facing::West => Facing::South,
+            Facing::South => Facing::East,
+            Facing::East => Facing::North,
+        }
+    }
+
+    /// Направление, в которое смотрит горизонтальная сторона блока.
+    pub const fn from_face(face: Face) -> Option<Facing> {
+        Some(match face {
+            Face::NegZ => Facing::North,
+            Face::PosZ => Facing::South,
+            Face::NegX => Facing::West,
+            Face::PosX => Facing::East,
+            Face::PosY | Face::NegY => return None,
+        })
     }
 
     /// Ближайшее направление к горизонтальной проекции вектора `(x, z)`.
@@ -710,6 +807,48 @@ impl BlockDef {
         def
     }
 
+    /// Деревянный забор: свет проходит, соседей не закрывает.
+    const fn fence() -> Self {
+        let mut def = Self::uniform("Забор", TextureId::Planks);
+        def.shape = BlockShape::Fence;
+        def.opaque = false;
+        def.light_filter = 0;
+        def
+    }
+
+    /// Лестница: сквозь неё проходят (и по ней лезут), прицел ловит.
+    const fn ladder(facing: Facing) -> Self {
+        let mut def = Self::uniform("Лестница", TextureId::Ladder);
+        def.shape = BlockShape::Ladder { facing };
+        def.opaque = false;
+        def.solid = false;
+        def.light_filter = 0;
+        def
+    }
+
+    /// Половина двери: на широких сторонах пластины — дверь, на торцах — доски.
+    const fn door(upper: bool, facing: Facing, open: bool) -> Self {
+        let face = if upper {
+            TextureId::DoorUpper
+        } else {
+            TextureId::DoorLower
+        };
+        let normal = if open { facing.left() } else { facing }.face();
+        let mut textures = [TextureId::Planks; 6];
+        textures[normal.index()] = face;
+        textures[normal.opposite().index()] = face;
+        let mut def = Self::uniform("Дверь", TextureId::Planks);
+        def.shape = BlockShape::Door {
+            upper,
+            facing,
+            open,
+        };
+        def.opaque = false;
+        def.light_filter = 0;
+        def.textures = Some(textures);
+        def
+    }
+
     /// Тонкий ствол или ветвь: брус с отростками к соседней древесине и опоре снизу.
     const fn post(name: &'static str, side: TextureId, radius: u8) -> Self {
         let mut def = Self::log(name, side);
@@ -822,7 +961,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 101] = [
+static BLOCKS: [BlockDef; 122] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -1040,6 +1179,27 @@ static BLOCKS: [BlockDef; 101] = [
     BlockDef::crop(TextureId::WheatStage5),
     BlockDef::crop(TextureId::WheatStage6),
     BlockDef::crop(TextureId::WheatStage7),
+    BlockDef::fence(),
+    BlockDef::ladder(Facing::North),
+    BlockDef::ladder(Facing::South),
+    BlockDef::ladder(Facing::West),
+    BlockDef::ladder(Facing::East),
+    BlockDef::door(false, Facing::North, false),
+    BlockDef::door(false, Facing::South, false),
+    BlockDef::door(false, Facing::West, false),
+    BlockDef::door(false, Facing::East, false),
+    BlockDef::door(false, Facing::North, true),
+    BlockDef::door(false, Facing::South, true),
+    BlockDef::door(false, Facing::West, true),
+    BlockDef::door(false, Facing::East, true),
+    BlockDef::door(true, Facing::North, false),
+    BlockDef::door(true, Facing::South, false),
+    BlockDef::door(true, Facing::West, false),
+    BlockDef::door(true, Facing::East, false),
+    BlockDef::door(true, Facing::North, true),
+    BlockDef::door(true, Facing::South, true),
+    BlockDef::door(true, Facing::West, true),
+    BlockDef::door(true, Facing::East, true),
 ];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
