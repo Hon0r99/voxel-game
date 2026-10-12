@@ -29,6 +29,11 @@ var noise: texture_3d<f32>;
 @group(0) @binding(3)
 var noise_sampler: sampler;
 
+// Число ступеней колонки в каждой ячейке периода (`fs_columns`, раз в кадр): лучу хватает
+// одной выборки на ячейку вместо двух выборок 3D-шума.
+@group(0) @binding(4)
+var column_table: texture_2d<f32>;
+
 // Слой облаков и масштабы шума — те же, что у теней облаков в block.wgsl.
 const CLOUD_BOTTOM: f32 = 180.0;
 const CLOUD_TOP: f32 = 250.0;
@@ -65,20 +70,36 @@ fn coverage() -> f32 {
     return mix(0.42, 0.85, clouds.params.y);
 }
 
-// Колонка облака в ячейке (координаты ячейки — в системе ветра): (низ, верх) по высоте,
-// верх ≤ низа — пусто. Крупный шум задаёт число ступеней (середина облака выше краёв),
-// мелкий — неровность верха на ступень. Та же формула — `cloud_column` в block.wgsl.
-fn column(cell: vec2<f32>) -> vec2<f32> {
+// Ячеек в периоде формы вдоль оси (SHAPE_SCALE / CELL): сторона `column_table`.
+const PERIOD_CELLS: i32 = 64;
+
+// Число ступеней колонки в ячейке (координаты ячейки — в системе ветра). Крупный шум задаёт
+// число ступеней (середина облака выше краёв), мелкий — неровность верха на ступень. Та же
+// формула — `cloud_column` в block.wgsl.
+fn column_levels(cell: vec2<f32>) -> f32 {
     let center = (cell + 0.5) * CELL;
     let point = vec3<f32>(center.x, CLOUD_BOTTOM, center.y);
     let shape = textureSampleLevel(noise, noise_sampler, point / SHAPE_SCALE, 0.0).r;
     let threshold = 1.0 - coverage();
     let fill = smoothstep(threshold, threshold + 0.3, shape);
     if fill <= 0.0 {
-        return vec2<f32>(0.0);
+        return 0.0;
     }
     let detail = textureSampleLevel(noise, noise_sampler, point / DETAIL_SCALE, 0.0).r;
-    let levels = clamp(floor(fill * LEVELS + (detail - 0.5) * 2.0 + 0.5), 0.0, LEVELS);
+    return clamp(floor(fill * LEVELS + (detail - 0.5) * 2.0 + 0.5), 0.0, LEVELS);
+}
+
+// Таблица ступеней на период формы: пиксель — ячейка.
+@fragment
+fn fs_columns(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(column_levels(floor(pixel.xy)), 0.0, 0.0, 1.0);
+}
+
+// Колонка облака в ячейке: (низ, верх) по высоте, верх ≤ низа — пусто. Форма повторяется
+// с периодом SHAPE_SCALE — ячейка берётся по модулю периода.
+fn column(cell: vec2<f32>) -> vec2<f32> {
+    let wrapped = vec2<i32>(cell) & vec2<i32>(PERIOD_CELLS - 1);
+    let levels = textureLoad(column_table, wrapped, 0).r;
     if levels <= 0.0 {
         return vec2<f32>(0.0);
     }

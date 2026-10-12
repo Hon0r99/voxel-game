@@ -1,5 +1,5 @@
-//! Объёмные облака: луч через слой облаков в половинном разрешении (`cloud_volume.wgsl`),
-//! затем наложение на HDR-кадр (`cloud_composite.wgsl`: кадр · пропускание + свет облаков).
+//! Объёмные облака: таблица ступеней колонок на период формы (64×64, `fs_columns`), луч
+//! через слой облаков в половинном разрешении (`cloud_volume.wgsl`), затем наложение на HDR-кадр (`cloud_composite.wgsl`: кадр · пропускание + свет облаков).
 //! Плотность — бесшовный 3D-шум, построенный при запуске; его же читает `block.wgsl` для
 //! теней облаков на земле (группа 0, binding 4–5).
 
@@ -17,6 +17,10 @@ const NOISE_SIZE: usize = 64;
 const SHAPE_SCALE: f64 = 768.0;
 /// Скорость ветра, блоков в секунду.
 const WIND_SPEED: f64 = 2.0;
+/// Ячеек облаков в периоде формы вдоль оси (`PERIOD_CELLS` в шейдере): сторона таблицы
+/// ступеней колонок.
+const PERIOD_CELLS: u32 = 64;
+const COLUMN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 /// Раскладка совпадает со структурой `Clouds` в cloud_volume.wgsl.
 #[repr(C)]
@@ -43,6 +47,11 @@ pub struct CloudLight {
 pub struct CloudVolume {
     march_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
+    /// Таблица ступеней колонок на период формы (`fs_columns`), пересчёт каждый кадр: она
+    /// зависит от облачности, а стоит 4096 пикселей.
+    columns: wgpu::RenderPipeline,
+    columns_bind_group: wgpu::BindGroup,
+    column_table: wgpu::TextureView,
     march: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -84,26 +93,36 @@ impl CloudVolume {
             count: None,
         };
         let float = wgpu::TextureSampleType::Float { filterable: true };
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<CloudUniform>() as u64),
+            },
+            count: None,
+        };
         let march_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cloud-march-layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(
-                            std::mem::size_of::<CloudUniform>() as u64,
-                        ),
-                    },
-                    count: None,
-                },
+                uniform_entry,
                 texture(
                     1,
                     wgpu::TextureSampleType::Depth,
                     wgpu::TextureViewDimension::D2,
                 ),
+                texture(
+                    4,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                    wgpu::TextureViewDimension::D2,
+                ),
+            ],
+        });
+        let columns_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cloud-columns-layout"),
+            entries: &[
+                uniform_entry,
                 texture(2, float, wgpu::TextureViewDimension::D3),
                 sampler(3),
             ],
@@ -120,6 +139,15 @@ impl CloudVolume {
             label: Some("cloud-volume-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
+        let columns = fullscreen_pipeline(
+            device,
+            "cloud-columns",
+            &columns_layout,
+            &shader,
+            "fs_columns",
+            COLUMN_FORMAT,
+            None,
+        );
         let march = fullscreen_pipeline(
             device,
             "cloud-march",
@@ -178,6 +206,41 @@ impl CloudVolume {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let column_table = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cloud-columns"),
+                size: wgpu::Extent3d {
+                    width: PERIOD_CELLS,
+                    height: PERIOD_CELLS,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLUMN_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let columns_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud-columns-bind-group"),
+            layout: &columns_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&noise_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&noise_sampler),
+                },
+            ],
+        });
         let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cloud-image-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -190,8 +253,7 @@ impl CloudVolume {
             &composite_layout,
             &uniform,
             depth_view,
-            &noise_view,
-            &noise_sampler,
+            &column_table,
             &image_sampler,
             width,
             height,
@@ -199,6 +261,9 @@ impl CloudVolume {
         Self {
             march_layout,
             composite_layout,
+            columns,
+            columns_bind_group,
+            column_table,
             march,
             composite,
             uniform,
@@ -222,8 +287,7 @@ impl CloudVolume {
             &self.composite_layout,
             &self.uniform,
             depth_view,
-            &self.noise_view,
-            &self.noise_sampler,
+            &self.column_table,
             &self.image_sampler,
             width,
             height,
@@ -266,8 +330,29 @@ impl CloudVolume {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
-    /// Луч через облака в текстуру половинного разрешения.
+    /// Таблица колонок, затем луч через облака в текстуру половинного разрешения.
     pub fn encode_march(&self, encoder: &mut wgpu::CommandEncoder) {
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud-columns-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.column_table,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.columns);
+            pass.set_bind_group(0, &self.columns_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cloud-march-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -310,8 +395,7 @@ impl Targets {
         composite_layout: &wgpu::BindGroupLayout,
         uniform: &wgpu::Buffer,
         depth_view: &wgpu::TextureView,
-        noise_view: &wgpu::TextureView,
-        noise_sampler: &wgpu::Sampler,
+        column_table: &wgpu::TextureView,
         image_sampler: &wgpu::Sampler,
         width: u32,
         height: u32,
@@ -346,12 +430,8 @@ impl Targets {
                     resource: wgpu::BindingResource::TextureView(depth_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(noise_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(noise_sampler),
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(column_table),
                 },
             ],
         });
@@ -498,6 +578,10 @@ mod tests {
             .max()
             .unwrap();
         assert!(seam <= inside * 2 + 4, "шов {seam}, внутри {inside}");
+        // Таблица колонок покрывает ровно период формы: ячейка 12 блоков, период 768.
+        assert_eq!(f64::from(PERIOD_CELLS) * 12.0, SHAPE_SCALE);
+        assert!(SHADER.contains(&format!("const PERIOD_CELLS: i32 = {PERIOD_CELLS};")));
+        assert!(SHADER.contains("const CELL: f32 = 12.0;"));
         // Ветер по модулю периода.
         assert!((CloudVolume::wind(1.0e9) - (2.0e9f64 % SHAPE_SCALE) as f32).abs() < 1e-3);
     }
