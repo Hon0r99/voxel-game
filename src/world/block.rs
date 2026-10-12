@@ -551,12 +551,11 @@ impl BlockId {
     pub const MOSSY_COBBLESTONE: Self = Self(81);
     pub const FERN: Self = Self(82);
     pub const DEAD_BUSH: Self = Self(83);
-    /// Вспаханная земля: сухая и влажная (вода в 4 блоках) — на ней растёт пшеница.
+    /// Вспаханная земля: сухая и влажная (`Wet`, вода в 4 блоках) — на ней растёт пшеница.
     pub const FARMLAND: Self = Self(91);
     pub const FARMLAND_WET: Self = Self(92);
-    /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (ID подряд).
+    /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (`Stage`).
     pub const WHEAT_SEEDLING: Self = Self(93);
-    const FIRST_WHEAT: u16 = 93;
     /// Деревянный забор: столб с перекладинами к соседним заборам и стенам.
     pub const FENCE: Self = Self(101);
     /// Лестница лицом на север (на стене с юга); остальные стороны — `BlockId::ladder`.
@@ -572,120 +571,107 @@ impl BlockId {
     pub const RED_MUSHROOM: Self = Self(127);
     /// Горящий костёр: светит, дымит, обжигает; лопата тушит, факел зажигает.
     pub const CAMPFIRE: Self = Self(128);
+    /// Потухший костёр — тот же костёр с `Lit(false)`.
     pub const CAMPFIRE_OFF: Self = Self(129);
-    /// Тонкий слой снега 2/16; выше — `BlockId::snow_layer` (до 14/16, дальше — `SNOW`).
+    /// Тонкий слой снега 2/16 (`Layers(1)`); выше — `BlockId::snow_layer` (до 14/16, дальше — `SNOW`).
     pub const SNOW_LAYER: Self = Self(130);
-    const FIRST_SNOW_LAYER: u16 = 130;
     /// Слоёв снега по 2/16: от 1 до `SNOW_LAYERS`, восемь — целый блок снега.
     pub const SNOW_LAYERS: u8 = 7;
-    /// Фонарь на полу; `LANTERN_HANGING` — под потолком.
+    /// Фонарь на полу; `LANTERN_HANGING` (`Hanging(true)`) — под потолком.
     pub const LANTERN: Self = Self(137);
     pub const LANTERN_HANGING: Self = Self(138);
     pub const CHAIN: Self = Self(139);
     /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
     pub const TRAPDOOR: Self = Self(140);
-    const FIRST_TRAPDOOR: u16 = 140;
     pub const BOOKSHELF: Self = Self(148);
     /// Бочка — хранилище, как сундук.
     pub const BARREL: Self = Self(149);
 
+    /// Семейство вариантов блока; `None` — у блока нет состояний.
+    pub fn family(self) -> Option<&'static BlockFamily> {
+        self.def().family
+    }
+
+    /// Значение свойства состояния; `None` — у блока такого свойства нет.
+    pub fn get<S: State>(self) -> Option<S> {
+        let family = self.family()?;
+        family.digit(family.index_of(self)?, S::PROP).map(S::from_value)
+    }
+
+    /// Тот же блок с другим значением свойства. Нет такого свойства или значение вне его
+    /// диапазона — блок не меняется.
+    pub fn with<S: State>(self, value: S) -> Self {
+        self.family()
+            .and_then(|family| family.replace(family.index_of(self)?, S::PROP, value.value()))
+            .unwrap_or(self)
+    }
+
+    /// Блок, которым ставится этот, — основа его семейства: половины кровати и двери, стороны
+    /// лестницы и люка, горящая печь, подвесной фонарь — один предмет (`Loot::Itself`).
+    pub fn base(self) -> Self {
+        self.family().map_or(self, |family| family.base)
+    }
+
     /// Люк: `facing` — куда смотрел игрок, ставя его, `open` — открыт ли.
     pub fn trapdoor(facing: Facing, open: bool) -> Self {
-        Self(Self::FIRST_TRAPDOOR + open as u16 * 4 + facing as u16)
+        Self::TRAPDOOR.with(facing).with(Open(open))
     }
 
     /// Люк: (направление, открыт ли).
     pub fn trapdoor_part(self) -> Option<(Facing, bool)> {
-        match self.def().shape {
-            BlockShape::Trapdoor { facing, open } => Some((facing, open)),
-            _ => None,
-        }
+        (self.base() == Self::TRAPDOOR).then_some((self.get()?, self.get::<Open>()?.0))
     }
 
     /// Снег высотой `eighths` восьмых блока: 1–7 — слой, 8 и больше — целый `SNOW`.
     pub fn snow_layer(eighths: u8) -> Self {
         match eighths {
             0 => Self::AIR,
-            1..=Self::SNOW_LAYERS => Self(Self::FIRST_SNOW_LAYER + u16::from(eighths) - 1),
+            1..=Self::SNOW_LAYERS => Self::SNOW_LAYER.with(Layers(eighths)),
             _ => Self::SNOW,
         }
     }
 
     /// Высота слоя снега в восьмых; `None` — не слой.
     pub fn snow_layer_eighths(self) -> Option<u8> {
-        let index = self.0.checked_sub(Self::FIRST_SNOW_LAYER)?;
-        (index < u16::from(Self::SNOW_LAYERS)).then(|| index as u8 + 1)
+        self.get::<Layers>().map(|layers| layers.0)
     }
-    const FIRST_LADDER: u16 = 102;
-    const FIRST_DOOR: u16 = 106;
-    /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
-    /// восток, затем изголовья на север, юг, запад, восток.
-    const FIRST_BED: u16 = 84;
 
     /// Половина кровати с изголовьем в сторону `facing`.
     pub fn bed(head: bool, facing: Facing) -> Self {
-        let index = head as u16 * 4 + facing as u16;
-        if index == 0 {
-            Self::BED
-        } else {
-            Self(Self::FIRST_BED + index - 1)
-        }
+        Self::BED.with(Head(head)).with(facing)
     }
 
     /// Лестница лицом в сторону `facing` (стена — с противоположной стороны).
     pub fn ladder(facing: Facing) -> Self {
-        Self(Self::FIRST_LADDER + facing as u16)
+        Self::LADDER.with(facing)
     }
 
     /// Половина двери: `upper` — верхняя, `facing` — куда смотрел игрок, ставя её.
     pub fn door(upper: bool, facing: Facing, open: bool) -> Self {
-        Self(Self::FIRST_DOOR + upper as u16 * 8 + open as u16 * 4 + facing as u16)
+        Self::DOOR.with(Upper(upper)).with(facing).with(Open(open))
     }
 
     /// Половина двери: (верхняя ли, направление, открыта ли).
     pub fn door_part(self) -> Option<(bool, Facing, bool)> {
-        match self.def().shape {
-            BlockShape::Door {
-                upper,
-                facing,
-                open,
-            } => Some((upper, facing, open)),
-            _ => None,
-        }
-    }
-
-    /// Блок, которым ставится этот: половины кровати и двери, лестницы по сторонам —
-    /// один предмет, одна добыча и звук.
-    pub fn base(self) -> Self {
-        match self.def().shape {
-            BlockShape::Bed { .. } => Self::BED,
-            BlockShape::Ladder { .. } => Self::LADDER,
-            BlockShape::Door { .. } => Self::DOOR,
-            BlockShape::Trapdoor { .. } => Self::TRAPDOOR,
-            _ => self,
-        }
+        Some((self.get::<Upper>()?.0, self.get()?, self.get::<Open>()?.0))
     }
 
     /// Пшеница на стадии роста `stage` (0 — росток, `WHEAT_STAGES - 1` — спелая).
     pub fn wheat(stage: u8) -> Self {
-        Self(Self::FIRST_WHEAT + stage.min(WHEAT_STAGES - 1) as u16)
+        Self::WHEAT_SEEDLING.with(Stage(stage.min(WHEAT_STAGES - 1)))
     }
 
     pub fn wheat_stage(self) -> Option<u8> {
-        let stage = self.0.checked_sub(Self::FIRST_WHEAT)?;
-        (stage < WHEAT_STAGES as u16).then_some(stage as u8)
+        (self.base() == Self::WHEAT_SEEDLING).then_some(self.get::<Stage>()?.0)
     }
 
     pub fn is_farmland(self) -> bool {
-        self == Self::FARMLAND || self == Self::FARMLAND_WET
+        self.base() == Self::FARMLAND
     }
 
     /// Половина кровати: изголовье ли это и куда оно смотрит.
     pub fn bed_part(self) -> Option<(bool, Facing)> {
-        match self.def().shape {
-            BlockShape::Bed { head, facing } => Some((head, facing)),
-            _ => None,
-        }
+        Some((self.get::<Head>()?.0, self.get()?))
     }
 
     /// ID из сохранённых данных; `None`, если такого блока нет.
@@ -714,7 +700,7 @@ impl BlockId {
     /// под потолок — подвесной, люк — повёрнут по взгляду.
     pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
         match self {
-            BlockId::LANTERN if normal == glam::IVec3::NEG_Y => BlockId::LANTERN_HANGING,
+            BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
             BlockId::TRAPDOOR => {
                 BlockId::trapdoor(Facing::from_direction(forward.x, forward.z), false)
             }
@@ -883,6 +869,225 @@ impl Facing {
     }
 }
 
+/// Свойство состояния: чем различаются варианты одного блока (семейства).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prop {
+    Facing,
+    Open,
+    Upper,
+    Head,
+    Stage,
+    Layers,
+    Lit,
+    Wet,
+    Hanging,
+}
+
+/// Значение свойства состояния — типизированный доступ через `BlockId::get` и `BlockId::with`.
+pub trait State: Copy {
+    const PROP: Prop;
+    fn from_value(value: u8) -> Self;
+    fn value(self) -> u8;
+}
+
+impl State for Facing {
+    const PROP: Prop = Prop::Facing;
+
+    fn from_value(value: u8) -> Self {
+        [Facing::North, Facing::South, Facing::West, Facing::East][usize::from(value & 3)]
+    }
+
+    fn value(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Свойства-флаги: значение 0 — нет, 1 — да.
+macro_rules! flag_states {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name(pub bool);
+
+        impl State for $name {
+            const PROP: Prop = Prop::$name;
+
+            fn from_value(value: u8) -> Self {
+                Self(value != 0)
+            }
+
+            fn value(self) -> u8 {
+                u8::from(self.0)
+            }
+        }
+    )*};
+}
+
+flag_states!(
+    /// Открыт (дверь, люк).
+    Open,
+    /// Верхняя половина двери.
+    Upper,
+    /// Изголовье кровати.
+    Head,
+    /// Горит (печь, костёр).
+    Lit,
+    /// Влажная (пашня).
+    Wet,
+    /// Подвешен под потолком (фонарь).
+    Hanging,
+);
+
+/// Стадия роста, от 0 (пшеница).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage(pub u8);
+
+impl State for Stage {
+    const PROP: Prop = Prop::Stage;
+
+    fn from_value(value: u8) -> Self {
+        Self(value)
+    }
+
+    fn value(self) -> u8 {
+        self.0
+    }
+}
+
+/// Высота слоя в восьмых, от 1 (снег).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layers(pub u8);
+
+impl State for Layers {
+    const PROP: Prop = Prop::Layers;
+
+    fn from_value(value: u8) -> Self {
+        Self(value + 1)
+    }
+
+    /// Ноль слоёв — вне диапазона: `with` оставит блок как есть.
+    fn value(self) -> u8 {
+        self.0.wrapping_sub(1)
+    }
+}
+
+/// Семейство — варианты одного блока, различающиеся свойствами состояния (стороны, открыт,
+/// стадия роста). ID вариантов перечислены в `states` и могут идти не подряд — сохранённые
+/// ID не меняются. Индекс в `states` — число в смешанной системе счисления по `props`:
+/// первое свойство — младший разряд.
+pub struct BlockFamily {
+    /// Блок, которым ставится семейство: его предмет и добыча `Loot::Itself`.
+    pub base: BlockId,
+    /// Свойства и число их значений.
+    pub props: &'static [(Prop, u8)],
+    pub states: &'static [BlockId],
+}
+
+impl BlockFamily {
+    fn index_of(&self, block: BlockId) -> Option<usize> {
+        self.states.iter().position(|&state| state == block)
+    }
+
+    /// Разряд свойства в индексе: (вес разряда, число значений).
+    fn place(&self, prop: Prop) -> Option<(usize, usize)> {
+        let mut stride = 1;
+        for &(own, count) in self.props {
+            if own == prop {
+                return Some((stride, usize::from(count)));
+            }
+            stride *= usize::from(count);
+        }
+        None
+    }
+
+    fn digit(&self, index: usize, prop: Prop) -> Option<u8> {
+        let (stride, count) = self.place(prop)?;
+        Some((index / stride % count) as u8)
+    }
+
+    fn replace(&self, index: usize, prop: Prop, value: u8) -> Option<BlockId> {
+        let (stride, count) = self.place(prop)?;
+        let value = usize::from(value);
+        (value < count)
+            .then(|| self.states.get(index - index / stride % count * stride + value * stride))
+            .flatten()
+            .copied()
+    }
+}
+
+/// `N` ID подряд с `first` — состояния семейства, добавленного в таблицу одним куском.
+const fn consecutive<const N: usize>(first: u16) -> [BlockId; N] {
+    let mut ids = [BlockId(0); N];
+    let mut index = 0;
+    while index < N {
+        ids[index] = BlockId(first + index as u16);
+        index += 1;
+    }
+    ids
+}
+
+/// Кровать: изножье на север — старый `BED` (34), остальные семь половин добавлены позже (84–90).
+const BED_STATES: [BlockId; 8] = {
+    let mut states = consecutive::<8>(83);
+    states[0] = BlockId::BED;
+    states
+};
+const BED_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::BED,
+    props: &[(Prop::Facing, 4), (Prop::Head, 2)],
+    states: &BED_STATES,
+};
+const LADDER_STATES: [BlockId; 4] = consecutive(102);
+const LADDER_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::LADDER,
+    props: &[(Prop::Facing, 4)],
+    states: &LADDER_STATES,
+};
+const DOOR_STATES: [BlockId; 16] = consecutive(106);
+const DOOR_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::DOOR,
+    props: &[(Prop::Facing, 4), (Prop::Open, 2), (Prop::Upper, 2)],
+    states: &DOOR_STATES,
+};
+const TRAPDOOR_STATES: [BlockId; 8] = consecutive(140);
+const TRAPDOOR_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::TRAPDOOR,
+    props: &[(Prop::Facing, 4), (Prop::Open, 2)],
+    states: &TRAPDOOR_STATES,
+};
+const WHEAT_STATES: [BlockId; WHEAT_STAGES as usize] = consecutive(93);
+const WHEAT_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::WHEAT_SEEDLING,
+    props: &[(Prop::Stage, WHEAT_STAGES)],
+    states: &WHEAT_STATES,
+};
+const SNOW_LAYER_STATES: [BlockId; BlockId::SNOW_LAYERS as usize] = consecutive(130);
+const SNOW_LAYER_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::SNOW_LAYER,
+    props: &[(Prop::Layers, BlockId::SNOW_LAYERS)],
+    states: &SNOW_LAYER_STATES,
+};
+const FURNACE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::FURNACE,
+    props: &[(Prop::Lit, 2)],
+    states: &[BlockId::FURNACE, BlockId::FURNACE_LIT],
+};
+const CAMPFIRE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::CAMPFIRE,
+    props: &[(Prop::Lit, 2)],
+    states: &[BlockId::CAMPFIRE_OFF, BlockId::CAMPFIRE],
+};
+const LANTERN_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::LANTERN,
+    props: &[(Prop::Hanging, 2)],
+    states: &[BlockId::LANTERN, BlockId::LANTERN_HANGING],
+};
+const FARMLAND_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::FARMLAND,
+    props: &[(Prop::Wet, 2)],
+    states: &[BlockId::FARMLAND, BlockId::FARMLAND_WET],
+};
+
 /// Материал блока: каким звуком он отвечает на шаги, удары, установку и поломку.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Material {
@@ -1049,6 +1254,8 @@ pub struct BlockDef {
     pub replaceable: bool,
     /// Урон тому, кто его касается.
     pub contact: Option<Contact>,
+    /// Семейство вариантов (`BlockId::get`, `with`, `base`).
+    pub family: Option<&'static BlockFamily>,
 }
 
 impl BlockDef {
@@ -1071,6 +1278,7 @@ impl BlockDef {
             loot: [Loot::Itself, Loot::Nothing],
             replaceable: false,
             contact: None,
+            family: None,
         }
     }
 
@@ -1136,6 +1344,11 @@ impl BlockDef {
         self
     }
 
+    const fn family(mut self, family: &'static BlockFamily) -> Self {
+        self.family = Some(family);
+        self
+    }
+
     /// Полублок: нижняя половина блока. Свет проходит (верхняя половина клетки пуста),
     /// соседей закрывает только снизу. Добыча — как у полного блока `mining`, вдвое быстрее.
     const fn slab(
@@ -1173,7 +1386,8 @@ impl BlockDef {
         textures[Face::NegY.index()] = TextureId::Planks;
         textures[outer.face().index()] = end;
         let mut def = Self::column("Кровать", top, side, TextureId::Planks)
-            .of(Material::Wood, by_hand(0.2));
+            .of(Material::Wood, by_hand(0.2))
+            .family(&BED_FAMILY);
         def.shape = BlockShape::Bed { head, facing };
         def.opaque = false;
         def.light_filter = 0;
@@ -1192,7 +1406,9 @@ impl BlockDef {
 
     /// Лестница: сквозь неё проходят (и по ней лезут), прицел ловит.
     const fn ladder(facing: Facing) -> Self {
-        let mut def = Self::uniform("Лестница", TextureId::Ladder).of(Material::Wood, axe(0.4));
+        let mut def = Self::uniform("Лестница", TextureId::Ladder)
+            .of(Material::Wood, axe(0.4))
+            .family(&LADDER_FAMILY);
         def.shape = BlockShape::Ladder { facing };
         def.opaque = false;
         def.solid = false;
@@ -1211,7 +1427,9 @@ impl BlockDef {
         let mut textures = [TextureId::Planks; 6];
         textures[normal.index()] = face;
         textures[normal.opposite().index()] = face;
-        let mut def = Self::uniform("Дверь", TextureId::Planks).of(Material::Wood, axe(3.0));
+        let mut def = Self::uniform("Дверь", TextureId::Planks)
+            .of(Material::Wood, axe(3.0))
+            .family(&DOOR_FAMILY);
         def.shape = BlockShape::Door {
             upper,
             facing,
@@ -1288,7 +1506,7 @@ impl BlockDef {
     /// Стадия пшеницы: растение-«крестик». Незрелая роняет семя, спелая — пшеницу и ещё
     /// 1–3 семени.
     const fn crop(texture: TextureId, ripe: bool) -> Self {
-        let def = Self::plant("Пшеница", texture);
+        let def = Self::plant("Пшеница", texture).family(&WHEAT_FAMILY);
         if ripe {
             def.drops_two(
                 Loot::item(ItemId::WHEAT),
@@ -1330,7 +1548,8 @@ impl BlockDef {
     const fn campfire(lit: bool) -> Self {
         let mut def = Self::base(if lit { "Костёр" } else { "Потухший костёр" })
             .of(Material::Wood, axe(2.0))
-            .drops(Loot::items(ItemId::COAL, 1, 2));
+            .drops(Loot::items(ItemId::COAL, 1, 2))
+            .family(&CAMPFIRE_FAMILY);
         def.shape = BlockShape::Campfire { lit };
         def.solid = true;
         def.targetable = true;
@@ -1355,7 +1574,8 @@ impl BlockDef {
     const fn snow_layer(height: u8) -> Self {
         let mut def = Self::uniform("Снег", TextureId::Snow)
             .of(Material::Snow, shovel(0.1))
-            .drops(Loot::items(ItemId::SNOW_LAYER, height / 2, height / 2));
+            .drops(Loot::items(ItemId::SNOW_LAYER, height / 2, height / 2))
+            .family(&SNOW_LAYER_FAMILY);
         def.shape = BlockShape::Layer { height };
         def.opaque = false;
         def.light_filter = 0;
@@ -1366,7 +1586,7 @@ impl BlockDef {
     const fn lantern(parts: &'static [Cuboid]) -> Self {
         let mut def = Self::plant("Фонарь", TextureId::Lantern)
             .of(Material::Stone, pickaxe(1.0, ToolTier::Wood))
-            .drops(Loot::item(ItemId::LANTERN));
+            .family(&LANTERN_FAMILY);
         def.shape = BlockShape::Fixture(parts);
         def.waves = false;
         def.solid = true;
@@ -1384,7 +1604,9 @@ impl BlockDef {
 
     /// Люк: твёрдая пластина, свет проходит.
     const fn trapdoor(facing: Facing, open: bool) -> Self {
-        let mut def = Self::plant("Люк", TextureId::Trapdoor).of(Material::Wood, axe(1.0));
+        let mut def = Self::plant("Люк", TextureId::Trapdoor)
+            .of(Material::Wood, axe(1.0))
+            .family(&TRAPDOOR_FAMILY);
         def.shape = BlockShape::Trapdoor { facing, open };
         def.waves = false;
         def.solid = true;
@@ -1406,7 +1628,7 @@ impl BlockDef {
         def
     }
 
-    /// Горящая печь — та же печь с огнём в топке: светится, роняет обычную печь.
+    /// Горящая печь — та же печь с огнём в топке (`Lit`): светится, роняет обычную печь.
     const fn furnace_lit(name: &'static str) -> Self {
         let mut def = Self::column(
             name,
@@ -1415,7 +1637,7 @@ impl BlockDef {
             TextureId::Cobblestone,
         )
         .of(Material::Stone, pickaxe(3.5, ToolTier::Wood))
-        .drops(Loot::item(ItemId::FURNACE));
+        .family(&FURNACE_FAMILY);
         def.light_emission = 13;
         def
     }
@@ -1534,7 +1756,8 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::FurnaceFront,
         TextureId::Cobblestone,
     )
-    .of(Material::Stone, pickaxe(3.5, ToolTier::Wood)),
+    .of(Material::Stone, pickaxe(3.5, ToolTier::Wood))
+    .family(&FURNACE_FAMILY),
     BlockDef::furnace_lit("Горящая печь"),
     BlockDef::glass("Стекло"),
     BlockDef::uniform("Шерсть", TextureId::Wool).of(Material::Wool, by_hand(0.8)),
@@ -1691,7 +1914,8 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::Dirt,
     )
     .of(Material::Earth, shovel(0.6))
-    .drops(Loot::item(ItemId::DIRT)),
+    .drops(Loot::item(ItemId::DIRT))
+    .family(&FARMLAND_FAMILY),
     BlockDef::column(
         "Влажная пашня",
         TextureId::FarmlandWetTop,
@@ -1699,7 +1923,8 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::Dirt,
     )
     .of(Material::Earth, shovel(0.6))
-    .drops(Loot::item(ItemId::DIRT)),
+    .drops(Loot::item(ItemId::DIRT))
+    .family(&FARMLAND_FAMILY),
     BlockDef::crop(TextureId::WheatStage0, false),
     BlockDef::crop(TextureId::WheatStage1, false),
     BlockDef::crop(TextureId::WheatStage2, false),
@@ -1848,6 +2073,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Каждое состояние семейства принадлежит ему, переходы `with` обратимы и меняют только
+    /// своё свойство, а свойства семейства совпадают с формой блока (её строит мешер).
+    #[test]
+    fn families_round_trip_and_match_shapes() {
+        for block in all_blocks() {
+            let Some(family) = block.family() else {
+                continue;
+            };
+            let count: usize = family.props.iter().map(|&(_, n)| usize::from(n)).product();
+            assert_eq!(family.states.len(), count, "{}", block.def().name);
+            assert!(family.states.contains(&family.base));
+            let index = family.index_of(block).expect("состояние в своём семействе");
+            for &state in family.states {
+                assert_eq!(state.family().map(|f| f.base), Some(family.base));
+            }
+            for &(prop, values) in family.props {
+                for value in 0..values {
+                    let other = family.replace(index, prop, value).unwrap();
+                    assert_eq!(family.digit(family.index_of(other).unwrap(), prop), Some(value));
+                    let back = family.digit(index, prop).unwrap();
+                    assert_eq!(family.replace(family.index_of(other).unwrap(), prop, back), Some(block));
+                }
+                assert_eq!(family.replace(index, prop, values), None);
+            }
+            match block.def().shape {
+                BlockShape::Bed { head, facing } => assert_eq!(block.bed_part(), Some((head, facing))),
+                BlockShape::Door { upper, facing, open } => {
+                    assert_eq!(block.door_part(), Some((upper, facing, open)))
+                }
+                BlockShape::Trapdoor { facing, open } => {
+                    assert_eq!(block.trapdoor_part(), Some((facing, open)))
+                }
+                BlockShape::Ladder { facing } => assert_eq!(block, BlockId::ladder(facing)),
+                BlockShape::Layer { height } => {
+                    assert_eq!(block, BlockId::snow_layer(height / 2))
+                }
+                BlockShape::Campfire { lit } => assert_eq!(block.get(), Some(Lit(lit))),
+                _ => {}
+            }
+        }
+        // Старые ID на диске не меняются.
+        assert_eq!(BlockId::bed(false, Facing::North), BlockId::BED);
+        assert_eq!(BlockId::bed(true, Facing::East), BlockId(90));
+        assert_eq!(BlockId::door(true, Facing::East, true), BlockId(121));
+        assert_eq!(BlockId::trapdoor(Facing::East, true), BlockId(147));
+        assert_eq!(BlockId::wheat(WHEAT_STAGES - 1), BlockId(100));
+        assert_eq!(BlockId::snow_layer(7), BlockId(136));
+        assert_eq!(BlockId::FURNACE_LIT.base(), BlockId::FURNACE);
+        assert_eq!(BlockId::STONE.with(Open(true)), BlockId::STONE);
+        assert_eq!(BlockId::SNOW_LAYER.with(Layers(0)), BlockId::SNOW_LAYER);
     }
 
     /// Вытесняемое установкой не мешает ходить, а обжигающее касанием — не твёрдое

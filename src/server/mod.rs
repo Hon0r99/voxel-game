@@ -967,16 +967,11 @@ impl Server {
 
     /// Печи горят и без игроков рядом; при смене огня блок меняется на горящий или потухший.
     fn update_containers(&mut self, dt: f32) {
-        use crate::world::block::BlockId;
+        use crate::world::block::{BlockId, Lit};
         for (pos, lit) in self.containers.tick(dt) {
             let block = self.world.block(pos);
-            if block == BlockId::FURNACE || block == BlockId::FURNACE_LIT {
-                let next = if lit {
-                    BlockId::FURNACE_LIT
-                } else {
-                    BlockId::FURNACE
-                };
-                self.world.set_block(pos, next);
+            if block.base() == BlockId::FURNACE {
+                self.world.set_block(pos, block.with(Lit(lit)));
             }
         }
     }

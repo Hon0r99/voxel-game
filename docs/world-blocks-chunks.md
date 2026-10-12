@@ -39,18 +39,10 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `fence`, `ladder` (не solid), `door` (дверь на широких сторонах пластины, доски на торцах),
   `campfire`, `snow_layer`, `lantern`, `chain`, `trapdoor`.
 - `slab_full()` — какой целый блок дают два одинаковых полублока.
-- Кровать — 8 блоков: `BlockId::bed(head, facing)` (изножье на север — старый `BED` = 34,
-  остальные 84–90), `bed_part()` → `(head, facing)`. Добыча, звук и прочность любой половины —
-  как у `BED`.
-- Фермерство: `FARMLAND` / `FARMLAND_WET` (91, 92; `is_farmland`), пшеница —
-  `WHEAT_STAGES` = 8 стадий подряд с 93 (`WHEAT_SEEDLING`, `BlockId::wheat(stage)`,
-  `wheat_stage()`), конструктор `crop` (растение-крестик).
-- Строительство: `FENCE` (101), лестница — 4 блока с 102 (`LADDER` — лицом на север,
-  `BlockId::ladder(facing)`), дверь — 16 блоков с 106 (`DOOR` — нижняя закрытая, взгляд на
-  север; `BlockId::door(upper, facing, open)`, индекс `upper·8 + open·4 + facing`,
-  `door_part()`).
-- `base()` — блок, которым ставится вариант (половины кровати и двери, лестницы по сторонам):
-  через него идёт предмет (`Loot::Itself`). `is_replaceable()` — `BlockDef::replaceable`.
+- Варианты одного блока (стороны, открыт, стадия) — семейства состояний, см. ниже;
+  `BlockId::bed`, `ladder`, `door`, `trapdoor`, `wheat`, `snow_layer` и `*_part` — короткие
+  записи через `with`/`get`. `FENCE` (101) — без состояний.
+- `is_replaceable()` — `BlockDef::replaceable`.
 - `Facing` — `North` (−Z), `South`, `West`, `East` (порядок = смещение в ID кровати,
   лестницы, двери): `face()`, `opposite()`, `left()` (петли двери), `from_face()`,
   `from_direction(x, z)` (по взгляду).
@@ -59,6 +51,37 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 - `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 145]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
+
+### Семейства состояний
+
+`BlockFamily { base, props, states }` — варианты одного блока, различающиеся свойствами
+(`Prop`). `states` перечисляет ID (могут идти не подряд: сохранённые ID не меняются); индекс в
+нём — число в смешанной системе счисления по `props`, первое свойство — младший разряд.
+Блок знает своё семейство (`BlockDef::family`, метод `.family(&F)` в строке таблицы).
+
+- Типизированный доступ: `block.get::<Facing>()`, `block.with(Open(true))` — у блока без
+  свойства или вне диапазона значение не меняется. Свойства — `State`: `Facing`, флаги `Open`,
+  `Upper`, `Head`, `Lit`, `Wet`, `Hanging`, числа `Stage` (от 0), `Layers` (от 1).
+- `base()` — основа семейства: им ставится блок, через него идёт предмет (`Loot::Itself`),
+  выбор блока в творческом.
+
+| Семейство | Основа | Свойства | ID |
+|-----------|--------|----------|----|
+| кровать | `BED` | `Facing`, `Head` | 34, 84–90 |
+| лестница | `LADDER` | `Facing` | 102–105 |
+| дверь | `DOOR` | `Facing`, `Open`, `Upper` | 106–121 |
+| люк | `TRAPDOOR` | `Facing`, `Open` | 140–147 |
+| пшеница | `WHEAT_SEEDLING` | `Stage` (`WHEAT_STAGES` = 8) | 93–100 |
+| слой снега | `SNOW_LAYER` | `Layers` (1–`SNOW_LAYERS` = 7; 8 восьмых — `SNOW`) | 130–136 |
+| печь | `FURNACE` | `Lit` | 30, 31 |
+| костёр | `CAMPFIRE` | `Lit` | 129, 128 |
+| фонарь | `LANTERN` | `Hanging` | 137, 138 |
+| пашня | `FARMLAND` | `Wet` | 91, 92 |
+
+Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
+константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и
+тип `State`. Тест `families_round_trip_and_match_shapes` проверяет число состояний, обратимость
+`with` и совпадение со свойствами формы (`BlockShape::Door { .. }` и т. п.).
 
 ### Свойства блока
 
@@ -212,4 +235,4 @@ pub struct World {
 перекладины и высота коллизии забора, пластины лестницы и двери. `fixtures.rs`: дверь
 открывается целиком, лестницы и дверь падают с опорой. `block.rs`: полнота свойств
 (`every_visible_block_has_sound_mining_and_loot`), заменяемые и обжигающие блоки
-(`replaceable_and_contact_blocks_are_passable`).
+(`replaceable_and_contact_blocks_are_passable`), семейства (`families_round_trip_and_match_shapes`).

@@ -10,7 +10,7 @@ use glam::{IVec2, IVec3};
 
 use crate::world::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, World,
-    block::{BlockId, WHEAT_STAGES},
+    block::{BlockId, WHEAT_STAGES, Wet},
     chunk::{CHUNK_SIZE, ChunkPos},
     lighting,
     noise::SplitMix64,
@@ -52,11 +52,7 @@ pub fn water_near(world: &World, pos: IVec3) -> bool {
 
 /// Сухая или влажная пашня — по воде рядом.
 fn farmland_for(world: &World, pos: IVec3) -> BlockId {
-    if water_near(world, pos) {
-        BlockId::FARMLAND_WET
-    } else {
-        BlockId::FARMLAND
-    }
+    BlockId::FARMLAND.with(Wet(water_near(world, pos)))
 }
 
 /// Вспахать землю в `pos`, если над ней пусто. `true` — получилось.

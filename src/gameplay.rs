@@ -11,7 +11,7 @@ use crate::{
     },
     world::{
         World,
-        block::{BlockId, Mining},
+        block::{BlockId, Lit, Mining},
         noise::hash2,
     },
 };
@@ -316,9 +316,10 @@ impl Gameplay {
 /// с этим предметом костёр не меняется.
 pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> {
     let held = held?;
-    match (block, held.def().kind) {
-        (BlockId::CAMPFIRE, ItemKind::Tool(ToolKind::Shovel, _)) => Some(BlockId::CAMPFIRE_OFF),
-        (BlockId::CAMPFIRE_OFF, _) if held == ItemId::TORCH => Some(BlockId::CAMPFIRE),
+    let lit = block.get::<Lit>().filter(|_| block.base() == BlockId::CAMPFIRE)?.0;
+    match held.def().kind {
+        ItemKind::Tool(ToolKind::Shovel, _) if lit => Some(block.with(Lit(false))),
+        _ if !lit && held == ItemId::TORCH => Some(block.with(Lit(true))),
         _ => None,
     }
 }
