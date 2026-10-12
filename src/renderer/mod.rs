@@ -21,7 +21,6 @@ mod render_bench;
 mod shadows;
 mod shafts;
 mod sky;
-mod sprites;
 mod ssao;
 mod terrain_lod;
 mod texture;
@@ -78,8 +77,6 @@ use particles::ParticleRenderer;
 use post::{GradeInput, HDR_FORMAT, PostProcess};
 use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
 use sky::SkyRenderer;
-pub use sprites::Sprite;
-use sprites::SpriteRenderer;
 use ssao::Ssao;
 use terrain_lod::LodRenderer;
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
@@ -497,8 +494,6 @@ pub struct Renderer {
     post: PostProcess,
     map: MapOverlay,
     clouds: CloudLayer,
-    sprites: SpriteRenderer,
-    sprite_list: Vec<Sprite>,
     weather: WeatherRenderer,
     weather_strips: Vec<WeatherStrip>,
     particles: ParticleRenderer,
@@ -696,7 +691,6 @@ impl Renderer {
         );
         let map = MapOverlay::new(&device, config.format);
         let chunk_pool = ChunkPool::new(&device, &pipelines.quad_layout);
-        let sprites = SpriteRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let weather = WeatherRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let particles = ParticleRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let models = ModelRenderer::new(
@@ -751,8 +745,6 @@ impl Renderer {
             post,
             map,
             clouds,
-            sprites,
-            sprite_list: Vec::new(),
             weather,
             weather_strips: Vec::new(),
             particles,
@@ -1003,9 +995,6 @@ impl Renderer {
         self.hand_list = hand;
     }
 
-    pub fn set_sprites(&mut self, sprites: Vec<Sprite>) {
-        self.sprite_list = sprites;
-    }
 
     /// Модели мобов для следующих кадров.
     pub fn set_models(&mut self, models: Vec<ModelBox>) {
@@ -1119,7 +1108,6 @@ impl Renderer {
         self.lod_clip = [0.0; 4];
         self.lod_highlight = false;
         self.biome_tint.clear();
-        self.sprite_list.clear();
         self.weather_strips.clear();
         self.particle_list.clear();
         self.model_list.clear();
@@ -1453,11 +1441,6 @@ impl Renderer {
         );
         self.sky
             .prepare(&self.queue, camera.sky_view_projection(aspect), &atmosphere);
-        let forward = camera.forward();
-        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-        let up = right.cross(forward);
-        self.sprites
-            .prepare(&self.device, &self.queue, &self.sprite_list, right, up);
         self.weather
             .prepare(&self.device, &self.queue, &self.weather_strips);
         self.particles
@@ -1753,7 +1736,6 @@ impl Renderer {
             }
 
             self.cracks.draw(&mut pass);
-            self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
             self.items.draw_world(&mut pass);
             self.particles.draw_solid(&mut pass);
@@ -3146,9 +3128,38 @@ mod tests {
         let mut boxes = Vec::new();
         crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);
         renderer.set_models(boxes);
-        let held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
+        let mut held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
             .into_iter()
             .collect::<Vec<_>>();
+        // Выпавшие предметы на траве перед камерой: блок, стопка блоков, инструмент, яблоко.
+        for (index, (item, count)) in [
+            (crate::items::ItemId::DIRT, 1),
+            (crate::items::ItemId::STONE, 20),
+            (
+                crate::items::ItemId::tool(
+                    crate::items::ToolKind::Axe,
+                    crate::items::ToolTier::Diamond,
+                ),
+                1,
+            ),
+            (crate::items::ItemId::STICK, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let view = crate::net::protocol::ItemView {
+                id: index as u32,
+                item,
+                count,
+                position: Vec3::new(
+                    yard.x as f32 + 0.3 + index as f32 * 0.7,
+                    ground + 1.13,
+                    yard.y as f32 - 1.5,
+                ),
+                age: 0.4 * index as f32,
+            };
+            held.extend(crate::hand::dropped_item(&view, 1.0));
+        }
         for (index, item) in [
             crate::items::ItemId::tool(crate::items::ToolKind::Pickaxe, crate::items::ToolTier::Iron),
             crate::items::ItemId::DIRT,
@@ -3403,7 +3414,6 @@ mod tests {
         crosshair.resize(&queue, 1280, 800, 2.0);
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
-        let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
         let mut items = ItemRenderer::new(
             &device,
             &pipelines.layout,

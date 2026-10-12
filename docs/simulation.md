@@ -11,7 +11,7 @@ winit (ввод приходит как `MovementInput`).
 [`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
 [`farming.rs`](../src/simulation/farming.rs) (рост пшеницы, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
 [`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
-отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/sprites.rs`](../src/renderer/sprites.rs)
+отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/items.rs`](../src/renderer/items.rs)
 
 **Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
 [world-blocks-chunks.md](world-blocks-chunks.md) (формы и коллизии) ·
@@ -59,8 +59,10 @@ in_lava }) -> урон`: усталость (покой/ходьба/бег) т�
 `id` выдаёт `Entities::spawn_item` (для снимков клиентам).
 `Entities::update(world, dt, collectors) -> (индекс предмета, индекс игрока)` — сервер
 кладёт подобранное в инвентарь игрока (остаток остаётся лежать). На диск не сохраняются.
-Клиент рисует их по снимкам спрайтами-иконками (`SpriteRenderer`, развёрнуты к камере,
-освещение — `State::brightness_at`).
+Клиент рисует их по снимкам (`ItemView`: предмет, число в стопке, положение, возраст)
+объёмными моделями (`hand::dropped_item`: блок — кубиком 0.25, остальное — стоячей объёмной
+иконкой 0.4; вращение с фазой от `id`, покачивание; стопка — 2 копии, от 16 — 3), освещение —
+`State::brightness_at`. Тени не отбрасывают.
 
 ## Мобы (`mobs.rs`)
 

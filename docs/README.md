@@ -98,7 +98,7 @@
 | `src/renderer/water.rs`, `shaders/water.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |
 | `src/simulation/weather.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
-| `src/simulation/*`, `src/mob_models.rs`, `src/renderer/models.rs`, `src/renderer/sprites.rs` | [simulation.md](simulation.md) |
+| `src/simulation/*`, `src/mob_models.rs`, `src/renderer/models.rs` | [simulation.md](simulation.md) |
 | `src/hand.rs`, `src/renderer/items.rs`, `shaders/items.wgsl` | [renderer.md](renderer.md#как-сделать), [simulation.md](simulation.md) |
 | `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs` | [gameplay.md](gameplay.md) |
 

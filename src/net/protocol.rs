@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -243,6 +243,8 @@ impl MobView {
 pub struct ItemView {
     pub id: EntityId,
     pub item: ItemId,
+    /// Сколько предметов в стопке — от этого число копий модели.
+    pub count: u8,
     pub position: Vec3,
     pub age: f32,
 }

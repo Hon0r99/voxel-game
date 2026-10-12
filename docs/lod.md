@@ -74,7 +74,7 @@ App::apply_task_results: lod.accept(tile) → Renderer::upload_lod_tile
 Renderer::render:
   LodRenderer::prepare(frustum, cascade_frustums) → аргументы multi-draw
   shadow-pass каскадов ≥ 2 → LodRenderer::draw_shadow
-  world-pass: чанки → LodRenderer::draw → спрайты → модели → облака → вода
+  world-pass: чанки → LodRenderer::draw → трещины → модели → предметы → облака → вода
 ```
 
 Граница чанков (`app/mod.rs`):

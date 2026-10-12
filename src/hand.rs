@@ -5,6 +5,7 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::{
     items::{ItemId, ItemKind},
+    net::protocol::ItemView,
     renderer::{ItemDraw, ItemShape},
     world::block::BlockShape,
 };
@@ -161,6 +162,35 @@ impl Hand {
             brightness,
         }]
     }
+}
+
+/// Выпавший предмет: блок — кубиком 0.25, остальное — стоячей иконкой 0.4; вращается
+/// (фаза — от `id`) и покачивается; стопка больше одного — две копии, от 16 — три.
+pub fn dropped_item(item: &ItemView, brightness: f32) -> Vec<ItemDraw> {
+    let shape = item_shape(item.item);
+    let phase = (item.id % 64) as f32 * 0.7;
+    let spin = item.age * 1.4 + phase;
+    let bob = (item.age * 2.5 + phase).sin() * 0.05;
+    let (lift, size) = if is_block(shape) { (0.08, 0.25) } else { (0.12, 0.4) };
+    let copies = match item.count {
+        0..=1 => 1,
+        2..=15 => 2,
+        _ => 3,
+    };
+    let base = Mat4::from_translation(item.position + Vec3::Y * (lift + bob))
+        * Mat4::from_rotation_y(spin);
+    (0..copies)
+        .map(|copy| {
+            let offset = Vec3::new(0.06, 0.04, -0.05) * copy as f32;
+            ItemDraw {
+                shape,
+                transform: base
+                    * Mat4::from_translation(offset)
+                    * Mat4::from_scale(Vec3::splat(size)),
+                brightness,
+            }
+        })
+        .collect()
 }
 
 /// Доля замаха другого игрока: начат `elapsed` секунд назад; `None` — закончен.

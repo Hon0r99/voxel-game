@@ -23,7 +23,6 @@
 | `ssao.wgsl` | `renderer/ssao.rs` | `vs_main`, `fs_ao`, `fs_blur` | 0: `Ssao` + глубина + сырое затенение |
 | `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
 | `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
-| `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |
 | `outline.wgsl` | `renderer/outline.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс) |
 | `cracks.wgsl` | `renderer/cracks.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
@@ -45,7 +44,7 @@
 | `block.wgsl` | `debug_view` (самый длинный) |
 | `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
-| `clouds.wgsl`, `sprites.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
+| `clouds.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
 
 Добавляя поле: дописать в конец `FrameUniform` (с выравниванием WGSL — `vec4`/`mat4`
 удобнее всего), в `struct Frame` тех шейдеров, которым оно нужно (и всех полей до него), и
@@ -76,7 +75,7 @@
 | `DECOR_FACE = 7u`, `DECOR_DISTANCE = 64.0` (block) | `meshing::DECOR_FACE`, `DECOR_DISTANCE` | `decor_constants_in_shader_match_mesher` |
 | `CASCADE_COUNT = 4`, `SHADOW_SIZE = 2048.0`, `array<mat4x4<f32>, 4>` | `shadows::CASCADE_COUNT`, `SHADOW_SIZE` | `shadow_constants_in_shader_match_cascades` |
 | `SUB = 16.0` (block) | `meshing::SUB` | — |
-| `TEXTURE_SIZE = 16.0` (surface, sprites) | `BLOCK_TEXTURE_SIZE` | — |
+| `TEXTURE_SIZE = 16.0` (surface, items, cracks) | `BLOCK_TEXTURE_SIZE` | — |
 | `MAX_CLOUD_RADIUS = 512.0` (clouds) | `renderer::MAX_CLOUD_RADIUS` | — |
 | `FONT_LAYER = 0xffffffffu` (ui) | `ui::FONT_LAYER` | — |
 | `FACE_SHADE`, `FACE_NORMAL` порядок | `Face` + `CROSS_FACE`(6), `DECOR_FACE`(7) | — |
@@ -87,7 +86,7 @@
 
 - **Reversed-Z:** основной проход сравнивает `Greater`, глубина очищается 0; карты теней —
   обычная глубина (`LessEqual`, очистка 1).
-- `sample_crisp` (surface.wgsl — для блоков и LOD; своя копия в sprites) — пиксельная чёткость при линейном анизотропном сэмплере.
+- `sample_crisp` (surface.wgsl — для блоков и LOD; своя копия в items) — пиксельная чёткость при линейном анизотропном сэмплере.
 - Туман — по горизонтальному расстоянию, `smoothstep(fog_start, fog_end, d)`.
 - Альфа-вырез `< 0.5 → discard` (листва, растения) и в проходе теней.
 - Маски слоёв (`tint_layers`, `emissive_layers`) — `vec4<u32>`, бит `layer % 32` в слове `layer / 32`.

@@ -45,7 +45,7 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
 - `join_server(address, name)`: адрес и имя — в настройки, `State::connect`; ошибка —
   `MenuMode` с `Menu::show_join_error`.
 - `leave_world()`: `State::save` → `State::into_shell` (мир, `TaskPool` закрываются при drop)
-  → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD, оттенки, спрайты); если сервер
+  → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD, оттенки, предметы); если сервер
   отключил игрока (`State::disconnected`) — меню показывает причину.
 - `exiting` — `State::save` при закрытии окна.
 - `device_event` — движение мыши (`MouseMotion`) в `InputState`, только при захваченном курсоре.
@@ -98,7 +98,7 @@ CPU/GPU-времени (F3 или `--log-frames`).
 |-----------------|----------------|
 | симуляция | `apply_mouse_look`; `poll_server` (сообщения сервера, снимок сущностей на кадр); если не пауза: часы идут между снимками сервера (кроме `time_frozen`), `weather_view.update` (молния — из события сервера); в кровати — затемнение, движение просит сервер поднять (`leave_bed`); иначе, если столбец под игроком загружен и не смерть, — `player.update`, шаги, `land` (пыль, звук, высота падения для сервера); вспышка урона гаснет, сердечки над влюблёнными, частицы; `send_move_if_due`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
 | мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world` |
-| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; спрайты предметов, модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
+| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; трещины, выпавшие предметы и предметы в руках (`set_items`: `dropped_items`, `held_items`, `hand_items`), модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
 | отрисовка | `set_occlusion_enabled` (выключено, если камера внутри непрозрачного блока); `renderer.render(&camera)` без ожидания поверхности |
 
 После кадра — `FrameStats::record` (раз в секунду `FrameSummary`), при `--log-frames` — строка

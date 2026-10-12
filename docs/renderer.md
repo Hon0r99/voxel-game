@@ -27,9 +27,9 @@
 | `set_atmosphere(Atmosphere)` | Небо, свет, время, вода, дымка, свет в руке |
 | `set_fog_range(start, end)`, `set_view_distance`, `set_occlusion_enabled` | Туман, радиус обхода отсечения, вкл/выкл отсечения |
 | `set_biome_tint(origin, pixels)` | Карта оттенков травы |
-| `set_sprites`, `set_models`, `set_outline`, `set_crosshair_visible` | Предметы на земле, мобы, контур блока, прицел |
+| `set_items`, `set_cracks`, `set_models`, `set_outline`, `set_crosshair_visible` | Предметы на земле и в руках, трещины, мобы, контур блока, прицел |
 | `ui_begin()` → `UiBuilder`, `set_ui(&ui)`, `set_map_image`, `set_map_rect` | Интерфейс и карта ([ui.md](ui.md)) |
-| `clear_world()` | Выход из мира: меши, отсечение, LOD, оттенки, спрайты, модели (пайплайны остаются) |
+| `clear_world()` | Выход из мира: меши, отсечение, LOD, оттенки, предметы, трещины, модели (пайплайны остаются) |
 | `render(&camera) -> RenderStats` | Кадр; `outcome` (`Presented`/`Retry`/`Unavailable`), чанки, треугольники, отрисовки теней, ожидание поверхности, время GPU по участкам |
 
 ## Порядок кадра (`encode_frame`)
@@ -39,7 +39,7 @@
   frustum из view_proj; туман (под водой — свой синий, иначе × дымка биома)
   direct_light(sun_angle) → направление, сила, цвет; prepare_shafts
   shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
-  sky.prepare, sprites.prepare, weather.prepare, particles.prepare, models.prepare, clouds.prepare
+  sky.prepare, items.prepare (и hand_buffer), weather.prepare, particles.prepare, models.prepare, clouds.prepare
   occlusion.update(чанк камеры) → frustum ∩ reachable → visible
   аргументы отрисовки (подряд в одном буфере): основной проход (видимые стороны + вырезанное,
   декор), проход глубины (сплошное вне полосы LOD | остальное), translucent (от дальних к
@@ -57,7 +57,7 @@
       opaque-пайплайн (с SSAO — opaque_prepassed): чанки + декор
       LOD
       трещины добычи (cracks.rs: умножение цвета, глубина только для чтения),
-      спрайты, модели, предметы в руках других игроков (items.draw_world), крошки
+      модели, предметы на земле и в руках других игроков (items.draw_world), крошки
       плоские облака (не под водой, если объёмные выключены)
   cloud-march + cloud-composite: объёмные облака по глубине кадра ([clouds.md](clouds.md))
   scene.copy: HDR-кадр → копия для воды (water.rs)
@@ -107,7 +107,7 @@ GPU прошлого кадра, отправляет команды и пока
 
 Группы привязок пайплайнов мира: 0 — кадр + карта оттенков + затенение SSAO + шум облаков (`frame_layout`), 1 — texture
 array блоков, 2 — карты теней + сэмплер сравнения. Проходы теней — группы 0 и 1
-(`shadow_layout`). Спрайты используют `layout` мира.
+(`shadow_layout`). Предметы и трещины используют `layout` мира.
 
 ## Пайплайны мира (`WorldPipelines`)
 
@@ -234,7 +234,7 @@ Apple отметка конца прохода записывается позж
 
 - **Новый проход/эффект** — в `encode_frame` на нужном месте; если нужен кадр — использовать
   `frame_bind_group`; если новое поле — дописать `FrameUniform` и префиксы шейдеров.
-- **Новый объект мира** — свой `*Renderer` с `prepare`/`draw` по образцу `SpriteRenderer`/
+- **Новый объект мира** — свой `*Renderer` с `prepare`/`draw` по образцу `ItemRenderer`/
   `ModelRenderer`/`LodRenderer`, вызов в world-pass в правильном месте (непрозрачное до
   облаков, полупрозрачное — после).
 - **Предмет в руке** — модель по `ItemId` выбирает `hand::item_shape` (`ItemShape::Block` —

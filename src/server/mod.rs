@@ -1191,6 +1191,7 @@ impl Server {
                         .map(|item| crate::net::protocol::ItemView {
                             id: item.id,
                             item: item.stack.item,
+                            count: item.stack.count,
                             position: item.position,
                             age: item.age,
                         })

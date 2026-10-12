@@ -43,7 +43,7 @@ use crate::{
     },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
-        CrackBox, ItemDraw, RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
+        CrackBox, ItemDraw, RenderStats, Renderer, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
@@ -1944,10 +1944,11 @@ impl State {
             })
             .flatten();
         self.update_mining(dt);
-        self.renderer.set_sprites(self.item_sprites());
         self.renderer.set_particles(self.particle_instances());
         self.renderer.set_models(self.models());
-        self.renderer.set_items(self.held_items(), self.hand_items());
+        let mut world_items = self.dropped_items();
+        world_items.extend(self.held_items());
+        self.renderer.set_items(world_items, self.hand_items());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         let cracks = self.crack_boxes();
@@ -2290,20 +2291,14 @@ impl State {
     }
 
     /// Спрайты выпавших предметов с освещением в их точке.
-    fn item_sprites(&self) -> Vec<Sprite> {
-        self.entities
-            .items
-            .iter()
-            .map(|item| {
-                let bob = (item.age * 2.5).sin() * 0.06;
-                Sprite {
-                    center: item.position + Vec3::Y * (0.12 + bob),
-                    half_size: 0.22,
-                    layer: item.item.icon_layer(),
-                    brightness: self.brightness_at(item.position),
-                }
-            })
-            .collect()
+    /// Выпавшие предметы: объёмные модели вращаются и покачиваются, у стопки — 2–3 копии.
+    fn dropped_items(&self) -> Vec<ItemDraw> {
+        let mut draws = Vec::new();
+        for item in &self.entities.items {
+            let brightness = self.brightness_at(item.position);
+            draws.extend(hand::dropped_item(item, brightness));
+        }
+        draws
     }
 
     fn respawn(&mut self) {
