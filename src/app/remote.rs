@@ -202,18 +202,17 @@ impl State {
             }
             ServerMessage::Event(event) => self.handle_event(event),
             ServerMessage::PlayerJoined { id, name } => {
-                self.notify(format!("{name} в игре"));
-                self.others.insert(id, name);
+                self.push_chat(format!("{name} в игре"));
+                if id != self.player_id {
+                    self.others.insert(id, name);
+                }
             }
             ServerMessage::PlayerLeft(id) => {
                 if let Some(name) = self.others.remove(&id) {
-                    self.notify(format!("{name} вышел"));
+                    self.push_chat(format!("{name} вышел"));
                 }
             }
-            ServerMessage::Chat { from, text } => {
-                tracing::info!("<{from}> {text}");
-                self.notify(format!("<{from}> {text}"));
-            }
+            ServerMessage::Chat { from, text } => self.push_chat(format!("<{from}> {text}")),
         }
     }
 

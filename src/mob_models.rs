@@ -1,8 +1,13 @@
-//! Как выглядят мобы: набор параллелепипедов на каждого, с качанием ног при ходьбе.
+//! Как выглядят мобы и другие игроки: набор параллелепипедов на каждого, с качанием ног
+//! при ходьбе.
 
 use glam::{Mat4, Vec3};
 
-use crate::{net::protocol::MobView, renderer::ModelBox, simulation::mobs::MobKind};
+use crate::{
+    net::protocol::{MobView, PlayerView},
+    renderer::ModelBox,
+    simulation::mobs::MobKind,
+};
 
 /// Часть модели в координатах моба (блоки, перед — по −Z); качается вокруг своего верхнего края.
 struct Part {
@@ -19,6 +24,8 @@ enum Swing {
     Leg(f32),
     /// Рука вытянута вперёд (зомби) и слегка покачивается.
     Arm(f32),
+    /// Голова наклоняется за взглядом вокруг шеи (нижнего края).
+    Head,
 }
 
 const PIG: [u8; 3] = [240, 165, 165];
@@ -169,6 +176,56 @@ const ZOMBIE_PARTS: [Part; 8] = [
     part([0.36, 1.07, 0.0], [0.22, 0.7, 0.22], SKIN, Swing::Arm(-1.0)),
 ];
 
+const HAIR: [u8; 3] = [70, 45, 25];
+const FACE: [u8; 3] = [222, 172, 132];
+const JEANS: [u8; 3] = [45, 55, 110];
+/// Рубашки игроков: цвет — по номеру игрока, чтобы друзей было легко различать.
+const SHIRTS: [[u8; 3]; 6] = [
+    [200, 60, 55],
+    [60, 120, 200],
+    [70, 165, 80],
+    [215, 170, 50],
+    [150, 80, 180],
+    [230, 125, 40],
+];
+/// Шея — ось наклона головы.
+const NECK: [f32; 3] = [0.0, 1.33, 0.0];
+
+/// Человечек ростом 1.8: голова смотрит за взглядом, руки качаются навстречу ногам.
+fn player_parts(shirt: [u8; 3]) -> [Part; 9] {
+    [
+        part([0.0, 1.56, 0.0], [0.46, 0.46, 0.46], FACE, Swing::Head),
+        part([0.0, 1.76, 0.02], [0.48, 0.1, 0.48], HAIR, Swing::Head),
+        part([-0.1, 1.6, -0.235], [0.08, 0.06, 0.02], EYE, Swing::Head),
+        part([0.1, 1.6, -0.235], [0.08, 0.06, 0.02], EYE, Swing::Head),
+        part([0.0, 1.0, 0.0], [0.46, 0.66, 0.24], shirt, Swing::None),
+        part(
+            [-0.115, 0.34, 0.0],
+            [0.22, 0.68, 0.22],
+            JEANS,
+            Swing::Leg(1.0),
+        ),
+        part(
+            [0.115, 0.34, 0.0],
+            [0.22, 0.68, 0.22],
+            JEANS,
+            Swing::Leg(-1.0),
+        ),
+        part([-0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt, Swing::Leg(-0.8)),
+        part([0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt, Swing::Leg(0.8)),
+    ]
+}
+
+/// Где стоит модель и как повёрнута.
+#[derive(Clone, Copy)]
+struct Pose {
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    scale: f32,
+    walk_phase: f32,
+}
+
 /// Параллелепипеды моба в мире с освещением `brightness`.
 pub fn mob_boxes(mob: &MobView, brightness: f32, out: &mut Vec<ModelBox>) {
     let parts: &[Part] = match mob.kind {
@@ -177,26 +234,51 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, out: &mut Vec<ModelBox>) {
         MobKind::Cow => &COW_PARTS,
         MobKind::Zombie => &ZOMBIE_PARTS,
     };
-    // Поворот: перед модели (−Z) смотрит по направлению `yaw`, как камера.
-    let body = Mat4::from_translation(mob.position)
-        * Mat4::from_rotation_y(-mob.yaw)
-        * Mat4::from_scale(Vec3::splat(mob.scale()));
-    let stride = mob.walk_phase.sin() * 0.7;
+    let pose = Pose {
+        position: mob.position,
+        yaw: mob.yaw,
+        pitch: 0.0,
+        scale: mob.scale(),
+        walk_phase: mob.walk_phase,
+    };
     let hurt = (mob.hurt / 0.5).clamp(0.0, 1.0);
+    model_boxes(parts, pose, brightness, hurt, out);
+}
+
+/// Параллелепипеды другого игрока.
+pub fn player_boxes(player: &PlayerView, brightness: f32, out: &mut Vec<ModelBox>) {
+    let shirt = SHIRTS[player.id as usize % SHIRTS.len()];
+    let pose = Pose {
+        position: player.position,
+        yaw: player.yaw,
+        pitch: player.pitch,
+        scale: 1.0,
+        walk_phase: player.walk_phase,
+    };
+    model_boxes(&player_parts(shirt), pose, brightness, 0.0, out);
+}
+
+fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut Vec<ModelBox>) {
+    // Поворот: перед модели (−Z) смотрит по направлению `yaw`, как камера.
+    let body = Mat4::from_translation(pose.position)
+        * Mat4::from_rotation_y(-pose.yaw)
+        * Mat4::from_scale(Vec3::splat(pose.scale));
+    let stride = pose.walk_phase.sin() * 0.7;
 
     for part in parts {
         let center = Vec3::from_array(part.center);
         let size = Vec3::from_array(part.size);
         let top = center + Vec3::Y * size.y * 0.5;
-        // Поворот вокруг оси X в верхней точке части.
-        let angle = match part.swing {
-            Swing::None => 0.0,
-            Swing::Leg(phase) => stride * phase,
-            Swing::Arm(phase) => std::f32::consts::FRAC_PI_2 + stride * phase * 0.15,
+        // Поворот вокруг оси X в верхней точке части; голова — вокруг шеи.
+        let (pivot, angle) = match part.swing {
+            Swing::None => (top, 0.0),
+            Swing::Leg(phase) => (top, stride * phase),
+            Swing::Arm(phase) => (top, std::f32::consts::FRAC_PI_2 + stride * phase * 0.15),
+            Swing::Head => (Vec3::from_array(NECK), pose.pitch),
         };
-        let swing = Mat4::from_translation(top)
+        let swing = Mat4::from_translation(pivot)
             * Mat4::from_rotation_x(angle)
-            * Mat4::from_translation(-top);
+            * Mat4::from_translation(-pivot);
         out.push(ModelBox {
             transform: body * swing * Mat4::from_translation(center) * Mat4::from_scale(size),
             color: part.color,

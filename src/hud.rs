@@ -39,6 +39,8 @@ pub enum Screen {
     Dead,
     /// Карта мира (творческий режим).
     Map,
+    /// Ввод сообщения в чат.
+    Chat,
 }
 
 /// Всё, что нужно интерфейсу на этот кадр.
@@ -76,6 +78,12 @@ pub struct HudView<'a> {
     /// Сеть в меню паузы: `None` — игра на чужом сервере (строки нет), пусто — можно
     /// открыть свой мир для сети, иначе — адрес, по которому подключаются друзья.
     pub network: Option<String>,
+    /// Строки чата снизу слева и их непрозрачность (старые гаснут).
+    pub chat: Vec<(String, f32)>,
+    /// Набираемое сообщение (экран чата).
+    pub chat_input: Option<&'a str>,
+    /// Имена других игроков над их головами: точка на экране и имя.
+    pub name_tags: Vec<((f32, f32), String)>,
 }
 
 /// Что открыто в верхней части окна инвентаря.
@@ -259,6 +267,9 @@ impl Rect {
 
 pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     let size = ui.size();
+    for ((x, y), name) in &view.name_tags {
+        draw_name_tag(ui, (*x, *y), name);
+    }
 
     if view.sleep_fade > 0.0 {
         ui.rect(0.0, 0.0, size.0, size.1, [0.0, 0.0, 0.0, view.sleep_fade]);
@@ -286,8 +297,12 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
         ui.rect(x, y, 24.0 * progress.clamp(0.0, 1.0), 3.0, WHITE);
     }
 
+    if view.screen != Screen::Map {
+        draw_chat(ui, size, &view.chat, view.chat_input);
+    }
+
     match view.screen {
-        Screen::Playing => {}
+        Screen::Playing | Screen::Chat => {}
         Screen::Inventory => draw_inventory(ui, size, view),
         Screen::Paused => draw_pause(ui, size, view),
         Screen::Dead => draw_death(ui, size, view.mouse),
@@ -297,6 +312,74 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
             }
         }
     }
+}
+
+/// Имя над головой: по центру точки, на тёмной подложке.
+fn draw_name_tag(ui: &mut UiBuilder, (x, y): (f32, f32), name: &str) {
+    let width = UiBuilder::text_width(name);
+    let (left, top) = (
+        (x - width / 2.0).floor(),
+        (y - UiBuilder::LINE_HEIGHT).floor(),
+    );
+    ui.rect(
+        left - 2.0,
+        top - 2.0,
+        width + 4.0,
+        UiBuilder::LINE_HEIGHT + 3.0,
+        [0.0, 0.0, 0.0, 0.4],
+    );
+    ui.text(left, top, name, WHITE);
+}
+
+/// Высота строки чата.
+const CHAT_LINE: f32 = UiBuilder::LINE_HEIGHT + 3.0;
+
+/// Чат снизу слева над хотбаром: строки снизу вверх, под ними — поле ввода.
+fn draw_chat(ui: &mut UiBuilder, size: (f32, f32), lines: &[(String, f32)], input: Option<&str>) {
+    let width = (size.0 * 0.45).clamp(160.0, 360.0);
+    let input_y = size.1 - SLOT - 8.0 - CHAT_LINE - 4.0;
+    if let Some(input) = input {
+        ui.rect(
+            2.0,
+            input_y - 2.0,
+            width,
+            CHAT_LINE + 1.0,
+            [0.0, 0.0, 0.0, 0.6],
+        );
+        let text = format!("> {input}");
+        // Длинное сообщение прокручивается: виден конец.
+        let fits = ((width - 12.0) / 6.0) as usize;
+        let count = text.chars().count();
+        let shown: String = text.chars().skip(count.saturating_sub(fits)).collect();
+        ui.text(5.0, input_y, &shown, WHITE);
+        let caret = 5.0 + UiBuilder::text_width(&shown) + 1.0;
+        ui.rect(caret, input_y, 1.0, UiBuilder::LINE_HEIGHT, WHITE);
+    }
+    let mut y = input_y - CHAT_LINE - 2.0;
+    for (line, alpha) in lines.iter().rev() {
+        if y < size.1 * 0.35 {
+            break;
+        }
+        let shown = fit_text(line, width - 8.0);
+        ui.rect(2.0, y - 2.0, width, CHAT_LINE, [0.0, 0.0, 0.0, 0.4 * alpha]);
+        ui.text(5.0, y, &shown, [1.0, 1.0, 1.0, *alpha]);
+        y -= CHAT_LINE;
+    }
+}
+
+/// Начало текста, умещающееся в ширину (с многоточием).
+fn fit_text(text: &str, width: f32) -> String {
+    if UiBuilder::text_width(text) <= width {
+        return text.to_string();
+    }
+    let mut shown = String::new();
+    for c in text.chars() {
+        if UiBuilder::text_width(&format!("{shown}{c}...")) > width {
+            break;
+        }
+        shown.push(c);
+    }
+    shown + "..."
 }
 
 fn draw_debug(ui: &mut UiBuilder, lines: &[String]) {
@@ -1276,6 +1359,9 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
             })),
         },
         network: None,
+        chat: vec![("<Друг> привет!".into(), 1.0)],
+        chat_input: None,
+        name_tags: Vec::new(),
     };
     draw(ui, &view);
 }

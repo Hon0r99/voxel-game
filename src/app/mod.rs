@@ -4,7 +4,7 @@ mod remote;
 pub use remote::handshake;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -33,7 +33,7 @@ use crate::{
     input::InputState,
     items::{ClickButton, ItemId},
     menu::{Menu, MenuRequest},
-    mob_models::mob_boxes,
+    mob_models::{mob_boxes, player_boxes},
     net::{
         ClientLink,
         protocol::{Action, Aim, ClientMessage, CreativeCommand, MobView, PlayerId, Welcome},
@@ -42,7 +42,7 @@ use crate::{
     },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
-        RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL,
+        RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
@@ -132,6 +132,16 @@ const WIND_ALTITUDE_MIN: i32 = 90;
 const WIND_ALTITUDE_FADE: f32 = 60.0;
 /// Прибой слышен не выше стольких блоков над уровнем моря.
 const SHORE_HEIGHT: i32 = 16;
+
+/// Сколько видна строка чата после прихода (последние две секунды — затухание) и сколько
+/// строк помнится.
+const CHAT_SHOWN: f32 = 10.0;
+const CHAT_HISTORY: usize = 50;
+/// Сколько строк чата видно при наборе сообщения.
+const CHAT_OPEN_LINES: usize = 12;
+const MAX_CHAT_INPUT: usize = 200;
+/// Имена игроков видны не дальше этого, блоков.
+const NAME_TAG_RANGE: f32 = 48.0;
 
 /// Сколько показывается название выбранного предмета над хотбаром (последняя секунда — затухание).
 const SELECTION_LABEL_TIME: f32 = 2.0;
@@ -526,8 +536,12 @@ struct State {
     /// Мобы, предметы и другие игроки: снимки сервера и их состояние на этот кадр.
     snapshots: Snapshots,
     entities: Sampled,
-    /// Имена других игроков.
+    /// Свой номер на сервере и имена других игроков.
+    player_id: PlayerId,
     others: HashMap<PlayerId, String>,
+    /// Сообщения чата (и входы-выходы игроков) и когда они пришли; набираемое сообщение.
+    chat: VecDeque<(String, Instant)>,
+    chat_input: String,
     /// Номер последнего отправленного действия, последнего подтверждённого и клетки,
     /// изменённые до подтверждения.
     seq: u32,
@@ -786,7 +800,10 @@ impl State {
             container: None,
             snapshots: Snapshots::default(),
             entities: Sampled::default(),
+            player_id: welcome.player,
             others: welcome.players.iter().cloned().collect(),
+            chat: VecDeque::new(),
+            chat_input: String::new(),
             seq: 0,
             acked: 0,
             predicted: HashMap::new(),
@@ -1235,6 +1252,7 @@ impl State {
                     self.teleport_on_map(point);
                 }
             }
+            Screen::Chat => {}
             Screen::Paused => {
                 if button != MouseButton::Left {
                     return Request::None;
@@ -1549,6 +1567,10 @@ impl State {
                 (KeyCode::Escape, Screen::Playing) => return self.set_screen(Screen::Paused),
                 (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
+                (KeyCode::Enter | KeyCode::NumpadEnter, Screen::Playing) => {
+                    self.chat_input.clear();
+                    return self.set_screen(Screen::Chat);
+                }
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
                 (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
                 (KeyCode::F5, _) => {
@@ -1905,7 +1927,7 @@ impl State {
         self.update_mining(dt);
         self.renderer.set_sprites(self.item_sprites());
         self.renderer.set_particles(self.particle_instances());
-        self.renderer.set_models(self.mob_models());
+        self.renderer.set_models(self.models());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         let camera_chunk = self
@@ -2048,13 +2070,97 @@ impl State {
         sky.max(block).max(0.06)
     }
 
-    fn mob_models(&self) -> Vec<ModelBox> {
+    /// Модели мобов и других игроков.
+    fn models(&self) -> Vec<ModelBox> {
         let mut boxes = Vec::new();
         for mob in &self.entities.mobs {
             let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
             mob_boxes(mob, brightness, &mut boxes);
         }
+        for player in &self.entities.players {
+            let brightness = self.brightness_at(player.position + Vec3::Y * 1.5);
+            player_boxes(player, brightness, &mut boxes);
+        }
         boxes
+    }
+
+    /// Строка в чат (сообщения, входы и выходы игроков).
+    fn push_chat(&mut self, text: String) {
+        tracing::info!("чат: {text}");
+        self.chat.push_back((text, Instant::now()));
+        while self.chat.len() > CHAT_HISTORY {
+            self.chat.pop_front();
+        }
+    }
+
+    /// Видимые строки чата: при наборе — последние, иначе — свежие, с затуханием.
+    fn chat_lines(&self) -> Vec<(String, f32)> {
+        if self.screen == Screen::Chat {
+            let skip = self.chat.len().saturating_sub(CHAT_OPEN_LINES);
+            return self
+                .chat
+                .iter()
+                .skip(skip)
+                .map(|(text, _)| (text.clone(), 1.0))
+                .collect();
+        }
+        self.chat
+            .iter()
+            .filter_map(|(text, at)| {
+                let left = CHAT_SHOWN - at.elapsed().as_secs_f32();
+                (left > 0.0).then(|| (text.clone(), (left / 2.0).min(1.0)))
+            })
+            .collect()
+    }
+
+    /// Имена других игроков над головами — в пикселях интерфейса.
+    fn name_tags(&self, size: (f32, f32)) -> Vec<((f32, f32), String)> {
+        let view_projection = self.camera.view_projection(size.0 / size.1);
+        self.entities
+            .players
+            .iter()
+            .filter(|player| player.position.distance(self.camera.position) < NAME_TAG_RANGE)
+            .filter_map(|player| {
+                let name = self.others.get(&player.id)?;
+                let head = player.position + Vec3::Y * 2.1;
+                let clip = view_projection * head.extend(1.0);
+                if clip.w <= 0.0 {
+                    return None;
+                }
+                let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+                if x.abs() > 1.0 || y.abs() > 1.0 {
+                    return None;
+                }
+                let point = ((x * 0.5 + 0.5) * size.0, (0.5 - y * 0.5) * size.1);
+                Some((point, name.clone()))
+            })
+            .collect()
+    }
+
+    /// Клавиша на экране чата: текст, стирание, отправка.
+    fn chat_key(&mut self, code: KeyCode, text: Option<&str>) {
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                let message = self.chat_input.trim().to_string();
+                if !message.is_empty() {
+                    self.link.send(ClientMessage::Chat(message));
+                }
+                self.chat_input.clear();
+                self.set_screen(Screen::Playing);
+            }
+            KeyCode::Backspace => {
+                self.chat_input.pop();
+            }
+            _ => {
+                for c in text.unwrap_or_default().chars() {
+                    if self.chat_input.chars().count() < MAX_CHAT_INPUT
+                        && (c == ' ' || (!c.is_control() && has_glyph(c)))
+                    {
+                        self.chat_input.push(c);
+                    }
+                }
+            }
+        }
     }
 
     /// Частицы: физика, источники вокруг камеры, брызги дождя.
@@ -2251,6 +2357,9 @@ impl State {
             break_progress: self.mining.map(|(_, progress)| progress),
             weather: self.weather_hud(),
             network: self.network_hud(),
+            chat: self.chat_lines(),
+            chat_input: (self.screen == Screen::Chat).then_some(self.chat_input.as_str()),
+            name_tags: self.name_tags(ui.size()),
         };
         hud::draw(&mut ui, &view);
         self.renderer.set_ui(&ui);
@@ -2274,8 +2383,10 @@ impl State {
     /// остальное — каждый кадр.
     fn overlay_lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
-            "{WINDOW_TITLE}  мир {}  seed {}",
-            self.name, self.seed
+            "{WINDOW_TITLE}  мир {}  seed {}  игроков {}",
+            self.name,
+            self.seed,
+            self.others.len() + 1
         )];
         let feet = self.player.position.floor().as_ivec3();
         lines.push(self.generator.describe(feet.x, feet.z));
@@ -2462,6 +2573,19 @@ impl State {
                     self.selection_changed = Instant::now();
                     self.audio.play(Sound::SlotSwitch);
                 }
+            }
+
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state: ElementState::Pressed,
+                        text,
+                        ..
+                    },
+                ..
+            } if self.screen == Screen::Chat && code != KeyCode::Escape => {
+                self.chat_key(code, text.as_deref());
             }
 
             WindowEvent::KeyboardInput {
