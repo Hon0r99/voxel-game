@@ -18,7 +18,7 @@ use std::{
 
 use glam::{IVec2, IVec3};
 
-use block::{BlockId, BlockShape};
+use block::BlockId;
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 use lighting::ColumnLight;
 
@@ -110,7 +110,7 @@ impl World {
             }
             for ly in (0..CHUNK_SIZE).rev() {
                 let block = chunk.get(local.x as usize, ly, local.z as usize);
-                if block != BlockId::AIR && block.def().shape != BlockShape::Cross {
+                if block != BlockId::AIR && !block.def().shape.is_ground_cover() {
                     return Some(cy * CHUNK_SIZE as i32 + ly as i32 + 1);
                 }
             }

@@ -201,7 +201,7 @@ UV в вершине нет: шейдер берёт текстуру по ми�
   `shade`; `fs_beyond` — сразу `shade` (плитки за краем чанков). `shade`:
   1. `sample_crisp(face_uv(pos, face) + течение воды, layer)` — текстура по мировым
      координатам (верх — `xz`, стенки — с вертикальным `y`).
-  2. Оттенок травы/листвы по карте (`tint_rect`, `tint_layers`).
+  2. Оттенок травы/листвы по карте (`tint_rect`, флаг `LAYER_TINTED` в `layer_flags`).
   3. Свет как у блоков: `daylight · SKY_AMBIENT · FACE_SHADE[face]` + прямой свет по нормали
      стороны (`FACE_NORMAL`) × `shadow()`; минимум `MIN_BRIGHTNESS`. Небесного света
      (flood-fill) у плиток нет — всё под открытым небом.

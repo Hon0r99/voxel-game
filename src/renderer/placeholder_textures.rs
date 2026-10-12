@@ -258,6 +258,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DoorUpper
         | TextureId::DoorItem
         | TextureId::FenceItem => woodwork(texture, x * 16 / size, y * 16 / size, n),
+        TextureId::Clover => clover(x * 16 / size, y * 16 / size),
+        TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
+        TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::Crack0
         | TextureId::Crack1
         | TextureId::Crack2
@@ -808,4 +811,38 @@ fn crack_order(x: i32, y: i32) -> Option<u32> {
         }
     }
     best
+}
+
+/// Клевер: серые листочки (окрашиваются по климату, как трава), между ними просветы.
+fn clover(x: u32, y: u32) -> [u8; 4] {
+    // Листочки — пятна 2×2 в сетке со сдвигом, примерно две трети клеток.
+    let (cx, cy) = (x / 2, (y + (x / 4) % 2) / 2);
+    if hash(cx, cy, 5400).is_multiple_of(3) {
+        return CLEAR;
+    }
+    let vein = (x + y).is_multiple_of(5);
+    let shade = 0.8 + 0.25 * noise(x, y, 5500) - if vein { 0.15 } else { 0.0 };
+    opaque(tint([150, 150, 150], shade))
+}
+
+/// Гриб на ножке: шляпка цвета `cap` (у красного — белые точки), светлая ножка.
+fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
+    let stem = (7..=8).contains(&x) && (10..=15).contains(&y);
+    let cap_row = match y {
+        5 => (6..=9).contains(&x),
+        6 => (4..=11).contains(&x),
+        7..=9 => (3..=12).contains(&x),
+        _ => false,
+    };
+    if cap_row {
+        if dots && hash(x, y, 5600).is_multiple_of(5) {
+            return opaque([235, 230, 220]);
+        }
+        let shade = 0.85 + 0.2 * noise(x, y, 5700) - if y == 9 { 0.2 } else { 0.0 };
+        opaque(tint(cap, shade))
+    } else if stem {
+        opaque(tint([225, 215, 195], 0.9 + 0.1 * noise(x, y, 5800)))
+    } else {
+        CLEAR
+    }
 }

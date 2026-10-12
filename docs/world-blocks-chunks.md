@@ -70,6 +70,14 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `Fence` | столб 4×4 (`FENCE_POST`) + по две перекладины 2×3 (`FENCE_RAILS`) к заборам и непрозрачным кубам | нет |
 | `Ladder { facing }` | пластина 1/16 у стены за лестницей (лицо — в `facing`) | нет |
 | `Door { upper, facing, open }` | пластина 3/16: закрытая — у края со стороны игрока (`facing.opposite()`), открытая — у петель слева (`facing.left()`) | нет |
+| `Tufts` | низкая трава: пучки строит `build_decor` только у чанков рядом с игроком, в основном меше нет | нет |
+| `Parts(&[Cuboid])` | неподвижный набор параллелепипедов: камешки, веточки, клевер | нет |
+
+`BlockShape::is_ground_cover` (`Cross`, `Tufts`, `Parts`) — мелкое на земле: ломается с
+опорой снизу (`Server::break_block`) и не считается поверхностью (`World::surface_height`).
+Мелочь на земле (ID 122–127): `SHORT_GRASS` (`Tufts`, заменяет прежний декор на всей траве —
+всё в мире добываемо), `PEBBLES`, `TWIGS`, `CLOVER` (`Parts`), `BROWN_MUSHROOM`,
+`RED_MUSHROOM` (`Cross`).
 
 Формы задаются параллелепипедами в 1/16 (`Cuboid`, `SUB = 16`), `cuboids(shape, arms)` —
 до 9 частей без аллокаций. `connections(block, cell, get)` — отростки бруса: к другому брусу —

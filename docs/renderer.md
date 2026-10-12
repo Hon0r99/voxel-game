@@ -89,9 +89,8 @@ GPU прошлого кадра, отправляет команды и пока
 | `lod` | Центр (x, z), край чанков, ширина полосы перехода — `far_terrain_here` в `block.wgsl` и `lod.wgsl` |
 | `shadow_view_proj` | Матрица прохода теней (в буфере каскада — своя) |
 | `light_direction`, `light_color` | На светило + сила; цвет + радиус последнего каскада |
-| `tint_rect`, `tint_layers` | Карта оттенков и маска тонируемых слоёв |
+| `tint_rect` | Карта оттенков (тонируемые слои — `layer_flags` в группе 1) |
 | `shadow_cascades`, `shadow_radii` | Матрицы и полуширины каскадов |
-| `emissive_layers` | Маска светящихся слоёв (`EMISSIVE_TEXTURES`) |
 | `held_light` | x — уровень света в руке |
 | `lod_view` | x = 1 — подсветка уровней LOD (только `lod.wgsl`) |
 | `weather` | x — намокание открытых поверхностей, y — облачность, z — дождь у игрока ([weather.md](weather.md)) |
@@ -99,7 +98,6 @@ GPU прошлого кадра, отправляет команды и пока
 | `screen` | Размер кадра; z = 1 — затенение SSAO посчитано ([ssao.md](ssao.md)) |
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
 | `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
-| `varied_layers` | Маска слоёв с поворотом по блоку (`VARIED_TEXTURES`, [renderer-textures.md](renderer-textures.md#повороты-текстур-по-блоку)) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс

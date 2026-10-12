@@ -1,3 +1,5 @@
+use super::shape::Cuboid;
+
 /// Сторона блока. Порядок вариантов задаёт индексы в `BlockDef::textures`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
@@ -201,11 +203,15 @@ pub enum TextureId {
     Crack7,
     Crack8,
     Crack9,
+    // Мелочь на земле.
+    Clover,
+    BrownMushroom,
+    RedMushroom,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 134] = [
+    pub const ALL: [TextureId; 137] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -340,6 +346,9 @@ impl TextureId {
         TextureId::Crack7,
         TextureId::Crack8,
         TextureId::Crack9,
+        TextureId::Clover,
+        TextureId::BrownMushroom,
+        TextureId::RedMushroom,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -371,6 +380,9 @@ impl TextureId {
         matches!(
             self,
             Leaves
+                | Clover
+                | BrownMushroom
+                | RedMushroom
                 | BirchLeaves
                 | SpruceLeaves
                 | AcaciaLeaves
@@ -523,6 +535,13 @@ impl BlockId {
     pub const LADDER: Self = Self(102);
     /// Нижняя половина закрытой двери, поставленной взглядом на север; остальные — `BlockId::door`.
     pub const DOOR: Self = Self(106);
+    /// Низкая трава на открытой траве: пучки вблизи, ломается сразу.
+    pub const SHORT_GRASS: Self = Self(122);
+    pub const PEBBLES: Self = Self(123);
+    pub const TWIGS: Self = Self(124);
+    pub const CLOVER: Self = Self(125);
+    pub const BROWN_MUSHROOM: Self = Self(126);
+    pub const RED_MUSHROOM: Self = Self(127);
     const FIRST_LADDER: u16 = 102;
     const FIRST_DOOR: u16 = 106;
     /// Первый из семи остальных блоков кровати (после `BED`): изножья на юг, запад,
@@ -615,7 +634,11 @@ impl BlockId {
     pub fn is_replaceable(self) -> bool {
         matches!(
             self,
-            BlockId::AIR | BlockId::TALL_GRASS | BlockId::FERN | BlockId::DEAD_BUSH
+            BlockId::AIR
+                | BlockId::TALL_GRASS
+                | BlockId::SHORT_GRASS
+                | BlockId::FERN
+                | BlockId::DEAD_BUSH
         )
     }
 
@@ -680,6 +703,18 @@ pub enum BlockShape {
         facing: Facing,
         open: bool,
     },
+    /// Низкая трава: пучки рисует `meshing::build_decor` — только у чанков рядом с игроком.
+    Tufts,
+    /// Неподвижный набор параллелепипедов (камешки, веточки, клевер).
+    Parts(&'static [Cuboid]),
+}
+
+impl BlockShape {
+    /// Мелкое на земле без опоры не держится и не считается поверхностью: растения,
+    /// низкая трава, камешки и веточки.
+    pub fn is_ground_cover(self) -> bool {
+        matches!(self, BlockShape::Cross | BlockShape::Tufts | BlockShape::Parts(_))
+    }
 }
 
 /// Горизонтальное направление блока (изголовье кровати).
@@ -962,6 +997,28 @@ impl BlockDef {
         def
     }
 
+    /// Низкая трава: как растение, но рисуется пучками декора у игрока.
+    const fn short_grass() -> Self {
+        let mut def = Self::plant("Низкая трава", TextureId::TallGrass);
+        def.shape = BlockShape::Tufts;
+        def
+    }
+
+    /// Мелочь на земле из параллелепипедов: не мешает ходить, свет не задерживает.
+    const fn ground_parts(name: &'static str, texture: TextureId, parts: &'static [Cuboid]) -> Self {
+        let mut def = Self::plant(name, texture);
+        def.shape = BlockShape::Parts(parts);
+        def.waves = false;
+        def
+    }
+
+    /// Гриб — «крестик» без качания.
+    const fn mushroom(name: &'static str, texture: TextureId) -> Self {
+        let mut def = Self::plant(name, texture);
+        def.waves = false;
+        def
+    }
+
     /// Факел: «крестик», который светится.
     const fn torch(name: &'static str) -> Self {
         let mut def = Self::plant(name, TextureId::Torch);
@@ -1017,7 +1074,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 122] = [
+static BLOCKS: [BlockDef; 128] = [
     BlockDef::invisible("Воздух"),
     BlockDef::uniform("Камень", TextureId::Stone),
     BlockDef::uniform("Земля", TextureId::Dirt),
@@ -1256,7 +1313,34 @@ static BLOCKS: [BlockDef; 122] = [
     BlockDef::door(true, Facing::South, true),
     BlockDef::door(true, Facing::West, true),
     BlockDef::door(true, Facing::East, true),
+    BlockDef::short_grass(),
+    BlockDef::ground_parts("Камешки", TextureId::Stone, &PEBBLE_PARTS),
+    BlockDef::ground_parts("Веточки", TextureId::LogSide, &TWIG_PARTS),
+    BlockDef::ground_parts("Клевер", TextureId::Clover, &CLOVER_PARTS),
+    BlockDef::mushroom("Бурый гриб", TextureId::BrownMushroom),
+    BlockDef::mushroom("Красный гриб", TextureId::RedMushroom),
 ];
+
+const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {
+    Cuboid { min, max }
+}
+
+/// Три плоских камешка разного размера.
+const PEBBLE_PARTS: [Cuboid; 3] = [
+    part([3, 0, 4], [7, 2, 8]),
+    part([9, 0, 9], [12, 1, 13]),
+    part([10, 0, 3], [12, 2, 5]),
+];
+
+/// Две веточки накрест и обломок.
+const TWIG_PARTS: [Cuboid; 3] = [
+    part([2, 0, 7], [13, 1, 8]),
+    part([6, 0, 3], [7, 1, 12]),
+    part([10, 0, 11], [14, 1, 12]),
+];
+
+/// Ковёр листиков у земли.
+const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;

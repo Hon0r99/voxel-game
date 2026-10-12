@@ -198,6 +198,9 @@ impl ItemId {
     pub const FENCE: Self = Self(100);
     pub const LADDER: Self = Self(101);
     pub const DOOR: Self = Self(102);
+    pub const CLOVER: Self = Self(103);
+    pub const BROWN_MUSHROOM: Self = Self(104);
+    pub const RED_MUSHROOM: Self = Self(105);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -250,7 +253,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 103] = [
+static ITEMS: [ItemDef; 106] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -454,6 +457,9 @@ static ITEMS: [ItemDef; 103] = [
     ItemDef::block_icon("Забор", BlockId::FENCE, TextureId::FenceItem),
     ItemDef::block("Лестница", BlockId::LADDER),
     ItemDef::block_icon("Дверь", BlockId::DOOR, TextureId::DoorItem),
+    ItemDef::block("Клевер", BlockId::CLOVER),
+    ItemDef::block("Бурый гриб", BlockId::BROWN_MUSHROOM),
+    ItemDef::block("Красный гриб", BlockId::RED_MUSHROOM),
 ];
 
 /// Что выпадает из сломанного блока в режиме выживания. `roll` — случайное число
@@ -486,7 +492,11 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         _ if block.wheat_stage() == Some(WHEAT_STAGES - 1) => ItemId::WHEAT,
         _ if block.wheat_stage().is_some() => ItemId::SEEDS,
         // Семена — из каждой восьмой травы.
-        BlockId::TALL_GRASS | BlockId::FERN if roll.is_multiple_of(8) => ItemId::SEEDS,
+        BlockId::TALL_GRASS | BlockId::SHORT_GRASS | BlockId::FERN if roll.is_multiple_of(8) => {
+            ItemId::SEEDS
+        }
+        BlockId::PEBBLES => ItemId::COBBLESTONE,
+        BlockId::TWIGS => ItemId::STICK,
         BlockId::OAK_LEAVES if roll.is_multiple_of(20) => ItemId::APPLE,
         BlockId::OAK_LEAVES
         | BlockId::BIRCH_LEAVES
@@ -498,6 +508,7 @@ pub fn block_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         | BlockId::FERN
         | BlockId::DEAD_BUSH
         | BlockId::TALL_GRASS
+        | BlockId::SHORT_GRASS
         | BlockId::GLASS
         | BlockId::ICE
         | BlockId::BEDROCK => return None,
@@ -851,6 +862,15 @@ mod tests {
             Some((ItemId::COBBLESTONE, 1))
         );
         assert_eq!(block_drop(BlockId::TALL_GRASS, 1), None);
+        assert_eq!(block_drop(BlockId::SHORT_GRASS, 1), None);
+        assert_eq!(block_drop(BlockId::SHORT_GRASS, 8), Some((ItemId::SEEDS, 1)));
+        assert_eq!(block_drop(BlockId::PEBBLES, 1), Some((ItemId::COBBLESTONE, 1)));
+        assert_eq!(block_drop(BlockId::TWIGS, 1), Some((ItemId::STICK, 1)));
+        assert_eq!(block_drop(BlockId::CLOVER, 1), Some((ItemId::CLOVER, 1)));
+        assert_eq!(
+            block_drop(BlockId::RED_MUSHROOM, 1),
+            Some((ItemId::RED_MUSHROOM, 1))
+        );
     }
 
     #[test]

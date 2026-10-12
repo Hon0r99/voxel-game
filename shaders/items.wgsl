@@ -14,7 +14,6 @@ struct Frame {
     light_direction: vec4<f32>,
     light_color: vec4<f32>,
     tint_rect: vec4<f32>,
-    tint_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -31,6 +30,11 @@ var block_textures: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var block_sampler: sampler;
+
+// Флаги слоя (`layer_flags` в renderer/texture.rs, как в block.wgsl).
+@group(1) @binding(2)
+var<uniform> layer_flags: array<vec4<u32>, 64>;
+const LAYER_TINTED: u32 = 1u;
 
 // Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
 const TEXTURE_SIZE: f32 = 16.0;
@@ -75,7 +79,7 @@ fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
 
 // Множитель цвета по климату для травы и листвы — как в block.wgsl.
 fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
-    let tinted = ((frame.tint_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    let tinted = (layer_flags[layer / 4u][layer % 4u] & LAYER_TINTED) != 0u;
     if !tinted || frame.tint_rect.z <= 0.0 {
         return vec3<f32>(1.0);
     }

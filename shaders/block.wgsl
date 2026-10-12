@@ -19,14 +19,10 @@ struct Frame {
     light_color: vec4<f32>,
     // Карта оттенков травы и листвы: xy — угол (x, z), z — сторона в блоках (0 — карты нет).
     tint_rect: vec4<f32>,
-    // Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
-    tint_layers: vec4<u32>,
     // Каскады теней (`shadows::CASCADE_RADII`): матрицы, с которыми нарисованы карты,
     // и полуширины их областей в блоках.
     shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
-    // Слои светящихся текстур (бит на слой, `EMISSIVE_TEXTURES` в renderer/mod.rs).
-    emissive_layers: vec4<u32>,
     // x — уровень света предмета в руке у камеры (0 — нет).
     held_light: vec4<f32>,
     // x = 1 — плитки дальнего рельефа окрашены по уровню детализации (lod.wgsl).
@@ -47,8 +43,6 @@ struct Frame {
     ambient_bounce: vec4<f32>,
     // x — отладочный режим отображения чанков (`DebugView` в renderer/mod.rs, 0 — обычный).
     debug_view: vec4<f32>,
-    // Слои с поворотом и отражением по блоку (`VARIED_TEXTURES` в renderer/mod.rs).
-    varied_layers: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -85,6 +79,18 @@ var block_textures: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var block_sampler: sampler;
+
+// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, поворот
+// текстуры по блоку. По слову на слой, 256 слоёв.
+@group(1) @binding(2)
+var<uniform> layer_flags: array<vec4<u32>, 64>;
+const LAYER_TINTED: u32 = 1u;
+const LAYER_EMISSIVE: u32 = 2u;
+const LAYER_VARIED: u32 = 4u;
+
+fn layer_has(layer: u32, flag: u32) -> bool {
+    return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
+}
 
 // Карты теней (группа 2) и `shadow()` — в shadow.wgsl, он дописывается к этому шейдеру.
 
@@ -275,7 +281,7 @@ fn block_vertex(input: VertexInput) -> VertexOutput {
 // Множитель цвета по климату для травы и листвы (`renderer/biome_tint.rs`; оттенок хранится
 // делённым на `TINT_SCALE` = 2).
 fn biome_tint(layer: u32, position: vec3<f32>) -> vec3<f32> {
-    let tinted = ((frame.tint_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    let tinted = layer_has(layer, LAYER_TINTED);
     if !tinted || frame.tint_rect.z <= 0.0 {
         return vec3<f32>(1.0);
     }
@@ -304,7 +310,7 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
     var ddy = dpdy(uv);
     let world_dx = dpdx(input.world_position);
     let world_dy = dpdy(input.world_position);
-    let varied = ((frame.varied_layers[input.layer / 32u] >> (input.layer % 32u)) & 1u) == 1u;
+    let varied = layer_has(input.layer, LAYER_VARIED);
     if !varied || input.face >= 6u {
         return sample_crisp_grad(uv, input.layer, ddx, ddy);
     }
@@ -614,7 +620,7 @@ fn held_light(position: vec3<f32>, normal: vec3<f32>, face: u32) -> f32 {
 
 // Светящаяся ли текстура (лава, огонь факела и печи).
 fn is_emissive(layer: u32) -> bool {
-    return ((frame.emissive_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    return layer_has(layer, LAYER_EMISSIVE);
 }
 
 // Множитель яркости светящегося пикселя: яркие (пламя, лава) выходят за порог свечения

@@ -201,15 +201,11 @@ struct FrameUniform {
     light_color: [f32; 4],
     /// Карта оттенков травы и листвы: угол (x, z) и сторона в блоках (0 — карты нет).
     tint_rect: [f32; 4],
-    /// Слои текстур, которые окрашиваются по карте оттенков (бит на слой).
-    tint_layers: [u32; 4],
     /// Матрицы каскадов теней, с которыми нарисованы их карты (`shadow_view_proj` — матрица
     /// прохода теней: в кадре это ближний каскад, в буферах каскадов — свой).
     shadow_cascades: [[[f32; 4]; 4]; CASCADE_COUNT],
     /// Полуширины областей каскадов (`CASCADE_RADII`).
     shadow_radii: [f32; CASCADE_COUNT],
-    /// Слои светящихся текстур (`EMISSIVE_TEXTURES`, бит на слой).
-    emissive_layers: [u32; 4],
     /// x — уровень света предмета в руке у камеры (0 — нет).
     held_light: [f32; 4],
     /// x = 1 — плитки дальнего рельефа окрашены по уровню детализации (`lod.wgsl`).
@@ -230,8 +226,6 @@ struct FrameUniform {
     ambient_bounce: [f32; 4],
     /// x — отладочный режим отображения чанков (`DebugView`).
     debug_view: [f32; 4],
-    /// Слои, текстура которых поворачивается и отражается по блоку (`VARIED_TEXTURES`).
-    varied_layers: [u32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -1405,10 +1399,8 @@ impl Renderer {
                 .extend(CASCADE_RADII[CASCADE_COUNT - 1])
                 .to_array(),
             tint_rect: self.biome_tint.rect(),
-            tint_layers: biome_tint::tint_layers(),
             shadow_cascades: cascade_matrices.map(|matrix| matrix.to_cols_array_2d()),
             shadow_radii: CASCADE_RADII,
-            emissive_layers: texture::layer_mask(&EMISSIVE_TEXTURES),
             held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
             lod_view: [f32::from(u8::from(self.lod_highlight)), 0.0, 0.0, 0.0],
             weather: [
@@ -1434,7 +1426,6 @@ impl Renderer {
             ambient_ground,
             ambient_bounce,
             debug_view: [self.debug_view as u32 as f32, 0.0, 0.0, 0.0],
-            varied_layers: texture::layer_mask(&VARIED_TEXTURES),
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -2375,6 +2366,35 @@ mod tests {
         let distance = format!("const DECOR_DISTANCE: f32 = {:.1};", DECOR_DISTANCE);
         assert!(SHADER.contains(&distance), "{distance}");
         assert!(SHADER.contains("const DECOR_FACE: u32 = 7u;"));
+    }
+
+    /// Флаги слоёв в шейдерах совпадают с `texture::LAYER_*`, все слои помещаются в буфер.
+    #[test]
+    fn layer_flags_in_shaders_match_textures() {
+        assert!(TextureId::ALL.len() <= texture::MAX_LAYERS);
+        let shaders = [
+            SHADER,
+            include_str!("../../shaders/lod.wgsl"),
+            include_str!("../../shaders/particles.wgsl"),
+            include_str!("../../shaders/items.wgsl"),
+        ];
+        for shader in shaders {
+            let tinted = format!("const LAYER_TINTED: u32 = {}u;", texture::LAYER_TINTED);
+            assert!(shader.contains(&tinted), "{tinted}");
+        }
+        for shader in &shaders[..2] {
+            for (name, value) in [
+                ("LAYER_EMISSIVE", texture::LAYER_EMISSIVE),
+                ("LAYER_VARIED", texture::LAYER_VARIED),
+            ] {
+                let line = format!("const {name}: u32 = {value}u;");
+                assert!(shader.contains(&line), "{line}");
+            }
+        }
+        let flags = texture::layer_flags();
+        assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
+        assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_EMISSIVE, 0);
+        assert_ne!(flags[TextureId::Stone.layer() as usize] & texture::LAYER_VARIED, 0);
     }
 
     #[test]

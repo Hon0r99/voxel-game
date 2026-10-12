@@ -21,12 +21,12 @@
 | `cloud_volume.wgsl` | `renderer/cloud_volume.rs` | `vs_main`, `fs_march` | 0: `Clouds` + глубина + 3D-шум + сэмплер |
 | `cloud_composite.wgsl` | `renderer/cloud_volume.rs` | `vs_composite`/`fs_composite` | 0: картинка облаков + сэмплер |
 | `ssao.wgsl` | `renderer/ssao.rs` | `vs_main`, `fs_ao`, `fs_blur` | 0: `Ssao` + глубина + сырое затенение |
-| `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
+| `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_rect`) + карта оттенков; 1: texture array + `layer_flags` |
 | `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |
 | `outline.wgsl` | `renderer/outline.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс) |
 | `cracks.wgsl` | `renderer/cracks.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
-| `items.wgsl` | `renderer/items.rs` | `vs_main`/`fs_main` | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
+| `items.wgsl` | `renderer/items.rs` | `vs_main`/`fs_main` | 0: `Frame` (до `tint_rect`) + карта оттенков; 1: texture array + `layer_flags` |
 | `bloom.wgsl` | `renderer/post.rs` (`Bloom`) | `vs_main`, `fs_prefilter`/`fs_downsample`/`fs_upsample` | 0: источник + сэмплер |
 | `shafts.wgsl` | `renderer/shafts.rs` | `vs_main`/`fs_main` | 0: глубина кадра + `Shafts` |
 | `post.wgsl` | `renderer/post.rs` | `vs_main`/`fs_main` (полноэкранный треугольник) | 0: HDR, настройки, bloom, сэмплер, лучи |
@@ -41,7 +41,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `varied_layers` (самый длинный) |
+| `block.wgsl` | `debug_view` (самый длинный) |
 | `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
@@ -89,4 +89,4 @@
 - `sample_crisp` (surface.wgsl — для блоков и LOD; своя копия в items) — пиксельная чёткость при линейном анизотропном сэмплере.
 - Туман — по горизонтальному расстоянию, `smoothstep(fog_start, fog_end, d)`.
 - Альфа-вырез `< 0.5 → discard` (листва, растения) и в проходе теней.
-- Маски слоёв (`tint_layers`, `emissive_layers`) — `vec4<u32>`, бит `layer % 32` в слове `layer / 32`.
+- Флаги слоёв — не в `Frame`, а в `layer_flags` (группа 1, binding 2, `array<vec4<u32>, 64>`, слово на слой; [renderer-textures.md](renderer-textures.md)).

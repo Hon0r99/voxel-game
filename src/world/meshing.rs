@@ -250,7 +250,7 @@ pub struct ChunkMesh {
     /// Конец квадов каждой стороны в `quads`.
     pub quad_parts: [u32; 6],
     pub translucent: MeshData,
-    /// Пучки травы на травяных блоках — только у чанков рядом с игроком (`DECOR_RADIUS`).
+    /// Пучки низкой травы (`BlockShape::Tufts`) — только у чанков рядом с игроком (`DECOR_RADIUS`).
     pub decor: MeshData,
     /// Связность сторон чанка — для отсечения невидимого под землёй.
     pub visibility: ChunkVisibility,
@@ -671,6 +671,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                         | BlockShape::Fence
                         | BlockShape::Ladder { .. }
                         | BlockShape::Door { .. }
+                        | BlockShape::Parts(_)
                 ) {
                     continue;
                 }
@@ -828,23 +829,20 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
         for z in 0..CHUNK_SIZE as i32 {
             for x in 0..CHUNK_SIZE as i32 {
                 let cell = IVec3::new(x, y, z);
-                let above = neighborhood.get(cell + IVec3::Y);
-                if above != BlockId::AIR {
+                if neighborhood.get(cell).def().shape != BlockShape::Tufts {
                     continue;
                 }
-                // Основание пучков в 1/16 и клетка, чей свет на них падает.
-                let (base_y, light_cell) = match neighborhood.get(cell) {
-                    BlockId::GRASS => ((y + 1) * SUB as i32, cell + IVec3::Y),
-                    BlockId::GRASS_SLAB => (y * SUB as i32 + SUB as i32 / 2, cell),
-                    _ => continue,
-                };
-                let packed = neighborhood.light(light_cell);
+                // Основание пучков в 1/16: на полублоке — ниже на его половину.
+                let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
+                let base_y = y * SUB as i32 - if lowered { SUB as i32 / 2 } else { 0 };
+                let packed = neighborhood.light(cell);
                 let light = CornerLight {
                     sky: lighting::sky_of(packed),
                     block: lighting::block_of(packed),
                     occlusion: 0,
                 };
-                let world = origin + cell;
+                // Тот же узор, что был у декора на блоке травы под этой клеткой.
+                let world = origin + cell - IVec3::Y;
                 let mut rng = SplitMix64(hash2(0x6772_6173, world.x, world.z) ^ world.y as u64);
                 let tufts = 2 + rng.next() % 3;
                 for _ in 0..tufts {
@@ -1380,6 +1378,25 @@ mod tests {
         assert_eq!(quads(&mesh.translucent), 6);
         // Песок под водой виден через неё: все 6 граней.
         assert_eq!(quads(&mesh.opaque), 6);
+    }
+
+    /// Низкая трава — только пучками декора, в основном меше её нет; мелочь из
+    /// параллелепипедов — в основном меше.
+    #[test]
+    fn short_grass_is_decor_and_clutter_is_meshed() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::GRASS);
+        world.set_block(IVec3::new(3, 5, 5), BlockId::SHORT_GRASS);
+        let around = neighborhood(&world, IVec3::ZERO);
+        let mesh = build_chunk_mesh(&around);
+        let decor = build_decor(&around, IVec3::ZERO);
+        assert!(!decor.vertices.is_empty());
+        assert!(decor.vertices.iter().all(|vertex| vertex.face() == DECOR_FACE as usize));
+        let before = mesh.opaque.vertices.len();
+
+        world.set_block(IVec3::new(8, 5, 5), BlockId::PEBBLES);
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        assert!(mesh.opaque.vertices.len() > before);
     }
 
     #[test]

@@ -184,10 +184,10 @@ impl Server {
                 self.break_unsupported(player, attached);
             }
         }
-        // Растение, пшеница или факел без опоры снизу ломаются вместе с ней.
+        // Растение, пшеница, факел, трава и мелочь без опоры снизу ломаются вместе с ней.
         let above = pos + IVec3::Y;
         let plant = self.world.block(above);
-        if plant.def().shape == BlockShape::Cross {
+        if plant.def().shape.is_ground_cover() {
             self.world.set_block(above, BlockId::AIR);
             self.broken_event(above, plant, None);
             for stack in player.gameplay.on_block_broken(plant, above) {

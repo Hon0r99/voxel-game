@@ -15,19 +15,15 @@ pub const TINT_TEXEL: i32 = 4;
 pub const TINT_SCALE: f32 = 2.0;
 
 /// Текстуры, которые окрашиваются по климату.
-pub const TINTED_TEXTURES: [TextureId; 6] = [
+pub const TINTED_TEXTURES: [TextureId; 7] = [
     TextureId::GrassTop,
+    TextureId::Clover,
     TextureId::TallGrass,
     TextureId::Fern,
     TextureId::Leaves,
     TextureId::JungleLeaves,
     TextureId::DarkOakLeaves,
 ];
-
-/// Битовая маска слоёв `TINTED_TEXTURES` для шейдера (по биту на слой).
-pub fn tint_layers() -> [u32; 4] {
-    super::texture::layer_mask(&TINTED_TEXTURES)
-}
 
 pub struct BiomeTint {
     texture: wgpu::Texture,

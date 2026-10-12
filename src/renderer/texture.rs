@@ -5,14 +5,30 @@ use crate::world::block::TextureId;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Битовая маска слоёв массива текстур для шейдера (по биту на слой, 128 слоёв).
-pub fn layer_mask(textures: &[TextureId]) -> [u32; 4] {
-    let mut mask = [0u32; 4];
-    for texture in textures {
-        let layer = texture.layer() as usize;
-        mask[layer / 32] |= 1 << (layer % 32);
+/// Сколько слоёв помещается в массив текстур: номер слоя в `BlockVertex` — 8 бит.
+pub const MAX_LAYERS: usize = 256;
+
+/// Флаги слоя в `layer_flags` (группа 1, binding 2 — рядом с массивом текстур): окраска по
+/// климату, свечение, поворот по блоку. Как `LAYER_*` в block.wgsl, lod.wgsl, particles.wgsl
+/// и items.wgsl.
+pub const LAYER_TINTED: u32 = 1;
+pub const LAYER_EMISSIVE: u32 = 2;
+pub const LAYER_VARIED: u32 = 4;
+
+/// Флаги всех слоёв: `TINTED_TEXTURES`, `EMISSIVE_TEXTURES`, `VARIED_TEXTURES`.
+pub fn layer_flags() -> [u32; MAX_LAYERS] {
+    let mut flags = [0u32; MAX_LAYERS];
+    let lists: [(&[TextureId], u32); 3] = [
+        (&super::biome_tint::TINTED_TEXTURES, LAYER_TINTED),
+        (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
+        (&super::VARIED_TEXTURES, LAYER_VARIED),
+    ];
+    for (textures, flag) in lists {
+        for texture in textures {
+            flags[texture.layer() as usize] |= flag;
+        }
     }
-    mask
+    flags
 }
 
 pub const BLOCK_TEXTURE_SIZE: u32 = 16;
@@ -171,7 +187,24 @@ impl BlockTextures {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<[u32; MAX_LAYERS]>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
             ],
+        });
+        let flags = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("layer-flags"),
+            contents: bytemuck::cast_slice(&layer_flags()),
+            usage: wgpu::BufferUsages::UNIFORM,
         });
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -185,6 +218,10 @@ impl BlockTextures {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: flags.as_entire_binding(),
                 },
             ],
         });

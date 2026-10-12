@@ -508,29 +508,31 @@ impl TerrainGenerator {
         }
     }
 
-    /// Высокая трава, папоротники и цветы на почве, сухие кусты на песке.
+    /// Высокая трава, папоротники и цветы на почве, сухие кусты на песке; на остальной
+    /// открытой траве — низкая трава (её пучки рисуются вблизи).
     pub(super) fn place_ground_cover(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
         let salt = derive_seed(self.seed, 77);
         for (index, info) in infos.iter().enumerate() {
-            // Доля трав, доля цветов и какая «трава» растёт в биоме.
-            let (grass, flowers, herb) = match info.biome {
-                Biome::Plains => (0.25, 0.04, BlockId::TALL_GRASS),
-                Biome::FlowerMeadow => (0.2, 0.3, BlockId::TALL_GRASS),
-                Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS),
-                Biome::DarkForest => (0.1, 0.0, BlockId::FERN),
-                Biome::Jungle => (0.4, 0.0, BlockId::FERN),
-                Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS),
-                Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS),
-                Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN),
-                Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS),
-                Biome::Crags => (0.05, 0.0, BlockId::TALL_GRASS),
-                Biome::Desert | Biome::Badlands => (0.02, 0.0, BlockId::DEAD_BUSH),
+            // Доля трав, доля цветов, какая «трава» растёт в биоме и доля низкой травы на
+            // оставшейся траве.
+            let (grass, flowers, herb, short) = match info.biome {
+                Biome::Plains => (0.25, 0.04, BlockId::TALL_GRASS, 0.75),
+                Biome::FlowerMeadow => (0.2, 0.3, BlockId::TALL_GRASS, 0.75),
+                Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS, 0.6),
+                Biome::DarkForest => (0.1, 0.0, BlockId::FERN, 0.45),
+                Biome::Jungle => (0.4, 0.0, BlockId::FERN, 0.5),
+                Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS, 0.6),
+                Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS, 0.6),
+                Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN, 0.45),
+                Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS, 0.65),
+                Biome::Crags => (0.05, 0.0, BlockId::TALL_GRASS, 0.35),
+                Biome::Desert | Biome::Badlands => (0.02, 0.0, BlockId::DEAD_BUSH, 0.0),
                 _ => continue,
             };
             let x = column.origin.x + (index % CHUNK_SIZE) as i32;
             let z = column.origin.z + (index / CHUNK_SIZE) as i32;
             // На травяном полублоке растение стоит клеткой выше (меш опускает его на полублок).
-            let mut ground = IVec3::new(x, info.height, z);
+            let mut ground = surface(column, x, info.height, z);
             let soil = if herb == BlockId::DEAD_BUSH {
                 matches!(column.get(ground), Some(BlockId::SAND | BlockId::RED_SAND))
             } else if column.get(ground + IVec3::Y) == Some(BlockId::GRASS_SLAB) {
@@ -561,10 +563,69 @@ impl TerrainGenerator {
                 } else {
                     herb
                 }
+            } else if ((hash >> 20) & 0xffff) as f32 / 65535.0 < short
+                && matches!(column.get(ground), Some(BlockId::GRASS | BlockId::GRASS_SLAB))
+            {
+                BlockId::SHORT_GRASS
             } else {
                 continue;
             };
             column.set(ground + IVec3::Y, plant);
+        }
+    }
+
+    /// Мелочь на земле — после растений, в оставшиеся свободные клетки: веточки и грибы в
+    /// лесах, клевер на лугах, камешки на камне, гравии и берегах (и изредка везде на траве).
+    pub(super) fn place_clutter(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
+        let salt = derive_seed(self.seed, 78);
+        for (index, info) in infos.iter().enumerate() {
+            let x = column.origin.x + (index % CHUNK_SIZE) as i32;
+            let z = column.origin.z + (index / CHUNK_SIZE) as i32;
+            let ground = surface(column, x, info.height, z);
+            if column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
+                continue;
+            }
+            let Some(soil) = column.get(ground) else {
+                continue;
+            };
+            let grassy = matches!(soil, BlockId::GRASS | BlockId::PODZOL | BlockId::DIRT);
+            let stony = matches!(soil, BlockId::STONE | BlockId::GRAVEL | BlockId::ANDESITE);
+            let sandy = matches!(soil, BlockId::SAND);
+            // Доли: веточки, грибы, клевер, камешки.
+            let (twigs, mushrooms, clover, pebbles) = match info.biome {
+                Biome::Forest | Biome::BirchForest => (0.015, 0.004, 0.01, 0.003),
+                Biome::DarkForest | Biome::Taiga => (0.02, 0.012, 0.0, 0.003),
+                Biome::Jungle => (0.02, 0.004, 0.0, 0.0),
+                Biome::Swamp => (0.005, 0.015, 0.0, 0.0),
+                Biome::Plains | Biome::FlowerMeadow | Biome::AlpineMeadow => {
+                    (0.0, 0.0, 0.025, 0.003)
+                }
+                Biome::Savanna => (0.004, 0.0, 0.0, 0.006),
+                Biome::StonyShore | Biome::Beach | Biome::Crags | Biome::StonyPeaks => {
+                    (0.0, 0.0, 0.0, 0.04)
+                }
+                _ => (0.0, 0.0, 0.0, 0.0),
+            };
+            let hash = hash2(salt, x, z);
+            let roll = (hash & 0xffff) as f32 / 65535.0;
+            let block = if roll < twigs {
+                grassy.then_some(BlockId::TWIGS)
+            } else if roll < twigs + mushrooms {
+                grassy.then_some(if hash & 0x10000 == 0 {
+                    BlockId::BROWN_MUSHROOM
+                } else {
+                    BlockId::RED_MUSHROOM
+                })
+            } else if roll < twigs + mushrooms + clover {
+                (soil == BlockId::GRASS).then_some(BlockId::CLOVER)
+            } else if roll < twigs + mushrooms + clover + pebbles {
+                (grassy || stony || sandy).then_some(BlockId::PEBBLES)
+            } else {
+                None
+            };
+            if let Some(block) = block {
+                column.set(ground + IVec3::Y, block);
+            }
         }
     }
 
@@ -881,6 +942,16 @@ impl TerrainGenerator {
     }
 }
 
+/// Верхний блок столба: высота рельефа `height`, а на сглаженных уступах склона верх на
+/// клетку-две ниже (над ним воздух).
+fn surface(column: &ColumnBuilder, x: i32, height: i32, z: i32) -> IVec3 {
+    let mut ground = IVec3::new(x, height, z);
+    while column.get(ground) == Some(BlockId::AIR) && ground.y > height - 3 {
+        ground.y -= 1;
+    }
+    ground
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,3 +1046,4 @@ mod tests {
         assert!(block == leaves || block.def().wood, "{block:?}");
     }
 }
+

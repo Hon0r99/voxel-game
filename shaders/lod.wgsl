@@ -16,12 +16,9 @@ struct Frame {
     light_color: vec4<f32>,
     // Карта оттенков травы и листвы (как в block.wgsl).
     tint_rect: vec4<f32>,
-    tint_layers: vec4<u32>,
     // Каскады теней (как в block.wgsl, функции — в shadow.wgsl).
     shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
-    // Слои светящихся текстур (как в block.wgsl).
-    emissive_layers: vec4<u32>,
     held_light: vec4<f32>,
     // x = 1 — плитки окрашены по уровню детализации.
     lod_view: vec4<f32>,
@@ -52,6 +49,18 @@ var block_textures: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var block_sampler: sampler;
+
+// Флаги слоя (`layer_flags` в renderer/texture.rs): окраска по климату, свечение, поворот
+// текстуры по блоку. По слову на слой, 256 слоёв.
+@group(1) @binding(2)
+var<uniform> layer_flags: array<vec4<u32>, 64>;
+const LAYER_TINTED: u32 = 1u;
+const LAYER_EMISSIVE: u32 = 2u;
+const LAYER_VARIED: u32 = 4u;
+
+fn layer_has(layer: u32, flag: u32) -> bool {
+    return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
+}
 
 // `LodVertex` (world/lod.rs): `data` — биты 0–7 слой текстуры, 8–10 сторона (`Face`),
 // 11–14 уровень плитки, 15–22 слой почвы и 23–30 слой камня стенки (у остального — тот же,
@@ -178,7 +187,7 @@ fn shade(input: VertexOutput) -> vec4<f32> {
     let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
     // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
     var tint = vec3<f32>(1.0);
-    let tinted = ((frame.tint_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    let tinted = layer_has(layer, LAYER_TINTED);
     if tinted && frame.tint_rect.z > 0.0 {
         let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
         tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
@@ -197,7 +206,7 @@ fn shade(input: VertexOutput) -> vec4<f32> {
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     var light = max(ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
     // Лава вдали светится и ночью, как вблизи (block.wgsl).
-    let emissive = ((frame.emissive_layers[layer / 32u] >> (layer % 32u)) & 1u) == 1u;
+    let emissive = layer_has(layer, LAYER_EMISSIVE);
     if emissive {
         light = max(light, vec3<f32>(1.0));
     }

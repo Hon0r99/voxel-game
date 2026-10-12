@@ -349,6 +349,7 @@ impl TerrainGenerator {
         self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
         self.place_ground_cover(&mut column, &infos);
+        self.place_clutter(&mut column, &infos);
         self.plant_trees(&mut column);
         column.finish()
     }
@@ -575,6 +576,50 @@ mod tests {
         }
     }
 
+    /// Низкая трава покрывает большую часть открытой травы, мелочь встречается, но редко;
+    /// всё это стоит на опоре.
+    #[test]
+    fn surface_has_short_grass_and_clutter() {
+        let generator = TerrainGenerator::new(42);
+        let mut counts: HashMap<BlockId, usize> = HashMap::new();
+        for cz in -6..6 {
+            for cx in -6..6 {
+                let chunks: HashMap<ChunkPos, Chunk> =
+                    generator.generate_column(cx, cz).into_iter().collect();
+                let block_at = |pos: IVec3| {
+                    let (chunk, local) = ChunkPos::split(pos);
+                    chunks
+                        .get(&chunk)
+                        .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+                };
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+                        // Растение над верхом рельефа: на уступе склона — на клетку ниже, на
+                        // полублоке — выше.
+                        let top = IVec3::new(x, generator.height(x, z), z);
+                        for pos in [top, top + IVec3::Y, top + IVec3::Y * 2] {
+                            let block = block_at(pos);
+                            if block.def().shape.is_ground_cover() {
+                                *counts.entry(block).or_default() += 1;
+                                assert!(block_at(pos - IVec3::Y).is_solid(), "{block:?} {pos}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let count = |block| counts.get(&block).copied().unwrap_or(0);
+        let columns = 144 * 256;
+        assert!(count(BlockId::SHORT_GRASS) > columns / 10, "{counts:?}");
+        let clutter = count(BlockId::PEBBLES)
+            + count(BlockId::TWIGS)
+            + count(BlockId::CLOVER)
+            + count(BlockId::BROWN_MUSHROOM)
+            + count(BlockId::RED_MUSHROOM);
+        assert!((10..columns / 20).contains(&clutter), "{counts:?}");
+    }
+
     #[test]
     fn different_seeds_generate_different_terrain() {
         let a = TerrainGenerator::new(1);
@@ -675,6 +720,7 @@ mod bench {
             phases[2] += lap.elapsed();
             lap = Instant::now();
             generator.place_ground_cover(&mut column, &infos);
+            generator.place_clutter(&mut column, &infos);
             generator.plant_trees(&mut column);
             phases[3] += lap.elapsed();
             lap = Instant::now();

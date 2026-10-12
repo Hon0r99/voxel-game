@@ -5,7 +5,7 @@
 (CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки.
 Отдельно — карта оттенков травы и листвы по климату.
 
-**Файлы:** [`src/renderer/texture.rs`](../src/renderer/texture.rs) (`BlockTextures`, `DepthTexture`, `layer_mask`) ·
+**Файлы:** [`src/renderer/texture.rs`](../src/renderer/texture.rs) (`BlockTextures`, `DepthTexture`, `layer_flags`) ·
 [`src/renderer/texture_pack.rs`](../src/renderer/texture_pack.rs) (таблица `TextureId` → файл) ·
 [`src/renderer/placeholder_textures.rs`](../src/renderer/placeholder_textures.rs) (заглушки) ·
 [`src/renderer/biome_tint.rs`](../src/renderer/biome_tint.rs) (карта оттенков) ·
@@ -19,7 +19,13 @@
 ## Texture array (`BlockTextures`)
 
 - Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 97 слоёв).
-  В вершине блока под слой 8 бит, маски слоёв (`layer_mask`) — 128 бит.
+  В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
+- Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
+  на слой: `LAYER_TINTED` (`TINTED_TEXTURES`), `LAYER_EMISSIVE` (`EMISSIVE_TEXTURES`),
+  `LAYER_VARIED` (`VARIED_TEXTURES`); в шейдерах — `layer_has` / `layer_flags[layer / 4][layer % 4]`
+  (константы сверяет `layer_flags_in_shaders_match_textures`). Раньше это были 128-битные
+  маски в `FrameUniform` — слоёв стало больше 128.
+- `opaque_masks` — непрозрачные пиксели каждого слоя (объёмные модели предметов).
 - `BLOCK_TEXTURE_SIZE` = 16, мипы до 1×1 (`ilog2 + 1` = 5 уровней). Дальний рельеф
   текстурируется так же, как блоки (`sample_crisp` по мировым координатам) — вдали работают мипы.
 - Формат `Rgba8UnormSrgb`. Мипы строит CPU (`downsample`): цвет — среднее в линейном
@@ -62,13 +68,13 @@
 - `App::request_foliage_tint` заказывает новую карту, когда камера отходит от центра на
   четверть стороны; угол привязан к сетке 64 блока. Принимается только последний заказ.
 - `TINTED_TEXTURES`: `GrassTop`, `TallGrass`, `Fern`, `Leaves`, `JungleLeaves`, `DarkOakLeaves`;
-  маска `tint_layers` в `FrameUniform`. Карта — группа 0, binding 1–2 у `block.wgsl` и `lod.wgsl`;
+  флаг `LAYER_TINTED` в `layer_flags`. Карта — группа 0, binding 1–2 у `block.wgsl` и `lod.wgsl`;
   `tint_rect` — угол и сторона (0 — карты нет, оттенок нейтральный).
 - Вне карты сэмплер `ClampToEdge` повторяет крайние тексели (важно для LOD дальше 512 блоков).
 
 ## Повороты текстур по блоку
 
-`VARIED_TEXTURES` (renderer/mod.rs) → маска `FrameUniform::varied_layers`. В `block.wgsl`
+`VARIED_TEXTURES` (renderer/mod.rs) → флаг `LAYER_VARIED` в `layer_flags`. В `block.wgsl`
 `surface_texture` (общая для прохода глубины и основного) берёт хеш клетки блока (`cell_hash`)
 и отражает текстуру по u, у верха и низа ещё поворачивает на 0–3 четверти — повторяющийся
 узор пропадает, мешер не меняется (работает и на слитых гранях, и на упакованных квадах).

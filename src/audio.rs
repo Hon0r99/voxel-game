@@ -76,7 +76,8 @@ impl Material {
             | BlockId::RED_TERRACOTTA
             | BlockId::BROWN_TERRACOTTA
             | BlockId::BASALT
-            | BlockId::MOSSY_COBBLESTONE => Self::Stone,
+            | BlockId::MOSSY_COBBLESTONE
+            | BlockId::PEBBLES => Self::Stone,
             BlockId::DIRT | BlockId::GRAVEL | BlockId::CLAY | BlockId::MUD => Self::Earth,
             BlockId::GRASS | BlockId::PODZOL | BlockId::DRY_GRASS => Self::Grass,
             BlockId::SAND | BlockId::RED_SAND => Self::Sand,
@@ -108,6 +109,7 @@ impl Material {
             | BlockId::JUNGLE_LOG
             | BlockId::JUNGLE_TRUNK
             | BlockId::JUNGLE_BRANCH
+            | BlockId::TWIGS
             | BlockId::TORCH => Self::Wood,
             BlockId::OAK_LEAVES
             | BlockId::BIRCH_LEAVES
@@ -121,7 +123,11 @@ impl Material {
             | BlockId::JUNGLE_LEAVES
             | BlockId::PALM_LEAVES
             | BlockId::FERN
-            | BlockId::DEAD_BUSH => Self::Plant,
+            | BlockId::DEAD_BUSH
+            | BlockId::SHORT_GRASS
+            | BlockId::CLOVER
+            | BlockId::BROWN_MUSHROOM
+            | BlockId::RED_MUSHROOM => Self::Plant,
             _ => return None,
         })
     }

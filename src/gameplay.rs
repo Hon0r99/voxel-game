@@ -117,7 +117,13 @@ fn mining(block: BlockId) -> Option<Mining> {
         | BlockId::RED_FLOWER
         | BlockId::FERN
         | BlockId::DEAD_BUSH
-        | BlockId::TORCH => (0.0, None, None),
+        | BlockId::TORCH
+        | BlockId::SHORT_GRASS
+        | BlockId::PEBBLES
+        | BlockId::TWIGS
+        | BlockId::CLOVER
+        | BlockId::BROWN_MUSHROOM
+        | BlockId::RED_MUSHROOM => (0.0, None, None),
         _ => return None,
     };
     Some(Mining {

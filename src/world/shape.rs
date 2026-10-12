@@ -74,7 +74,12 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
     let mut parts = Cuboids::new();
     match shape {
         BlockShape::Cube => parts.push(Cuboid::FULL),
-        BlockShape::Cross => {}
+        BlockShape::Cross | BlockShape::Tufts => {}
+        BlockShape::Parts(list) => {
+            for &cuboid in list {
+                parts.push(cuboid);
+            }
+        }
         BlockShape::Slab => parts.push(Cuboid {
             min: [0; 3],
             max: [SUB, SUB / 2, SUB],
@@ -243,6 +248,8 @@ pub fn covers(block: BlockId, face: Face) -> bool {
         BlockShape::Cube => def.opaque,
         BlockShape::Slab => face == Face::NegY,
         BlockShape::Cross
+        | BlockShape::Tufts
+        | BlockShape::Parts(_)
         | BlockShape::Post { .. }
         | BlockShape::Bed { .. }
         | BlockShape::Fence
@@ -298,6 +305,16 @@ pub fn target_boxes(world: &World, cell: IVec3) -> Cuboids {
         BlockShape::Ladder { facing } => {
             let mut parts = Cuboids::new();
             parts.push(plate(facing.opposite(), LADDER_TARGET_THICKNESS));
+            parts
+        }
+        // Пучки низкой травы — коробка пониже (на полублоке — ещё ниже, как в меше).
+        BlockShape::Tufts => {
+            let on_slab = world.block(cell - IVec3::Y).def().shape == BlockShape::Slab;
+            let mut parts = Cuboids::new();
+            parts.push(Cuboid {
+                min: [1, 0, 1],
+                max: [15, if on_slab { 5 } else { 9 }, 15],
+            });
             parts
         }
         shape => cuboids(shape, connections(block, cell, |p| world.block(p))),
