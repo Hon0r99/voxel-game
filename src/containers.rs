@@ -50,7 +50,7 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Furnace {
     pub slots: [Option<ItemStack>; 3],
     /// Сколько ещё гореть текущему топливу и сколько оно горело всего (для индикатора).
@@ -128,7 +128,7 @@ fn take_one(slot: &mut Option<ItemStack>) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Container {
     Chest(Box<[Option<ItemStack>; CHEST_SLOTS]>),
     Furnace(Furnace),

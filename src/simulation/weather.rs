@@ -6,7 +6,7 @@ use glam::Vec2;
 
 use crate::world::noise::SplitMix64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sky {
     Clear,
     Rain,
@@ -65,7 +65,7 @@ pub const MIN_STRENGTH: f32 = 0.2;
 const STRENGTH_STEP: f32 = 0.2;
 const DURATION_STEP: f32 = 60.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Weather {
     pub sky: Sky,
     /// Секунды до следующей смены погоды.

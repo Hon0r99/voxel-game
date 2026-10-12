@@ -12,7 +12,7 @@ use crate::{
     world::{block::BlockId, noise::hash2},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GameMode {
     /// Блоки добываются и тратятся, полёта нет.
     Survival,

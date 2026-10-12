@@ -25,7 +25,7 @@ const VARIANTS: usize = 4;
 /// Манифест звуков относительно рабочего каталога игры.
 pub const SOUND_MANIFEST: &str = "assets/sounds/sound_manifest.json";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Material {
     Stone,
     Earth,
@@ -185,7 +185,7 @@ impl Material {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sound {
     Step(Material),
     Break(Material),

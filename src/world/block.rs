@@ -361,9 +361,25 @@ impl TextureId {
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(into = "u16", try_from = "u16")]
 #[repr(transparent)]
 pub struct BlockId(pub u16);
+
+/// Из сети приходят только существующие ID: несуществующий уронил бы `def()`.
+impl TryFrom<u16> for BlockId {
+    type Error = String;
+
+    fn try_from(raw: u16) -> Result<Self, Self::Error> {
+        Self::from_raw(raw).ok_or_else(|| format!("нет блока с ID {raw}"))
+    }
+}
+
+impl From<BlockId> for u16 {
+    fn from(block: BlockId) -> Self {
+        block.0
+    }
+}
 
 impl BlockId {
     pub const AIR: Self = Self(0);
@@ -627,7 +643,7 @@ pub enum BlockShape {
 }
 
 /// Горизонтальное направление блока (изголовье кровати).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Facing {
     North,
     South,

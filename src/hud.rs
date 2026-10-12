@@ -182,7 +182,7 @@ pub struct CraftingView {
 }
 
 /// На что указывает курсор в окне инвентаря.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InventoryTarget {
     Slot(usize),
     /// Предмет из палитры творческого режима.
@@ -210,7 +210,7 @@ pub enum PauseAction {
 }
 
 /// Изменение погоды из меню паузы творческого режима.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WeatherChange {
     /// Предыдущая (−1) или следующая (+1) погода.
     Sky(i32),

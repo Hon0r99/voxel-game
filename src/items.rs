@@ -6,9 +6,25 @@
 use crate::world::block::{BlockId, Face, TextureId, WHEAT_STAGES};
 
 /// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(into = "u16", try_from = "u16")]
 #[repr(transparent)]
 pub struct ItemId(pub u16);
+
+/// Из сети приходят только существующие ID: несуществующий уронил бы `def()`.
+impl TryFrom<u16> for ItemId {
+    type Error = String;
+
+    fn try_from(raw: u16) -> Result<Self, Self::Error> {
+        Self::from_raw(raw).ok_or_else(|| format!("нет предмета с ID {raw}"))
+    }
+}
+
+impl From<ItemId> for u16 {
+    fn from(item: ItemId) -> Self {
+        item.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -496,7 +512,7 @@ pub fn bonus_drop(block: BlockId, roll: u64) -> Option<(ItemId, u8)> {
         .then(|| (ItemId::SEEDS, 1 + (roll / 8 % 3) as u8))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemStack {
     pub item: ItemId,
     pub count: u8,
@@ -575,7 +591,7 @@ pub fn parse_slots(text: &str, len: usize) -> Option<Vec<Option<ItemStack>>> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClickButton {
     Primary,
     Secondary,
@@ -633,10 +649,43 @@ pub fn click_slot(
 }
 
 /// 36 слотов; первые 9 — хотбар.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "InventoryData", try_from = "InventoryData")]
 pub struct Inventory {
     pub slots: [Option<ItemStack>; INVENTORY_SLOTS],
     pub selected: usize,
+}
+
+/// Инвентарь в сети: `serde` не умеет массивы длиннее 32, а выбранный слот надо проверить.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InventoryData {
+    slots: Vec<Option<ItemStack>>,
+    selected: u8,
+}
+
+impl From<Inventory> for InventoryData {
+    fn from(inventory: Inventory) -> Self {
+        Self {
+            slots: inventory.slots.to_vec(),
+            selected: inventory.selected as u8,
+        }
+    }
+}
+
+impl TryFrom<InventoryData> for Inventory {
+    type Error = String;
+
+    fn try_from(data: InventoryData) -> Result<Self, Self::Error> {
+        let slots = data
+            .slots
+            .try_into()
+            .map_err(|slots: Vec<_>| format!("в инвентаре {} слотов", slots.len()))?;
+        let selected = usize::from(data.selected);
+        if selected >= HOTBAR_SLOTS {
+            return Err(format!("выбран слот {selected}"));
+        }
+        Ok(Self { slots, selected })
+    }
 }
 
 impl Default for Inventory {

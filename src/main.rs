@@ -11,6 +11,7 @@ mod input;
 mod items;
 mod menu;
 mod mob_models;
+mod net;
 mod renderer;
 mod settings;
 mod simulation;

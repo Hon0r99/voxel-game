@@ -46,7 +46,7 @@ const FEED_GROWTH: f32 = 0.1;
 const PARTNER_RANGE: f32 = 8.0;
 const BREED_DISTANCE: f32 = 1.4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
     Pig,
     Sheep,
