@@ -1,0 +1,407 @@
+//! Растекание жидкостей (как в Minecraft): одна логика на воду и лаву, параметры — в
+//! `LiquidDef` (дальность, период, бесконечный источник). Источник держит течение вокруг
+//! себя; течение уровня `L` поддерживается соседом уровня `L − 1` и без него высыхает.
+//! Жидкость сначала стекает вниз и только над опорой растекается в стороны.
+//!
+//! Обновляется только то, что рядом с изменёнными клетками (`notify`): нетронутый мир с
+//! морями и лавовыми озёрами стоит, пока рядом не копнут.
+
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
+
+use glam::IVec3;
+
+use crate::world::{
+    World,
+    block::{BlockId, Falling, Level, LiquidDef},
+};
+
+/// Не больше шагов за тик: большой потоп растекается за несколько тиков, а не за один.
+const MAX_STEPS_PER_TICK: usize = 2048;
+
+const SIDES: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+const AROUND: [IVec3; 7] = [
+    IVec3::ZERO,
+    IVec3::X,
+    IVec3::NEG_X,
+    IVec3::Y,
+    IVec3::NEG_Y,
+    IVec3::Z,
+    IVec3::NEG_Z,
+];
+
+/// Что жидкость сделала с миром, кроме растекания, — для звука, дыма и добычи.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiquidEvent {
+    /// Вода смыла растение, факел или пшеницу — роняет добычу.
+    Washed(IVec3, BlockId),
+    /// Лава застыла от воды (обсидиан, булыжник, камень) — шипит и дымит.
+    Hardened(IVec3),
+}
+
+#[derive(Default)]
+pub struct Liquids {
+    /// Клетка → тик, когда её обновить (ранний срок побеждает).
+    due: HashMap<IVec3, u64>,
+    /// Те же сроки по порядку; устаревшие записи пропускаются.
+    queue: BinaryHeap<Reverse<(u64, [i32; 3])>>,
+}
+
+impl Liquids {
+    /// Клетки изменились: жидкости в них и рядом шагнут через свой `tick_delay`.
+    pub fn notify(&mut self, world: &World, changed: &[IVec3], tick: u64) {
+        for &cell in changed {
+            for offset in AROUND {
+                let pos = cell + offset;
+                if let Some(liquid) = world.block(pos).liquid() {
+                    self.schedule(pos, tick + u64::from(liquid.tick_delay));
+                }
+            }
+        }
+    }
+
+    fn schedule(&mut self, pos: IVec3, tick: u64) {
+        let due = self.due.entry(pos).or_insert(u64::MAX);
+        if tick < *due {
+            *due = tick;
+            self.queue.push(Reverse((tick, pos.to_array())));
+        }
+    }
+
+    /// Сколько клеток ждёт шага.
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        self.due.len()
+    }
+
+    /// Шаги клеток, чей срок наступил к тику `tick`. Блоки меняются через `World::set_block`
+    /// (сервер разошлёт изменения и снова вызовет `notify`). `loaded` — загружен ли столбец:
+    /// в незагруженный жидкость не течёт.
+    pub fn update(
+        &mut self,
+        world: &mut World,
+        tick: u64,
+        loaded: impl Fn(IVec3) -> bool,
+    ) -> Vec<LiquidEvent> {
+        let mut events = Vec::new();
+        let mut steps = 0;
+        while steps < MAX_STEPS_PER_TICK {
+            let Some(&Reverse((at, pos))) = self.queue.peek() else {
+                break;
+            };
+            if at > tick {
+                break;
+            }
+            self.queue.pop();
+            let pos = IVec3::from_array(pos);
+            if self.due.get(&pos) != Some(&at) {
+                continue;
+            }
+            self.due.remove(&pos);
+            if loaded(pos) {
+                step(world, pos, &loaded, &mut events);
+                steps += 1;
+            }
+        }
+        events
+    }
+}
+
+/// Течение уровня `level` (0 — источник).
+fn flowing(liquid: &LiquidDef, level: u8) -> BlockId {
+    liquid.source.with(Level(level))
+}
+
+fn falling(liquid: &LiquidDef) -> BlockId {
+    liquid.source.with(Falling(true))
+}
+
+fn same(block: BlockId, liquid: &LiquidDef) -> bool {
+    block.liquid() == Some(liquid)
+}
+
+fn is_falling(block: BlockId) -> bool {
+    block.get::<Falling>() == Some(Falling(true))
+}
+
+/// Уровень для растекания в стороны: стекающая — как источник.
+fn spread_level(block: BlockId) -> u8 {
+    if is_falling(block) {
+        0
+    } else {
+        block.get::<Level>().map_or(0, |level| level.0)
+    }
+}
+
+/// Можно ли жидкости занять клетку: заменяемое (воздух, трава) или мелочь на земле, которую
+/// она смоет (факел, цветок, пшеница). В другую жидкость не течёт — они реагируют.
+fn can_flow_into(block: BlockId) -> bool {
+    block.liquid().is_none()
+        && (block.is_replaceable() || (!block.is_solid() && block.def().shape.is_ground_cover()))
+}
+
+/// Застывшая лава: источник — обсидиан, течение — булыжник.
+fn hardened(lava: BlockId) -> BlockId {
+    if lava.is_liquid_source() {
+        BlockId::OBSIDIAN
+    } else {
+        BlockId::COBBLESTONE
+    }
+}
+
+/// Жидкость занимает клетку; смытое водой — событие с добычей.
+fn flow_into(world: &mut World, pos: IVec3, block: BlockId, events: &mut Vec<LiquidEvent>) {
+    let old = world.block(pos);
+    if !old.is_replaceable() && block.is_water() {
+        events.push(LiquidEvent::Washed(pos, old));
+    }
+    world.set_block(pos, block);
+}
+
+/// Каким должно стать течение в `pos` по соседям: под стекающей сверху — стекающая, иначе
+/// на уровень слабее сильнейшего соседа в стороны; два источника по бокам над опорой —
+/// новый источник (если жидкость бесконечна); без питания — воздух.
+fn flow_state(world: &World, pos: IVec3, liquid: &LiquidDef) -> BlockId {
+    if same(world.block(pos + IVec3::Y), liquid) {
+        return falling(liquid);
+    }
+    let mut strongest: Option<u8> = None;
+    let mut sources = 0;
+    for side in SIDES {
+        let neighbor = world.block(pos + side);
+        if !same(neighbor, liquid) {
+            continue;
+        }
+        if neighbor.is_liquid_source() {
+            sources += 1;
+        }
+        let level = spread_level(neighbor);
+        strongest = Some(strongest.map_or(level, |best| best.min(level)));
+    }
+    let below = world.block(pos - IVec3::Y);
+    if liquid.infinite && sources >= 2 && (below.is_solid() || below == liquid.source) {
+        return liquid.source;
+    }
+    match strongest {
+        Some(level) if level < liquid.reach => flowing(liquid, level + 1),
+        _ => BlockId::AIR,
+    }
+}
+
+/// Один шаг клетки: реакция лавы с водой, новое состояние течения, затем — вниз, а если
+/// некуда, в стороны.
+fn step(
+    world: &mut World,
+    pos: IVec3,
+    loaded: &impl Fn(IVec3) -> bool,
+    events: &mut Vec<LiquidEvent>,
+) {
+    let block = world.block(pos);
+    let Some(liquid) = block.liquid() else {
+        return;
+    };
+    // Лава рядом с водой (сбоку или под ней) застывает.
+    if block.is_lava()
+        && SIDES
+            .iter()
+            .chain(&[IVec3::Y])
+            .any(|&offset| world.block(pos + offset).is_water())
+    {
+        world.set_block(pos, hardened(block));
+        events.push(LiquidEvent::Hardened(pos));
+        return;
+    }
+    let current = if block.is_liquid_source() {
+        block
+    } else {
+        flow_state(world, pos, liquid)
+    };
+    if current != block {
+        world.set_block(pos, current);
+    }
+    if current.liquid().is_none() {
+        return;
+    }
+
+    let below = pos - IVec3::Y;
+    if !loaded(below) {
+        return;
+    }
+    let under = world.block(below);
+    // Вниз: в свободную клетку — стекающей жидкостью; вода на лаву и лава на воду застывают.
+    if current.is_water() && under.is_lava() {
+        world.set_block(below, hardened(under));
+        events.push(LiquidEvent::Hardened(below));
+        return;
+    }
+    if current.is_lava() && under.is_water() {
+        world.set_block(below, BlockId::STONE);
+        events.push(LiquidEvent::Hardened(below));
+        return;
+    }
+    if can_flow_into(under) {
+        flow_into(world, below, falling(liquid), events);
+        return;
+    }
+    // Над падающим потоком своей жидкости в стороны не растекается.
+    if same(under, liquid) && !under.is_liquid_source() {
+        return;
+    }
+    let next = spread_level(current) + 1;
+    if next > liquid.reach {
+        return;
+    }
+    let wanted = flowing(liquid, next);
+    for side in SIDES {
+        let target = pos + side;
+        if !loaded(target) {
+            continue;
+        }
+        let neighbor = world.block(target);
+        if current.is_water() && neighbor.is_lava() {
+            world.set_block(target, hardened(neighbor));
+            events.push(LiquidEvent::Hardened(target));
+        } else if can_flow_into(neighbor) {
+            flow_into(world, target, wanted, events);
+        } else if same(neighbor, liquid)
+            && !neighbor.is_liquid_source()
+            && !is_falling(neighbor)
+            && spread_level(neighbor) > next
+        {
+            world.set_block(target, wanted);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::{LAVA_LIQUID, WATER_LIQUID};
+
+    /// Каменная площадка 31×31 на высоте 0.
+    fn floor() -> World {
+        let mut world = World::default();
+        for x in -15..=15 {
+            for z in -15..=15 {
+                world.set_block(IVec3::new(x, 0, z), BlockId::STONE);
+            }
+        }
+        world
+    }
+
+    /// Тики, пока жидкости не успокоятся: каждый тик изменения снова уведомляют соседей.
+    fn settle(world: &mut World, liquids: &mut Liquids, ticks: u64) -> Vec<LiquidEvent> {
+        world.record_changes();
+        let mut events = Vec::new();
+        for tick in 0..ticks {
+            let changed = world.take_changes();
+            liquids.notify(world, &changed, tick);
+            events.extend(liquids.update(world, tick, |_| true));
+        }
+        events
+    }
+
+    fn place(world: &mut World, pos: IVec3, block: BlockId) {
+        world.record_changes();
+        world.set_block(pos, block);
+    }
+
+    #[test]
+    fn water_spreads_seven_blocks_and_dries_without_source() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        let source = IVec3::new(0, 1, 0);
+        place(&mut world, source, BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        for distance in 1..=7 {
+            let block = world.block(source + IVec3::X * distance);
+            assert_eq!(block, flowing(&WATER_LIQUID, distance as u8), "{distance}");
+        }
+        assert_eq!(world.block(source + IVec3::X * 8), BlockId::AIR);
+        // По диагонали — тоже по манхэттенскому расстоянию.
+        assert_eq!(world.block(source + IVec3::new(3, 0, 4)), flowing(&WATER_LIQUID, 7));
+        assert_eq!(liquids.pending(), 0);
+
+        place(&mut world, source, BlockId::AIR);
+        settle(&mut world, &mut liquids, 300);
+        for distance in 0..=8 {
+            assert_eq!(world.block(source + IVec3::X * distance), BlockId::AIR);
+        }
+    }
+
+    #[test]
+    fn water_falls_down_a_shaft_and_spreads_at_the_bottom() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        // Колонна-уступ: источник на столбе высотой 4 над площадкой.
+        for y in 1..=4 {
+            world.set_block(IVec3::new(0, y, 0), BlockId::STONE);
+        }
+        place(&mut world, IVec3::new(0, 5, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 400);
+        // Течение ушло со столба и стекает вниз во всю высоту.
+        assert_eq!(world.block(IVec3::new(1, 5, 0)), flowing(&WATER_LIQUID, 1));
+        assert!(is_falling(world.block(IVec3::new(1, 3, 0))));
+        // Внизу растекается заново, начиная с первого уровня.
+        assert_eq!(world.block(IVec3::new(2, 1, 0)), flowing(&WATER_LIQUID, 1));
+    }
+
+    #[test]
+    fn two_water_sources_make_a_third() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        // Канава 3×1 с бортами.
+        for x in -2..=2 {
+            world.set_block(IVec3::new(x, 1, 1), BlockId::STONE);
+            world.set_block(IVec3::new(x, 1, -1), BlockId::STONE);
+        }
+        world.set_block(IVec3::new(-2, 1, 0), BlockId::STONE);
+        world.set_block(IVec3::new(2, 1, 0), BlockId::STONE);
+        place(&mut world, IVec3::new(-1, 1, 0), BlockId::WATER);
+        place(&mut world, IVec3::new(1, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 100);
+        assert_eq!(world.block(IVec3::new(0, 1, 0)), BlockId::WATER);
+    }
+
+    #[test]
+    fn lava_spreads_three_blocks_slowly_and_hardens_next_to_water() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        let source = IVec3::new(0, 1, 0);
+        place(&mut world, source, BlockId::LAVA);
+        // За 25 тиков лава ещё не шагнула (период 30).
+        settle(&mut world, &mut liquids, 25);
+        assert_eq!(world.block(source + IVec3::X), BlockId::AIR);
+        settle(&mut world, &mut liquids, 400);
+        assert_eq!(world.block(source + IVec3::X * 3), flowing(&LAVA_LIQUID, 3));
+        assert_eq!(world.block(source + IVec3::X * 4), BlockId::AIR);
+
+        // Вода рядом с течением — булыжник, рядом с источником — обсидиан.
+        place(&mut world, source + IVec3::new(4, 0, 0), BlockId::WATER);
+        place(&mut world, source + IVec3::new(0, 0, 3), BlockId::WATER);
+        let events = settle(&mut world, &mut liquids, 400);
+        assert!(events.iter().any(|event| matches!(event, LiquidEvent::Hardened(_))));
+        assert_eq!(world.block(source + IVec3::X * 3), BlockId::COBBLESTONE);
+        place(&mut world, source + IVec3::Y, BlockId::WATER);
+        settle(&mut world, &mut liquids, 100);
+        assert_eq!(world.block(source), BlockId::OBSIDIAN);
+    }
+
+    #[test]
+    fn water_washes_away_torches_and_flowers() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        world.set_block(IVec3::new(2, 1, 0), BlockId::TORCH);
+        world.set_block(IVec3::new(-2, 1, 0), BlockId::YELLOW_FLOWER);
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        let events = settle(&mut world, &mut liquids, 200);
+        assert!(events.contains(&LiquidEvent::Washed(IVec3::new(2, 1, 0), BlockId::TORCH)));
+        assert!(events.contains(&LiquidEvent::Washed(
+            IVec3::new(-2, 1, 0),
+            BlockId::YELLOW_FLOWER
+        )));
+        assert!(world.block(IVec3::new(2, 1, 0)).is_water());
+    }
+}

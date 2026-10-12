@@ -128,7 +128,7 @@ impl Server {
     }
 
     /// Крошки и звук сломанного блока у игроков рядом (кроме сломавшего: он уже показал).
-    fn broken_event(&mut self, pos: IVec3, block: BlockId, except: Option<u32>) {
+    pub(super) fn broken_event(&mut self, pos: IVec3, block: BlockId, except: Option<u32>) {
         let center = pos.as_vec3() + Vec3::splat(0.5);
         self.event(
             Self::near(center, except),

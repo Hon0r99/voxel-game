@@ -2,6 +2,7 @@
 
 pub mod entities;
 pub mod falling;
+pub mod liquids;
 pub mod farming;
 pub mod mobs;
 pub mod particles;
