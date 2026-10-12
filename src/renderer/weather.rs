@@ -17,6 +17,10 @@ pub enum WeatherKind {
     Lightning = 2,
 }
 
+/// Снос капель и снежинок ветром: блоков по горизонтали на блок падения.
+const RAIN_SLANT: f32 = 0.2;
+const SNOW_SLANT: f32 = 0.1;
+
 /// Полоса от `start` до `end`, развёрнутая к камере вокруг своей оси.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -37,9 +41,15 @@ impl WeatherStrip {
         // Случайное число столба: у соседей разные фазы капель.
         let hash = (x.wrapping_mul(73_856_093) ^ z.wrapping_mul(19_349_663)) as u32;
         let seed = (hash.wrapping_mul(2_654_435_761) >> 8) as f32 / (1 << 24) as f32;
+        // Ветер облаков дует по +X: капли летят с наветренной стороны — верх столба сдвинут
+        // против ветра (снежинки сносит слабее).
+        let slant = match kind {
+            WeatherKind::Snow => SNOW_SLANT,
+            _ => RAIN_SLANT,
+        } * (top - bottom);
         Self {
             start: [cx, bottom, cz, 0.5],
-            end: [cx, top, cz, 1.0],
+            end: [cx - slant, top, cz, 1.0],
             params: [kind as u32 as f32, seed, amount, 0.0],
         }
     }

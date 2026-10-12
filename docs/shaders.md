@@ -41,7 +41,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `debug_view` (самый длинный) |
+| `block.wgsl` | `underwater` (самый длинный) |
 | `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |
@@ -57,7 +57,8 @@
 
 - `block.wgsl`: `position`, `uv`, `lighting` (`u32`, раскладка `BlockVertex` —
   [world-meshing.md](world-meshing.md#вершина-blockvertex-12-байт)) + `chunk_origin`
-  (per-instance, location 3). `decode()` общий для основного прохода и теней. Упакованные
+  (per-instance, location 3). `decode()` общий для основного прохода и теней; `joins`
+  (биты 20–23 `uv`) идут во фрагментный шейдер варьингом location 5. Упакованные
   квады (`vs_quad`, `vs_shadow_quad`): из вершинных буферов только `chunk_origin`, остальное —
   `quad_vertex` из storage `quads` (раскладка `PackedQuad`) собирает ту же упаковку
   `BlockVertex` и передаёт в общий `block_vertex`/`shadow_vertex`.

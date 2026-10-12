@@ -43,6 +43,8 @@ struct Frame {
     ambient_bounce: vec4<f32>,
     // x — отладочный режим отображения чанков (`DebugView` в renderer/mod.rs, 0 — обычный).
     debug_view: vec4<f32>,
+    // x = 1 — камера под водой, y — высота поверхности воды над ней (каустика на дне).
+    underwater: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -123,6 +125,8 @@ struct VertexOutput {
     // x — открытость небу (0..1), y — AO, z — свет от блоков (0..1).
     @location(3) light: vec3<f32>,
     @location(4) world_position: vec3<f32>,
+    // Края грани, за которыми такой же блок (`joins` в meshing.rs): у стекла там нет рамки.
+    @location(5) @interpolate(flat) joins: u32,
 };
 
 // Рассеянный свет неба на сторонах, как в классическом Minecraft; порядок как в `Face`,
@@ -179,6 +183,7 @@ struct Decoded {
     uv: vec2<f32>,
     face: u32,
     layer: u32,
+    joins: u32,
 };
 
 // Позиция (с качанием), UV, сторона и слой — общее для основного прохода и теней.
@@ -189,6 +194,7 @@ fn decode(input: VertexInput) -> Decoded {
     var out: Decoded;
     out.uv = vec2<f32>(f32(input.uv & 1023u), f32((input.uv >> 10u) & 1023u)) / SUB;
     out.face = (p >> 27u) & 7u;
+    out.joins = (input.uv >> 20u) & 15u;
     out.layer = input.lighting & 0xffu;
     out.world_position = input.chunk_origin + local;
     if ((input.lighting >> 18u) & 1u) == 1u {
@@ -270,6 +276,7 @@ fn block_vertex(input: VertexInput) -> VertexOutput {
     output.uv = decoded.uv;
     output.layer = decoded.layer;
     output.face = decoded.face;
+    output.joins = decoded.joins;
     output.light = vec3<f32>(
         pow(LIGHT_FALLOFF, 15.0 - sky_light),
         AO_BRIGHTNESS[occlusion],
@@ -312,6 +319,18 @@ fn surface_texture(input: VertexOutput) -> vec4<f32> {
     var ddy = dpdy(uv);
     let world_dx = dpdx(input.world_position);
     let world_dy = dpdy(input.world_position);
+    // Соединённое стекло: крайний ряд текселей у края, за которым такое же стекло, — пустой.
+    if input.joins != 0u {
+        let texel = floor(fract(uv) * TEXTURE_SIZE);
+        let last = TEXTURE_SIZE - 1.0;
+        let hidden = ((input.joins & 1u) != 0u && texel.x < 0.5)
+            || ((input.joins & 2u) != 0u && texel.x > last - 0.5)
+            || ((input.joins & 4u) != 0u && texel.y < 0.5)
+            || ((input.joins & 8u) != 0u && texel.y > last - 0.5);
+        if hidden {
+            return vec4<f32>(0.0);
+        }
+    }
     let varied = layer_has(input.layer, LAYER_VARIED);
     if !varied || input.face >= 6u {
         return sample_crisp_grad(uv, input.layer, ddx, ddy);
@@ -468,6 +487,12 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
     }
     if !emissive && input.layer != WATER_LAYER {
         rgb = wet_surface(rgb, input.world_position, input.face, openness);
+    }
+    // Под водой дно и стены под открытым небом ловят каустику (сверху её добавляет вода).
+    if frame.underwater.x > 0.5 && input.layer != WATER_LAYER && input.face < 6u
+        && input.world_position.y < frame.underwater.y && normal.y > -0.5 {
+        let depth = frame.underwater.y - input.world_position.y;
+        rgb *= 1.0 + caustics(input.world_position.xz, frame.time) * caustic_strength(depth) * openness;
     }
     return Shaded(rgb, color.a, sunlit, light);
 }

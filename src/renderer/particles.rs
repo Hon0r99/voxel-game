@@ -97,6 +97,11 @@ impl ParticleInstance {
                     [0.9 * light, 0.85 * light, 0.75 * light, alpha],
                 )
             }
+            ParticleKind::Bubble => Self::soft(
+                position,
+                particle.size,
+                [0.75 * light + 0.1, 0.9 * light + 0.1, 1.0 * light + 0.15, 0.55],
+            ),
             ParticleKind::Hit => Self::soft(
                 position,
                 particle.size,

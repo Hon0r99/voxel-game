@@ -1946,6 +1946,13 @@ impl State {
             ));
         }
         self.was_underwater = underwater;
+        if underwater && self.screen != Screen::Paused {
+            // Выдох у лица: чаще, когда воздух кончается.
+            let mouth = self.camera.position + self.camera.forward() * 0.3 - Vec3::Y * 0.15;
+            let rate = if self.vitals.air < MAX_AIR * 0.3 { 6.0 } else { 1.5 };
+            self.particles
+                .bubbles(mouth, rate, frame_time.as_secs_f32().min(MAX_FRAME_DT));
+        }
         self.update_haze(frame_time.as_secs_f32().min(MAX_FRAME_DT));
         let (haze, haze_density) = self.haze;
         let sky = self.sky_color();
@@ -1956,6 +1963,7 @@ impl State {
             time: self.clock.seconds,
             sun_angle: self.clock.sun_angle(),
             underwater,
+            water_surface: self.water_surface(underwater),
             // В дождь туман ближе.
             haze_density: haze_density * (1.0 - 0.4 * overcast),
             held_light: self.held_light(),
@@ -2127,6 +2135,21 @@ impl State {
         let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * self.daylight();
         let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
         sky.max(block).max(0.06)
+    }
+
+    /// Высота поверхности воды над камерой под водой (не дальше 64 блоков вверх).
+    fn water_surface(&self, underwater: bool) -> f32 {
+        if !underwater {
+            return 0.0;
+        }
+        let mut cell = self.camera.position.floor().as_ivec3();
+        for _ in 0..64 {
+            if self.world.block(cell) != BlockId::WATER {
+                break;
+            }
+            cell += IVec3::Y;
+        }
+        cell.y as f32
     }
 
     /// Трещины: свой добываемый блок и блоки, которые добывают другие игроки (по

@@ -55,6 +55,8 @@ pub enum ParticleKind {
     Heart,
     /// Красная капелька удара по мобу: падает и гаснет.
     Hit,
+    /// Пузырёк воздуха: всплывает, покачиваясь, и лопается у поверхности воды.
+    Bubble,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +89,7 @@ impl Particle {
             ParticleKind::Firefly => (0.0, 1.0),
             ParticleKind::Heart => (-1.0, 3.0),
             ParticleKind::Hit => (16.0, 0.5),
+            ParticleKind::Bubble => (-6.0, 3.0),
         }
     }
 }
@@ -110,6 +113,7 @@ pub struct Particles {
     /// Накопленные доли частиц пыли и брызг дождя между кадрами.
     dust_debt: f32,
     splash_debt: f32,
+    bubble_debt: f32,
     /// Накопленные доли проверок клеток для листьев и светлячков.
     ambient_debt: f32,
 }
@@ -123,6 +127,7 @@ impl Particles {
             emitters_read: None,
             dust_debt: 0.0,
             splash_debt: 0.0,
+            bubble_debt: 0.0,
             ambient_debt: 0.0,
         }
     }
@@ -367,6 +372,25 @@ impl Particles {
         }
     }
 
+    /// Игрок под водой выдыхает пузырьки у лица — `rate` в секунду.
+    pub fn bubbles(&mut self, mouth: Vec3, rate: f32, dt: f32) {
+        self.bubble_debt += rate * dt;
+        while self.bubble_debt >= 1.0 {
+            self.bubble_debt -= 1.0;
+            let offset = self.spread() * 0.08;
+            let velocity = Vec3::Y * (0.5 + self.unit() * 0.5) + self.spread() * 0.2;
+            let (life, size) = (3.0 + self.unit() * 2.0, 0.02 + self.unit() * 0.025);
+            self.push(Particle {
+                kind: ParticleKind::Bubble,
+                position: mouth + offset,
+                velocity,
+                age: 0.0,
+                life,
+                size,
+            });
+        }
+    }
+
     /// Частицы на кадр: источники вокруг камеры, пыль, физика и угасание.
     pub fn update(&mut self, world: &World, camera: Vec3, dt: f32) {
         self.read_emitters(world, camera);
@@ -381,6 +405,14 @@ impl Particles {
             match particle.kind {
                 ParticleKind::Dust | ParticleKind::Firefly => continue_dust(particle, dt),
                 ParticleKind::Leaf { .. } => continue_leaf(particle, dt),
+                // Пузырёк покачивается и лопается, выйдя из воды.
+                ParticleKind::Bubble => {
+                    let wobble = (particle.age * 9.0 + particle.position.y * 3.0).sin();
+                    particle.velocity.x += wobble * 2.0 * dt;
+                    if world.block(particle.position.floor().as_ivec3()) != BlockId::WATER {
+                        particle.age = particle.life;
+                    }
+                }
                 _ => {}
             }
             let next = particle.position + particle.velocity * dt;
@@ -397,7 +429,8 @@ impl Particles {
                 | ParticleKind::Puff
                 | ParticleKind::Firefly
                 | ParticleKind::Heart
-                | ParticleKind::Hit => {
+                | ParticleKind::Hit
+                | ParticleKind::Bubble => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.
@@ -813,6 +846,30 @@ mod tests {
             particles.update(&world, camera, 1.0 / 60.0);
         }
         assert!(!particles.list.iter().any(|p| p.kind == ParticleKind::Hit));
+    }
+
+    /// Пузырьки всплывают и лопаются у поверхности воды.
+    #[test]
+    fn bubbles_rise_and_pop_at_the_surface() {
+        let mut world = floor_world();
+        for y in 61..64 {
+            world.set_block(IVec3::new(0, y, 0), BlockId::WATER);
+        }
+        let mut particles = Particles::new(4);
+        particles.bubbles(Vec3::new(0.5, 61.2, 0.5), 10.0, 1.0);
+        assert!(!particles.list.is_empty());
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        for _ in 0..240 {
+            particles.update(&world, camera, 1.0 / 60.0);
+            assert!(
+                particles
+                    .list
+                    .iter()
+                    .filter(|p| p.kind == ParticleKind::Bubble)
+                    .all(|p| p.position.y < 64.5)
+            );
+        }
+        assert!(!particles.list.iter().any(|p| p.kind == ParticleKind::Bubble));
     }
 
     #[test]

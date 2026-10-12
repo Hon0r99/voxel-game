@@ -393,6 +393,11 @@ impl TextureId {
         STAGES[if (stage as usize) < STAGES.len() { stage as usize } else { STAGES.len() - 1 }]
     }
 
+    /// Соседние блоки с этой текстурой сливаются: рамки между ними нет (стекло).
+    pub const fn connects(self) -> bool {
+        matches!(self, TextureId::Glass)
+    }
+
     pub const fn has_holes(self) -> bool {
         use TextureId::*;
         matches!(

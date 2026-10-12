@@ -129,6 +129,21 @@ fn trace_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// Каустика — световая сетка от волн на дне: яркие тонкие линии там, где две бегущие
+// искривлённые волны гасят друг друга. 0..1.
+fn caustics(position: vec2<f32>, time: f32) -> f32 {
+    let p = position * 0.9;
+    let waves = sin(p.x * 2.1 + time * 1.1 + 1.5 * sin(p.y * 1.7 + time * 0.6))
+        + sin(p.y * 2.3 - time * 0.9 + 1.5 * sin(p.x * 1.3 - time * 0.5));
+    return pow(1.0 - clamp(abs(waves) * 0.5, 0.0, 1.0), 6.0);
+}
+
+// Сила каустики на дне под слоем воды `depth` блоков: только при прямом свете, гаснет с
+// глубиной.
+fn caustic_strength(depth: f32) -> f32 {
+    return 0.9 * frame.light_direction.w * exp(-depth * 0.18);
+}
+
 fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f32> {
     let eye = frame.camera_position.xyz;
     let to_eye = normalize(eye - position);
@@ -152,7 +167,10 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     if refracted_depth > 0.0 && distance(eye, world_at(refracted_uv, refracted_depth)) < surface_distance {
         refracted_uv = uv;
     }
-    let behind = textureLoad(scene_color, texel_of(refracted_uv), 0).rgb;
+    var behind = textureLoad(scene_color, texel_of(refracted_uv), 0).rgb;
+    if !open_sky {
+        behind *= 1.0 + caustics(bottom.xz, frame.time) * caustic_strength(vertical) * shaded.sunlit;
+    }
     let transmittance = exp(-thickness * WATER_ABSORPTION);
     // Цвет толщи воды — цвет текстуры воды с освещением.
     let body = shaded.rgb * vec3<f32>(0.28, 0.48, 0.6);

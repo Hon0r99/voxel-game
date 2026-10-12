@@ -23,7 +23,9 @@ const POSITION_BIAS: i32 = SUB as i32;
 /// `position`: биты 0–26 — x, y, z внутри чанка со сдвигом `POSITION_BIAS` (по 9 бит:
 /// растение на полублоке опускается ниже клетки), 27–29 — сторона
 /// (`Face::index`, или `CROSS_FACE` для растений-«крестиков»).
-/// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам).
+/// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам), 20–23 — края
+/// грани, за которыми такой же блок (`joins`: u = 0, u = 1, v = 0, v = 1) — у стекла там
+/// нет рамки.
 /// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (0–15),
 /// 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
 /// 18 — вершина качается на ветру.
@@ -37,6 +39,12 @@ pub struct BlockVertex {
 }
 
 impl BlockVertex {
+    /// Та же вершина с маской соединённых краёв грани (`FaceKey::joins`).
+    fn with_joins(mut self, joins: u8) -> Self {
+        self.uv |= u32::from(joins) << 20;
+        self
+    }
+
     /// Небесный свет вершины (0–15).
     pub fn sky_light(self) -> u32 {
         (self.lighting >> 8) & 15
@@ -465,6 +473,10 @@ struct FaceKey {
     holes: bool,
     sway: bool,
     corners: [CornerLight; 4],
+    /// Края грани, за которыми в её плоскости такой же блок (стекло — без рамки там):
+    /// биты u = 0, u = 1, v = 0, v = 1. Слитые грани с одной маской стыкуются верно: общий
+    /// край у обеих отмечен.
+    joins: u8,
 }
 
 /// Грань `face` блока `cell` видна, если её не закрывает непрозрачный сосед,
@@ -485,13 +497,39 @@ fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Op
         return None;
     }
 
+    let texture = textures[face.index()];
     Some(FaceKey {
-        layer: textures[face.index()].layer(),
+        layer: texture.layer(),
         translucent: def.layer == RenderLayer::Translucent,
-        holes: textures[face.index()].has_holes(),
+        holes: texture.has_holes(),
         sway: def.waves,
         corners: std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner)),
+        joins: if texture.connects() {
+            joins(neighborhood, cell, face)
+        } else {
+            0
+        },
     })
+}
+
+/// Маска краёв грани (`FaceKey::joins`): соседи в плоскости грани — такой же блок.
+fn joins(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> u8 {
+    let block = neighborhood.get(cell);
+    let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+    let corners = FACE_CORNERS[face.index()];
+    // u растёт от угла 0 к углу 1, v — от угла 3 к углу 0 (`CORNER_UVS`).
+    let u_rises = corners[1][u_axis] > corners[0][u_axis];
+    let v_rises = corners[0][v_axis] > corners[3][v_axis];
+    let same = |axis: usize, sign: i32| {
+        let mut step = IVec3::ZERO;
+        step[axis] = sign;
+        neighborhood.get(cell + step) == block
+    };
+    let edge = |axis: usize, rises: bool, high: bool| same(axis, if rises == high { 1 } else { -1 });
+    u8::from(edge(u_axis, u_rises, false))
+        | u8::from(edge(u_axis, u_rises, true)) << 1
+        | u8::from(edge(v_axis, v_rises, false)) << 2
+        | u8::from(edge(v_axis, v_rises, true)) << 3
 }
 
 /// Освещение угла грани по четырём клеткам перед ней, сходящимся в этом углу:
@@ -1176,14 +1214,17 @@ impl MeshData {
         {
             let position = ((origin + UVec3::from(*corner) * extent) * SUB).as_ivec3();
             let uv = [cu * extent[u_axis] * SUB, cv * extent[v_axis] * SUB];
-            self.vertices.push(BlockVertex::new(
-                position,
-                uv,
-                face.index() as u32,
-                key.layer,
-                light,
-                key.sway,
-            ));
+            self.vertices.push(
+                BlockVertex::new(
+                    position,
+                    uv,
+                    face.index() as u32,
+                    key.layer,
+                    light,
+                    key.sway,
+                )
+                .with_joins(key.joins),
+            );
         }
 
         let indices = quad_indices(split_through_1_3(&key.corners));
@@ -1410,6 +1451,28 @@ mod tests {
         assert!(mesh.opaque.vertices.len() > before);
     }
 
+    /// Два стекла рядом по X: у их передних граней общий край отмечен, внешние — нет.
+    #[test]
+    fn glass_faces_mark_joined_edges() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(4, 4, 4), BlockId::GLASS);
+        world.set_block(IVec3::new(5, 4, 4), BlockId::GLASS);
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let joins: Vec<u32> = mesh
+            .opaque
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.face() == Face::PosZ.index())
+            .map(|vertex| (vertex.uv >> 20) & 15)
+            .collect();
+        // У +Z u растёт по +X: у левого стекла соединён край u = 1, у правого — u = 0; маски
+        // разные, грани не слились.
+        let mut masks = joins.clone();
+        masks.sort_unstable();
+        masks.dedup();
+        assert_eq!(masks, vec![0b01, 0b10]);
+    }
+
     #[test]
     fn opaque_parts_hold_one_side_each_and_cutout_last() {
         let mut world = World::default();
@@ -1496,6 +1559,7 @@ mod tests {
                     occlusion,
                 },
             ),
+            joins: 0,
         };
         for face in Face::ALL {
             for (origin, size) in [

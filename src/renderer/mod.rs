@@ -111,6 +111,8 @@ pub struct Atmosphere {
     pub sun_angle: f32,
     /// Камера под водой: короткий синий туман.
     pub underwater: bool,
+    /// Высота поверхности воды над камерой под водой — каустика на дне.
+    pub water_surface: f32,
     /// Плотность тумана биома: 1 — обычная, меньше — туман ближе (см. `Biome::haze`).
     pub haze_density: f32,
     /// Свет предмета в руке игрока (уровень 0–15, как у блока): факел освещает пещеру
@@ -135,6 +137,7 @@ impl Default for Atmosphere {
             time: 0.0,
             sun_angle: std::f32::consts::FRAC_PI_2,
             underwater: false,
+            water_surface: 0.0,
             haze_density: 1.0,
             held_light: 0,
             overcast: 0.0,
@@ -226,6 +229,8 @@ struct FrameUniform {
     ambient_bounce: [f32; 4],
     /// x — отладочный режим отображения чанков (`DebugView`).
     debug_view: [f32; 4],
+    /// x = 1 — камера под водой, y — высота поверхности воды над ней (каустика).
+    underwater: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -1428,6 +1433,12 @@ impl Renderer {
             ambient_ground,
             ambient_bounce,
             debug_view: [self.debug_view as u32 as f32, 0.0, 0.0, 0.0],
+            underwater: [
+                f32::from(u8::from(atmosphere.underwater)),
+                atmosphere.water_surface,
+                0.0,
+                0.0,
+            ],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -3041,6 +3052,12 @@ mod tests {
             edits.push((at(-3, 3, -7), BlockId::PLANKS));
             edits.push((at(-3, 2, -7), BlockId::CHAIN));
             edits.push((at(-3, 1, -7), BlockId::LANTERN_HANGING));
+            // Окно 3 × 2 из стекла — без рамок между стёклами.
+            for x in 4..=6 {
+                for y in 1..=2 {
+                    edits.push((at(x, y, -8), BlockId::GLASS));
+                }
+            }
         }
         let world = load_preview_world(
             &mut renderer,
