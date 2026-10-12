@@ -29,6 +29,9 @@ pub struct Settings {
     pub color_grading: bool,
     /// Сглаживание краёв (FXAA).
     pub antialiasing: bool,
+    /// Эффекты: 2 — полные, 1 — средние (вдвое меньше частиц), 0 — минимум (пятая часть
+    /// частиц, без ветра в растительности).
+    pub effects: i32,
     /// Разрешение кадра мира в процентах от экрана (интерфейс — всегда в родном).
     pub render_scale: i32,
     /// «Разрешение 3D: авто» — доля подбирается по времени GPU (динамическое разрешение);
@@ -57,6 +60,7 @@ impl Default for Settings {
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
+            effects: 2,
             render_scale: 100,
             auto_render_scale: false,
             player_name: DEFAULT_PLAYER_NAME.to_string(),
@@ -78,6 +82,7 @@ pub enum SettingChange {
     LodDetail(i32),
     LodBlend(i32),
     ToggleSsao,
+    Effects(i32),
     ToggleClouds,
     ToggleGrading,
     ToggleAntialiasing,
@@ -128,8 +133,8 @@ impl Settings {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
              lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\nrender_scale={}\nauto_render_scale={}\n\
-             player_name={}\nserver_address={}\n",
+             color_grading={}\nantialiasing={}\neffects={}\nrender_scale={}\n\
+             auto_render_scale={}\nplayer_name={}\nserver_address={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -141,6 +146,7 @@ impl Settings {
             self.volumetric_clouds,
             self.color_grading,
             self.antialiasing,
+            self.effects,
             self.render_scale,
             self.auto_render_scale,
             self.player_name,
@@ -211,6 +217,11 @@ impl Settings {
                         settings.antialiasing = v;
                     }
                 }
+                "effects" => {
+                    if let Ok(v) = value.parse() {
+                        settings.effects = v;
+                    }
+                }
                 "render_scale" => {
                     if let Ok(v) = value.parse() {
                         settings.render_scale = v;
@@ -249,6 +260,7 @@ impl Settings {
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
+            SettingChange::Effects(delta) => self.effects += delta,
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
             SettingChange::ToggleAntialiasing => self.antialiasing = !self.antialiasing,
@@ -290,9 +302,20 @@ impl Settings {
         self.lod_blend = self.lod_blend.clamp(min, max);
         let (min, max) = Self::RENDER_SCALE_RANGE;
         self.render_scale = self.render_scale.clamp(min, max);
+        self.effects = self.effects.clamp(0, 2);
         if !crate::server::valid_name(&self.player_name) {
             self.player_name = DEFAULT_PLAYER_NAME.to_string();
         }
+    }
+
+    /// Доля появляющихся частиц при настройке «Эффекты».
+    pub fn particle_density(&self) -> f32 {
+        [0.2, 0.5, 1.0][self.effects.clamp(0, 2) as usize]
+    }
+
+    /// Качается ли растительность на ветру (на «минимуме» — нет).
+    pub fn wind(&self) -> bool {
+        self.effects > 0
     }
 
     /// Доля разрешения экрана для кадра мира (`Renderer::set_render_scale`).
@@ -319,6 +342,7 @@ mod tests {
             volumetric_clouds: false,
             color_grading: false,
             antialiasing: false,
+            effects: 1,
             render_scale: 70,
             auto_render_scale: true,
             player_name: "Друг-2".into(),

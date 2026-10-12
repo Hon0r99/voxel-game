@@ -41,7 +41,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `underwater` (самый длинный) |
+| `block.wgsl` | `wind` (самый длинный) |
 | `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |

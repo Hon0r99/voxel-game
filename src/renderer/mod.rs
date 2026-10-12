@@ -231,6 +231,8 @@ struct FrameUniform {
     debug_view: [f32; 4],
     /// x = 1 — камера под водой, y — высота поверхности воды над ней (каустика).
     underwater: [f32; 4],
+    /// x — сила ветра в растительности (0 — настройка «Эффекты: минимум»).
+    wind: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -510,6 +512,8 @@ pub struct Renderer {
     volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе.
     color_grading: bool,
+    /// Растительность качается на ветру (`set_wind`).
+    wind: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -763,6 +767,7 @@ impl Renderer {
             cloud_volume,
             volumetric_clouds: true,
             color_grading: true,
+            wind: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -985,6 +990,11 @@ impl Renderer {
                 &self.cloud_volume,
             );
         }
+    }
+
+    /// Качание растительности на ветру (настройка «Эффекты»).
+    pub fn set_wind(&mut self, enabled: bool) {
+        self.wind = enabled;
     }
 
     /// Объёмные облака с тенями на земле или прежний плоский слой.
@@ -1439,6 +1449,7 @@ impl Renderer {
                 0.0,
                 0.0,
             ],
+            wind: [f32::from(u8::from(self.wind)), 0.0, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers

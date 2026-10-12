@@ -319,6 +319,7 @@ impl Shell {
         renderer.set_volumetric_clouds(settings.volumetric_clouds);
         renderer.set_color_grading(settings.color_grading);
         renderer.set_antialiasing(settings.antialiasing);
+        renderer.set_wind(settings.wind());
         renderer.apply_render_scale(&settings);
 
         Self {
@@ -456,6 +457,10 @@ impl MenuMode {
                     SettingChange::ToggleGrading => {
                         let grading = self.shell.settings.color_grading;
                         self.shell.renderer.set_color_grading(grading);
+                    }
+                    SettingChange::Effects(_) => {
+                        let wind = self.shell.settings.wind();
+                        self.shell.renderer.set_wind(wind);
                     }
                     SettingChange::ToggleAntialiasing => {
                         let antialiasing = self.shell.settings.antialiasing;
@@ -639,6 +644,8 @@ struct State {
     occluded: bool,
     /// Отладочный оверлей со статистикой (переключается клавишей F3).
     overlay_visible: bool,
+    /// F1: интерфейс, прицел и рука спрятаны (для снимков экрана).
+    interface_hidden: bool,
     /// Отладка: режим отображения (F5), каркас (F6), границы чанков (F7), пауза загрузки
     /// мира (F8) — смотреть отсечение и LOD со стороны.
     debug_view: DebugView,
@@ -880,6 +887,7 @@ impl State {
             map_job: None,
             occluded,
             overlay_visible: false,
+            interface_hidden: false,
             debug_view: DebugView::Normal,
             wireframe: false,
             chunk_borders: false,
@@ -1362,6 +1370,7 @@ impl State {
                     SettingChange::ToggleGrading => {
                         self.renderer.set_color_grading(self.settings.color_grading);
                     }
+                    SettingChange::Effects(_) => self.renderer.set_wind(self.settings.wind()),
                     SettingChange::ToggleAntialiasing => {
                         self.renderer.set_antialiasing(self.settings.antialiasing);
                     }
@@ -1625,6 +1634,10 @@ impl State {
                     return self.set_screen(Screen::Chat);
                 }
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
+                (KeyCode::F1, _) => {
+                    self.interface_hidden = !self.interface_hidden;
+                    self.renderer.set_crosshair_visible(!self.interface_hidden);
+                }
                 (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
                 (KeyCode::F5, _) => {
                     self.debug_view = self.debug_view.next();
@@ -1920,6 +1933,7 @@ impl State {
             }
             self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
             self.mob_hearts(dt);
+            self.particles.density = self.settings.particle_density();
             self.update_particles(dt);
             self.update_hands(dt);
             self.entity_effects(dt);
@@ -2224,7 +2238,7 @@ impl State {
 
     /// Своя рука: не во сне и не после смерти. Факел в руке светит на неё сам.
     fn hand_items(&self) -> Vec<ItemDraw> {
-        if self.sleep.is_some() || self.screen == Screen::Dead {
+        if self.sleep.is_some() || self.screen == Screen::Dead || self.interface_hidden {
             return Vec::new();
         }
         let eye = self.camera.position;
@@ -2602,7 +2616,10 @@ impl State {
             chat_input: (self.screen == Screen::Chat).then_some(self.chat_input.as_str()),
             name_tags: self.name_tags(ui.size()),
         };
-        hud::draw(&mut ui, &view);
+        // F1 прячет интерфейс только в игре: экраны паузы, инвентаря и чата видны всегда.
+        if !(self.interface_hidden && self.screen == Screen::Playing) {
+            hud::draw(&mut ui, &view);
+        }
         self.renderer.set_ui(&ui);
     }
 

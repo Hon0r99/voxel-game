@@ -114,6 +114,8 @@ pub struct Particles {
     dust_debt: f32,
     splash_debt: f32,
     bubble_debt: f32,
+    /// Доля появляющихся частиц (настройка «Эффекты»), 1 — все.
+    pub density: f32,
     /// Накопленные доли проверок клеток для листьев и светлячков.
     ambient_debt: f32,
 }
@@ -128,6 +130,7 @@ impl Particles {
             dust_debt: 0.0,
             splash_debt: 0.0,
             bubble_debt: 0.0,
+            density: 1.0,
             ambient_debt: 0.0,
         }
     }
@@ -142,6 +145,10 @@ impl Particles {
     }
 
     fn push(&mut self, particle: Particle) {
+        // Настройка «Эффекты»: часть частиц не появляется.
+        if self.density < 1.0 && self.unit() > self.density {
+            return;
+        }
         if self.list.len() < MAX_PARTICLES {
             self.list.push(particle);
         }

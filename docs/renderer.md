@@ -99,6 +99,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
 | `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
 | `underwater` | x = 1 — камера под водой, y — высота поверхности воды над ней (`Atmosphere::water_surface`, каустика) |
+| `wind` | x — сила ветра в растительности (`set_wind`, «Эффекты: минимум» — 0) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс

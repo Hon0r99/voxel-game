@@ -1043,6 +1043,17 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleAntialiasing)),
         ),
         (
+            format!(
+                "Эффекты: {}",
+                ["минимум", "средние", "полные"][settings.effects.clamp(0, 2) as usize]
+            ),
+            Some((
+                wrap(SettingChange::Effects(-1)),
+                wrap(SettingChange::Effects(1)),
+            )),
+            None,
+        ),
+        (
             if settings.auto_render_scale {
                 "Разрешение 3D: авто".into()
             } else {

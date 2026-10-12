@@ -45,6 +45,8 @@ struct Frame {
     debug_view: vec4<f32>,
     // x = 1 — камера под водой, y — высота поверхности воды над ней (каустика на дне).
     underwater: vec4<f32>,
+    // x — сила ветра в растительности (0 — настройка «Эффекты: минимум»).
+    wind: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -170,7 +172,7 @@ fn sway(position: vec3<f32>, plant: bool) -> vec3<f32> {
     let t = frame.time;
     let phase = position.x * 0.45 + position.z * 0.35 + position.y * 0.2;
     let gust = 0.6 + 0.4 * sin(t * 0.37 + position.x * 0.05 + position.z * 0.04);
-    let strength = select(0.035, 0.09, plant) * gust;
+    let strength = select(0.035, 0.09, plant) * gust * frame.wind.x;
     return vec3<f32>(
         sin(t * 1.7 + phase) * strength,
         sin(t * 2.3 + phase * 1.3) * strength * 0.3,
