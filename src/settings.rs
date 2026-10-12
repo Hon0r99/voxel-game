@@ -34,7 +34,14 @@ pub struct Settings {
     /// «Разрешение 3D: авто» — доля подбирается по времени GPU (динамическое разрешение);
     /// `render_scale` — ручное значение, к которому возвращает шаг вниз.
     pub auto_render_scale: bool,
+    /// Имя игрока: под ним он входит на сервер, под ним сервер хранит его вещи.
+    pub player_name: String,
+    /// Адрес последнего сервера сетевой игры.
+    pub server_address: String,
 }
+
+/// Имя по умолчанию — допустимое для сервера (`server::valid_name`).
+pub const DEFAULT_PLAYER_NAME: &str = "Игрок";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -52,6 +59,8 @@ impl Default for Settings {
             antialiasing: false,
             render_scale: 100,
             auto_render_scale: false,
+            player_name: DEFAULT_PLAYER_NAME.to_string(),
+            server_address: String::new(),
         }
     }
 }
@@ -119,7 +128,8 @@ impl Settings {
         format!(
             "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
              lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\nrender_scale={}\nauto_render_scale={}\n",
+             color_grading={}\nantialiasing={}\nrender_scale={}\nauto_render_scale={}\n\
+             player_name={}\nserver_address={}\n",
             self.view_distance,
             self.fov,
             self.sensitivity,
@@ -132,7 +142,9 @@ impl Settings {
             self.color_grading,
             self.antialiasing,
             self.render_scale,
-            self.auto_render_scale
+            self.auto_render_scale,
+            self.player_name,
+            self.server_address,
         )
     }
 
@@ -209,6 +221,8 @@ impl Settings {
                         settings.auto_render_scale = v;
                     }
                 }
+                "player_name" => settings.player_name = value.to_string(),
+                "server_address" => settings.server_address = value.to_string(),
                 _ => {}
             }
         }
@@ -276,6 +290,9 @@ impl Settings {
         self.lod_blend = self.lod_blend.clamp(min, max);
         let (min, max) = Self::RENDER_SCALE_RANGE;
         self.render_scale = self.render_scale.clamp(min, max);
+        if !crate::server::valid_name(&self.player_name) {
+            self.player_name = DEFAULT_PLAYER_NAME.to_string();
+        }
     }
 
     /// Доля разрешения экрана для кадра мира (`Renderer::set_render_scale`).
@@ -304,6 +321,8 @@ mod tests {
             antialiasing: false,
             render_scale: 70,
             auto_render_scale: true,
+            player_name: "Друг-2".into(),
+            server_address: "192.168.1.5:24680".into(),
         };
         assert_eq!(Settings::parse(&settings.serialize()), settings);
 

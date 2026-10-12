@@ -53,7 +53,6 @@ type ColumnSave = (ColumnPos, Vec<(ChunkPos, Chunk)>);
 /// Столбец и его изменённые чанки.
 pub type ColumnChunks = (ColumnPos, Vec<(ChunkPos, Chunk)>);
 
-#[allow(dead_code)]
 enum IoJob {
     Load(ColumnPos),
     /// Изменения столбца для клиента сервера (сам столбец в мир не встраивается).
@@ -78,7 +77,6 @@ enum IoResult {
 }
 
 /// Откуда берутся изменения игроков поверх сгенерированного столбца.
-#[allow(dead_code)]
 enum Source {
     /// Сохранения мира (одиночная игра до MP5 и сервер).
     Disk {
@@ -113,8 +111,6 @@ pub struct ChunkStreamer {
     awaiting_load: HashMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
 }
 
-// Сервер (MP4) и клиент сервера (MP5) пока не подключены к игре.
-#[allow(dead_code)]
 impl ChunkStreamer {
     pub fn new(view_distance: i32, storage: Arc<WorldStorage>) -> Self {
         let saved_columns = storage.saved_columns().unwrap_or_else(|err| {

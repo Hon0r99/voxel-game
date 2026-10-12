@@ -2936,7 +2936,7 @@ mod tests {
             let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
             mob.yaw = -2.0;
             mob.walk_phase = 0.6;
-            crate::mob_models::mob_boxes(&mob, 1.0, &mut boxes);
+            crate::mob_models::mob_boxes(&mob.view(), 1.0, &mut boxes);
         }
         renderer.set_models(boxes);
         let pixels = renderer.render_to_pixels(&camera);

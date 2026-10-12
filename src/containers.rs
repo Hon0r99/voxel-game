@@ -150,6 +150,36 @@ impl Container {
         }
     }
 
+    /// Клик по слоту. Из выхода печи можно только забрать — целиком или добрав к такому же
+    /// предмету в руке.
+    pub fn click(&mut self, slot: usize, cursor: &mut Option<ItemStack>, button: ClickButton) {
+        let output_only = matches!(self, Container::Furnace(_)) && slot == FURNACE_OUTPUT;
+        let Some(target) = self.slots_mut().get_mut(slot) else {
+            return;
+        };
+        if output_only {
+            let Some(stack) = *target else {
+                return;
+            };
+            match cursor {
+                None => {
+                    *cursor = Some(stack);
+                    *target = None;
+                }
+                Some(held) if held.item == stack.item => {
+                    let space = held.item.def().max_stack - held.count;
+                    let moved = space.min(stack.count);
+                    held.count += moved;
+                    *target = (stack.count > moved)
+                        .then(|| ItemStack::new(stack.item, stack.count - moved));
+                }
+                Some(_) => {}
+            }
+            return;
+        }
+        click_slot(target, cursor, button);
+    }
+
     fn slots_mut(&mut self) -> &mut [Option<ItemStack>] {
         match self {
             Self::Chest(slots) => &mut slots[..],
@@ -189,8 +219,7 @@ impl Containers {
             .unwrap_or_default()
     }
 
-    /// Клик по слоту контейнера. Из выхода печи можно только забрать — целиком или добрав
-    /// к такому же предмету в руке.
+    /// Клик по слоту контейнера в `pos`.
     pub fn click(
         &mut self,
         pos: IVec3,
@@ -198,34 +227,9 @@ impl Containers {
         cursor: &mut Option<ItemStack>,
         button: ClickButton,
     ) {
-        let Some(container) = self.map.get_mut(&pos) else {
-            return;
-        };
-        let output_only = matches!(container, Container::Furnace(_)) && slot == FURNACE_OUTPUT;
-        let Some(target) = container.slots_mut().get_mut(slot) else {
-            return;
-        };
-        if output_only {
-            let Some(stack) = *target else {
-                return;
-            };
-            match cursor {
-                None => {
-                    *cursor = Some(stack);
-                    *target = None;
-                }
-                Some(held) if held.item == stack.item => {
-                    let space = held.item.def().max_stack - held.count;
-                    let moved = space.min(stack.count);
-                    held.count += moved;
-                    *target = (stack.count > moved)
-                        .then(|| ItemStack::new(stack.item, stack.count - moved));
-                }
-                Some(_) => {}
-            }
-            return;
+        if let Some(container) = self.map.get_mut(&pos) {
+            container.click(slot, cursor, button);
         }
-        click_slot(target, cursor, button);
     }
 
     /// Печи горят и плавят, даже когда игрок далеко. Возвращает печи, у которых огонь

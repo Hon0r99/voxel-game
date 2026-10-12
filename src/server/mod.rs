@@ -3,9 +3,6 @@
 //! каналами внутри процесса, сетевая — по TCP. Клиенты генерируют мир сами и получают
 //! только изменения игроков. Устройство — docs/multiplayer.md.
 
-// Клиент игры подключится к серверу на этапе MP5 (docs/multiplayer-plan.md).
-#![allow(dead_code)]
-
 mod actions;
 #[cfg(test)]
 mod tests;
@@ -47,7 +44,7 @@ use crate::{
     },
     storage::{PlayerRecord, WorldMeta, WorldStorage, encode_column},
     streaming::{
-        ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks, column_of,
+        ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks,
         spawn_world_tasks_with,
     },
     world::{World, chunk::ChunkPos, generation::TerrainGenerator, noise::SplitMix64},
@@ -59,8 +56,10 @@ const TICK_SECONDS: f32 = 0.05;
 /// Радиус мира, который сервер держит вокруг каждого игрока, в столбцах: мобы исчезают
 /// дальше 96 блоков, появляются не дальше 56.
 pub const SIMULATION_DISTANCE: i32 = 7;
-/// Клиент не может спросить столбец дальше этого от себя (дальность обзора 32 + запас).
-const MAX_REQUEST_DISTANCE: i32 = 40;
+/// Больше подписок на столбцы у игрока не бывает: круг дальности обзора 32 — около
+/// 3200 столбцов. Расстояние от игрока не проверяется: после телепорта запросы могут
+/// прийти раньше его нового положения.
+const MAX_SUBSCRIPTIONS: usize = 6000;
 /// Радиусы снимков сущностей и событий вокруг игрока, блоки.
 const MOB_RANGE: f32 = 112.0;
 const ITEM_RANGE: f32 = 64.0;
@@ -114,6 +113,7 @@ impl ServerHandle {
     }
 
     /// Канал для сетевых подключений.
+    #[allow(dead_code)] // TCP — этап MP6.
     pub fn input(&self) -> Sender<ServerInput> {
         self.input.clone()
     }
@@ -307,7 +307,6 @@ pub struct Server {
     meta: WorldMeta,
     owner: Option<String>,
     owner_creative: bool,
-    generator: Arc<TerrainGenerator>,
     fingerprint: u64,
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
@@ -393,7 +392,6 @@ impl Server {
             owner: config.owner,
             owner_creative: config.creative,
             fingerprint: generator.fingerprint(),
-            generator,
             light_scheduler: LightScheduler::default(),
             tasks,
             containers,
@@ -723,8 +721,8 @@ impl Server {
     }
 
     fn request_column(&mut self, player: &mut ServerPlayer, column: ColumnPos) {
-        let own = column_of(ChunkPos::split(player.position.floor().as_ivec3()).0);
-        if (column - own).abs().max_element() > MAX_REQUEST_DISTANCE {
+        if player.columns.len() >= MAX_SUBSCRIPTIONS && !player.columns.contains_key(&column) {
+            tracing::warn!(name = %player.name, "Слишком много подписок на столбцы");
             return;
         }
         if self.streamer.is_loaded(column) {
@@ -1196,11 +1194,18 @@ impl Server {
                 continue;
             };
             let state = player.state();
+            // С новым подтверждением — и содержимое сундука: клиент мог отбросить старое,
+            // пока его клики не были подтверждены.
+            let mut resend_container = false;
             if player
                 .sent_state
                 .as_ref()
                 .is_none_or(|sent| state_differs(sent, &state))
             {
+                resend_container = player
+                    .sent_state
+                    .as_ref()
+                    .is_none_or(|sent| sent.ack != state.ack);
                 player.sent_state = Some(state.clone());
                 if connection
                     .outgoing
@@ -1217,7 +1222,7 @@ impl Server {
             if player.open_container.is_some() && open.is_none() {
                 player.open_container = None;
             }
-            if open != player.sent_container {
+            if open != player.sent_container || (resend_container && open.is_some()) {
                 player.sent_container = open.clone();
                 if connection
                     .outgoing

@@ -113,7 +113,6 @@ pub fn encode_column(chunks: &[(ChunkPos, Chunk)]) -> io::Result<Vec<u8>> {
     format::compress_column(chunks)
 }
 
-#[allow(dead_code)] // Клиент сервера — этап MP5.
 pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
     format::decompress_column(column, bytes)
 }

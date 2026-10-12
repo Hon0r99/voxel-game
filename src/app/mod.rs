@@ -1,10 +1,16 @@
+mod remote;
+
+#[cfg(test)]
+pub use remote::handshake;
+
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
-use glam::{IVec2, IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec2, Vec3};
 use winit::{
     application::ApplicationHandler,
     event::{
@@ -17,34 +23,36 @@ use winit::{
 
 use crate::{
     audio::{Ambience, Audio, Material, Sound},
-    containers::{Container, Containers, has_container},
+    containers::{Container, has_container},
     frame_stats::{FrameStats, FrameSummary},
-    gameplay::{self, GameMode, Gameplay},
+    gameplay::{self, Gameplay},
     hud::{
         self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
         WeatherChange, WeatherHud,
     },
     input::InputState,
-    items::{ClickButton, Inventory, ItemKind, ItemStack, ToolKind},
+    items::{ClickButton, ItemId},
     menu::{Menu, MenuRequest},
     mob_models::mob_boxes,
+    net::{
+        ClientLink,
+        protocol::{Action, Aim, ClientMessage, CreativeCommand, MobView, PlayerId, Welcome},
+        snapshots::{Sampled, Snapshots},
+    },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
         RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL,
     },
+    server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
-        entities::Entities,
-        farming::{self, Farming},
-        mobs::{MobContext, Mobs},
         particles::Particles,
         player::Player,
         sleep::{self, Sleep},
         time::WorldClock,
-        vitals::{Exposure, MAX_AIR, Vitals},
-        weather::{Sky, Weather},
+        vitals::{MAX_AIR, Vitals},
+        weather::Weather,
     },
-    storage::{WorldMeta, WorldStorage},
     streaming::{
         ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJob, WorldJobResult,
         WorldTasks, column_of, spawn_world_tasks,
@@ -52,7 +60,7 @@ use crate::{
     weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
-        block::{BlockId, BlockShape, Facing},
+        block::{BlockId, BlockShape},
         chunk::{CHUNK_SIZE, ChunkPos},
         fixtures,
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
@@ -65,6 +73,10 @@ use crate::{
 };
 
 const WINDOW_TITLE: &str = "Voxel Engine";
+
+/// Потоков генерации и света у встроенного сервера: он держит только радиус симуляции,
+/// остальные ядра нужны клиенту.
+const INTEGRATED_SERVER_THREADS: usize = 2;
 
 /// Ограничение шага симуляции, чтобы после долгой паузы (перетаскивание окна, отладчик)
 /// игрок не улетал на большое расстояние за один кадр.
@@ -96,9 +108,6 @@ fn lod_blend(settings: &Settings) -> (f32, f32) {
 const DOUBLE_TAP: Duration = Duration::from_millis(300);
 
 const RESULTS_BUDGET: Duration = Duration::from_millis(3);
-
-/// Как часто изменения мира и игрок записываются на диск, помимо выхода и выгрузки столбцов.
-const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Через сколько повторить кадр, если поверхность недоступна, а winit не сообщил о перекрытии окна.
 const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
@@ -179,7 +188,7 @@ impl App {
             return;
         };
         let mut state = State::new(menu.shell, launch, self.options.log_frames);
-        state.set_cursor_grab(true);
+        state.set_cursor_grab(state.screen == Screen::Playing);
         state.window.request_redraw();
         self.mode = Some(Mode::Game(Box::new(state)));
     }
@@ -433,10 +442,15 @@ impl MenuMode {
 struct State {
     window: Arc<Window>,
     renderer: Renderer,
+    /// Мир клиента: сгенерирован здесь же, изменения игроков — с сервера.
     world: World,
     /// Название мира (имя каталога) — для заголовка окна.
     name: String,
-    storage: Arc<WorldStorage>,
+    /// Встроенный сервер одиночной игры; `None` — игра на чужом сервере.
+    server: Option<ServerHandle>,
+    link: ClientLink,
+    /// Куда сохранять картинки карты.
+    map_dir: PathBuf,
     seed: u64,
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
@@ -446,31 +460,50 @@ struct State {
     mesh_scheduler: MeshScheduler,
     tasks: WorldTasks,
     camera: Camera,
+    /// Тело игрока: движение считает клиент.
     player: Player,
     input: InputState,
+    /// Режим, инвентарь, рука, сетка крафта — с сервера, с заранее применёнными кликами.
     gameplay: Gameplay,
     clock: WorldClock,
+    /// Время суток остановлено на сервере (творческий режим, G).
+    time_frozen: bool,
     weather: Weather,
     /// Погода у игрока: осадки по биому, намокание, молнии, шум дождя.
     weather_view: WeatherView,
+    /// Молния из события сервера — для погоды у игрока на ближайшем кадре.
+    strike: Option<Vec2>,
+    /// Здоровье, сытость, воздух — с сервера.
     vitals: Vitals,
-    entities: Entities,
     particles: Particles,
-    /// Сундуки и печи мира.
-    containers: Containers,
-    /// Сундук или печь, открытые в окне инвентаря.
+    /// Сундук или печь, открытые в окне инвентаря, и их содержимое с сервера.
     open_container: Option<IVec3>,
-    mobs: Mobs,
-    /// Влажность пашни и рост пшеницы.
-    farming: Farming,
-    /// Случайность для разлёта выпавших предметов.
+    container: Option<Container>,
+    /// Мобы, предметы и другие игроки: снимки сервера и их состояние на этот кадр.
+    snapshots: Snapshots,
+    entities: Sampled,
+    /// Имена других игроков.
+    others: HashMap<PlayerId, String>,
+    /// Номер последнего отправленного действия, последнего подтверждённого и клетки,
+    /// изменённые до подтверждения.
+    seq: u32,
+    acked: u32,
+    predicted: HashMap<IVec3, u32>,
+    /// Последний принятый перенос с сервера.
+    teleport: u32,
+    last_move: Instant,
+    /// Падение, о котором сервер ещё не знает.
+    pending_fall: Option<f32>,
+    /// Пауза, о которой знает сервер.
+    paused_sent: bool,
+    /// Сервер закрыл подключение — выйти в меню.
+    disconnected: Option<String>,
+    /// Случайность косметики: сердечки, крошки.
     rng: SplitMix64,
-    /// Точка возрождения мира.
-    spawn: Vec3,
-    /// Изголовье кровати, у которой возрождается игрок.
-    bed: Option<IVec3>,
-    /// Игрок лежит в кровати и засыпает.
+    /// Игрок лежит в кровати (по слову сервера) и засыпает.
     sleep: Option<Sleep>,
+    /// Игрок попросил встать с кровати и ждёт ответа сервера.
+    leaving_bed: bool,
     /// Затемнение экрана после сна, гаснет со временем.
     wake_fade: f32,
     /// Непрозрачность красной вспышки после урона, гаснет со временем.
@@ -496,8 +529,6 @@ struct State {
     notice: Option<(String, Instant)>,
     /// Последнее нажатие пробела — двойное включает полёт в творческом режиме.
     last_jump_press: Option<Instant>,
-    /// Время суток остановлено (творческий режим, G).
-    time_frozen: bool,
     /// Плитки дальнего рельефа окрашены по уровню детализации (творческий режим, L).
     lod_highlight: bool,
     generator: Arc<TerrainGenerator>,
@@ -524,7 +555,6 @@ struct State {
     retry_at: Option<Instant>,
 
     last_frame: Instant,
-    last_autosave: Instant,
     frame_stats: FrameStats,
     frame_summary: Option<FrameSummary>,
     /// Память мира — обновляется вместе со сводкой кадров, раз в секунду.
@@ -561,7 +591,51 @@ enum Request {
 }
 
 impl State {
+    /// Одиночная игра: свой сервер в отдельном потоке и подключение к нему по каналам.
     fn new(shell: Shell, launch: &WorldLaunch, log_frames: bool) -> Self {
+        let name = shell.settings.player_name.clone();
+        let server = ServerHandle::start(ServerConfig {
+            dir: launch.dir.clone(),
+            seed: launch.seed,
+            creative: launch.creative,
+            owner: Some(name.clone()),
+            world_threads: INTEGRATED_SERVER_THREADS,
+        })
+        .unwrap_or_else(|err| {
+            panic!(
+                "Не удалось открыть каталог мира {}: {err}",
+                launch.dir.display()
+            )
+        });
+        let link = server.connect_local();
+        let welcome = remote::handshake(&link, &name)
+            .unwrap_or_else(|reason| panic!("Встроенный сервер не принял игрока: {reason}"));
+        if launch.seed_explicit && launch.seed != welcome.seed {
+            tracing::warn!(
+                saved = welcome.seed,
+                requested = launch.seed,
+                "У сохранённого мира свой seed, --seed игнорируется"
+            );
+        }
+        Self::join(
+            shell,
+            link,
+            welcome,
+            Some(server),
+            launch.dir.clone(),
+            log_frames,
+        )
+    }
+
+    /// Начать игру по приветствию сервера.
+    fn join(
+        shell: Shell,
+        link: ClientLink,
+        welcome: Welcome,
+        server: Option<ServerHandle>,
+        map_dir: PathBuf,
+        log_frames: bool,
+    ) -> Self {
         let Shell {
             window,
             mut renderer,
@@ -571,116 +645,46 @@ impl State {
             occluded,
         } = shell;
         renderer.set_crosshair_visible(true);
+        window.set_title(&format!("{WINDOW_TITLE} - {}", welcome.world_name));
 
-        let storage = Arc::new(WorldStorage::open(&launch.dir).unwrap_or_else(|err| {
-            panic!(
-                "Не удалось открыть каталог мира {}: {err}",
-                launch.dir.display()
-            )
-        }));
-        let name = launch
-            .dir
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        window.set_title(&format!("{WINDOW_TITLE} - {name}"));
-        let containers =
-            Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
-                tracing::error!("Не удалось прочитать сундуки и печи: {err}");
-                String::new()
-            }));
-        let meta = storage.load_meta().unwrap_or_else(|err| {
-            tracing::error!("Метаданные мира повреждены, мир начнётся заново: {err}");
-            None
-        });
-
-        let seed = match &meta {
-            Some(meta) => {
-                if launch.seed_explicit && launch.seed != meta.seed {
-                    tracing::warn!(
-                        saved = meta.seed,
-                        requested = launch.seed,
-                        "У сохранённого мира свой seed, --seed игнорируется"
-                    );
-                }
-                meta.seed
-            }
-            None => launch.seed,
-        };
-        let restored = meta.is_some();
-        let mut mobs = Mobs::new(seed);
-        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
-            tracing::error!("Не удалось прочитать прирученных животных: {err}");
-            String::new()
-        }));
-
+        let seed = welcome.seed;
         let generator = Arc::new(TerrainGenerator::new(seed));
         let tasks = spawn_world_tasks(generator.clone());
         tracing::info!(
             seed,
-            world = %storage.root().display(),
-            restored,
+            world = %welcome.world_name,
+            local = server.is_some(),
             view_distance = settings.view_distance,
             worker_threads = tasks.thread_count(),
             "Мир открыт"
         );
 
-        let clock = meta
-            .as_ref()
-            .map_or_else(WorldClock::default, |meta| WorldClock {
-                seconds: meta.world_time,
-            });
-        let vitals = meta
-            .as_ref()
-            .map_or_else(Vitals::default, |meta| Vitals::new(meta.health, meta.food));
-        let weather = meta
-            .as_ref()
-            .and_then(|meta| meta.weather.clone())
-            .unwrap_or_else(|| Weather::new(seed));
-        let saved_spawn = meta.as_ref().map(|meta| meta.spawn);
-        let bed = meta.as_ref().and_then(|meta| meta.bed);
-        let (player, mut camera, mut gameplay) = match meta {
-            Some(meta) => {
-                let mut player = Player::new(meta.player_position);
-                let mode = if meta.creative {
-                    GameMode::Creative
-                } else {
-                    GameMode::Survival
-                };
-                player.flying = meta.flying && mode == GameMode::Creative;
-                let mut camera = Camera::looking_at(player.eye_position(), Vec3::ZERO);
-                camera.yaw = meta.yaw;
-                camera.pitch = meta.pitch;
-                (player, camera, Gameplay::new(mode, meta.inventory))
-            }
-            None => {
-                // Новый мир: игрок на ближайшей к началу координат суше.
-                let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
-                let player = Player::new(spawn);
-                let eye = player.eye_position();
-                (
-                    player,
-                    Camera::looking_at(eye, eye + Vec3::new(1.0, -0.2, 1.0)),
-                    Gameplay::new(GameMode::Survival, Inventory::default()),
-                )
-            }
-        };
-        if launch.creative {
-            gameplay.mode = GameMode::Creative;
-        }
+        let mut player = Player::new(welcome.position);
+        player.flying = welcome.flying;
+        let mut camera = Camera::looking_at(player.eye_position(), Vec3::ZERO);
+        camera.yaw = welcome.yaw;
+        camera.pitch = welcome.pitch;
         camera.fov_y = (settings.fov as f32).to_radians();
-        let spawn = saved_spawn.unwrap_or(player.position);
+        let state = &welcome.state;
+        let mut gameplay = Gameplay::new(state.mode, state.inventory.clone());
+        gameplay.cursor_stack = state.cursor_stack;
+        gameplay.craft_grid = state.craft_grid;
+        let mut vitals = Vitals::new(state.health, state.food);
+        vitals.air = state.air;
 
         let mut input = InputState::default();
         input.sensitivity = settings.sensitivity;
 
-        let mut state = Self {
+        let mut client = Self {
             window,
             renderer,
             world: World::default(),
-            name,
-            streamer: ChunkStreamer::new(settings.view_distance, storage.clone()),
-            storage,
+            name: welcome.world_name.clone(),
+            server,
+            link,
+            map_dir,
             seed,
+            streamer: ChunkStreamer::remote(settings.view_distance),
             light_scheduler: LightScheduler::default(),
             lod: LodStreamer::new(),
             decor_center: None,
@@ -690,20 +694,31 @@ impl State {
             player,
             input,
             gameplay,
-            clock,
-            weather,
+            clock: WorldClock {
+                seconds: welcome.clock,
+            },
+            time_frozen: false,
+            weather: welcome.weather.clone(),
             weather_view: WeatherView::new(seed),
+            strike: None,
             vitals,
-            entities: Entities::default(),
             particles: Particles::new(seed),
-            containers,
             open_container: None,
-            mobs,
-            farming: Farming::new(seed),
+            container: None,
+            snapshots: Snapshots::default(),
+            entities: Sampled::default(),
+            others: welcome.players.iter().cloned().collect(),
+            seq: 0,
+            acked: 0,
+            predicted: HashMap::new(),
+            teleport: 0,
+            last_move: Instant::now(),
+            pending_fall: None,
+            paused_sent: false,
+            disconnected: None,
             rng: SplitMix64(seed),
-            spawn,
-            bed,
             sleep: None,
+            leaving_bed: false,
             wake_fade: 0.0,
             damage_flash: 0.0,
             audio,
@@ -720,7 +735,6 @@ impl State {
             selection_changed: Instant::now(),
             notice: None,
             last_jump_press: None,
-            time_frozen: false,
             lod_highlight: false,
             generator: generator.clone(),
             map_scale: 4,
@@ -734,7 +748,6 @@ impl State {
             streaming_paused: false,
             retry_at: None,
             last_frame: Instant::now(),
-            last_autosave: Instant::now(),
             frame_stats: FrameStats::new(),
             frame_summary: None,
             world_memory: WorldMemory::default(),
@@ -752,12 +765,11 @@ impl State {
             render_stats: RenderStats::default(),
             initial_loading: Some(Instant::now()),
         };
-        state.apply_view_distance();
-        // Новый мир сразу получает метаданные: в списке миров виден его seed и режим.
-        if !restored {
-            state.save_meta();
+        if welcome.state.dead {
+            client.screen = Screen::Dead;
         }
-        state
+        client.apply_view_distance();
+        client
     }
 
     /// Окно, рендерер и настройки возвращаются в меню; мир, его потоки и задачи закрываются.
@@ -809,54 +821,15 @@ impl State {
         self.camera.z_far = fog_end * 1.5;
     }
 
-    /// Записывает изменённые чанки и состояние игрока при выходе. Блокирует до окончания записи.
+    /// Выход из мира: сервер узнаёт последнее положение игрока; встроенный сервер
+    /// сохраняет мир и останавливается (блокирует до окончания записи).
     fn save(&mut self) {
-        let started = Instant::now();
-        self.gameplay.close_inventory();
-        self.streamer.flush(&mut self.world);
-        if self.save_meta() {
-            tracing::info!(elapsed = ?started.elapsed(), "Мир сохранён");
+        if self.screen == Screen::Inventory {
+            self.act(Action::CloseInventory);
         }
-    }
-
-    /// Периодическое сохранение: чанки пишутся в потоке ввода-вывода, кадр не ждёт.
-    fn autosave(&mut self) {
-        if self.last_autosave.elapsed() < AUTOSAVE_INTERVAL {
-            return;
-        }
-        self.last_autosave = Instant::now();
-        self.streamer.save_loaded(&self.world);
-        self.save_meta();
-    }
-
-    fn save_meta(&self) -> bool {
-        let meta = WorldMeta {
-            seed: self.seed,
-            player_position: self.player.position,
-            yaw: self.camera.yaw,
-            pitch: self.camera.pitch,
-            flying: self.player.flying,
-            creative: self.gameplay.is_creative(),
-            inventory: self.gameplay.inventory.clone(),
-            world_time: self.clock.seconds,
-            health: self.vitals.health,
-            food: self.vitals.food,
-            spawn: self.spawn,
-            bed: self.bed,
-            weather: Some(self.weather.clone()),
-        };
-        if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
-            tracing::error!("Не удалось сохранить сундуки и печи: {err}");
-        }
-        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
-            tracing::error!("Не удалось сохранить прирученных животных: {err}");
-        }
-        match self.storage.save_meta(&meta) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::error!("Не удалось сохранить метаданные мира: {err}");
-                false
-            }
+        self.send_move();
+        if let Some(mut server) = self.server.take() {
+            server.stop();
         }
     }
 
@@ -884,14 +857,22 @@ impl State {
     }
 
     /// Переключение экрана: в игре курсор захвачен, в окнах — свободен, движение сбрасывается.
+    /// Пауза одиночной игры останавливает сервер (сетевую — нет).
     fn set_screen(&mut self, screen: Screen) {
         if self.screen == Screen::Inventory && screen != Screen::Inventory {
             self.gameplay.close_inventory();
             self.open_container = None;
+            self.container = None;
+            self.act(Action::CloseInventory);
             self.audio.play(Sound::InventoryClose);
         }
         if screen == Screen::Inventory && self.screen != Screen::Inventory {
             self.audio.play(Sound::InventoryOpen);
+        }
+        let paused = screen == Screen::Paused;
+        if paused != self.paused_sent {
+            self.paused_sent = paused;
+            self.link.send(ClientMessage::Pause(paused));
         }
         self.screen = screen;
         self.input.reset();
@@ -900,87 +881,22 @@ impl State {
         self.set_cursor_grab(screen == Screen::Playing);
     }
 
+    /// Блок сломан: у себя — сразу (крошки, звук), правила и добыча — на сервере.
     fn break_block(&mut self) {
         let Some(hit) = self.target.as_ref() else {
             return;
         };
-        let block = self.world.block(hit.block);
-        if block == BlockId::BEDROCK && !self.gameplay.is_creative() {
+        let pos = hit.block;
+        let block = self.world.block(pos);
+        if block == BlockId::AIR || (block == BlockId::BEDROCK && !self.gameplay.is_creative()) {
             return;
         }
-        let pos = hit.block;
-        let held = self
-            .gameplay
-            .inventory
-            .selected_stack()
-            .map(|stack| stack.item);
-        // Кровать и дверь ломаются целиком, добыча — одна.
-        let other = sleep::bed_at(&self.world, pos)
-            .map(|(head, foot, _)| if head == pos { foot } else { head })
-            .or_else(|| {
-                fixtures::door_at(&self.world, pos).map(|door| {
-                    if door.lower == pos {
-                        door.upper()
-                    } else {
-                        door.lower
-                    }
-                })
-            });
-        self.world.set_block(pos, BlockId::AIR);
         self.particles.break_block(pos, block);
-        if let Some(other) = other {
-            self.particles.break_block(other, self.world.block(other));
-            self.world.set_block(other, BlockId::AIR);
-        }
-        for stack in self.gameplay.on_block_broken(block, pos) {
-            self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
-        }
-        // Лестницы на боках и дверь сверху без опоры ломаются с добычей.
-        for cell in [Some(pos), other].into_iter().flatten() {
-            for attached in fixtures::supported_by(&self.world, cell) {
-                self.break_unsupported(attached);
-            }
-        }
-        // Растение, пшеница или факел без опоры снизу ломаются вместе с ней.
-        let above = pos + IVec3::Y;
-        let plant = self.world.block(above);
-        if plant.def().shape == BlockShape::Cross {
-            self.world.set_block(above, BlockId::AIR);
-            self.particles.break_block(above, plant);
-            for stack in self.gameplay.on_block_broken(plant, above) {
-                self.drop_item(above.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
-            }
-        }
-        for stack in self.containers.remove(pos) {
-            self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
-        }
         if let Some(material) = Material::of(block) {
             self.audio.play(Sound::Break(material));
         }
-        self.wear_held(gameplay::block_wear(block, held));
-    }
-
-    /// Блок, потерявший опору, ломается с добычей; дверь — целиком.
-    fn break_unsupported(&mut self, cell: IVec3) {
-        let block = self.world.block(cell);
-        if let Some(door) = fixtures::door_at(&self.world, cell) {
-            let upper = door.upper();
-            self.particles.break_block(upper, self.world.block(upper));
-            self.world.set_block(upper, BlockId::AIR);
-        }
-        self.world.set_block(cell, BlockId::AIR);
-        self.particles.break_block(cell, block);
-        for stack in self.gameplay.on_block_broken(block, cell) {
-            self.drop_item(cell.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
-        }
-    }
-
-    /// Износ инструмента в руке; сломанный исчезает со звуком.
-    fn wear_held(&mut self, amount: u16) {
-        if self.gameplay.wear_held(amount) {
-            self.audio.play(Sound::ToolBreak);
-            self.selection_changed = Instant::now();
-        }
+        let seq = self.act(Action::Break(pos));
+        self.predict(pos, BlockId::AIR, seq);
     }
 
     /// Что открыто в верхней части окна инвентаря.
@@ -989,8 +905,9 @@ impl State {
     }
 
     fn station_view(&self) -> Option<StationView> {
-        if let Some(container) = self.open_container.and_then(|pos| self.containers.get(pos)) {
-            return Some(match container {
+        if self.open_container.is_some() {
+            // Пока сервер не прислал содержимое — пустой сундук или печь.
+            return self.container.as_ref().map(|container| match container {
                 Container::Chest(slots) => StationView::Chest(**slots),
                 Container::Furnace(furnace) => StationView::Furnace {
                     slots: furnace.slots,
@@ -1012,35 +929,29 @@ impl State {
         })
     }
 
-    /// Печи горят и в паузе инвентаря; при смене огня блок меняется на горящий или потухший.
-    fn update_containers(&mut self, dt: f32) {
-        for (pos, lit) in self.containers.tick(dt) {
-            let block = self.world.block(pos);
-            if block == BlockId::FURNACE || block == BlockId::FURNACE_LIT {
-                let next = if lit {
-                    BlockId::FURNACE_LIT
-                } else {
-                    BlockId::FURNACE
-                };
-                self.world.set_block(pos, next);
-            }
+    /// Куда смотрит игрок — для действий на сервере.
+    fn aim(&self) -> Aim {
+        Aim {
+            eye: self.camera.position,
+            forward: self.camera.forward(),
+            block: self.target.as_ref().map(|hit| (hit.block, hit.normal)),
         }
     }
 
-    /// Покормить пшеницей животное под прицелом, если оно ближе блока. `true` — съело.
-    fn feed_mob(&mut self) -> bool {
-        let Some(item) = self
-            .gameplay
-            .inventory
-            .selected_stack()
-            .map(|stack| stack.item)
-        else {
-            return false;
-        };
+    /// Моб под прицелом, если он ближе блока под прицелом.
+    fn aimed_mob(&self) -> Option<MobView> {
         let (origin, direction) = (self.camera.position, self.camera.forward());
-        let Some((index, distance)) = self.mobs.raycast(origin, direction, REACH) else {
-            return false;
-        };
+        let (mob, distance) = self
+            .entities
+            .mobs
+            .iter()
+            .filter_map(|mob| {
+                let (min, max) = mob.aabb();
+                ray_box(origin, direction, min, max)
+                    .filter(|&t| t <= REACH)
+                    .map(|t| (*mob, t))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
         let block_distance = self.target.as_ref().and_then(|hit| {
             ray_box(
                 origin,
@@ -1049,197 +960,62 @@ impl State {
                 hit.block.as_vec3() + Vec3::ONE,
             )
         });
-        if block_distance.is_some_and(|block| block < distance) || !self.mobs.feed(index, item) {
-            return false;
-        }
-        self.gameplay.consume_placed();
-        self.audio.play(Sound::Eat);
-        let mob = &self.mobs.list[index];
-        self.particles
-            .hearts(mob.position + Vec3::Y * mob.size().1, 4);
-        true
+        block_distance
+            .is_none_or(|block| block >= distance)
+            .then_some(mob)
     }
 
-    /// Правая кнопка: животное ест пшеницу, дверь открывается или закрывается, кровать —
-    /// сон, сундук и печь открываются, верстак открывает крафт 3×3, еда съедается (если
-    /// голоден), иначе ставится блок.
-    fn use_item(&mut self) {
-        if self.feed_mob() {
-            return;
-        }
-        if let Some(hit) = &self.target
-            && let Some(door) = fixtures::door_at(&self.world, hit.block)
-        {
-            fixtures::toggle_door(&mut self.world, door);
-            self.audio.play(Sound::Hit(Material::Wood));
-            return;
-        }
-        let targeted = self.target.as_ref().map(|hit| self.world.block(hit.block));
-        if let Some(hit) = &self.target
-            && let Some((head, _, facing)) = sleep::bed_at(&self.world, hit.block)
-        {
-            self.use_bed(head, facing);
-            return;
-        }
-        if let (Some(hit), Some(block)) = (&self.target, targeted)
-            && has_container(block)
-        {
-            let pos = hit.block;
-            self.containers.open(pos, block);
-            self.set_screen(Screen::Inventory);
-            self.open_container = Some(pos);
-            return;
-        }
-        if targeted == Some(BlockId::CRAFTING_TABLE) && !self.gameplay.is_creative() {
-            self.set_screen(Screen::Inventory);
-            self.gameplay.open_crafting(3);
-            return;
-        }
+    /// Покормить пшеницей животное под прицелом. `true` — просьба ушла на сервер.
+    fn feed_mob(&mut self) -> bool {
         let held = self
             .gameplay
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
-        let aimed = self.target.as_ref().map(|hit| (hit.block, hit.normal));
-        match (held.map(|item| item.def().kind), aimed) {
-            // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
-            (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
-                if normal != IVec3::NEG_Y && farming::till(&mut self.world, pos) {
-                    self.audio.play(Sound::Place(Material::Earth));
-                    self.wear_held(1);
-                }
-                return;
-            }
-            (Some(ItemKind::Seed(crop)), Some((pos, normal))) => {
-                if normal == IVec3::Y && farming::plant(&mut self.world, pos, crop) {
-                    self.gameplay.consume_placed();
-                    self.audio.play(Sound::Place(Material::Plant));
-                }
-                return;
-            }
-            _ => {}
+        if held != Some(ItemId::WHEAT) {
+            return false;
         }
-        if let Some(stack) = self.gameplay.inventory.selected_stack()
-            && let ItemKind::Food(nourishment) = stack.item.def().kind
+        match self.aimed_mob() {
+            Some(mob) if mob.kind.is_passive() => {
+                self.act(Action::FeedMob(mob.id));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Правая кнопка. Решает сервер (дверь, кровать, сундук, верстак, мотыга, семена, еда,
+    /// блок); здесь — то, что видно сразу: окно сундука или верстака, поставленный блок.
+    fn use_item(&mut self) {
+        if self.feed_mob() {
+            return;
+        }
+        let aim = self.aim();
+        let seq = self.act(Action::Use(aim));
+        let Some((pos, _)) = aim.block else {
+            return;
+        };
+        let block = self.world.block(pos);
+        if fixtures::door_at(&self.world, pos).is_some()
+            || sleep::bed_at(&self.world, pos).is_some()
         {
-            if !self.gameplay.is_creative() && self.vitals.is_hungry() {
-                self.gameplay.inventory.take_selected();
-                self.vitals.eat(nourishment);
-                self.audio.play(Sound::Eat);
-            }
             return;
         }
-        self.place_block();
+        if has_container(block) {
+            self.set_screen(Screen::Inventory);
+            self.open_container = Some(pos);
+            return;
+        }
+        if block == BlockId::CRAFTING_TABLE && !self.gameplay.is_creative() {
+            self.set_screen(Screen::Inventory);
+            self.gameplay.open_crafting(3);
+            return;
+        }
+        self.predict_place(seq);
     }
 
-    /// Кровать — точка возрождения; ночью или в грозу, если рядом нет монстров, —
-    /// сон до утра.
-    fn use_bed(&mut self, head: IVec3, facing: Facing) {
-        let new_spawn = self.bed != Some(head);
-        self.bed = Some(head);
-        if !self.clock.is_night() && self.weather.thunder() <= 0.0 {
-            self.notify(if new_spawn {
-                "Точка возрождения установлена. Спать можно только ночью"
-            } else {
-                "Спать можно только ночью или в грозу"
-            });
-            return;
-        }
-        let monsters = self
-            .mobs
-            .list
-            .iter()
-            .filter(|mob| !mob.kind.is_passive())
-            .map(|mob| mob.position);
-        if !self.gameplay.is_creative() && sleep::monsters_near(head, monsters) {
-            self.notify("Рядом монстры — уснуть не получится");
-            return;
-        }
-        if new_spawn {
-            self.notify("Точка возрождения установлена");
-        }
-        self.sleep = Some(Sleep::new(head, facing));
-        self.player.velocity = Vec3::ZERO;
-        self.attack_held = false;
-        self.mining = None;
-    }
-
-    /// Встать с кровати: после сна — утро и ясная погода, иначе просто подъём.
-    fn wake_up(&mut self, slept: bool) {
-        let Some(sleep) = self.sleep.take() else {
-            return;
-        };
-        if slept {
-            let night_start = self.clock.seconds;
-            self.clock.sleep_until_morning();
-            // Пшеница растёт и пока игрок спит.
-            let slept_for = (self.clock.seconds - night_start) as f32;
-            self.farming
-                .catch_up(&mut self.world, &[sleep.head], slept_for);
-            if self.weather.rain() > 0.0 {
-                self.weather.set(Sky::Clear);
-            }
-        }
-        self.wake_fade = sleep.fade();
-        if sleep::bed_at(&self.world, sleep.head).is_some() {
-            self.player
-                .teleport(sleep::bed_exit(&self.world, sleep.head, sleep.facing));
-        }
-    }
-
-    /// Кровать ставится изножьем в `foot`, изголовьем от игрока.
-    fn place_bed(&mut self, foot: IVec3) {
-        let forward = self.camera.forward();
-        let facing = Facing::from_direction(forward.x, forward.z);
-        let head = foot + sleep::step(facing);
-        let loaded = [foot, head]
-            .into_iter()
-            .all(|cell| self.streamer.is_loaded(column_of(ChunkPos::split(cell).0)));
-        let blocks_player =
-            self.player.intersects_block(foot) || self.player.intersects_block(head);
-        if !loaded || blocks_player || !sleep::can_place_bed(&self.world, foot, facing) {
-            self.notify("Для кровати нужно два свободных блока на твёрдом полу");
-            return;
-        }
-        sleep::place_bed(&mut self.world, foot, facing);
-        self.gameplay.consume_placed();
-        if let Some(material) = Material::of(BlockId::BED) {
-            self.audio.play(Sound::Place(material));
-        }
-    }
-
-    /// Дверь ставится нижней половиной в `lower`, закрытой к игроку.
-    fn place_door(&mut self, lower: IVec3) {
-        let forward = self.camera.forward();
-        let facing = Facing::from_direction(forward.x, forward.z);
-        let upper = lower + IVec3::Y;
-        let loaded = [lower, upper]
-            .into_iter()
-            .all(|cell| self.streamer.is_loaded(column_of(ChunkPos::split(cell).0)));
-        let blocks_player =
-            self.player.intersects_block(lower) || self.player.intersects_block(upper);
-        if !loaded || blocks_player || !fixtures::can_place_door(&self.world, lower) {
-            self.notify("Для двери нужно два свободных блока на твёрдом полу");
-            return;
-        }
-        fixtures::place_door(&mut self.world, lower, facing);
-        self.gameplay.consume_placed();
-        self.audio.play(Sound::Place(Material::Wood));
-    }
-
-    /// Лестница ставится на бок стены `wall`, в клетку `cell` перед ним.
-    fn place_ladder(&mut self, wall: IVec3, cell: IVec3) {
-        let loaded = self.streamer.is_loaded(column_of(ChunkPos::split(cell).0));
-        let Some(ladder) = fixtures::ladder_for(&self.world, wall, cell).filter(|_| loaded) else {
-            self.notify("Лестницу ставят на бок сплошного блока");
-            return;
-        };
-        self.world.set_block(cell, ladder);
-        self.gameplay.consume_placed();
-        self.audio.play(Sound::Place(Material::Wood));
-    }
-
-    fn place_block(&mut self) {
+    /// Обычный блок встаёт сразу, до ответа сервера; кровать, дверь и лестница — по ответу.
+    fn predict_place(&mut self, seq: u32) {
         let Some(hit) = self.target.as_ref() else {
             return;
         };
@@ -1247,15 +1023,12 @@ impl State {
             return;
         };
         // Нулевая нормаль — камера внутри блока; ставить некуда.
-        if hit.normal != IVec3::ZERO {
-            let (wall, cell) = (hit.block, hit.block + hit.normal);
-            match block.def().shape {
-                BlockShape::Bed { .. } => return self.place_bed(cell),
-                BlockShape::Door { .. } => return self.place_door(cell),
-                BlockShape::Ladder { .. } => return self.place_ladder(wall, cell),
-                _ => {}
-            }
-        } else if block.base() != block {
+        if hit.normal == IVec3::ZERO
+            || matches!(
+                block.def().shape,
+                BlockShape::Bed { .. } | BlockShape::Door { .. } | BlockShape::Ladder { .. }
+            )
+        {
             return;
         }
         // Полублок на верх такого же полублока — вместе целый блок.
@@ -1263,15 +1036,21 @@ impl State {
             Some(full) if hit.normal == IVec3::Y && self.world.block(hit.block) == block => {
                 (hit.block, full)
             }
-            // Нулевая нормаль — камера внутри блока; ставить некуда.
             _ => (hit.block + hit.normal, block),
         };
-        let target_loaded = self
+        let loaded = self
             .streamer
             .is_loaded(column_of(ChunkPos::split(target).0));
-        let blocks_player = block.is_solid() && self.player.intersects_block(target);
-        if hit.normal != IVec3::ZERO && target_loaded && !blocks_player {
-            self.world.set_block(target, block);
+        let blocks_player = block.is_solid()
+            && (self.player.intersects_block(target)
+                || self
+                    .entities
+                    .players
+                    .iter()
+                    .any(|other| Player::new(other.position).intersects_block(target)));
+        let replaceable = target == hit.block || !self.world.block(target).is_solid();
+        if loaded && replaceable && !blocks_player {
+            self.predict(target, block, seq);
             self.gameplay.consume_placed();
             if let Some(material) = Material::of(block) {
                 self.audio.play(Sound::Place(material));
@@ -1283,6 +1062,7 @@ impl State {
         if let Some(hit) = self.target.as_ref() {
             let block = self.world.block(hit.block);
             self.gameplay.pick_block(block);
+            self.act(Action::PickBlock(block));
             self.selection_changed = Instant::now();
         }
     }
@@ -1302,8 +1082,9 @@ impl State {
         };
         if self.gameplay.inventory.selected != slot {
             self.audio.play(Sound::SlotSwitch);
+            self.gameplay.inventory.selected = slot;
+            self.act(Action::SelectSlot(slot as u8));
         }
-        self.gameplay.inventory.selected = slot;
         self.selection_changed = Instant::now();
         true
     }
@@ -1345,11 +1126,17 @@ impl State {
                     (InventoryTarget::Outside, _) if self.gameplay.cursor_stack.is_none() => {
                         self.set_screen(Screen::Playing);
                     }
-                    (InventoryTarget::Container(slot), Some(pos)) => {
-                        self.containers
-                            .click(pos, slot, &mut self.gameplay.cursor_stack, button);
+                    (InventoryTarget::Container(slot), Some(_)) => {
+                        if let Some(container) = &mut self.container {
+                            container.click(slot, &mut self.gameplay.cursor_stack, button);
+                        }
+                        self.act(Action::InventoryClick { target, button });
                     }
-                    _ => self.gameplay.inventory_click(target, button),
+                    (InventoryTarget::Panel | InventoryTarget::Outside, _) => {}
+                    _ => {
+                        self.gameplay.inventory_click(target, button);
+                        self.act(Action::InventoryClick { target, button });
+                    }
                 }
             }
             Screen::Dead => {
@@ -1451,33 +1238,19 @@ impl State {
         })
     }
 
+    /// Погода — на сервере; осадки у игрока (по биому или выбранные) — здесь.
     fn change_weather(&mut self, change: WeatherChange) {
         match change {
-            WeatherChange::Sky(step) => {
-                self.weather.cycle_by(step);
-            }
-            WeatherChange::Strength(step) => self.weather.adjust_strength(step),
-            WeatherChange::Duration(step) => self.weather.adjust_remaining(step),
-            WeatherChange::ToggleLock => self.weather.locked = !self.weather.locked,
             WeatherChange::Precipitation(step) => self.weather_view.cycle_precipitation(step),
-            WeatherChange::Strike => self.weather.request_strike(),
+            change => {
+                self.act(Action::Creative(CreativeCommand::Weather(change)));
+            }
         }
     }
 
+    /// Режим меняет сервер; полёт выключается, когда приходит выживание.
     fn toggle_mode(&mut self) {
-        self.gameplay.mode = match self.gameplay.mode {
-            GameMode::Survival => GameMode::Creative,
-            GameMode::Creative => {
-                self.player.flying = false;
-                self.player.noclip = false;
-                GameMode::Survival
-            }
-        };
-        let name = match self.gameplay.mode {
-            GameMode::Survival => "Режим: выживание",
-            GameMode::Creative => "Режим: творческий",
-        };
-        self.notify(name);
+        self.act(Action::ToggleMode);
     }
 
     fn notify(&mut self, text: impl Into<String>) {
@@ -1515,23 +1288,16 @@ impl State {
                 };
                 self.notify(text);
             }
+            // Время и погода — общие для всех игроков: меняет сервер, подсказку присылает он же.
             KeyCode::KeyT => {
-                let phase = self.clock.skip_to_next_phase();
-                self.notify(phase);
+                self.act(Action::Creative(CreativeCommand::NextDayPhase));
             }
             KeyCode::KeyG => {
-                self.time_frozen = !self.time_frozen;
-                let text = if self.time_frozen {
-                    "Время остановлено"
-                } else {
-                    "Время идёт"
-                };
-                self.notify(text);
+                self.act(Action::Creative(CreativeCommand::ToggleTimeFrozen));
             }
             KeyCode::KeyH => self.teleport_to_surface(),
             KeyCode::KeyR => {
-                let sky = self.weather.cycle();
-                self.notify(format!("Погода: {}", sky.name()));
+                self.act(Action::Creative(CreativeCommand::CycleWeather));
             }
             KeyCode::KeyL => {
                 self.lod_highlight = !self.lod_highlight;
@@ -1624,7 +1390,10 @@ impl State {
             "map_{}_{}_x{}.png",
             view.center.x, view.center.y, view.scale
         );
-        let path = self.storage.root().join(&name);
+        if let Err(err) = std::fs::create_dir_all(&self.map_dir) {
+            tracing::error!("Не удалось создать каталог для карты: {err}");
+        }
+        let path = self.map_dir.join(&name);
         match map::save_png(&path, view.size, pixels) {
             Ok(()) => self.notify(format!("Карта сохранена: {name}")),
             Err(err) => tracing::error!("Не удалось сохранить карту: {err}"),
@@ -1737,6 +1506,8 @@ impl State {
             self.renderer.set_lod_clip(middle, edge, blend);
         }
         self.apply_task_results();
+        // Сгенерированные столбцы ждут изменений игроков с сервера.
+        self.send_column_requests();
 
         self.light_scheduler.dispatch(
             &mut self.world,
@@ -1917,14 +1688,16 @@ impl State {
         if self.screen == Screen::Playing {
             self.input.apply_mouse_look(&mut self.camera);
         }
+        self.poll_server();
         // Пауза останавливает игрока; пока столбец под ним не загружен, мир под ним пуст.
+        // Время и погоду ведёт сервер, здесь они только идут между его снимками.
         let ground_column = column_of(ChunkPos::split(self.player.position.floor().as_ivec3()).0);
         let dt = frame_time.as_secs_f32().min(MAX_FRAME_DT);
         if self.screen != Screen::Paused {
             if !self.time_frozen {
                 self.clock.advance(dt);
             }
-            let strike = self.weather.update(dt);
+            let strike = self.strike.take();
             self.weather_view.update(
                 dt,
                 &self.weather,
@@ -1933,17 +1706,11 @@ impl State {
                 self.player.eye_position(),
                 &mut self.audio,
             );
-            self.update_containers(dt);
-            self.farming.update(
-                &mut self.world,
-                &[self.player.position.floor().as_ivec3()],
-                dt,
-            );
             if let Some(sleep) = &mut self.sleep {
+                sleep.update(dt);
                 let movement = self.input.movement();
-                let leaving = movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump;
-                if sleep.update(dt) || leaving {
-                    self.wake_up(!leaving);
+                if movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump {
+                    self.leave_bed();
                 }
             } else if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
@@ -1961,12 +1728,13 @@ impl State {
                     }
                 }
                 self.play_footsteps(before);
-                self.update_vitals(dt);
+                self.land();
             }
-            self.update_entities(dt);
-            self.update_mobs(dt);
+            self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
+            self.mob_hearts(dt);
             self.update_particles(dt);
         }
+        self.send_move_if_due();
         self.audio.update(dt);
         if self.sleep.is_none() {
             self.wake_fade = sleep::wake_fade(self.wake_fade, dt);
@@ -2009,7 +1777,6 @@ impl State {
         self.renderer
             .set_weather(self.weather_view.strips(self.camera.position, underwater));
         self.update_world();
-        self.autosave();
         let world_done = Instant::now();
 
         self.target = (self.screen == Screen::Playing && self.sleep.is_none())
@@ -2116,161 +1883,50 @@ impl State {
         }
     }
 
-    /// Здоровье и сытость: урон от падения, воды, лавы и голода; смерть открывает свой экран.
-    fn update_vitals(&mut self, dt: f32) {
-        self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
-        let fall = self.player.take_fall_distance();
-        if let Some(fall) = fall {
-            let feet = self.player.position;
-            let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
-            self.particles.landing(feet, below, fall);
-            if fall > LANDING_SOUND_HEIGHT
-                && let Some(material) = Material::of(below)
-            {
-                self.audio.play(Sound::Land(material));
-            }
-        }
-        if self.gameplay.is_creative() {
+    /// Приземление: пыль и звук — сразу; урон считает сервер по высоте из `Move`.
+    fn land(&mut self) {
+        let Some(fall) = self.player.take_fall_distance() else {
             return;
-        }
-
-        let movement = self.input.movement();
-        let moving = movement.forward != 0.0 || movement.strafe != 0.0;
-        let exposure = Exposure {
-            moving,
-            sprinting: moving && movement.sprint,
-            head_in_water: self.player.head_in_water(&self.world),
-            in_lava: self.player.in_lava(&self.world),
         };
-        let mut damage = self.vitals.tick(dt, exposure);
-        if let Some(distance) = fall {
-            let fall_damage = self.vitals.land(distance);
-            if fall_damage > 0.0 {
-                self.audio.play(Sound::HurtHeavy);
-            }
-            damage += fall_damage;
+        let feet = self.player.position;
+        let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
+        self.particles.landing(feet, below, fall);
+        if fall > LANDING_SOUND_HEIGHT
+            && let Some(material) = Material::of(below)
+        {
+            self.audio.play(Sound::Land(material));
         }
-        if damage > 0.0 {
-            self.damage_flash = 0.35;
-        }
-        if self.vitals.is_dead() {
-            // Всё, что было при себе, рассыпается на месте смерти.
-            let position = self.player.position + Vec3::Y;
-            for stack in self.gameplay.take_all_items() {
-                self.drop_item(position, stack, Vec3::Y * 4.0);
-            }
-            self.set_screen(Screen::Dead);
-        }
-    }
-
-    /// Предмет выпадает в мир с небольшим случайным разлётом.
-    fn drop_item(&mut self, position: Vec3, stack: ItemStack, velocity: Vec3) {
-        let mut jitter = || ((self.rng.next() % 1000) as f32 / 1000.0 - 0.5) * 2.0;
-        let spread = Vec3::new(jitter(), 0.0, jitter());
-        self.entities.spawn_item(position, stack, velocity + spread);
+        self.pending_fall = Some(self.pending_fall.map_or(fall, |pending| pending.max(fall)));
     }
 
     /// `Q`: выбросить предмет из выбранного слота вперёд.
     fn throw_selected(&mut self) {
-        if let Some(item) = self.gameplay.inventory.take_selected() {
-            let forward = self.camera.forward();
-            let position = self.camera.position + forward * 0.5 - Vec3::Y * 0.3;
-            self.drop_item(
-                position,
-                ItemStack::new(item, 1),
-                forward * 6.0 + Vec3::Y * 1.5,
-            );
+        if self.gameplay.inventory.take_selected().is_some() {
+            let aim = self.aim();
+            self.act(Action::Throw(aim));
             self.audio.play(Sound::Throw);
-        }
-    }
-
-    /// Физика выпавших предметов и подбор тех, что долетели до игрока.
-    fn update_entities(&mut self, dt: f32) {
-        let collector = (self.screen != Screen::Dead).then(|| self.player.position + Vec3::Y * 0.9);
-        let mut reachable = self.entities.update(&self.world, dt, &[collector]);
-        // С конца, чтобы удаление не сдвигало ещё не обработанные индексы.
-        reachable.sort_unstable_by(|a, b| b.cmp(a));
-        for (index, _) in reachable {
-            let stack = self.entities.items[index].stack;
-            let leftover = self.gameplay.inventory.add_stack(stack);
-            if leftover < stack.count {
-                self.audio.play(Sound::Pickup);
-            }
-            if leftover == 0 {
-                self.entities.items.swap_remove(index);
-            } else {
-                self.entities.items[index].stack.count = leftover;
-            }
         }
     }
 
     /// Удар по мобу под прицелом, если он ближе блока. `false` — мобов на прицеле нет.
     fn attack_mob(&mut self) -> bool {
-        let (origin, direction) = (self.camera.position, self.camera.forward());
-        let Some((index, distance)) = self.mobs.raycast(origin, direction, REACH) else {
+        let Some(mob) = self.aimed_mob() else {
             return false;
         };
-        let block_distance = self.target.as_ref().and_then(|hit| {
-            ray_box(
-                origin,
-                direction,
-                hit.block.as_vec3(),
-                hit.block.as_vec3() + Vec3::ONE,
-            )
-        });
-        if block_distance.is_some_and(|block| block < distance) {
-            return false;
-        }
-        let held = self
-            .gameplay
-            .inventory
-            .selected_stack()
-            .map(|stack| stack.item);
-        if self.mobs.list[index].hurt(gameplay::attack_damage(held), origin) {
-            self.audio.play(Sound::Hurt);
-            self.wear_held(gameplay::attack_wear(held));
-        }
+        self.act(Action::AttackMob(mob.id));
         true
     }
 
-    /// Мобы: их ИИ и физика, удары по игроку, добыча с убитых.
-    fn update_mobs(&mut self, dt: f32) {
-        let alive = self.screen != Screen::Dead && !self.gameplay.is_creative();
-        let players = [(self.player.position, alive)];
-        let context = MobContext {
-            players: &players,
-            daylight: self.daylight(),
-        };
-        let events = self.mobs.update(&self.world, dt, context);
-        if !events.hits.is_empty() {
-            self.wake_up(false);
-        }
-        for birth in &events.births {
-            self.particles.hearts(*birth + Vec3::Y * 0.6, 7);
-        }
-        // Над влюблёнными изредка всплывают сердечки.
-        for mob in self.mobs.list.iter().filter(|mob| mob.love > 0.0) {
-            if (self.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
-                let height = mob.size().1;
+    /// Над влюблёнными животными изредка всплывают сердечки.
+    fn mob_hearts(&mut self, dt: f32) {
+        for index in 0..self.entities.mobs.len() {
+            let mob = self.entities.mobs[index];
+            if mob.love && (self.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
+                let height = mob.kind.size().1 * mob.scale();
                 self.particles.hearts(mob.position + Vec3::Y * height, 1);
             }
         }
-        for (_, damage, direction) in events.hits {
-            self.vitals.health = (self.vitals.health - damage).max(0.0);
-            self.damage_flash = 0.35;
-            self.player.velocity += direction * 6.0 + Vec3::Y * 4.0;
-            self.audio.play(Sound::Hurt);
-        }
-        let mut puffs: Vec<Vec3> = Vec::new();
-        for (position, stack) in events.drops {
-            if !puffs.contains(&position) {
-                puffs.push(position);
-                self.particles.puff(position + Vec3::Y * 0.5);
-            }
-            self.drop_item(position, stack, Vec3::Y * 3.0);
-        }
     }
-
     /// Освещённость точки с учётом времени суток — для спрайтов и моделей.
     fn brightness_at(&self, position: Vec3) -> f32 {
         let light = self.world.light_at(position.floor().as_ivec3());
@@ -2281,14 +1937,13 @@ impl State {
 
     fn mob_models(&self) -> Vec<ModelBox> {
         let mut boxes = Vec::new();
-        for mob in &self.mobs.list {
+        for mob in &self.entities.mobs {
             let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
             mob_boxes(mob, brightness, &mut boxes);
         }
         boxes
     }
 
-    /// Спрайты выпавших предметов с освещением в их точке.
     /// Частицы: физика, источники вокруг камеры, брызги дождя.
     fn update_particles(&mut self, dt: f32) {
         let camera = self.player.eye_position();
@@ -2312,6 +1967,7 @@ impl State {
             .collect()
     }
 
+    /// Спрайты выпавших предметов с освещением в их точке.
     fn item_sprites(&self) -> Vec<Sprite> {
         self.entities
             .items
@@ -2321,7 +1977,7 @@ impl State {
                 Sprite {
                     center: item.position + Vec3::Y * (0.12 + bob),
                     half_size: 0.22,
-                    layer: item.stack.item.icon_layer(),
+                    layer: item.item.icon_layer(),
                     brightness: self.brightness_at(item.position),
                 }
             })
@@ -2329,28 +1985,9 @@ impl State {
     }
 
     fn respawn(&mut self) {
-        self.vitals = Vitals::default();
-        let position = self.bed_spawn().unwrap_or(self.spawn);
-        self.player.teleport(position);
+        self.act(Action::Respawn);
         self.damage_flash = 0.0;
         self.set_screen(Screen::Playing);
-    }
-
-    /// Где возродиться у кровати; `None` — кровати нет (сломана), тогда у точки мира.
-    /// Пока столбец кровати не загружен, игрок появляется на ней — физика ждёт загрузки.
-    fn bed_spawn(&mut self) -> Option<Vec3> {
-        let head = self.bed?;
-        if !self.streamer.is_loaded(column_of(ChunkPos::split(head).0)) {
-            return Some(sleep::bed_top(head));
-        }
-        match sleep::bed_at(&self.world, head) {
-            Some((head, _, facing)) => Some(sleep::bed_exit(&self.world, head, facing)),
-            None => {
-                self.bed = None;
-                self.notify("Кровать не найдена — возрождение в начале мира");
-                None
-            }
-        }
     }
 
     /// Добыча в выживании: пока кнопка зажата и прицел на том же блоке, растёт прогресс;
@@ -2706,6 +2343,8 @@ impl State {
                     self.notify(text);
                 } else if steps != 0 {
                     self.gameplay.scroll_hotbar(steps);
+                    let slot = self.gameplay.inventory.selected as u8;
+                    self.act(Action::SelectSlot(slot));
                     self.selection_changed = Instant::now();
                     self.audio.play(Sound::SlotSwitch);
                 }
@@ -2777,6 +2416,9 @@ impl ApplicationHandler for App {
                 }
                 if state.retry_at.is_none() && !state.vsync {
                     state.redraw();
+                    if state.disconnected.is_some() {
+                        self.leave_world();
+                    }
                     event_loop.set_control_flow(ControlFlow::Poll);
                     return;
                 }
@@ -2805,6 +2447,7 @@ impl ApplicationHandler for App {
         match self.mode.as_mut() {
             None => {}
             Some(Mode::Game(state)) => match state.window_event(event) {
+                Request::None if state.disconnected.is_some() => self.leave_world(),
                 Request::None => {}
                 Request::ToMenu => self.leave_world(),
                 Request::Exit => event_loop.exit(),

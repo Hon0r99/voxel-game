@@ -1,10 +1,8 @@
 //! Сеть: сообщения клиента и сервера и подключения между ними. Подключение внутри процесса
 //! (одиночная игра) — пара каналов без сериализации.
 
-// Клиент начнёт пользоваться подключением на этапе MP5 (docs/multiplayer-plan.md).
-#![allow(dead_code)]
-
 pub mod protocol;
+pub mod snapshots;
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},

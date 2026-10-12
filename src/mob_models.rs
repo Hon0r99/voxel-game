@@ -2,10 +2,7 @@
 
 use glam::{Mat4, Vec3};
 
-use crate::{
-    renderer::ModelBox,
-    simulation::mobs::{Mob, MobKind},
-};
+use crate::{net::protocol::MobView, renderer::ModelBox, simulation::mobs::MobKind};
 
 /// Часть модели в координатах моба (блоки, перед — по −Z); качается вокруг своего верхнего края.
 struct Part {
@@ -173,7 +170,7 @@ const ZOMBIE_PARTS: [Part; 8] = [
 ];
 
 /// Параллелепипеды моба в мире с освещением `brightness`.
-pub fn mob_boxes(mob: &Mob, brightness: f32, out: &mut Vec<ModelBox>) {
+pub fn mob_boxes(mob: &MobView, brightness: f32, out: &mut Vec<ModelBox>) {
     let parts: &[Part] = match mob.kind {
         MobKind::Pig => &PIG_PARTS,
         MobKind::Sheep => &SHEEP_PARTS,

@@ -12,6 +12,7 @@ use super::*;
 use crate::{
     net::protocol::{Action, Aim},
     storage::{decode_column, tests::TempDir},
+    streaming::column_of,
     world::{WORLD_MAX_Y, WORLD_MIN_Y, block::BlockId},
 };
 
@@ -255,4 +256,94 @@ fn names_are_safe_file_names() {
     assert!(!valid_name("../world"));
     assert!(!valid_name("a b"));
     assert!(!valid_name("очень_длинное_имя_игрока"));
+}
+
+/// Сервер в своём потоке и клиент, который, как игра, генерирует столбцы сам и спрашивает
+/// у сервера их изменения.
+#[test]
+fn threaded_server_serves_a_generating_client() {
+    use crate::{
+        app::handshake,
+        streaming::{WorldJobResult, spawn_world_tasks},
+    };
+
+    let dir = TempDir::new();
+    let mut server = ServerHandle::start(ServerConfig {
+        dir: dir.0.clone(),
+        seed: 3,
+        creative: false,
+        owner: Some("Хозяин".into()),
+        world_threads: 2,
+    })
+    .unwrap();
+    let link = server.connect_local();
+    let welcome = handshake(&link, "Хозяин").unwrap();
+    assert_eq!(welcome.state.mode, GameMode::Survival);
+
+    let generator = Arc::new(TerrainGenerator::new(welcome.seed));
+    assert_eq!(welcome.fingerprint, generator.fingerprint());
+    let tasks = spawn_world_tasks(generator);
+    let mut world = World::default();
+    let mut streamer = ChunkStreamer::remote(2);
+    streamer.update(&mut world, &tasks, welcome.position);
+    let started = Instant::now();
+    while streamer.loaded_columns() < 13 {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "мир не загрузился"
+        );
+        while let Some(WorldJobResult::Generated { column, chunks }) =
+            tasks.recv_timeout(Duration::from_millis(1))
+        {
+            streamer.on_generated(&mut world, column, chunks);
+        }
+        for column in streamer.take_requests() {
+            link.send(ClientMessage::RequestColumn(column));
+        }
+        while let Some(message) = link.try_recv().unwrap() {
+            if let ServerMessage::Column { column, data } = message {
+                let stored = if data.is_empty() {
+                    Vec::new()
+                } else {
+                    decode_column(column, &data).unwrap()
+                };
+                streamer.on_remote_column(&mut world, column, stored);
+            }
+        }
+    }
+
+    // Выживание: ломается земля под ногами, сервер подтверждает воздух.
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = (WORLD_MIN_Y..WORLD_MAX_Y)
+        .rev()
+        .map(|y| IVec3::new(feet.x, y, feet.z))
+        .find(|cell| world.block(*cell).is_solid())
+        .unwrap();
+    link.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Break(ground),
+    });
+    let started = Instant::now();
+    let blocks = loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "нет подтверждения"
+        );
+        if let Some(ServerMessage::Ack { seq: 1, blocks }) =
+            link.recv_timeout(Duration::from_millis(50)).unwrap()
+        {
+            break blocks;
+        }
+    };
+    assert_eq!(blocks, vec![(ground, BlockId::AIR)]);
+    drop(link);
+    server.stop();
+
+    // Остановка сохранила правку.
+    let storage = WorldStorage::open(&dir.0).unwrap();
+    let column = column_at(ground.as_vec3());
+    let (chunk_pos, local) = ChunkPos::split(ground);
+    let chunks = storage.load_column(column).unwrap();
+    let (_, chunk) = chunks.iter().find(|(pos, _)| *pos == chunk_pos).unwrap();
+    assert_eq!(chunk.get_local(local), BlockId::AIR);
 }

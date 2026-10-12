@@ -11,7 +11,7 @@ use crate::{
     net::protocol::MobView,
     world::{
         WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, lighting,
-        noise::SplitMix64, raycast::ray_box,
+        noise::SplitMix64,
     },
 };
 
@@ -533,12 +533,14 @@ impl Mobs {
     }
 
     /// Ближайший моб на луче и расстояние до него.
+    #[cfg(test)]
     pub fn raycast(
         &self,
         origin: Vec3,
         direction: Vec3,
         max_distance: f32,
     ) -> Option<(usize, f32)> {
+        use crate::world::raycast::ray_box;
         self.list
             .iter()
             .enumerate()
