@@ -202,6 +202,7 @@ fn source(texture: TextureId) -> Option<Source> {
         CampfireFlame | CampfireItem => None,
         // Декоративных блоков в наборе файлов пака нет — процедурные.
         Lantern | Chain | Trapdoor | BookshelfSide | BarrelTop | BarrelSide => None,
+        Obsidian | Bucket | WaterBucket | LavaBucket => None,
     }
 }
 

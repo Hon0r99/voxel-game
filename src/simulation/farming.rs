@@ -45,7 +45,7 @@ pub fn water_near(world: &World, pos: IVec3) -> bool {
     (0..=1).any(|dy| {
         (-WATER_REACH..=WATER_REACH).any(|dx| {
             (-WATER_REACH..=WATER_REACH)
-                .any(|dz| world.block(pos + IVec3::new(dx, dy, dz)) == BlockId::WATER)
+                .any(|dz| world.block(pos + IVec3::new(dx, dy, dz)).is_water())
         })
     })
 }

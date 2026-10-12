@@ -1944,8 +1944,10 @@ impl State {
         self.camera.position = self
             .sleep
             .map_or_else(|| self.player.eye_position(), |sleep| sleep.eye());
-        let eye_block = self.world.block(self.camera.position.floor().as_ivec3());
-        let underwater = eye_block == BlockId::WATER;
+        let underwater = self
+            .world
+            .liquid_at(self.camera.position)
+            .is_some_and(BlockId::is_water);
         self.update_ambience(underwater);
         if underwater && !self.was_underwater {
             self.audio.play(Sound::Splash);
@@ -2155,8 +2157,12 @@ impl State {
         }
         let mut cell = self.camera.position.floor().as_ivec3();
         for _ in 0..64 {
-            if self.world.block(cell) != BlockId::WATER {
-                break;
+            let above = self.world.block(cell + IVec3::Y);
+            if !above.is_water() {
+                // Поверхность — по высоте верхней клетки воды (течение ниже источника).
+                let block = self.world.block(cell);
+                let height = block.liquid().map_or(16, |liquid| liquid.height(block));
+                return cell.y as f32 + f32::from(height) / 16.0;
             }
             cell += IVec3::Y;
         }

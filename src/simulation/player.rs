@@ -89,7 +89,9 @@ impl Player {
     }
 
     pub fn head_in_water(&self, world: &World) -> bool {
-        world.block(self.eye_position().floor().as_ivec3()) == BlockId::WATER
+        world
+            .liquid_at(self.eye_position())
+            .is_some_and(BlockId::is_water)
     }
 
     /// Самое сильное обжигающее касание (лава, огонь костра).
@@ -159,7 +161,7 @@ impl Player {
                 return;
             }
         } else {
-            let in_water = self.touches(world, BlockId::WATER);
+            let in_water = self.touches(world, BlockId::is_water);
 
             let mut speed = if input.sprint {
                 SPRINT_SPEED
@@ -226,7 +228,7 @@ impl Player {
     /// Падение отсчитывается от наивысшей точки в воздухе; вода и полёт его обнуляют.
     fn track_fall(&mut self, world: &World) {
         let y = self.position.y;
-        if self.flying || self.touches(world, BlockId::WATER) || self.on_ladder(world) {
+        if self.flying || self.touches(world, BlockId::is_water) || self.on_ladder(world) {
             self.fall_peak = None;
         } else if self.on_ground {
             if let Some(peak) = self.fall_peak.take() {
@@ -274,7 +276,7 @@ impl Player {
         outcome == Collision::Blocked && axis != 1
     }
 
-    fn touches(&self, world: &World, kind: BlockId) -> bool {
+    fn touches(&self, world: &World, kind: impl Fn(BlockId) -> bool) -> bool {
         body_touches(world, self.position, (HALF_WIDTH, HEIGHT), kind)
     }
 
@@ -360,10 +362,15 @@ pub fn move_body(
 }
 
 /// Пересекается ли тело с блоком этого вида (вода, лава).
-pub fn body_touches(world: &World, position: Vec3, size: (f32, f32), kind: BlockId) -> bool {
+pub fn body_touches(
+    world: &World,
+    position: Vec3,
+    size: (f32, f32),
+    kind: impl Fn(BlockId) -> bool,
+) -> bool {
     let (min, max) = body_aabb(position, size);
     let mut found = false;
-    for_each_block(min, max, |block| found |= world.block(block) == kind);
+    for_each_block(min, max, |block| found |= kind(world.block(block)));
     found
 }
 

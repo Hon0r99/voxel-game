@@ -416,7 +416,7 @@ impl Particles {
                 ParticleKind::Bubble => {
                     let wobble = (particle.age * 9.0 + particle.position.y * 3.0).sin();
                     particle.velocity.x += wobble * 2.0 * dt;
-                    if world.block(particle.position.floor().as_ivec3()) != BlockId::WATER {
+                    if !world.liquid_at(particle.position).is_some_and(BlockId::is_water) {
                         particle.age = particle.life;
                     }
                 }

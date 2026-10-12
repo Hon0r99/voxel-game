@@ -218,11 +218,16 @@ pub enum TextureId {
     BookshelfSide,
     BarrelTop,
     BarrelSide,
+    // Жидкости и вёдра.
+    Obsidian,
+    Bucket,
+    WaterBucket,
+    LavaBucket,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 145] = [
+    pub const ALL: [TextureId; 149] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -368,6 +373,10 @@ impl TextureId {
         TextureId::BookshelfSide,
         TextureId::BarrelTop,
         TextureId::BarrelSide,
+        TextureId::Obsidian,
+        TextureId::Bucket,
+        TextureId::WaterBucket,
+        TextureId::LavaBucket,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -586,6 +595,8 @@ impl BlockId {
     pub const BOOKSHELF: Self = Self(148);
     /// Бочка — хранилище, как сундук.
     pub const BARREL: Self = Self(149);
+    /// Застывшая лава-источник под водой; добывается только алмазной киркой.
+    pub const OBSIDIAN: Self = Self(180);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -667,6 +678,26 @@ impl BlockId {
 
     pub fn is_farmland(self) -> bool {
         self.base() == Self::FARMLAND
+    }
+
+    /// Жидкость, если блок — она (источник или течение).
+    pub fn liquid(self) -> Option<&'static LiquidDef> {
+        self.def().liquid
+    }
+
+    /// Вода любого уровня.
+    pub fn is_water(self) -> bool {
+        self.base() == Self::WATER
+    }
+
+    /// Лава любого уровня.
+    pub fn is_lava(self) -> bool {
+        self.base() == Self::LAVA
+    }
+
+    /// Источник жидкости (не течение).
+    pub fn is_liquid_source(self) -> bool {
+        self.liquid().is_some() && self.get::<Level>() == Some(Level(0)) && self.get() == Some(Falling(false))
     }
 
     /// Половина кровати: изголовье ли это и куда оно смотрит.
@@ -881,6 +912,8 @@ pub enum Prop {
     Lit,
     Wet,
     Hanging,
+    Level,
+    Falling,
 }
 
 /// Значение свойства состояния — типизированный доступ через `BlockId::get` и `BlockId::with`.
@@ -936,7 +969,25 @@ flag_states!(
     Wet,
     /// Подвешен под потолком (фонарь).
     Hanging,
+    /// Жидкость стекает вниз: столб во всю высоту клетки.
+    Falling,
 );
+
+/// Уровень жидкости: 0 — источник, дальше — на сколько клеток течение ушло от него.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level(pub u8);
+
+impl State for Level {
+    const PROP: Prop = Prop::Level;
+
+    fn from_value(value: u8) -> Self {
+        Self(value)
+    }
+
+    fn value(self) -> u8 {
+        self.0
+    }
+}
 
 /// Стадия роста, от 0 (пшеница).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1082,6 +1133,72 @@ const LANTERN_FAMILY: BlockFamily = BlockFamily {
     props: &[(Prop::Hanging, 2)],
     states: &[BlockId::LANTERN, BlockId::LANTERN_HANGING],
 };
+/// Уровней в семействе жидкости — у всех одинаково; лава доходит только до `LiquidDef::reach`.
+pub const LIQUID_LEVELS: u8 = 8;
+
+/// Жидкость: источник (старый ID) и 15 состояний течения, добавленных подряд с `first`.
+const fn liquid_states(source: BlockId, first: u16) -> [BlockId; 16] {
+    let mut states = consecutive::<16>(first - 1);
+    states[0] = source;
+    states
+}
+const WATER_STATES: [BlockId; 16] = liquid_states(BlockId::WATER, 150);
+const WATER_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::WATER,
+    props: &[(Prop::Level, LIQUID_LEVELS), (Prop::Falling, 2)],
+    states: &WATER_STATES,
+};
+const LAVA_STATES: [BlockId; 16] = liquid_states(BlockId::LAVA, 165);
+const LAVA_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::LAVA,
+    props: &[(Prop::Level, LIQUID_LEVELS), (Prop::Falling, 2)],
+    states: &LAVA_STATES,
+};
+
+/// Поведение жидкости — одна логика растекания на воду и лаву, различаются параметры
+/// (`simulation::liquids`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct LiquidDef {
+    /// Источник — основа семейства.
+    pub source: BlockId,
+    /// На сколько клеток течение уходит от источника по ровному.
+    pub reach: u8,
+    /// Тиков сервера между шагами растекания.
+    pub tick_delay: u8,
+    /// Два источника по бокам над опорой рождают третий (вода).
+    pub infinite: bool,
+}
+
+impl LiquidDef {
+    /// Высота поверхности в 1/16 блока: источник и стекающая — во всю клетку, течение тем
+    /// ниже, чем дальше от источника (14/16 … 2/16 у воды).
+    pub fn height(&self, block: BlockId) -> u8 {
+        match (block.get::<Level>(), block.get::<Falling>()) {
+            (Some(Level(level)), Some(Falling(false))) if level > 0 => {
+                let reach = u16::from(self.reach);
+                let level = u16::from(level.min(self.reach));
+                (14 * (reach + 1 - level) / reach) as u8
+            }
+            _ => 16,
+        }
+    }
+}
+
+pub const WATER_LIQUID: LiquidDef = LiquidDef {
+    source: BlockId::WATER,
+    reach: 7,
+    tick_delay: 5,
+    infinite: true,
+};
+
+/// Лава течёт втрое короче и в шесть раз медленнее воды, не размножается.
+pub const LAVA_LIQUID: LiquidDef = LiquidDef {
+    source: BlockId::LAVA,
+    reach: 3,
+    tick_delay: 30,
+    infinite: false,
+};
+
 const FARMLAND_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::FARMLAND,
     props: &[(Prop::Wet, 2)],
@@ -1258,6 +1375,8 @@ pub struct BlockDef {
     pub family: Option<&'static BlockFamily>,
     /// Сыпучий: без опоры снизу падает (`simulation::falling`).
     pub falls: bool,
+    /// Жидкость: растекается (`simulation::liquids`), в ней плавают.
+    pub liquid: Option<&'static LiquidDef>,
 }
 
 impl BlockDef {
@@ -1282,6 +1401,7 @@ impl BlockDef {
             contact: None,
             family: None,
             falls: false,
+            liquid: None,
         }
     }
 
@@ -1526,13 +1646,18 @@ impl BlockDef {
     }
 
     /// Лава: непрозрачная на вид, но сквозь неё можно провалиться; светится и обжигает.
-    const fn lava(name: &'static str) -> Self {
-        let mut def = Self::uniform(name, TextureId::Lava)
+    /// Течение — `level` клеток от источника, `falling` — стекает вниз.
+    const fn lava(level: u8, falling: bool) -> Self {
+        let mut def = Self::uniform("Лава", TextureId::Lava)
             .replaceable()
-            .contact(4.0, 0.5);
+            .contact(4.0, 0.5)
+            .family(&LAVA_FAMILY);
         def.solid = false;
         def.targetable = false;
         def.light_emission = 15;
+        def.liquid = Some(&LAVA_LIQUID);
+        // Течение ниже клетки — соседей не закрывает.
+        def.opaque = level == 0 && !falling;
         def
     }
 
@@ -1672,18 +1797,20 @@ impl BlockDef {
         def
     }
 
-    /// Полупрозрачная жидкость: не закрывает соседей, не ловит прицел, вытесняется блоком.
-    const fn liquid(name: &'static str, texture: TextureId) -> Self {
-        let mut def = Self::base(name).replaceable();
+    /// Вода: полупрозрачная, не закрывает соседей, не ловит прицел, вытесняется блоком.
+    /// Течение — `level` клеток от источника, `falling` — стекает вниз.
+    const fn water(_level: u8, _falling: bool) -> Self {
+        let mut def = Self::base("Вода").replaceable().family(&WATER_FAMILY);
         def.light_filter = 1;
         def.layer = RenderLayer::Translucent;
-        def.textures = Some([texture; 6]);
+        def.textures = Some([TextureId::Water; 6]);
+        def.liquid = Some(&WATER_LIQUID);
         def
     }
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 150] = [
+static BLOCKS: [BlockDef; 181] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -1709,7 +1836,7 @@ static BLOCKS: [BlockDef; 150] = [
         .of(Material::Earth, MINE_GRAVEL)
         .falls(),
     BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
-    BlockDef::liquid("Вода", TextureId::Water),
+    BlockDef::water(0, false),
     BlockDef::uniform("Бедрок", TextureId::Bedrock)
         .sound(Material::Stone)
         .drops(Loot::Nothing),
@@ -1744,7 +1871,7 @@ static BLOCKS: [BlockDef; 150] = [
     BlockDef::grass_plant("Высокая трава", TextureId::TallGrass),
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
-    BlockDef::lava("Лава"),
+    BlockDef::lava(0, false),
     BlockDef::uniform("Булыжник", TextureId::Cobblestone).of(Material::Stone, MINE_COBBLESTONE),
     BlockDef::uniform("Доски", TextureId::Planks).of(Material::Wood, MINE_WOOD),
     BlockDef::column(
@@ -2012,6 +2139,38 @@ static BLOCKS: [BlockDef; 150] = [
         TextureId::BarrelTop,
     )
     .of(Material::Wood, axe(2.0)),
+    BlockDef::water(1, false),
+    BlockDef::water(2, false),
+    BlockDef::water(3, false),
+    BlockDef::water(4, false),
+    BlockDef::water(5, false),
+    BlockDef::water(6, false),
+    BlockDef::water(7, false),
+    BlockDef::water(0, true),
+    BlockDef::water(1, true),
+    BlockDef::water(2, true),
+    BlockDef::water(3, true),
+    BlockDef::water(4, true),
+    BlockDef::water(5, true),
+    BlockDef::water(6, true),
+    BlockDef::water(7, true),
+    BlockDef::lava(1, false),
+    BlockDef::lava(2, false),
+    BlockDef::lava(3, false),
+    BlockDef::lava(4, false),
+    BlockDef::lava(5, false),
+    BlockDef::lava(6, false),
+    BlockDef::lava(7, false),
+    BlockDef::lava(0, true),
+    BlockDef::lava(1, true),
+    BlockDef::lava(2, true),
+    BlockDef::lava(3, true),
+    BlockDef::lava(4, true),
+    BlockDef::lava(5, true),
+    BlockDef::lava(6, true),
+    BlockDef::lava(7, true),
+    BlockDef::uniform("Обсидиан", TextureId::Obsidian)
+        .of(Material::Stone, pickaxe(50.0, ToolTier::Diamond)),
 ];
 
 /// Фонарь на полу: корпус и крышка.

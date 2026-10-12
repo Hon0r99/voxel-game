@@ -267,6 +267,15 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::BookshelfSide
         | TextureId::BarrelTop
         | TextureId::BarrelSide => furnishing(texture, x * 16 / size, y * 16 / size, n),
+        TextureId::Obsidian => {
+            // Чёрное стекло с фиолетовыми бликами.
+            let glint = noise(x / 2, y / 2, 900);
+            let shine = if glint > 0.82 { 2.2 } else { 1.0 };
+            opaque(tint([22, 15, 34], (0.75 + 0.5 * n) * shine))
+        }
+        TextureId::Bucket => bucket(x * 16 / size, y * 16 / size, None),
+        TextureId::WaterBucket => bucket(x * 16 / size, y * 16 / size, Some([50, 95, 210])),
+        TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::Crack0
@@ -343,6 +352,30 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
             let heat = noise(x / 2, y / 2, 1000);
             opaque(tint(LAVA, 0.8 + 0.4 * heat))
         }
+    }
+}
+
+/// Иконка железного ведра 16×16; `contents` — цвет жидкости в нём.
+fn bucket(x: u32, y: u32, contents: Option<[u8; 3]>) -> [u8; 4] {
+    const IRON: [u8; 3] = [175, 175, 185];
+    const SHADOW: [u8; 3] = [95, 95, 105];
+    if !(3..=14).contains(&y) {
+        return CLEAR;
+    }
+    // Стенки сужаются книзу; дно — строка 14.
+    let inset = (y.saturating_sub(4)) / 4;
+    let (left, right) = (2 + inset, 13 - inset);
+    if x < left || x > right {
+        return CLEAR;
+    }
+    let edge = x == left || x == right || y == 3 || y == 14;
+    if edge {
+        return opaque(if x == right || y == 14 { SHADOW } else { IRON });
+    }
+    match (y, contents) {
+        (4..=5, Some(liquid)) => opaque(liquid),
+        (4..=5, None) => opaque([45, 45, 50]),
+        _ => opaque(tint(IRON, 0.85 + 0.03 * (x as f32 - 7.0).abs())),
     }
 }
 

@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-use glam::{IVec2, IVec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use block::BlockId;
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
@@ -87,6 +87,15 @@ impl World {
     }
 
     /// Блок по мировым координатам. В незагруженных чанках — воздух.
+    /// Жидкость в точке с учётом высоты течения: над его поверхностью — `None`.
+    pub fn liquid_at(&self, point: Vec3) -> Option<BlockId> {
+        let cell = point.floor().as_ivec3();
+        let block = self.block(cell);
+        let liquid = block.liquid()?;
+        let depth = (point.y - cell.y as f32) * 16.0;
+        (depth < f32::from(liquid.height(block))).then_some(block)
+    }
+
     pub fn block(&self, pos: IVec3) -> BlockId {
         let (chunk_pos, local) = ChunkPos::split(pos);
         self.chunks

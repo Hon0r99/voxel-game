@@ -260,7 +260,7 @@ impl Mob {
         self.velocity.x = horizontal.x;
         self.velocity.z = horizontal.y;
 
-        if body_touches(world, self.position, size, BlockId::WATER) {
+        if body_touches(world, self.position, size, BlockId::is_water) {
             // Держаться на плаву.
             self.velocity.y = (self.velocity.y + 20.0 * dt).min(2.5);
         } else {
@@ -739,7 +739,7 @@ fn light_ready(world: &World, cell: IVec3) -> bool {
 fn pathable(world: &World, cell: IVec3) -> bool {
     let free = |cell: IVec3| {
         let block = world.block(cell);
-        !block.is_solid() && block != BlockId::WATER && block != BlockId::LAVA
+        !block.is_solid() && block.liquid().is_none()
     };
     free(cell) && free(cell + IVec3::Y) && world.block(cell - IVec3::Y).is_solid()
 }

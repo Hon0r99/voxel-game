@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 150]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 181]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -48,7 +48,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 145]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 149]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -77,6 +77,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | костёр | `CAMPFIRE` | `Lit` | 129, 128 |
 | фонарь | `LANTERN` | `Hanging` | 137, 138 |
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
+| вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
+| лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
 
 Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и
@@ -97,6 +99,22 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
 | `contact: Option<Contact>` | `.contact(damage, interval)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с | `body_contact` → `Vitals`, мобы |
 | `falls: bool` | `.falls()` | Сыпучий: без опоры падает (песок, красный песок, гравий) | `simulation::falling` |
+| `liquid: Option<&LiquidDef>` | шаблоны `water`, `lava` | Жидкость: в ней плавают, она растекается | `is_water`, `is_lava`, `World::liquid_at`, физика |
+
+### Жидкости
+
+Вода и лава — семейства по 16 состояний (`Level` 0–7 × `Falling`); источник — старый ID
+(`WATER`, `LAVA`), течение добавлено в конец таблицы. `LiquidDef` — параметры одной логики:
+`reach` (на сколько клеток течёт: вода 7, лава 3), `tick_delay` (тиков между шагами: вода 5,
+лава 30), `infinite` (два источника рождают третий — вода). `WATER_LIQUID`, `LAVA_LIQUID`.
+
+- `LiquidDef::height(block)` — высота поверхности в 1/16: источник и стекающая — 16, течение
+  уровня `L` — `14·(reach + 1 − L) / reach` (вода 14 … 2).
+- `World::liquid_at(point)` — жидкость в точке с учётом высоты (камера под водой, голова
+  в воде, пузырьки); `is_liquid_source`, `is_water`, `is_lava` — любой уровень.
+- Течение лавы ниже клетки — не `opaque` (соседей не закрывает); все уровни лавы светят и
+  обжигают (`contact`).
+- `OBSIDIAN` (180) — застывшая лава-источник, алмазная кирка, прочность 50.
 
 Тесты `block.rs`: у каждого видимого блока, кроме бедрока и жидкостей, есть звук, добыча и
 существующий предмет для `Loot::Itself`; заменяемое не твёрдое (кроме тонкого снега).

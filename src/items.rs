@@ -208,6 +208,7 @@ impl ItemId {
     pub const TRAPDOOR: Self = Self(110);
     pub const BOOKSHELF: Self = Self(111);
     pub const BARREL: Self = Self(112);
+    pub const OBSIDIAN: Self = Self(113);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -260,7 +261,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 113] = [
+static ITEMS: [ItemDef; 114] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -474,6 +475,7 @@ static ITEMS: [ItemDef; 113] = [
     ItemDef::block("Люк", BlockId::TRAPDOOR),
     ItemDef::block("Книжная полка", BlockId::BOOKSHELF),
     ItemDef::block("Бочка", BlockId::BARREL),
+    ItemDef::block("Обсидиан", BlockId::OBSIDIAN),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:
