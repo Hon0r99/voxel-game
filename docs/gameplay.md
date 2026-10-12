@@ -59,7 +59,7 @@
 - `ItemDef { name, kind, max_stack, icon }` (`icon` у блочного — своя иконка вместо боковой
 грани, `block_with_icon`); `ItemKind`: `Block(BlockId)`, `Material`,
   `Tool(ToolKind, ToolTier)`, `Food(nourishment)`, `Seed(BlockId)` (сажается на пашню).
-`ToolKind`: кирка, топор, лопата, меч, мотыга (`ItemId::tool` — мотыги с ID 93, остальные с 31);
+`Bucket(Option<BlockId>)` (ведро: пустое или с источником жидкости). `ToolKind`: кирка, топор, лопата, меч, мотыга (`ItemId::tool` — мотыги с ID 93, остальные с 31);
   `ToolTier`: дерево < камень < железо < алмаз.
 - `ItemId::for_block`, `block()`, `icon_layer()` (у блока — его боковая текстура), `all()`.
 - `ItemStack { item, count, wear }`; `Inventory` — 36 слотов (первые 9 — хотбар), `selected`;
@@ -111,6 +111,17 @@
 - Животные: ПКМ пшеницей по корове, овце или свинье (если моб ближе блока, `State::feed_mob` →
   `Action::FeedMob`) —
   кормление и поиск пары, детёныш; правила — [simulation.md](simulation.md#мобы-mobsrs).
+
+## Вёдра
+
+«Ведро» (стек 16, рецепт — три железных слитка уголком `I I / I`), «Ведро воды», «Ведро лавы»
+(стек 1, `ItemId::bucket_of(source)`; иконки — процедурные). ПКМ (`Server::use_bucket`,
+клиент не предсказывает): пустое черпает первый источник жидкости на луче взгляда от глаз на
+сервере (`raycast_through` с `sources` — обычный прицел жидкость пропускает); полное выливает
+источник туда, куда встал бы блок (`gameplay::placement`) — дальше он растекается
+([simulation.md](simulation.md#жидкости-liquidsrs)). Предмет в руке меняется
+(`Gameplay::exchange_selected`: из стопки — одно ведро в инвентарь, не влезло — выпадает); в
+творческом ведро не меняется.
 
 ## Костёр
 
@@ -241,6 +252,7 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 `items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки,
 износ (`tool_wear_survives_saving_moving_and_breaks_at_limit`); `gameplay.rs` — ещё
 `tools_wear_out_in_survival_only`;
-`crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь, дверь/лестница/забор;
+`crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь, дверь/лестница/забор, ведро;
+`server/tests.rs`: `buckets_scoop_and_pour_liquid_sources`;
 `containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены,
 у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).

@@ -102,6 +102,7 @@ fn recipes() -> &'static [Recipe] {
                 1,
             ),
             shaped(&["I", "I"], &[('I', Item(ItemId::IRON_INGOT))], ItemId::CHAIN, 3),
+            shaped(&["I I", " I "], &[('I', Item(ItemId::IRON_INGOT))], ItemId::BUCKET, 1),
             shaped(&["PPP", "PPP"], &[('P', planks)], ItemId::TRAPDOOR, 2),
             shaped(
                 &["PPP", "SSS", "PPP"],
@@ -298,6 +299,9 @@ mod tests {
         let (i, t) = (Some(ItemId::IRON_INGOT), Some(ItemId::TORCH));
         let cells = [None, i, None, i, t, i, None, i, None];
         assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::LANTERN, 1)));
+        // Три слитка уголком — ведро.
+        let cells = [i, None, i, None, i, None, None, None, None];
+        assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::BUCKET, 1)));
         let (p, s) = (Some(ItemId::PLANKS), Some(ItemId::PLANKS_SLAB));
         let cells = [p, s, p, p, None, p, p, s, p];
         assert_eq!(craft(&cells, 3), Some(ItemStack::new(ItemId::BARREL, 1)));

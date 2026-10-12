@@ -53,6 +53,8 @@ pub enum ItemKind {
     Food(u8),
     /// Семена: сажаются на пашню и становятся этим блоком.
     Seed(BlockId),
+    /// Ведро: пустое (`None`) черпает источник жидкости, полное выливает этот источник.
+    Bucket(Option<BlockId>),
 }
 
 pub struct ItemDef {
@@ -123,6 +125,15 @@ impl ItemDef {
             name,
             kind: ItemKind::Seed(crop),
             max_stack: 64,
+            icon: Some(icon),
+        }
+    }
+
+    const fn bucket(name: &'static str, contents: Option<BlockId>, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Bucket(contents),
+            max_stack: if contents.is_some() { 1 } else { 16 },
             icon: Some(icon),
         }
     }
@@ -209,6 +220,9 @@ impl ItemId {
     pub const BOOKSHELF: Self = Self(111);
     pub const BARREL: Self = Self(112);
     pub const OBSIDIAN: Self = Self(113);
+    pub const BUCKET: Self = Self(114);
+    pub const WATER_BUCKET: Self = Self(115);
+    pub const LAVA_BUCKET: Self = Self(116);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -236,6 +250,11 @@ impl ItemId {
     }
 
     /// Блочный предмет для блока (например, чтобы взять блок в творческом режиме).
+    /// Ведро с источником этой жидкости.
+    pub fn bucket_of(source: BlockId) -> Option<Self> {
+        Self::all().find(|item| item.def().kind == ItemKind::Bucket(Some(source)))
+    }
+
     pub fn for_block(block: BlockId) -> Option<Self> {
         Self::all().find(|item| item.def().kind == ItemKind::Block(block))
     }
@@ -261,7 +280,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 114] = [
+static ITEMS: [ItemDef; 117] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -476,6 +495,9 @@ static ITEMS: [ItemDef; 114] = [
     ItemDef::block("Книжная полка", BlockId::BOOKSHELF),
     ItemDef::block("Бочка", BlockId::BARREL),
     ItemDef::block("Обсидиан", BlockId::OBSIDIAN),
+    ItemDef::bucket("Ведро", None, TextureId::Bucket),
+    ItemDef::bucket("Ведро воды", Some(BlockId::WATER), TextureId::WaterBucket),
+    ItemDef::bucket("Ведро лавы", Some(BlockId::LAVA), TextureId::LavaBucket),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

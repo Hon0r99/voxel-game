@@ -219,6 +219,24 @@ impl Gameplay {
             .collect()
     }
 
+    /// Предмет в руке становится `item` (ведро наполнилось или опустело): одиночный — на
+    /// месте, из стопки — один уходит в инвентарь. Возвращает то, что не поместилось.
+    pub fn exchange_selected(&mut self, item: ItemId) -> Option<ItemStack> {
+        let slot = &mut self.inventory.slots[self.inventory.selected];
+        match slot {
+            Some(stack) if stack.count == 1 => {
+                *slot = Some(ItemStack::new(item, 1));
+                None
+            }
+            Some(_) => {
+                self.inventory.take_selected();
+                let left = self.inventory.add(item, 1);
+                (left > 0).then(|| ItemStack::new(item, left))
+            }
+            None => None,
+        }
+    }
+
     /// Всё содержимое инвентаря, сетки крафта и руки — то, что рассыпается при смерти.
     pub fn take_all_items(&mut self) -> Vec<ItemStack> {
         let mut items: Vec<ItemStack> = self.cursor_stack.take().into_iter().collect();

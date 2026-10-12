@@ -12,6 +12,17 @@ pub struct RayHit {
 /// Первый блок, на который можно навести прицел, вдоль луча (обход сетки по Amanatides–Woo).
 /// `direction` должен быть нормализован, тогда `max_distance` измеряется в блоках.
 pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RayHit> {
+    raycast_through(world, origin, direction, max_distance, false)
+}
+
+/// Как `raycast`, но с `sources` луч останавливается и на источнике жидкости (пустое ведро).
+pub fn raycast_through(
+    world: &World,
+    origin: Vec3,
+    direction: Vec3,
+    max_distance: f32,
+    sources: bool,
+) -> Option<RayHit> {
     let mut cell = origin.floor().as_ivec3();
     let mut normal = IVec3::ZERO;
 
@@ -33,7 +44,14 @@ pub fn raycast(world: &World, origin: Vec3, direction: Vec3, max_distance: f32) 
     }
 
     loop {
-        let def = world.block(cell).def();
+        let block = world.block(cell);
+        if sources && block.is_liquid_source() {
+            return Some(RayHit {
+                block: cell,
+                normal,
+            });
+        }
+        let def = block.def();
         if def.targetable {
             if def.shape == BlockShape::Cube {
                 return Some(RayHit {

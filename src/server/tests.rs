@@ -10,6 +10,7 @@ use glam::{IVec2, IVec3};
 
 use super::*;
 use crate::{
+    items::ItemId,
     net::protocol::{Action, Aim},
     storage::{decode_column, tests::TempDir},
     streaming::column_of,
@@ -91,6 +92,15 @@ impl Harness {
             self.step();
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Единственный вошедший игрок.
+    fn player(&mut self) -> &mut ServerPlayer {
+        self.server
+            .connections
+            .values_mut()
+            .find_map(|connection| connection.player.as_deref_mut())
+            .unwrap()
     }
 
     /// Верхний твёрдый блок в точке.
@@ -423,4 +433,76 @@ fn sand_falls_when_support_is_removed() {
     }
     assert_eq!(harness.server.world.block(support), BlockId::SAND);
     assert!(harness.server.falling.list.is_empty());
+}
+
+#[test]
+fn buckets_scoop_and_pour_liquid_sources() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::ToggleMode,
+    });
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 2, feet.z);
+    let pool = ground + IVec3::Y;
+    harness.server.world.set_block(pool, BlockId::WATER);
+    for height in 1..=4 {
+        harness.server.world.set_block(pool + IVec3::Y * height, BlockId::AIR);
+    }
+    harness.step();
+    let player = harness.player();
+    assert_eq!(player.gameplay.mode, GameMode::Survival);
+    player.gameplay.inventory.selected = 0;
+    player.gameplay.inventory.slots[0] = Some(ItemStack::new(ItemId::BUCKET, 2));
+    // Игрок висит над водой и смотрит вниз: пустое ведро черпает источник.
+    player.position = pool.as_vec3() + glam::Vec3::new(0.5, 1.5, 0.5);
+    let eye = player.eye();
+    let forward = glam::Vec3::NEG_Y;
+    let aim = Aim {
+        eye,
+        forward,
+        block: Some((ground, IVec3::Y)),
+    };
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(aim),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 2, .. } => Some(()),
+        _ => None,
+    });
+    assert_eq!(harness.server.world.block(pool), BlockId::AIR);
+    let player = harness.player();
+    let inventory = &player.gameplay.inventory;
+    assert_eq!(inventory.slots[0], Some(ItemStack::new(ItemId::BUCKET, 1)));
+    assert!(
+        inventory
+            .slots
+            .contains(&Some(ItemStack::new(ItemId::WATER_BUCKET, 1)))
+    );
+
+    // Полное ведро выливает источник на грань блока под прицелом.
+    let slot = inventory
+        .slots
+        .iter()
+        .position(|slot| *slot == Some(ItemStack::new(ItemId::WATER_BUCKET, 1)))
+        .unwrap();
+    player.gameplay.inventory.selected = slot;
+    host.send(ClientMessage::Action {
+        seq: 3,
+        action: Action::Use(aim),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 3, .. } => Some(()),
+        _ => None,
+    });
+    assert_eq!(harness.server.world.block(pool), BlockId::WATER);
+    let player = harness.player();
+    assert_eq!(
+        player.gameplay.inventory.slots[slot],
+        Some(ItemStack::new(ItemId::BUCKET, 1))
+    );
 }

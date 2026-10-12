@@ -230,7 +230,8 @@ pub struct World {
 ## Raycast (`raycast.rs`)
 
 `raycast(world, origin, direction, max_distance) -> Option<RayHit { block, normal }>` — обход
-сетки Amanatides–Woo; пропускает не-`targetable` блоки (воздух, вода, лава). Для неполных
+сетки Amanatides–Woo; пропускает не-`targetable` блоки (воздух, вода, лава). `raycast_through`
+с `sources` останавливается и на источнике жидкости (пустое ведро). Для неполных
 форм проверяется попадание в `target_boxes` (иначе луч идёт дальше). Нулевая нормаль — луч
 начался внутри блока (ставить некуда). `ray_box` — пересечение с AABB (мобы, сравнение с
 блоком в `attack_mob`).

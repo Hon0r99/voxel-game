@@ -9,7 +9,7 @@ use crate::{
     containers::has_container,
     gameplay::{self, GameMode},
     hud::{InventoryTarget, WeatherChange},
-    items::{HOTBAR_SLOTS, INVENTORY_SLOTS, ItemKind, ItemStack, ToolKind},
+    items::{HOTBAR_SLOTS, INVENTORY_SLOTS, ItemId, ItemKind, ItemStack, ToolKind},
     net::protocol::{Action, Aim, CreativeCommand, Event, ServerMessage},
     simulation::{
         farming,
@@ -21,6 +21,7 @@ use crate::{
         block::{BlockId, BlockShape, Facing, Material},
         chunk::ChunkPos,
         fixtures,
+        raycast::raycast_through,
     },
 };
 
@@ -293,6 +294,9 @@ impl Server {
             return;
         }
         match (held.map(|item| item.def().kind), hit) {
+            (Some(ItemKind::Bucket(contents)), _) => {
+                return self.use_bucket(player, hit, aim.forward, contents);
+            }
             // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
             (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
                 if normal != IVec3::NEG_Y && farming::till(&mut self.world, pos) {
@@ -331,6 +335,56 @@ impl Server {
         if let Some(hit) = hit {
             self.place_block(player, hit, aim.forward);
         }
+    }
+
+    /// Ведро: пустое черпает первый источник жидкости на луче взгляда (луч — от глаз на
+    /// сервере), полное выливает источник у грани блока под прицелом (как установка блока).
+    /// В творческом ведро не меняется.
+    fn use_bucket(
+        &mut self,
+        player: &mut ServerPlayer,
+        hit: Option<(IVec3, IVec3)>,
+        forward: Vec3,
+        contents: Option<BlockId>,
+    ) {
+        let (cell, filled) = match contents {
+            None => {
+                let Some(found) = raycast_through(&self.world, player.eye(), forward, REACH, true)
+                else {
+                    return;
+                };
+                let source = self.world.block(found.block);
+                let Some(filled) = ItemId::bucket_of(source.base()) else {
+                    return;
+                };
+                if !source.is_liquid_source() || !self.reachable(player, found.block) {
+                    return;
+                }
+                self.world.set_block(found.block, BlockId::AIR);
+                (found.block, filled)
+            }
+            Some(liquid) => {
+                let Some((pos, normal)) = hit else {
+                    return;
+                };
+                let Some((target, block)) =
+                    gameplay::placement(&self.world, pos, normal, liquid, forward)
+                else {
+                    return;
+                };
+                if !self.loaded(target) {
+                    return;
+                }
+                self.world.set_block(target, block);
+                (target, ItemId::BUCKET)
+            }
+        };
+        if !player.gameplay.is_creative()
+            && let Some(rest) = player.gameplay.exchange_selected(filled)
+        {
+            self.drop_item(player.eye(), rest, forward * 2.0);
+        }
+        self.sound_at(Sound::Splash, cell.as_vec3() + Vec3::splat(0.5), None);
     }
 
     /// Кровать — точка возрождения; ночью или в грозу, если рядом нет монстров, — сон.
