@@ -98,6 +98,7 @@ impl State {
             fall: self.pending_fall.take(),
             teleport: self.teleport,
             mining: self.mining.map(|(pos, progress)| (pos, crack_stage(progress))),
+            swings: self.hand.swings,
         }));
     }
 

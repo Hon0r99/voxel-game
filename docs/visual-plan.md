@@ -53,7 +53,7 @@ Pixel Perfection, если в паке есть.
 [`outline.rs`](../src/renderer/outline.rs), [`server/actions.rs`](../src/server/actions.rs).
 **Документы.** [gameplay.md](gameplay.md), [ui.md](ui.md), [multiplayer.md](multiplayer.md).
 
-## 2. Рука и предмет в руке (п. 21, 11)
+## 2. Рука и предмет в руке (п. 21, 11) ✅
 
 **Что.** Сейчас в первом лице ничего не рисуется.
 - Отдельный проход после мира и до полупрозрачного: своя проекция (узкий near, свой FOV),

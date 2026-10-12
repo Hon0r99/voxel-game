@@ -15,7 +15,21 @@ pub fn layer_mask(textures: &[TextureId]) -> [u32; 4] {
     mask
 }
 
-const BLOCK_TEXTURE_SIZE: u32 = 16;
+pub const BLOCK_TEXTURE_SIZE: u32 = 16;
+
+/// Биты непрозрачных пикселей RGBA-текстуры `BLOCK_TEXTURE_SIZE`².
+fn opaque_mask(pixels: &[u8]) -> [u16; BLOCK_TEXTURE_SIZE as usize] {
+    let size = BLOCK_TEXTURE_SIZE as usize;
+    std::array::from_fn(|y| {
+        (0..size).fold(0u16, |row, x| {
+            if pixels[(y * size + x) * 4 + 3] >= 128 {
+                row | 1 << x
+            } else {
+                row
+            }
+        })
+    })
+}
 
 pub struct DepthTexture {
     _texture: wgpu::Texture,
@@ -57,6 +71,9 @@ pub struct BlockTextures {
     pub view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
+    /// Непрозрачные пиксели каждого слоя (бит `x` в строке `y`, альфа ≥ 128) — для
+    /// объёмных моделей предметов из иконок.
+    pub opaque_masks: Vec<[u16; BLOCK_TEXTURE_SIZE as usize]>,
 }
 
 impl BlockTextures {
@@ -67,6 +84,7 @@ impl BlockTextures {
         let mut data = Vec::new();
         let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
         let mut loaded = 0;
+        let mut opaque_masks = Vec::with_capacity(TextureId::ALL.len());
         for texture in TextureId::ALL {
             let mut level = match texture_pack::load(pack, texture, BLOCK_TEXTURE_SIZE) {
                 Some(pixels) => {
@@ -75,6 +93,7 @@ impl BlockTextures {
                 }
                 None => placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE),
             };
+            opaque_masks.push(opaque_mask(&level));
             bleed_colors(&mut level, BLOCK_TEXTURE_SIZE);
             let mut size = BLOCK_TEXTURE_SIZE;
             loop {
@@ -175,6 +194,7 @@ impl BlockTextures {
             view,
             bind_group_layout,
             bind_group,
+            opaque_masks,
         }
     }
 }

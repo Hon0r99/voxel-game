@@ -26,6 +26,8 @@
 | `sprites.wgsl` | `renderer/sprites.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |
 | `outline.wgsl` | `renderer/outline.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс) |
+| `cracks.wgsl` | `renderer/cracks.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: texture array |
+| `items.wgsl` | `renderer/items.rs` | `vs_main`/`fs_main` | 0: `Frame` (до `tint_layers`) + карта оттенков; 1: texture array |
 | `bloom.wgsl` | `renderer/post.rs` (`Bloom`) | `vs_main`, `fs_prefilter`/`fs_downsample`/`fs_upsample` | 0: источник + сэмплер |
 | `shafts.wgsl` | `renderer/shafts.rs` | `vs_main`/`fs_main` | 0: глубина кадра + `Shafts` |
 | `post.wgsl` | `renderer/post.rs` | `vs_main`/`fs_main` (полноэкранный треугольник) | 0: HDR, настройки, bloom, сэмплер, лучи |
@@ -63,6 +65,8 @@
 - `lod.wgsl`: `position: vec3<f32>`, `data: u32` (слой, сторона, уровень — `LodVertex`);
   UV считаются по мировым координатам (`face_uv`).
 - `models.wgsl`: позиция и уже освещённый цвет (CPU).
+- `cracks.wgsl`: позиция, UV, слой трещины (`TextureId::crack`).
+- `items.wgsl`: позиция, UV, слой (`NO_TEXTURE` = `u32::MAX` — только цвет), освещённый цвет.
 
 ## Константы, продублированные в WGSL
 

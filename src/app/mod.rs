@@ -26,6 +26,7 @@ use crate::{
     containers::{Container, has_container},
     frame_stats::{FrameStats, FrameSummary},
     gameplay::{self, Gameplay},
+    hand::{self, Hand},
     hud::{
         self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
         WeatherChange, WeatherHud,
@@ -33,7 +34,7 @@ use crate::{
     input::InputState,
     items::{ClickButton, ItemId},
     menu::{Menu, MenuRequest},
-    mob_models::{mob_boxes, player_boxes},
+    mob_models::{mob_boxes, player_boxes, player_item},
     net::{
         ClientLink,
         protocol::{Action, Aim, ClientMessage, CreativeCommand, MobView, PlayerId, Welcome},
@@ -42,7 +43,7 @@ use crate::{
     },
     renderer::{
         Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
-        CrackBox, RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
+        CrackBox, ItemDraw, RenderStats, Renderer, Sprite, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
@@ -593,6 +594,10 @@ struct State {
     attack_held: bool,
     /// Добываемый блок и доля готовности (0–1).
     mining: Option<(IVec3, f32)>,
+    /// Рука от первого лица и замахи других игроков: последний счётчик и сколько секунд
+    /// прошло с начала замаха.
+    hand: Hand,
+    remote_swings: HashMap<PlayerId, (u16, f32)>,
     selection_changed: Instant,
     /// Короткая подсказка над хотбаром (режим, скорость полёта, время) и когда она появилась.
     notice: Option<(String, Instant)>,
@@ -840,6 +845,8 @@ impl State {
             target: None,
             attack_held: false,
             mining: None,
+            hand: Hand::default(),
+            remote_swings: HashMap::new(),
             selection_changed: Instant::now(),
             notice: None,
             last_jump_press: None,
@@ -1205,6 +1212,9 @@ impl State {
                 if !self.cursor_grabbed {
                     self.set_cursor_grab(true);
                     return Request::None;
+                }
+                if matches!(button, MouseButton::Left | MouseButton::Right) {
+                    self.hand.swing();
                 }
                 match button {
                     MouseButton::Left if self.attack_mob() => {}
@@ -1876,6 +1886,7 @@ impl State {
             self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
             self.mob_hearts(dt);
             self.update_particles(dt);
+            self.update_hands(dt);
         }
         self.send_move_if_due();
         self.audio.update(dt);
@@ -1936,6 +1947,7 @@ impl State {
         self.renderer.set_sprites(self.item_sprites());
         self.renderer.set_particles(self.particle_instances());
         self.renderer.set_models(self.models());
+        self.renderer.set_items(self.held_items(), self.hand_items());
         self.renderer
             .set_outline(self.target.as_ref().map(|hit| hit.block));
         let cracks = self.crack_boxes();
@@ -2100,6 +2112,67 @@ impl State {
         boxes
     }
 
+    /// Рука от первого лица и замахи других игроков (по счётчикам из снимков).
+    fn update_hands(&mut self, dt: f32) {
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        let speed = if self.player.on_ground && !self.player.flying {
+            self.player.velocity.with_y(0.0).length()
+        } else {
+            0.0
+        };
+        self.hand.update(dt, held, speed, self.mining.is_some());
+
+        let players = &self.entities.players;
+        self.remote_swings
+            .retain(|id, _| players.iter().any(|player| player.id == *id));
+        for player in players {
+            let entry = self
+                .remote_swings
+                .entry(player.id)
+                .or_insert((player.swings, f32::INFINITY));
+            if entry.0 != player.swings {
+                *entry = (player.swings, 0.0);
+            } else {
+                entry.1 += dt;
+            }
+        }
+    }
+
+    /// Доля замаха другого игрока.
+    fn remote_swing(&self, id: PlayerId) -> Option<f32> {
+        self.remote_swings
+            .get(&id)
+            .and_then(|&(_, elapsed)| hand::swing_progress(elapsed))
+    }
+
+    /// Предметы в руках других игроков.
+    fn held_items(&self) -> Vec<ItemDraw> {
+        self.entities
+            .players
+            .iter()
+            .filter(|player| !player.sleeping)
+            .filter_map(|player| {
+                let brightness = self.brightness_at(player.position + Vec3::Y * 1.0);
+                player_item(player, self.remote_swing(player.id), brightness)
+            })
+            .collect()
+    }
+
+    /// Своя рука: не во сне и не после смерти. Факел в руке светит на неё сам.
+    fn hand_items(&self) -> Vec<ItemDraw> {
+        if self.sleep.is_some() || self.screen == Screen::Dead {
+            return Vec::new();
+        }
+        let eye = self.camera.position;
+        let held = 0.8f32.powi(15 - i32::from(self.held_light()));
+        let brightness = self.brightness_at(eye).max(if self.held_light() > 0 { held } else { 0.0 });
+        self.hand.draws(eye, self.camera.forward(), brightness)
+    }
+
     /// Модели мобов и других игроков.
     fn models(&self) -> Vec<ModelBox> {
         let mut boxes = Vec::new();
@@ -2109,7 +2182,7 @@ impl State {
         }
         for player in &self.entities.players {
             let brightness = self.brightness_at(player.position + Vec3::Y * 1.5);
-            player_boxes(player, brightness, &mut boxes);
+            player_boxes(player, self.remote_swing(player.id), brightness, &mut boxes);
         }
         boxes
     }

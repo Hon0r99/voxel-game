@@ -4,8 +4,9 @@
 use glam::{Mat4, Vec3};
 
 use crate::{
+    hand,
     net::protocol::{MobView, PlayerView},
-    renderer::ModelBox,
+    renderer::{ItemDraw, ItemShape, ModelBox},
     simulation::mobs::MobKind,
 };
 
@@ -26,6 +27,8 @@ enum Swing {
     Arm(f32),
     /// Голова наклоняется за взглядом вокруг шеи (нижнего края).
     Head,
+    /// Правая рука игрока: качается при ходьбе, с предметом чуть вынесена вперёд, машет.
+    RightArm,
 }
 
 const PIG: [u8; 3] = [240, 165, 165];
@@ -212,7 +215,7 @@ fn player_parts(shirt: [u8; 3]) -> [Part; 9] {
             Swing::Leg(-1.0),
         ),
         part([-0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt, Swing::Leg(-0.8)),
-        part([0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt, Swing::Leg(0.8)),
+        part([0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt, Swing::RightArm),
     ]
 }
 
@@ -224,6 +227,8 @@ struct Pose {
     pitch: f32,
     scale: f32,
     walk_phase: f32,
+    /// Поворот правой руки вперёд сверх качания (предмет, замах), радианы.
+    arm_raise: f32,
 }
 
 /// Параллелепипеды моба в мире с освещением `brightness`.
@@ -240,30 +245,93 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, out: &mut Vec<ModelBox>) {
         pitch: 0.0,
         scale: mob.scale(),
         walk_phase: mob.walk_phase,
+        arm_raise: 0.0,
     };
     let hurt = (mob.hurt / 0.5).clamp(0.0, 1.0);
     model_boxes(parts, pose, brightness, hurt, out);
 }
 
-/// Параллелепипеды другого игрока.
-pub fn player_boxes(player: &PlayerView, brightness: f32, out: &mut Vec<ModelBox>) {
-    let shirt = SHIRTS[player.id as usize % SHIRTS.len()];
-    let pose = Pose {
+/// Правая рука игрока (центр и размер, как в `player_parts`).
+const RIGHT_ARM: ([f32; 3], [f32; 3]) = ([0.34, 1.0, 0.0], [0.2, 0.66, 0.2]);
+
+/// Где стоит другой игрок; `swing` — доля его замаха (`None` — не машет).
+fn player_pose(player: &PlayerView, swing: Option<f32>) -> Pose {
+    let holding = if player.held.is_some() { 0.3 } else { 0.0 };
+    let swing = swing.map_or(0.0, |t| 1.6 * (t * std::f32::consts::PI).sin());
+    Pose {
         position: player.position,
         yaw: player.yaw,
         pitch: player.pitch,
         scale: 1.0,
         walk_phase: player.walk_phase,
-    };
+        arm_raise: holding + swing,
+    }
+}
+
+/// Параллелепипеды другого игрока.
+pub fn player_boxes(
+    player: &PlayerView,
+    swing: Option<f32>,
+    brightness: f32,
+    out: &mut Vec<ModelBox>,
+) {
+    let shirt = SHIRTS[player.id as usize % SHIRTS.len()];
+    let pose = player_pose(player, swing);
     model_boxes(&player_parts(shirt), pose, brightness, 0.0, out);
 }
 
-fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut Vec<ModelBox>) {
+/// Предмет в правой руке другого игрока: у кисти, иконка — вдоль взгляда, блок — кубиком.
+pub fn player_item(player: &PlayerView, swing: Option<f32>, brightness: f32) -> Option<ItemDraw> {
+    let item = player.held?;
+    let pose = player_pose(player, swing);
+    let (center, size) = RIGHT_ARM;
+    let (center, size) = (Vec3::from_array(center), Vec3::from_array(size));
+    let top = center + Vec3::Y * size.y * 0.5;
+    let wrist = center - Vec3::Y * (size.y * 0.5 - 0.05);
+    let shape = hand::item_shape(item);
+    let held = match shape {
+        ItemShape::Block { .. } => {
+            Mat4::from_translation(Vec3::new(0.0, -0.08, -0.1)) * Mat4::from_scale(Vec3::splat(0.25))
+        }
+        _ => {
+            Mat4::from_translation(Vec3::new(0.0, 0.08, -0.22))
+                * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                * Mat4::from_scale(Vec3::splat(0.55))
+        }
+    };
+    Some(ItemDraw {
+        shape,
+        transform: body_matrix(pose)
+            * arm_matrix(top, right_arm_angle(pose))
+            * Mat4::from_translation(wrist)
+            * held,
+        brightness,
+    })
+}
+
+fn body_matrix(pose: Pose) -> Mat4 {
     // Поворот: перед модели (−Z) смотрит по направлению `yaw`, как камера.
-    let body = Mat4::from_translation(pose.position)
+    Mat4::from_translation(pose.position)
         * Mat4::from_rotation_y(-pose.yaw)
-        * Mat4::from_scale(Vec3::splat(pose.scale));
-    let stride = pose.walk_phase.sin() * 0.7;
+        * Mat4::from_scale(Vec3::splat(pose.scale))
+}
+
+/// Поворот части вокруг оси X в точке `pivot`.
+fn arm_matrix(pivot: Vec3, angle: f32) -> Mat4 {
+    Mat4::from_translation(pivot) * Mat4::from_rotation_x(angle) * Mat4::from_translation(-pivot)
+}
+
+fn stride(pose: Pose) -> f32 {
+    pose.walk_phase.sin() * 0.7
+}
+
+fn right_arm_angle(pose: Pose) -> f32 {
+    stride(pose) * 0.8 + pose.arm_raise
+}
+
+fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut Vec<ModelBox>) {
+    let body = body_matrix(pose);
+    let stride = stride(pose);
 
     for part in parts {
         let center = Vec3::from_array(part.center);
@@ -275,10 +343,9 @@ fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut
             Swing::Leg(phase) => (top, stride * phase),
             Swing::Arm(phase) => (top, std::f32::consts::FRAC_PI_2 + stride * phase * 0.15),
             Swing::Head => (Vec3::from_array(NECK), pose.pitch),
+            Swing::RightArm => (top, right_arm_angle(pose)),
         };
-        let swing = Mat4::from_translation(pivot)
-            * Mat4::from_rotation_x(angle)
-            * Mat4::from_translation(-pivot);
+        let swing = arm_matrix(pivot, angle);
         out.push(ModelBox {
             transform: body * swing * Mat4::from_translation(center) * Mat4::from_scale(size),
             color: part.color,

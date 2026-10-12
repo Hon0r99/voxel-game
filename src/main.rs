@@ -6,6 +6,7 @@ mod containers;
 mod crafting;
 mod frame_stats;
 mod gameplay;
+mod hand;
 mod hud;
 mod input;
 mod items;

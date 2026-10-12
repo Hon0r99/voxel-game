@@ -11,6 +11,7 @@ mod map_view;
 mod models;
 mod occlusion;
 mod cracks;
+mod items;
 mod outline;
 mod particles;
 mod placeholder_textures;
@@ -69,6 +70,8 @@ use models::ModelRenderer;
 use occlusion::OcclusionCuller;
 pub use cracks::CrackBox;
 use cracks::CrackRenderer;
+pub use items::{ItemDraw, ItemShape};
+use items::ItemRenderer;
 use outline::{BlockOutline, ChunkBorders};
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
@@ -502,6 +505,13 @@ pub struct Renderer {
     particle_list: Vec<ParticleInstance>,
     models: ModelRenderer,
     model_list: Vec<ModelBox>,
+    /// Объёмные предметы: в руках других игроков (`item_list`) и в своей руке (`hand_list`,
+    /// отдельный проход со своей матрицей в `hand_buffer`).
+    items: ItemRenderer,
+    item_list: Vec<ItemDraw>,
+    hand_list: Vec<ItemDraw>,
+    hand_buffer: wgpu::Buffer,
+    hand_bind_group: wgpu::BindGroup,
     gpu_timer: Option<GpuTimer>,
     /// Горизонтальное расстояние от камеры, на котором туман начинается и полностью сгущается.
     fog_range: (f32, f32),
@@ -640,6 +650,21 @@ impl Renderer {
             )
         });
 
+        let hand_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hand-frame-uniforms"),
+            size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let hand_bind_group = self::frame_bind_group(
+            &device,
+            &pipelines.frame_layout,
+            &hand_buffer,
+            &biome_tint,
+            ssao.output(),
+            &cloud_volume,
+        );
+
         let gpu_timer = GpuTimer::new(&device, &queue);
         if gpu_timer.is_none() {
             tracing::warn!("Адаптер не поддерживает timestamp queries — время GPU не измеряется");
@@ -686,6 +711,12 @@ impl Renderer {
             &pipelines.shadow_layout,
             HDR_FORMAT,
         );
+        let items = ItemRenderer::new(
+            &device,
+            &pipelines.layout,
+            HDR_FORMAT,
+            block_textures.opaque_masks.clone(),
+        );
 
         Self {
             presentation,
@@ -728,6 +759,11 @@ impl Renderer {
             particle_list: Vec::new(),
             models,
             model_list: Vec::new(),
+            items,
+            item_list: Vec::new(),
+            hand_list: Vec::new(),
+            hand_buffer,
+            hand_bind_group,
             gpu_timer,
             fog_range: DEFAULT_FOG_RANGE,
             atmosphere: Atmosphere::default(),
@@ -905,6 +941,14 @@ impl Renderer {
             self.ssao.output(),
             &self.cloud_volume,
         );
+        self.hand_bind_group = frame_bind_group(
+            &self.device,
+            layout,
+            &self.hand_buffer,
+            &self.biome_tint,
+            self.ssao.output(),
+            &self.cloud_volume,
+        );
         for (group, buffer) in self
             .cascade_bind_groups
             .iter_mut()
@@ -953,6 +997,12 @@ impl Renderer {
     }
 
     /// Спрайты (выпавшие предметы), которые будут нарисованы в следующих кадрах.
+    /// Объёмные предметы: в руках других игроков и в своей руке от первого лица.
+    pub fn set_items(&mut self, world: Vec<ItemDraw>, hand: Vec<ItemDraw>) {
+        self.item_list = world;
+        self.hand_list = hand;
+    }
+
     pub fn set_sprites(&mut self, sprites: Vec<Sprite>) {
         self.sprite_list = sprites;
     }
@@ -1075,6 +1125,7 @@ impl Renderer {
         self.model_list.clear();
         self.set_outline(None);
         self.set_cracks(&[]);
+        self.set_items(Vec::new(), Vec::new());
         self.set_map_rect(None);
     }
 
@@ -1385,6 +1436,21 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
+        if !self.hand_list.is_empty() {
+            let hand = FrameUniform {
+                view_proj: items::hand_projection(camera.position, camera.forward(), aspect)
+                    .to_cols_array_2d(),
+                ..uniform
+            };
+            self.queue
+                .write_buffer(&self.hand_buffer, 0, bytemuck::bytes_of(&hand));
+        }
+        self.items.prepare(
+            &self.device,
+            &self.queue,
+            &self.item_list,
+            &self.hand_list,
+        );
         self.sky
             .prepare(&self.queue, camera.sky_view_projection(aspect), &atmosphere);
         let forward = camera.forward();
@@ -1689,6 +1755,7 @@ impl Renderer {
             self.cracks.draw(&mut pass);
             self.sprites.draw(&mut pass);
             self.models.draw(&mut pass);
+            self.items.draw_world(&mut pass);
             self.particles.draw_solid(&mut pass);
 
             // Облака — после непрозрачного мира (горы их закрывают), до воды.
@@ -1758,6 +1825,38 @@ impl Renderer {
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
             self.chunk_borders.draw(&mut pass, &self.frame_bind_group);
+        }
+
+        // Рука от первого лица: своя матрица, глубина у ближней плоскости (не уходит в
+        // стены) пишется в кадр — лучи солнца видят руку. Свечение — по кадру с рукой.
+        if self.items.has_hand() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hand-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.post.hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.hand_bind_group, &[]);
+            pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
+            self.items.draw_hand(&mut pass);
         }
 
         self.post
@@ -3024,6 +3123,52 @@ mod tests {
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("превью: {}", path.display());
 
+        // Четырнадцатый и пятнадцатый кадры там же: кирка и блок в руке, перед камерой —
+        // другой игрок с мечом посреди замаха.
+        let camera = Camera::looking_at(
+            Vec3::new(yard.x as f32 + 1.5, ground + 1.62, yard.y as f32 + 1.0),
+            Vec3::new(yard.x as f32 + 0.5, ground + 1.0, yard.y as f32 - 8.0),
+        );
+        let other = crate::net::protocol::PlayerView {
+            id: 2,
+            position: Vec3::new(yard.x as f32 - 1.0, ground + 1.0, yard.y as f32 - 2.5),
+            yaw: 2.6,
+            pitch: 0.2,
+            sleeping: false,
+            walk_phase: 0.0,
+            mining: None,
+            held: Some(crate::items::ItemId::tool(
+                crate::items::ToolKind::Sword,
+                crate::items::ToolTier::Iron,
+            )),
+            swings: 0,
+        };
+        let mut boxes = Vec::new();
+        crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);
+        renderer.set_models(boxes);
+        let held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
+            .into_iter()
+            .collect::<Vec<_>>();
+        for (index, item) in [
+            crate::items::ItemId::tool(crate::items::ToolKind::Pickaxe, crate::items::ToolTier::Iron),
+            crate::items::ItemId::DIRT,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut hand = crate::hand::Hand::default();
+            hand.update(1.0, Some(item), 0.0, false);
+            hand.update(1.0, Some(item), 0.0, false);
+            renderer.set_items(held.clone(), hand.draws(camera.position, camera.forward(), 1.0));
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/world-preview-{}.png", 14 + index));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("превью: {}", path.display());
+        }
+        renderer.set_items(Vec::new(), Vec::new());
+        renderer.set_models(Vec::new());
+
         // Пятый кадр: открытый экран карты мира поверх игры.
         let view = crate::world::map::MapView {
             center: glam::IVec2::new(8, 8),
@@ -3259,6 +3404,28 @@ mod tests {
         let _sky = SkyRenderer::new(&device, format);
         let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
         let _sprites = SpriteRenderer::new(&device, &pipelines.layout, format);
+        let mut items = ItemRenderer::new(
+            &device,
+            &pipelines.layout,
+            format,
+            block_textures.opaque_masks.clone(),
+        );
+        items.prepare(
+            &device,
+            &queue,
+            &[ItemDraw {
+                shape: ItemShape::Flat {
+                    layer: TextureId::IronPickaxe.layer(),
+                },
+                transform: glam::Mat4::IDENTITY,
+                brightness: 1.0,
+            }],
+            &[ItemDraw {
+                shape: ItemShape::Solid { color: [200, 150, 120] },
+                transform: glam::Mat4::IDENTITY,
+                brightness: 1.0,
+            }],
+        );
         let mut cracks = CrackRenderer::new(&device, &pipelines.layout, format);
         cracks.prepare(
             &device,

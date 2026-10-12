@@ -191,6 +191,7 @@ struct ServerPlayer {
     walk_phase: f32,
     /// Добываемый блок и стадия трещин (со слов клиента, только для вида).
     mining: Option<(IVec3, u8)>,
+    swings: u16,
     gameplay: Gameplay,
     vitals: Vitals,
     dead: bool,
@@ -227,6 +228,7 @@ impl ServerPlayer {
             sprinting: false,
             walk_phase: 0.0,
             mining: None,
+            swings: 0,
             gameplay: Gameplay::new(mode, record.inventory),
             dead: vitals.is_dead(),
             vitals,
@@ -289,6 +291,12 @@ impl ServerPlayer {
             sleeping: self.sleep.is_some(),
             walk_phase: self.walk_phase,
             mining: self.mining,
+            held: self
+                .gameplay
+                .inventory
+                .selected_stack()
+                .map(|stack| stack.item),
+            swings: self.swings,
         }
     }
 
@@ -743,6 +751,7 @@ impl Server {
         player.flying = movement.flying && player.gameplay.is_creative();
         player.moving = movement.moving;
         player.sprinting = movement.sprinting;
+        player.swings = movement.swings;
         // Трещины — только у блока в досягаемости живого игрока.
         player.mining = movement.mining.filter(|&(pos, stage)| {
             stage < 10
