@@ -49,12 +49,14 @@
   shadow-pass × каскад (только обновляемые): чанки с casts_shadow (сплошное — shadow-solid без
       фрагментного шейдера, вырезанное — fs_shadow), LOD (каскады ≥ 2), модели (каскады < 2)
   depth-prepass (если SSAO включено): непрозрачные чанки только в глубину — сплошное вне полосы
-      перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth
+      перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth; сплошное вне
+      полосы у чанков дальше PREPASS_DISTANCE сюда не идёт ([ssao.md](ssao.md#кадр))
   ssao + ssao-blur: затенение и контактные тени в половинном разрешении ([ssao.md](ssao.md))
   world-pass → HDR (Rgba16Float), глубина очищается 0 (с SSAO — Load, чанки Equal без записи):
       небо (без глубины; не под водой)
       группы 0/1/2 = кадр / текстуры блоков / тени
-      opaque-пайплайн (с SSAO — opaque_prepassed): чанки + декор
+      opaque-пайплайн (с SSAO — opaque_prepassed): чанки + декор; с SSAO затем opaque_plain —
+          дальние сплошные грани без прохода глубины
       LOD
       трещины добычи (cracks.rs: умножение цвета, глубина только для чтения),
       модели, предметы на земле и в руках других игроков (items.draw_world), крошки
@@ -122,7 +124,7 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`).
 - Пайплайны чанков — пары `PipelinePair` (вершинные меши / упакованные квады с раскладкой
   `quad_pipeline_layout` = группы 0–2 + квады): `depth_prepass`, `depth_plain`, `opaque`,
-  `opaque_prepassed`, `wireframe`; тени — `ShadowMap::solid_pipelines`.
+  `opaque_prepassed`, `opaque_plain`, `wireframe`; тени — `ShadowMap::solid_pipelines`.
 - `opaque` (без прохода глубины): back-face culling, запись глубины, `GreaterEqual`, `fs_main`.
 - `depth_prepass` (`fs_depth`) и `depth_plain` (без фрагментного шейдера — только для
   сплошных граней чанков вне полосы перехода к LOD, где `surface_color` ничего не отбрасывает):
@@ -132,6 +134,8 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   отброшенные в проходе глубины, не совпадут с готовой глубиной, а перекрытое тайловый GPU
   отбрасывает до шейдера. Равенство держится на `@invariant` позиции в `vs_main` (общем для
   всех трёх пайплайнов).
+- `opaque_plain` (с SSAO, сплошные грани вне полосы у чанков дальше `PREPASS_DISTANCE`):
+  `fs_main_prepassed`, запись глубины, `GreaterEqual`.
 - `translucent`: альфа-смешивание, без отсечения граней (поверхность воды видна снизу), без
   записи глубины.
 - Цвет — `HDR_FORMAT` (`Rgba16Float`).

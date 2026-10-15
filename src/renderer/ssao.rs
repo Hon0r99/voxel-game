@@ -10,9 +10,12 @@ use super::post::fullscreen_pipeline;
 
 const SHADER: &str = include_str!("../../shaders/ssao.wgsl");
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
-/// Сырое затенение: r, g — как в итоге, b — расстояние точки до камеры (вес размытия; −1 —
-/// небо), чтобы размытие не читало глубину и не пересчитывало точки.
-const RAW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Сырое затенение одним словом (`pack_raw` в ssao.wgsl): рассеянный и прямой свет по 8 бит
+/// и расстояние точки до камеры в f16 (вес размытия; −1 — небо), чтобы размытие не читало
+/// глубину и брало квадрат 2×2 одной выборкой `textureGather`.
+const RAW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// Дальше этого от камеры (блоки) затенения нет (`AO_DISTANCE` в ssao.wgsl).
+pub const AO_DISTANCE: f32 = 192.0;
 /// Радиус выборки затенения в блоках и его сила.
 const RADIUS: f32 = 0.8;
 const INTENSITY: f32 = 1.1;
@@ -30,6 +33,9 @@ struct SsaoUniform {
 
 pub struct Ssao {
     layout: wgpu::BindGroupLayout,
+    blur_layout: wgpu::BindGroupLayout,
+    /// Точечный сэмплер с повтором края — `textureGather` в размытии.
+    sampler: wgpu::Sampler,
     ao: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -78,17 +84,32 @@ impl Ssao {
                     },
                     count: None,
                 },
+            ],
+        });
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssao-blur-layout"),
+            entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Uint,
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ssao-raw-sampler"),
+            ..Default::default()
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ssao-shader"),
@@ -98,7 +119,7 @@ impl Ssao {
         let blur = fullscreen_pipeline(
             device,
             "ssao-blur",
-            &layout,
+            &blur_layout,
             &shader,
             "fs_blur",
             FORMAT,
@@ -115,9 +136,19 @@ impl Ssao {
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let targets = Targets::new(device, &layout, &uniform, depth_view, width, height);
+        let targets = Targets::new(
+            device,
+            [&layout, &blur_layout],
+            &sampler,
+            &uniform,
+            depth_view,
+            width,
+            height,
+        );
         Self {
             layout,
+            blur_layout,
+            sampler,
             ao,
             blur,
             uniform,
@@ -134,7 +165,8 @@ impl Ssao {
     ) {
         self.targets = Targets::new(
             device,
-            &self.layout,
+            [&self.layout, &self.blur_layout],
+            &self.sampler,
             &self.uniform,
             depth_view,
             width,
@@ -217,7 +249,8 @@ impl Ssao {
 impl Targets {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        [layout, blur_layout]: [&wgpu::BindGroupLayout; 2],
+        sampler: &wgpu::Sampler,
         uniform: &wgpu::Buffer,
         depth_view: &wgpu::TextureView,
         width: u32,
@@ -245,29 +278,34 @@ impl Targets {
         };
         let raw = target("ssao-raw", RAW_FORMAT);
         let blurred = target("ssao-blurred", FORMAT);
-        let bind_group = |input: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ssao-bind-group"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(depth_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(input),
-                    },
-                ],
-            })
-        };
-        // Проходу затенения вход размытия не нужен, но раскладка общая — подставлен итог.
-        let ao_bind_group = bind_group(&blurred);
-        let blur_bind_group = bind_group(&raw);
+        let ao_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao-bind-group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+            ],
+        });
+        let blur_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao-blur-bind-group"),
+            layout: blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&raw),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
         Self {
             raw,
             blurred,
@@ -275,5 +313,16 @@ impl Targets {
             blur_bind_group,
             size: (width.max(1), height.max(1)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ao_distance_in_shader_matches() {
+        let constant = format!("const AO_DISTANCE: f32 = {AO_DISTANCE:.1};");
+        assert!(SHADER.contains(&constant), "{constant}");
     }
 }

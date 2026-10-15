@@ -21,7 +21,26 @@ var depth_texture: texture_depth_2d;
 
 // Сырое затенение — вход размытия.
 @group(0) @binding(2)
-var raw_occlusion: texture_2d<f32>;
+var raw_occlusion: texture_2d<u32>;
+
+@group(0) @binding(3)
+var raw_sampler: sampler;
+
+// Сырое затенение одним словом: младшие 16 бит — расстояние до камеры (f16; −1 — небо),
+// дальше по 8 бит рассеянный и прямой свет (итог размытия тоже 8-битный). Одно слово на
+// тексель — размытие читает квадрат 2×2 одной выборкой `textureGather`.
+fn pack_raw(ao: f32, lit: f32, distance_to_eye: f32) -> vec4<u32> {
+    let light = pack4x8unorm(vec4<f32>(0.0, 0.0, ao, lit)) & 0xffff0000u;
+    return vec4<u32>(light | (pack2x16float(vec2<f32>(distance_to_eye, 0.0)) & 0xffffu), 0u, 0u, 0u);
+}
+
+fn raw_distance(raw: u32) -> f32 {
+    return unpack2x16float(raw).x;
+}
+
+fn raw_light(raw: u32) -> vec2<f32> {
+    return unpack4x8unorm(raw).zw;
+}
 
 const SAMPLES: i32 = 8;
 // Наибольший радиус выборки на экране, доля высоты кадра: вплотную к стене радиус в блоках
@@ -87,17 +106,17 @@ fn hash(p: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<u32> {
     // Пиксель половинного разрешения — левый верхний тексель квадрата 2×2 полного.
     let center_texel = min(vec2<i32>(pixel.xy) * 2, vec2<i32>(full_size()) - 1);
     let depth = depth_of(center_texel);
     if depth <= 0.0 {
-        return vec4<f32>(1.0, 1.0, -1.0, 1.0);
+        return pack_raw(1.0, 1.0, -1.0);
     }
     let center = point_of(center_texel, depth);
     let distance_to_eye = distance(ssao.camera_position.xyz, center);
     if distance_to_eye >= AO_DISTANCE {
-        return vec4<f32>(1.0, 1.0, distance_to_eye, 1.0);
+        return pack_raw(1.0, 1.0, distance_to_eye);
     }
     let uv = (vec2<f32>(center_texel) + 0.5) / full_size();
     // Нормаль по соседям: с каждой оси берётся меньший перепад — край предмета не ломает её.
@@ -178,33 +197,49 @@ fn fs_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         }
         lit = mix(lit, 1.0, smoothstep(CONTACT_DISTANCE * 0.6, CONTACT_DISTANCE, distance_to_eye));
     }
-    return vec4<f32>(ao, lit, distance_to_eye, 1.0);
+    return pack_raw(ao, lit, distance_to_eye);
 }
 
-// Размытие 5×5 с весом по близости расстояния до камеры (его пишет `fs_ao` в b): затенение
-// не переходит через край предмета.
+// Вклад одного текселя в размытие: (затенение·вес, вес).
+fn blur_tap(raw: u32, center_distance: f32, falloff: f32) -> vec3<f32> {
+    let distance = raw_distance(raw);
+    if distance < 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let w = exp(-abs(distance - center_distance) * falloff);
+    return vec3<f32>(raw_light(raw) * w, w);
+}
+
+// Размытие 5×5 с весом по близости расстояния до камеры (его пишет `fs_ao`): затенение не
+// переходит через край предмета.
 @fragment
 fn fs_blur(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
-    let half_size = vec2<i32>(textureDimensions(raw_occlusion));
+    let half_size = vec2<f32>(textureDimensions(raw_occlusion));
     let center = vec2<i32>(pixel.xy);
-    let center_distance = textureLoad(raw_occlusion, center, 0).b;
+    let center_distance = raw_distance(textureLoad(raw_occlusion, center, 0).r);
     if center_distance < 0.0 {
         return vec4<f32>(1.0);
     }
     let falloff = 1.0 / max(center_distance * 0.03, 0.05);
-    var sum = vec2<f32>(0.0);
-    var weight = 0.0;
-    for (var y = -2; y <= 2; y += 1) {
-        for (var x = -2; x <= 2; x += 1) {
-            let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), half_size - 1);
-            let raw = textureLoad(raw_occlusion, texel, 0);
-            if raw.b < 0.0 {
-                continue;
+    var sum = vec3<f32>(0.0);
+    // Квадрат 5×5 — девять выборок `textureGather` по 2×2 (лишние строка и столбец не
+    // берутся); за краем сэмплер повторяет крайний тексель. Порядок `textureGather`:
+    // w — (0, 0), z — (1, 0), x — (0, 1), y — (1, 1).
+    for (var qy = 0; qy < 3; qy += 1) {
+        for (var qx = 0; qx < 3; qx += 1) {
+            let corner = vec2<f32>(center + vec2<i32>(qx, qy) * 2 - 1);
+            let quad = textureGather(0, raw_occlusion, raw_sampler, corner / half_size);
+            sum += blur_tap(quad.w, center_distance, falloff);
+            if qx < 2 {
+                sum += blur_tap(quad.z, center_distance, falloff);
             }
-            let w = exp(-abs(raw.b - center_distance) * falloff);
-            sum += raw.rg * w;
-            weight += w;
+            if qy < 2 {
+                sum += blur_tap(quad.x, center_distance, falloff);
+                if qx < 2 {
+                    sum += blur_tap(quad.y, center_distance, falloff);
+                }
+            }
         }
     }
-    return vec4<f32>(sum / max(weight, 1e-4), 0.0, 1.0);
+    return vec4<f32>(sum.xy / max(sum.z, 1e-4), 0.0, 1.0);
 }
