@@ -9,11 +9,11 @@ use glam::Vec3;
 use super::{
     camera::Frustum,
     chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange},
+    hzb::{Bounds, CullTarget},
     shadows::{self, CASCADE_COUNT},
     texture::DEPTH_FORMAT,
 };
 use crate::world::{
-    WORLD_HEIGHT, WORLD_MIN_Y,
     block::Face,
     lod::{LodMesh, LodTile, LodVertex},
     meshing::SIDE_ORDER,
@@ -29,32 +29,34 @@ struct GpuTile {
     range: MeshRange,
     /// Концы порций сторон (`SIDE_ORDER`) в индексах меша.
     side_ends: [u32; 6],
+    /// Коробка вершин плитки (с кронами деревьев, выступающими за плитку).
     min: Vec3,
     max: Vec3,
 }
 
 impl GpuTile {
     fn is_visible(&self, frustum: &Frustum) -> bool {
-        frustum.intersects_aabb(self.min - TREE_REACH, self.max + TREE_REACH)
+        frustum.intersects_aabb(self.min, self.max)
     }
 
     /// Расстояние по горизонтали от точки (x, z) до ближайшей точки плитки с кронами.
     fn nearest_distance(&self, x: f32, z: f32) -> f32 {
-        let (min, max) = (self.min - TREE_REACH, self.max + TREE_REACH);
+        let (min, max) = (self.min, self.max);
         let dx = (min.x - x).max(x - max.x).max(0.0);
         let dz = (min.z - z).max(z - max.z).max(0.0);
         dx.hypot(dz)
     }
 
-    /// Отрисовки сторон плитки, отмеченных в `sides` (`SIDE_ORDER`).
-    fn push_parts(&self, draws: &mut Vec<DrawIndexedIndirectArgs>, sides: u32) {
-        self.range.push_parts(draws, 0, &self.side_ends, sides);
+    /// Отрисовки сторон плитки, отмеченных в `sides` (`SIDE_ORDER`); `index` — номер
+    /// плитки кадра в `first_instance` (коробка для отсечения по глубине; сам LOD экземпляры
+    /// не читает).
+    fn push_parts(&self, draws: &mut Vec<DrawIndexedIndirectArgs>, sides: u32, index: u32) {
+        self.range.push_parts(draws, index, &self.side_ends, sides);
     }
 
     /// Стороны (`SIDE_ORDER`), повёрнутые к точке `eye` хотя бы у части граней плитки.
     fn sides_seen_from(&self, eye: Vec3) -> u32 {
-        // Кроны деревьев выступают за плитку — стороны считаются по коробке с запасом.
-        let (min, max) = (self.min - TREE_REACH, self.max + TREE_REACH);
+        let (min, max) = (self.min, self.max);
         SIDE_ORDER.iter().enumerate().fold(0, |mask, (part, face)| {
             let seen = match face {
                 Face::PosX => eye.x > min.x,
@@ -68,9 +70,6 @@ impl GpuTile {
         })
     }
 }
-
-/// Насколько кроны деревьев выступают за плитку (с запасом).
-const TREE_REACH: Vec3 = Vec3::new(10.0, 0.0, 10.0);
 
 pub struct LodRenderer {
     /// Плитки в полосе перехода к чанкам: `fs_main` с отбрасыванием пикселей.
@@ -86,6 +85,9 @@ pub struct LodRenderer {
     draws: Range<usize>,
     beyond_draws: Range<usize>,
     shadow_draws: [Range<usize>; CASCADE_COUNT],
+    /// Коробки видимых плиток кадра (min, max) по номерам в `first_instance` — для
+    /// отсечения по глубине (`hzb.rs`).
+    bounds: wgpu::Buffer,
 }
 
 impl LodRenderer {
@@ -166,6 +168,7 @@ impl LodRenderer {
             draws: 0..0,
             beyond_draws: 0..0,
             shadow_draws: std::array::from_fn(|_| 0..0),
+            bounds: bounds_buffer(device, 1024),
         }
     }
 
@@ -183,15 +186,20 @@ impl LodRenderer {
         else {
             return;
         };
-        let (origin, size) = (tile.origin(), tile.blocks() as f32);
-        let min = Vec3::new(origin.x as f32, WORLD_MIN_Y as f32, origin.y as f32);
+        let (min, max) = mesh.vertices.iter().fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(min, max), vertex| {
+                let position = Vec3::from(vertex.position);
+                (min.min(position), max.max(position))
+            },
+        );
         self.tiles.insert(
             tile,
             GpuTile {
                 range,
                 side_ends: mesh.side_ends,
                 min,
-                max: min + Vec3::new(size, WORLD_HEIGHT as f32, size),
+                max,
             },
         );
     }
@@ -240,14 +248,27 @@ impl LodRenderer {
             .map(|(tile, _)| tile)
             .partition(|tile| tile.nearest_distance(x, z) < edge);
         let mut draws = Vec::new();
+        let mut bounds = Vec::with_capacity((band.len() + beyond.len()) * 6);
+        let mut push = |draws: &mut Vec<_>, tile: &GpuTile| {
+            tile.push_parts(draws, tile.sides_seen_from(eye), (bounds.len() / 6) as u32);
+            bounds.extend(tile.min.to_array());
+            bounds.extend(tile.max.to_array());
+        };
         for tile in band {
-            tile.push_parts(&mut draws, tile.sides_seen_from(eye));
+            push(&mut draws, tile);
         }
         self.draws = 0..draws.len();
         for tile in beyond {
-            tile.push_parts(&mut draws, tile.sides_seen_from(eye));
+            push(&mut draws, tile);
         }
         self.beyond_draws = self.draws.end..draws.len();
+        let bytes = (bounds.len() * 4) as u64;
+        if bytes > self.bounds.size() {
+            self.bounds = bounds_buffer(device, (bytes as usize / 4).next_power_of_two());
+        }
+        if !bounds.is_empty() {
+            queue.write_buffer(&self.bounds, 0, bytemuck::cast_slice(&bounds));
+        }
         let triangles = draws.iter().map(|args| args.index_count / 3).sum();
         for (index, cascade) in cascades.iter().enumerate() {
             let start = draws.len();
@@ -255,13 +276,35 @@ impl LodRenderer {
                 && index >= shadows::FIRST_LOD_CASCADE
             {
                 for tile in self.tiles.values().filter(|tile| tile.is_visible(cascade)) {
-                    tile.push_parts(&mut draws, light_sides);
+                    tile.push_parts(&mut draws, light_sides, 0);
                 }
             }
             self.shadow_draws[index] = start..draws.len();
         }
         self.pool.prepare_draws(device, queue, draws);
         triangles
+    }
+
+    /// Отрисовки основного прохода для отсечения по глубине (`None` — отрисовки с CPU).
+    pub fn cull_target(&self) -> Option<CullTarget<'_>> {
+        let (draws, culled) = self.pool.indirect_buffers()?;
+        Some(CullTarget {
+            draws,
+            culled,
+            bounds: &self.bounds,
+            kind: Bounds::Tiles,
+            range: self.cull_range(),
+        })
+    }
+
+    fn cull_range(&self) -> Range<usize> {
+        0..self.beyond_draws.end
+    }
+
+    /// Отрисовки основного прохода — из буфера после отсечения (`cull_target` обработан).
+    pub fn use_culled(&mut self) {
+        let range = self.cull_range();
+        self.pool.use_culled(range);
     }
 
     /// Сколько плиток подготовлено для всех каскадов теней.
@@ -294,6 +337,16 @@ impl LodRenderer {
         pass.set_pipeline(&self.shadow_pipeline);
         self.pool.draw(pass, draws);
     }
+}
+
+/// Буфер коробок плиток на `floats` чисел.
+fn bounds_buffer(device: &wgpu::Device, floats: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("lod-tile-bounds"),
+        size: (floats * 4) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =

@@ -7,6 +7,7 @@ mod crosshair;
 mod dynamic_resolution;
 mod font;
 mod gpu_timer;
+mod hzb;
 mod map_view;
 mod models;
 mod occlusion;
@@ -62,6 +63,7 @@ use dynamic_resolution::DynamicResolution;
 pub use font::has_glyph;
 pub use gpu_timer::{GpuFrameTime, SECTION_NAMES, SECTIONS as GPU_SECTIONS};
 use gpu_timer::{GpuTimer, Mark};
+use hzb::{Bounds, CullTarget, Hzb};
 pub use map_view::MAP_SIZE;
 use map_view::MapOverlay;
 pub use models::ModelBox;
@@ -489,6 +491,8 @@ pub struct Renderer {
     scene: SceneCopy,
     /// Затенение углов и контактные тени по проходу глубины.
     ssao: Ssao,
+    /// Отсечение перекрытого по глубине прохода глубины.
+    hzb: Hzb,
     ssao_enabled: bool,
     /// Доля разрешения экрана для кадра мира (`set_render_scale`).
     render_scale: f32,
@@ -637,6 +641,7 @@ impl Renderer {
         let biome_tint = BiomeTint::new(&device);
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
+        let hzb = Hzb::new(&device, &depth.view, config.width, config.height);
         let cloud_volume =
             CloudVolume::new(&device, &queue, &depth.view, config.width, config.height);
         let frame_bind_group = frame_bind_group(
@@ -748,6 +753,7 @@ impl Renderer {
             depth,
             scene,
             ssao,
+            hzb,
             ssao_enabled: true,
             render_scale: 1.0,
             dynamic_resolution: None,
@@ -880,6 +886,8 @@ impl Renderer {
             height,
         );
         self.ssao
+            .resize(&self.device, &self.depth.view, width, height);
+        self.hzb
             .resize(&self.device, &self.depth.view, width, height);
         self.cloud_volume
             .resize(&self.device, &self.depth.view, width, height);
@@ -1288,6 +1296,8 @@ impl Renderer {
         if let Some(timer) = &self.gpu_timer {
             timer.map(&resolved);
         }
+        self.hzb.after_submit();
+        self.hzb.collect(&self.device);
         stats.gpu_time = self
             .gpu_timer
             .as_ref()
@@ -1706,6 +1716,47 @@ impl Renderer {
             depth_plain.draw(&self.chunk_pool, &mut pass, &self.pipelines.depth_plain);
             depth_shaded.draw(&self.chunk_pool, &mut pass, &self.pipelines.depth_prepass);
             drop(pass);
+            // Закрытое по готовой глубине — чанки основного прохода (сплошные дальние, по
+            // готовой глубине, полупрозрачные) и плитки LOD — не рисуется. До SSAO: вершины
+            // основного прохода ждут итога отсечения и иначе не шли бы параллельно с SSAO.
+            let chunk_range = far_plain.vertices.start..translucent_draws.end;
+            let chunks = self
+                .chunk_pool
+                .indirect_buffers()
+                .map(|(draws, culled)| CullTarget {
+                    draws,
+                    culled,
+                    bounds: self.chunk_pool.origins_buffer(),
+                    kind: Bounds::Chunks,
+                    range: chunk_range.clone(),
+                });
+            let wanted = self.hzb.wanted();
+            let targets: Vec<_> = chunks
+                .into_iter()
+                .chain(self.lod.cull_target())
+                .filter(|target| wanted && target.range.len() <= hzb::MAX_DRAWS)
+                .collect();
+            let (cull_chunks, cull_lod) = (
+                targets
+                    .iter()
+                    .any(|target| matches!(target.kind, Bounds::Chunks)),
+                targets
+                    .iter()
+                    .any(|target| matches!(target.kind, Bounds::Tiles)),
+            );
+            self.hzb.cull(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                view_projection,
+                &targets,
+            );
+            if cull_chunks {
+                self.chunk_pool.use_culled(chunk_range);
+            }
+            if cull_lod {
+                self.lod.use_culled();
+            }
             self.ssao
                 .encode(&mut encoder, marks(None, Some(Mark::SsaoEnd)));
         }
@@ -2549,6 +2600,24 @@ mod tests {
         let scene_depth = DepthTexture::new(&device, 64, 64);
         let scene = SceneCopy::new(&device, &pipelines.scene_layout, &scene_depth.view, 64, 64);
         let mut encoder = device.create_command_encoder(&Default::default());
+        // Отсечение по глубине (пустой глубине — ничего не закрыто) на тех же отрисовках.
+        let mut hzb = Hzb::new(&device, &depth.view, 64, 64);
+        if let Some((draws, culled)) = pool.indirect_buffers() {
+            hzb.cull(
+                &device,
+                &queue,
+                &mut encoder,
+                glam::Mat4::IDENTITY,
+                &[CullTarget {
+                    draws,
+                    culled,
+                    bounds: pool.origins_buffer(),
+                    kind: Bounds::Chunks,
+                    range: 0..10,
+                }],
+            );
+            pool.use_culled(0..10);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -2656,11 +2725,89 @@ mod tests {
                 },
             );
             self.queue.submit([encoder.finish()]);
+            self.hzb.after_submit();
             readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
             self.device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU не завершил работу");
+            self.hzb.collect(&self.device);
             readback.get_mapped_range(..).unwrap().to_vec()
+        }
+    }
+
+    /// Отсечение по глубине не меняет кадр: у земли, сверху и в пещере кадры с отсечением и
+    /// без совпадают до пикселя, а в пещере дальний рельеф действительно отсекается.
+    #[test]
+    fn occlusion_culling_keeps_the_image() {
+        use crate::world::generation::TerrainGenerator;
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — тест пропущен");
+            return;
+        };
+        let mut renderer = Renderer::headless(device, queue, 512, 288);
+        if renderer.chunk_pool.indirect_buffers().is_none() {
+            eprintln!("нет multi-draw — отсечения нет");
+            return;
+        }
+        let generator = TerrainGenerator::new(42);
+        let radius = 10;
+        let world = load_preview_world(
+            &mut renderer,
+            &generator,
+            glam::IVec2::ZERO,
+            radius,
+            true,
+            &[],
+        );
+        let edge = (radius as f32 - 1.75) * CHUNK_SIZE as f32;
+        load_preview_lod(
+            &mut renderer,
+            &generator,
+            glam::IVec2::ZERO,
+            PREVIEW_RINGS,
+            (edge, CHUNK_SIZE as f32 * 2.0),
+            3,
+        );
+        renderer.set_view_distance(radius);
+        renderer.set_fog_range(600.0, 2400.0);
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.9,
+            ..Atmosphere::default()
+        });
+        let ground = |x: i32, z: i32| generator.height(x, z) as f32;
+        let cave = (crate::world::WORLD_MIN_Y + 8..generator.height(0, 0) - 20)
+            .rev()
+            .find(|&y| {
+                let at = glam::IVec3::new(0, y, 0);
+                !world.block(at).is_opaque() && !world.block(at + glam::IVec3::Y).is_opaque()
+            })
+            .map(|y| Vec3::new(0.5, y as f32 + 1.6, 0.5));
+        let mut views = vec![
+            (
+                Vec3::new(0.5, ground(0, 0) + 1.7, 0.5),
+                Vec3::new(300.0, ground(0, 0) - 10.0, -400.0),
+            ),
+            (
+                Vec3::new(0.5, ground(0, 0) + 90.0, 0.5),
+                Vec3::new(120.0, ground(0, 0), -160.0),
+            ),
+        ];
+        views.extend(cave.map(|eye| (eye, eye + Vec3::new(20.0, -3.0, 14.0))));
+        for (index, &(eye, target)) in views.iter().enumerate() {
+            let camera = Camera::looking_at(eye, target);
+            renderer.hzb.force(Some(false));
+            let plain = renderer.render_to_pixels(&camera);
+            renderer.hzb.force(Some(true));
+            let culled = renderer.render_to_pixels(&camera);
+            assert!(plain == culled, "вид {index}: кадр с отсечением отличается");
+            if Some(index) == views.len().checked_sub(1).filter(|_| cave.is_some()) {
+                let (total, hidden) = renderer.hzb.last_counters().expect("счётчики прочитаны");
+                assert!(
+                    total > 0 && hidden * 2 > total,
+                    "в пещере LOD не отсечён: {hidden}/{total}"
+                );
+            }
         }
     }
 

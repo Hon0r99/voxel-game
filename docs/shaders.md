@@ -21,6 +21,7 @@
 | `cloud_volume.wgsl` | `renderer/cloud_volume.rs` | `vs_main`, `fs_march` | 0: `Clouds` + глубина + 3D-шум + сэмплер |
 | `cloud_composite.wgsl` | `renderer/cloud_volume.rs` | `vs_composite`/`fs_composite` | 0: картинка облаков + сэмплер |
 | `ssao.wgsl` | `renderer/ssao.rs` | `vs_main`, `fs_ao`, `fs_blur` | 0: `Ssao` + глубина + сырое затенение |
+| `hzb.wgsl` | `renderer/hzb.rs` | `vs_main`, `fs_first`/`fs_down` (уровни пирамиды), `fs_cull` (отсечение, пиксель — отрисовка) | 0: глубина или уровень; `Cull` + аргументы отрисовок + коробки + пирамида + итог + счётчики LOD |
 | `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_soft` (пятна) | 0: `Frame` (до `tint_rect`) + карта оттенков; 1: texture array + `layer_flags` |
 | `weather.wgsl` | `renderer/weather.rs` | `vs_main`/`fs_main` (полосы-instance к камере) | 0: `Frame` (префикс) |
 | `models.wgsl` | `renderer/models.rs` | `vs_main`/`fs_main`, `vs_shadow` | 0: `Frame` (до `shadow_view_proj`) |

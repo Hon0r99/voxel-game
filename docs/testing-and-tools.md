@@ -18,6 +18,7 @@ cargo test
 |------|-----------|
 | `renderer::tests::shaders_and_pipelines_pass_validation` | Несовместимость шейдеров с раскладками (настоящий GPU без окна; без GPU пропускается) |
 | `renderer::tests::chunk_pool_grows_and_draws` | Рост общих буферов и multi-draw |
+| `renderer::tests::occlusion_culling_keeps_the_image` | Отсечение по глубине не меняет кадр (у земли, сверху, в пещере); в пещере LOD отсекается |
 | `water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`, `shadow_constants_in_shader_match_cascades` | Константы, продублированные в WGSL |
 | `meshing::tests::vertex_packing_round_trips`, `greedy_mesh_covers_same_area_as_naive_faces` | Упаковка вершины и корректность жадного мешера |
 | `lighting::tests::matches_reference_on_generated_terrain`, `bounded_height_matches_reference`, `region_of_three_columns_is_exact` | Оптимизации света против эталона |

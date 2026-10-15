@@ -356,6 +356,11 @@ pub struct ChunkPool {
     free_slots: Vec<u32>,
     next_slot: u32,
     indirect: GrowableBuffer,
+    /// Аргументы после отсечения по глубине (`hzb.rs`) — те же места, что в `indirect`;
+    /// отдельный буфер, чтобы запись не ждала проходов, читающих `indirect`.
+    culled: GrowableBuffer,
+    /// Отрисовки кадра, которые берутся из `culled`.
+    culled_range: Range<usize>,
     /// Аргументы отрисовки текущего кадра (копия того, что лежит в `indirect`).
     draws: Vec<DrawIndexedIndirectArgs>,
     /// GPU умеет `first_instance` в непрямой отрисовке; иначе чанки рисуются по одному.
@@ -421,7 +426,8 @@ impl ChunkPool {
             origins: GrowableBuffer::new(
                 device,
                 "chunk-origins",
-                wgpu::BufferUsages::VERTEX,
+                // Storage — коробки чанков для отсечения по глубине (`hzb.rs`).
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
                 12,
                 slots,
             ),
@@ -430,10 +436,19 @@ impl ChunkPool {
             indirect: GrowableBuffer::new(
                 device,
                 "mesh-draws",
-                wgpu::BufferUsages::INDIRECT,
+                // Storage — вход отсечения по глубине (`hzb.rs`).
+                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
                 std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
                 slots,
             ),
+            culled: GrowableBuffer::new(
+                device,
+                "mesh-draws-culled",
+                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+                std::mem::size_of::<DrawIndexedIndirectArgs>() as u64,
+                slots,
+            ),
+            culled_range: 0..0,
             draws: Vec::new(),
             multi_draw,
             absolute,
@@ -585,6 +600,23 @@ impl ChunkPool {
         self.free_slots.push(slot);
     }
 
+    /// Буферы аргументов отрисовок кадра для отсечения на GPU: вход и итог (`culled`);
+    /// `None`, если отрисовки идут с CPU (без multi-draw).
+    pub fn indirect_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
+        self.multi_draw
+            .then_some((&self.indirect.buffer, &self.culled.buffer))
+    }
+
+    /// Отрисовки `range` этого кадра берутся из буфера после отсечения.
+    pub fn use_culled(&mut self, range: Range<usize>) {
+        self.culled_range = range;
+    }
+
+    /// Смещения чанков по слотам (по 3 `f32`).
+    pub fn origins_buffer(&self) -> &wgpu::Buffer {
+        &self.origins.buffer
+    }
+
     /// Записывает аргументы всех отрисовок кадра; проходы потом рисуют их диапазоны.
     pub fn prepare_draws(
         &mut self,
@@ -596,7 +628,11 @@ impl ChunkPool {
             self.indirect
                 .grow(device, queue, draws.len() as u32)
                 .expect("буфер аргументов отрисовки слишком велик");
+            self.culled
+                .grow(device, queue, draws.len() as u32)
+                .expect("буфер аргументов отрисовки слишком велик");
         }
+        self.culled_range = 0..0;
         if self.multi_draw && !draws.is_empty() {
             queue.write_buffer(&self.indirect.buffer, 0, bytemuck::cast_slice(&draws));
         }
@@ -633,8 +669,11 @@ impl ChunkPool {
 
     fn draw_prepared(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<usize>) {
         if self.multi_draw {
+            let culled =
+                self.culled_range.start <= range.start && range.end <= self.culled_range.end;
+            let buffer = if culled { &self.culled } else { &self.indirect };
             pass.multi_draw_indexed_indirect(
-                &self.indirect.buffer,
+                &buffer.buffer,
                 range.start as u64 * self.indirect.element_size,
                 range.len() as u32,
             );
