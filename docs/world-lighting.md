@@ -68,7 +68,8 @@ enum SectionLight { Uniform(u8), Data(Box<[u8]>) }                      // 16 с
 
 - `World::light_at(pos)` — для выпавших предметов и мобов (`App::brightness_at`:
   `0.8^(15 − level)`, небо × `daylight`), для появления зомби.
-- Шейдер: `pow(LIGHT_FALLOFF = 0.8, 15 − level)`, минимум `MIN_BRIGHTNESS`; каналы не
+- Шейдер: `pow(LIGHT_FALLOFF = 0.8, 15 − level)` от уровня угла с четвертями
+  ([world-meshing.md](world-meshing.md)), минимум `MIN_BRIGHTNESS`; каналы не
   складываются — берётся более яркий ([renderer-atmosphere-post.md](renderer-atmosphere-post.md)).
 
 ## Как сделать

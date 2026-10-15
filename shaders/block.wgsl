@@ -106,7 +106,7 @@ fn layer_has(layer: u32, flag: u32) -> bool {
 // Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs), координаты в 1/16 блока:
 // `position`: биты 0–26 — x, y, z (по 9 бит); 27–29 — сторона. `uv`: по 10 бит u и v.
 // `lighting`: биты 0–7 — слой текстуры; 8–11 — небесный свет; 12–15 — свет от блоков;
-// 16–17 — затенение AO; 18 — качается на ветру.
+// 16–17 — затенение AO; 18 — качается на ветру; 19–20 и 21–22 — четверти уровня неба и блоков.
 struct VertexInput {
     @location(0) position: u32,
     @location(1) uv: u32,
@@ -252,7 +252,9 @@ fn quad_vertex(vertex: u32, chunk_origin: vec3<f32>) -> VertexInput {
     input.lighting = (light & 0xffu)
         | (((light >> (16u + 4u * corner)) & 15u) << 8u)
         | (((block >> (4u * corner)) & 15u) << 12u)
-        | (((light >> (8u + 2u * corner)) & 3u) << 16u);
+        | (((light >> (8u + 2u * corner)) & 3u) << 16u)
+        | (((block >> (16u + 2u * corner)) & 3u) << 19u)
+        | (((block >> (24u + 2u * corner)) & 3u) << 21u);
     input.chunk_origin = chunk_origin;
     return input;
 }
@@ -270,8 +272,9 @@ fn vs_quad(@builtin(vertex_index) vertex: u32, @location(3) chunk_origin: vec3<f
 
 fn block_vertex(input: VertexInput) -> VertexOutput {
     let decoded = decode(input);
-    let sky_light = f32((input.lighting >> 8u) & 15u);
-    let block_light = f32((input.lighting >> 12u) & 15u);
+    // Уровни с четвертями: свет углов — среднее по клеткам (`corner_light` в meshing.rs).
+    let sky_light = f32((input.lighting >> 8u) & 15u) + f32((input.lighting >> 19u) & 3u) * 0.25;
+    let block_light = f32((input.lighting >> 12u) & 15u) + f32((input.lighting >> 21u) & 3u) * 0.25;
     let occlusion = (input.lighting >> 16u) & 3u;
 
     var output: VertexOutput;
@@ -283,7 +286,8 @@ fn block_vertex(input: VertexInput) -> VertexOutput {
     output.light = vec3<f32>(
         pow(LIGHT_FALLOFF, 15.0 - sky_light),
         AO_BRIGHTNESS[occlusion],
-        select(0.0, pow(LIGHT_FALLOFF, 15.0 - block_light), block_light > 0.0),
+        // Без света блоков — ноль, плавно, а не скачком с последнего уровня.
+        pow(LIGHT_FALLOFF, 15.0 - block_light) * min(block_light, 1.0),
     );
     output.world_position = decoded.world_position;
     return output;

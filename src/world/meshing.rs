@@ -26,9 +26,9 @@ const POSITION_BIAS: i32 = SUB as i32;
 /// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам), 20–23 — края
 /// грани, за которыми такой же блок (`joins`: u = 0, u = 1, v = 0, v = 1) — у стекла там
 /// нет рамки.
-/// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (0–15),
-/// 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
-/// 18 — вершина качается на ветру.
+/// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (целые уровни
+/// 0–15), 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
+/// 18 — вершина качается на ветру, 19–20 и 21–22 — четверти уровня неба и блоков.
 /// Раскладка должна совпадать с распаковкой в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -45,9 +45,9 @@ impl BlockVertex {
         self
     }
 
-    /// Небесный свет вершины (0–15).
+    /// Небесный свет вершины в четвертях уровня (0–60).
     pub fn sky_light(self) -> u32 {
-        (self.lighting >> 8) & 15
+        ((self.lighting >> 8) & 15) << 2 | ((self.lighting >> 19) & 3)
     }
 
     /// `position` и `uv` — в 1/16 блока.
@@ -68,10 +68,12 @@ impl BlockVertex {
             position: biased.x | biased.y << 9 | biased.z << 18 | face << 27,
             uv: uv[0] | uv[1] << 10,
             lighting: layer
-                | (corner.sky as u32) << 8
-                | (corner.block as u32) << 12
+                | (corner.sky as u32 >> 2) << 8
+                | (corner.block as u32 >> 2) << 12
                 | (corner.occlusion as u32) << 16
-                | (sway as u32) << 18,
+                | (sway as u32) << 18
+                | (corner.sky as u32 & 3) << 19
+                | (corner.block as u32 & 3) << 21,
         }
     }
 
@@ -111,8 +113,8 @@ impl BlockVertex {
     #[cfg(test)]
     fn corner(self) -> CornerLight {
         CornerLight {
-            sky: ((self.lighting >> 8) & 15) as u8,
-            block: ((self.lighting >> 12) & 15) as u8,
+            sky: self.sky_light() as u8,
+            block: (((self.lighting >> 12) & 15) << 2 | ((self.lighting >> 21) & 3)) as u8,
             occlusion: ((self.lighting >> 16) & 3) as u8,
         }
     }
@@ -125,7 +127,8 @@ impl BlockVertex {
 /// Слово 0: биты 0–11 — x, y, z угла (по 4 бита, 0–15), 12–14 — сторона, 15–18 — ширина − 1
 /// (по оси u стороны), 19–22 — высота − 1 (по оси v), 23 — диагональ разбиения через углы
 /// 1 и 3. Слово 1: биты 0–7 — слой текстуры, 8–15 — AO четырёх углов (по 2 бита), 16–31 —
-/// небесный свет углов (по 4 бита). Слово 2: биты 0–15 — свет от блоков углов (по 4 бита).
+/// небесный свет углов (целые уровни, по 4 бита). Слово 2: биты 0–15 — свет от блоков углов
+/// (по 4 бита), 16–23 и 24–31 — четверти уровня неба и блоков углов (по 2 бита).
 /// Раскладка должна совпадать с распаковкой в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -148,9 +151,12 @@ impl PackedQuad {
             0,
         ];
         for (corner, light) in key.corners.iter().enumerate() {
-            words[1] |= (light.occlusion as u32) << (8 + 2 * corner)
-                | (light.sky as u32) << (16 + 4 * corner);
-            words[2] |= (light.block as u32) << (4 * corner);
+            let (sky, block) = (light.sky as u32, light.block as u32);
+            words[1] |=
+                (light.occlusion as u32) << (8 + 2 * corner) | (sky >> 2) << (16 + 4 * corner);
+            words[2] |= (block >> 2) << (4 * corner)
+                | (sky & 3) << (16 + 2 * corner)
+                | (block & 3) << (24 + 2 * corner);
         }
         Self(words)
     }
@@ -167,8 +173,9 @@ impl PackedQuad {
         extent[u_axis] = ((position >> 15) & 15) + 1;
         extent[v_axis] = ((position >> 19) & 15) + 1;
         let corner = |index: usize| CornerLight {
-            sky: ((lighting >> (16 + 4 * index)) & 15) as u8,
-            block: ((block >> (4 * index)) & 15) as u8,
+            sky: (((lighting >> (16 + 4 * index)) & 15) << 2 | ((block >> (16 + 2 * index)) & 3))
+                as u8,
+            block: (((block >> (4 * index)) & 15) << 2 | ((block >> (24 + 2 * index)) & 3)) as u8,
             occlusion: ((lighting >> (8 + 2 * index)) & 3) as u8,
         };
         let vertices = std::array::from_fn(|index| {
@@ -188,7 +195,7 @@ impl PackedQuad {
 
     /// Есть ли у углов квада небесный свет.
     pub fn has_sky_light(self) -> bool {
-        self.0[1] >> 16 != 0
+        self.0[1] >> 16 != 0 || (self.0[2] >> 16) & 0xff != 0
     }
 }
 
@@ -448,7 +455,12 @@ const CROSS_QUADS: [[[u32; 3]; 4]; 2] = [
 /// Они же — оси двумерной маски при жадном объединении граней.
 const FACE_UV_AXES: [(usize, usize); 6] = [(2, 1), (2, 1), (0, 2), (0, 2), (0, 1), (0, 1)];
 
-/// Освещение угла грани: сглаженный небесный свет, свет от блоков и ambient occlusion.
+/// Доли уровня света в свете угла: среднее по клеткам хранится в четвертях уровня, чтобы
+/// свет плавно спадал по граням, а не ступенями по целым уровням.
+const LIGHT_STEPS: u8 = 4;
+
+/// Освещение угла грани: сглаженный небесный свет и свет от блоков (в `LIGHT_STEPS` долях
+/// уровня, 0–60) и ambient occlusion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CornerLight {
     sky: u8,
@@ -457,9 +469,18 @@ struct CornerLight {
 }
 
 impl CornerLight {
-    /// Яркость для выбора диагонали квада: больше — светлее.
+    /// Свет одной клетки без AO (растения, нестандартные формы).
+    fn cell(packed: u8) -> Self {
+        Self {
+            sky: lighting::sky_of(packed) * LIGHT_STEPS,
+            block: lighting::block_of(packed) * LIGHT_STEPS,
+            occlusion: 0,
+        }
+    }
+
+    /// Яркость для выбора диагонали квада: больше — светлее (ступень AO — четверть уровня).
     fn brightness(self) -> u32 {
-        self.sky.max(self.block) as u32 * 4 + (3 - self.occlusion as u32)
+        self.sky.max(self.block) as u32 + (3 - self.occlusion as u32)
     }
 }
 
@@ -591,7 +612,9 @@ fn corner_light(
         }
     }
 
-    let average = |sum: u32| ((sum * 2 + count) / (count * 2)) as u8;
+    // В долях уровня с округлением к ближайшей.
+    let steps = LIGHT_STEPS as u32;
+    let average = |sum: u32| ((sum * steps * 2 + count) / (count * 2)) as u8;
     CornerLight {
         sky: average(sky),
         block: average(block),
@@ -765,11 +788,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
                     _ => continue,
                 };
                 let packed = neighborhood.light(cell);
-                let light = CornerLight {
-                    sky: lighting::sky_of(packed),
-                    block: lighting::block_of(packed),
-                    occlusion: 0,
-                };
+                let light = CornerLight::cell(packed);
                 let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
                 parts.cutout().push_cross(
                     cell.as_uvec3(),
@@ -951,11 +970,7 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
                 let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
                 let base_y = y * SUB as i32 - if lowered { SUB as i32 / 2 } else { 0 };
                 let packed = neighborhood.light(cell);
-                let light = CornerLight {
-                    sky: lighting::sky_of(packed),
-                    block: lighting::block_of(packed),
-                    occlusion: 0,
-                };
+                let light = CornerLight::cell(packed);
                 // Тот же узор, что был у декора на блоке травы под этой клеткой.
                 let world = origin + cell - IVec3::Y;
                 let mut rng = SplitMix64(hash2(0x6772_6173, world.x, world.z) ^ world.y as u64);
@@ -1140,7 +1155,8 @@ impl MeshData {
     }
 
     /// Грани параллелепипеда блока неполной формы. Грань на границе блока скрыта, если её
-    /// закрывает сосед; свет — из клетки перед гранью (на границе) или из своей (внутри).
+    /// закрывает сосед; свет углов сглажен, как у целых граней (`corner_light`), от клетки
+    /// перед гранью (на границе) или своей (внутри).
     fn push_cuboid(
         parts: &mut OpaqueParts,
         neighborhood: &ChunkNeighborhood,
@@ -1187,12 +1203,8 @@ impl MeshData {
             } else {
                 cell
             };
-            let packed = neighborhood.light(light_cell);
-            let light = CornerLight {
-                sky: lighting::sky_of(packed),
-                block: lighting::block_of(packed),
-                occlusion: 0,
-            };
+            let lights: [CornerLight; 4] =
+                std::array::from_fn(|corner| corner_light(neighborhood, light_cell, face, corner));
 
             let texture = textures[face.index()];
             let target = parts.for_texture(face, texture.has_holes());
@@ -1209,7 +1221,7 @@ impl MeshData {
                 .zip(CORNER_UVS)
                 .any(|(corner, uv)| corner[v_axis] == 0 && uv[1] == 1);
             let origin = cell.as_uvec3() * SUB;
-            for corner in corners {
+            for (corner, light) in corners.into_iter().zip(lights) {
                 let local: [u32; 3] = std::array::from_fn(|i| {
                     if corner[i] == 1 {
                         cuboid.max[i] as u32
@@ -1695,7 +1707,7 @@ mod tests {
             translucent: false,
             holes: false,
             sway: false,
-            corners: [(15, 0, 0), (9, 3, 1), (4, 15, 2), (0, 7, 3)].map(
+            corners: [(60, 0, 0), (37, 14, 1), (1, 59, 2), (0, 30, 3)].map(
                 |(sky, block, occlusion)| CornerLight {
                     sky,
                     block,
@@ -1798,7 +1810,7 @@ mod tests {
             .find(|vertex| vertex.position() == UVec3::new(0, 5, 0))
             .unwrap();
         assert_eq!(far.corner().occlusion, 0);
-        assert_eq!(far.corner().sky, 15);
+        assert_eq!(far.corner().sky, 15 * LIGHT_STEPS);
     }
 
     #[test]
@@ -1856,7 +1868,28 @@ mod tests {
             .map(|vertex| vertex.corner().sky)
             .collect();
         assert!(!floor_light.is_empty());
-        assert!(floor_light.iter().all(|&light| light < 15));
+        assert!(floor_light.iter().all(|&light| light < 15 * LIGHT_STEPS));
+    }
+
+    #[test]
+    fn slab_faces_have_smooth_corner_light() {
+        let mut world = World::default();
+        for x in 0..12 {
+            world.set_block(IVec3::new(x, 4, 5), BlockId::STONE);
+            world.set_block(IVec3::new(x, 5, 5), BlockId::STONE_SLAB);
+        }
+        world.set_block(IVec3::new(0, 5, 4), BlockId::TORCH);
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        // Верх полублока внутри клетки: свет углов разный, а не один на грань.
+        let tops: Vec<_> = side_quads(&mesh.opaque, Face::PosY)
+            .into_iter()
+            .filter(|quad| quad[0].position_sub().y == 5 * SUB + SUB / 2)
+            .collect();
+        assert!(!tops.is_empty());
+        assert!(tops.iter().any(|quad| {
+            let light = quad.iter().map(|vertex| vertex.corner().block);
+            light.clone().min() != light.max()
+        }));
     }
 
     #[test]
@@ -1932,8 +1965,8 @@ mod tests {
     #[test]
     fn vertex_packing_round_trips() {
         let corner = CornerLight {
-            sky: 13,
-            block: 9,
+            sky: 53,
+            block: 38,
             occlusion: 2,
         };
         let vertex = BlockVertex::new(
