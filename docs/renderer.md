@@ -71,7 +71,7 @@
   world-translucent-pass (цвет Load, глубина только для чтения):
       translucent-пайплайн (fs_translucent, группа 3 = копия кадра + глубина): вода, лёд
       осадки и молнии (weather.rs, после воды, без записи глубины)
-      мягкие частицы: дым, искры, капли, пыль (particles.draw_soft)
+      пиксельные частицы: дым, искры, капли, пыль (particles.draw_soft)
       контур блока
   hand-pass (цвет и глубина Load/Store, группа 0 = hand_bind_group): рука от первого лица
       (items.draw_hand) со своей матрицей `hand_projection` — свой угол обзора 70°, глубина

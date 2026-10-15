@@ -1,6 +1,6 @@
 //! Частицы: квадраты, развёрнутые к камере. Крошки блоков — кусочки текстуры, рисуются
-//! непрозрачными с записью глубины вместе с миром; дым, искры, капли и пыль — мягкие круглые
-//! пятна со смешиванием, после воды и осадков.
+//! непрозрачными с записью глубины вместе с миром; дым, искры, капли и пыль — пиксельные
+//! пятна (сетка клеток без плавных краёв) со смешиванием, после воды и осадков.
 
 use glam::Vec3;
 
@@ -9,8 +9,20 @@ use crate::simulation::particles::{Particle, ParticleKind};
 
 const SHADER: &str = include_str!("../../shaders/particles.wgsl");
 
-/// Слой «без текстуры» — мягкое круглое пятно.
+/// Слой «без текстуры» — пиксельное пятно.
 const NO_TEXTURE: u32 = u32::MAX;
+
+/// Форма пиксельного пятна (`layer[3]`, как `SHAPE_*` в particles.wgsl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+enum Shape {
+    /// Клетки внутри неровного круга.
+    Blob = 0,
+    /// Сердечко 7×7.
+    Heart = 1,
+    /// Кольцо по краю сетки — пузырёк.
+    Ring = 2,
+}
 
 /// Одна частица для GPU (instance).
 #[repr(C)]
@@ -20,9 +32,11 @@ pub struct ParticleInstance {
     center: [f32; 4],
     /// Линейный цвет с освещением (у искр — ярче 1), a — непрозрачность.
     color: [f32; 4],
-    /// Угол кусочка текстуры и его размер (в долях текстуры).
+    /// Крошка: угол кусочка текстуры и его размер (в долях текстуры). Пятно: x — доля
+    /// выпавших клеток (0..1).
     uv: [f32; 4],
-    /// x — слой текстуры блока (`NO_TEXTURE` — пятно).
+    /// x — слой текстуры блока (`NO_TEXTURE` — пятно); у пятна y — клеток по стороне,
+    /// z — зерно узора, w — `Shape`.
     layer: [u32; 4],
 }
 
@@ -44,14 +58,28 @@ impl ParticleInstance {
         }
     }
 
-    /// Мягкое круглое пятно цвета `color`.
-    pub fn soft(center: Vec3, half_size: f32, color: [f32; 4]) -> Self {
+    /// Пиксельное пятно цвета `color`: `cells` × `cells` клеток формы `shape`, доля
+    /// `dissolve` клеток выпала. `seed` — свой узор у каждой частицы.
+    fn pixel(
+        center: Vec3,
+        half_size: f32,
+        color: [f32; 4],
+        cells: u32,
+        seed: u32,
+        dissolve: f32,
+        shape: Shape,
+    ) -> Self {
         Self {
             center: center.extend(half_size).to_array(),
             color,
-            uv: [0.0; 4],
-            layer: [NO_TEXTURE, 0, 0, 0],
+            uv: [dissolve.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            layer: [NO_TEXTURE, cells.max(1), seed, shape as u32],
         }
+    }
+
+    /// Квадратик в одну клетку: искра, капля, пылинка.
+    fn dot(center: Vec3, half_size: f32, color: [f32; 4]) -> Self {
+        Self::pixel(center, half_size, color, 1, 0, 0.0, Shape::Blob)
     }
 
     /// Частица симуляции: рост, угасание и цвет по виду; `brightness` — освещённость в её
@@ -61,6 +89,8 @@ impl ParticleInstance {
         let fade = 1.0 - t;
         let position = particle.position;
         let light = brightness;
+        // Срок жизни у частиц случайный — из него узор, постоянный всю жизнь частицы.
+        let seed = particle.life.to_bits();
         match particle.kind {
             ParticleKind::Crumb { texture, uv } => Self::textured(
                 position,
@@ -70,54 +100,75 @@ impl ParticleInstance {
                 0.25,
                 light,
             ),
+            // Клуб дыма 6×6: светлеет, поднимаясь, появляется и тает выпадением клеток.
             ParticleKind::Smoke => {
-                let gray = light * 0.55;
-                let alpha = 0.45 * fade * (t / 0.1).min(1.0);
-                Self::soft(
+                let gray = light * (0.32 + 0.3 * t);
+                let dissolve = (1.0 - t / 0.06).max((t - 0.45) / 0.55);
+                Self::pixel(
                     position,
-                    particle.size * (1.0 + 3.0 * t),
-                    [gray, gray, gray, alpha],
+                    particle.size * (1.0 + 1.6 * t),
+                    [gray, gray, gray, 0.8],
+                    6,
+                    seed,
+                    dissolve,
+                    Shape::Blob,
                 )
             }
-            ParticleKind::Spark => Self::soft(
+            ParticleKind::Spark => Self::dot(
                 position,
                 particle.size,
                 [3.2 * fade + 0.4, 1.5 * fade + 0.2, 0.4 * fade, fade],
             ),
-            ParticleKind::Droplet => Self::soft(
+            ParticleKind::Droplet => Self::dot(
                 position,
                 particle.size,
                 [0.55 * light, 0.65 * light, 0.85 * light, 0.75 * fade],
             ),
             ParticleKind::Dust => {
                 let alpha = 0.25 * (t * 5.0).min(1.0) * (fade * 4.0).min(1.0);
-                Self::soft(
+                Self::dot(
                     position,
                     particle.size,
                     [0.9 * light, 0.85 * light, 0.75 * light, alpha],
                 )
             }
-            ParticleKind::Bubble => Self::soft(
+            ParticleKind::Bubble => Self::pixel(
                 position,
                 particle.size,
-                [0.75 * light + 0.1, 0.9 * light + 0.1, 1.0 * light + 0.15, 0.55],
+                [0.75 * light + 0.1, 0.9 * light + 0.1, 1.0 * light + 0.15, 0.7],
+                4,
+                seed,
+                0.0,
+                Shape::Ring,
             ),
-            ParticleKind::Hit => Self::soft(
+            ParticleKind::Hit => Self::pixel(
                 position,
                 particle.size,
-                [0.75 * light, 0.06 * light, 0.05 * light, fade],
+                [0.75 * light, 0.06 * light, 0.05 * light, 1.0],
+                2,
+                seed,
+                (t - 0.5) / 0.5,
+                Shape::Blob,
             ),
-            ParticleKind::Heart => Self::soft(
+            ParticleKind::Heart => Self::pixel(
                 position,
                 particle.size,
-                [1.0 * light + 0.3, 0.25 * light, 0.4 * light, fade],
+                [1.0 * light + 0.3, 0.25 * light, 0.4 * light, 1.0],
+                7,
+                seed,
+                (t - 0.6) / 0.4,
+                Shape::Heart,
             ),
             ParticleKind::Puff => {
                 let white = light * 0.95;
-                Self::soft(
+                Self::pixel(
                     position,
                     particle.size * (1.0 + t),
-                    [white, white, white, 0.7 * fade],
+                    [white, white, white, 0.85],
+                    6,
+                    seed,
+                    t,
+                    Shape::Blob,
                 )
             }
             ParticleKind::Leaf { texture, uv } => Self::textured(
@@ -133,7 +184,7 @@ impl ParticleInstance {
                 let phase = particle.age * 3.1 + position.x * 7.0 + position.z * 3.0;
                 let blink = (phase.sin() * 0.5 + 0.5).powi(3);
                 let alpha = blink * (t * 6.0).min(1.0) * (fade * 4.0).min(1.0);
-                Self::soft(
+                Self::dot(
                     position,
                     particle.size * (0.7 + 0.6 * blink),
                     [2.2 * blink + 0.2, 2.8 * blink + 0.3, 0.6 * blink, alpha],
@@ -152,7 +203,7 @@ pub struct ParticleRenderer {
     soft: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
     capacity: usize,
-    /// В буфере сначала крошки, затем пятна.
+    /// В буфере сначала крошки, затем пиксельные пятна.
     solid_count: u32,
     soft_count: u32,
 }
@@ -211,7 +262,7 @@ impl ParticleRenderer {
         let solid = pipeline("particles-solid", "fs_solid", None, true);
         let soft = pipeline(
             "particles-soft",
-            "fs_soft",
+            "fs_pixel",
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,
         );
@@ -258,7 +309,7 @@ impl ParticleRenderer {
         pass.draw(0..6, 0..self.solid_count);
     }
 
-    /// Мягкие частицы — после воды.
+    /// Пиксельные пятна (со смешиванием) — после воды.
     pub fn draw_soft(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.soft_count == 0 {
             return;

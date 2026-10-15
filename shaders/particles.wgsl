@@ -42,9 +42,10 @@ struct ParticleInput {
     @location(0) center: vec4<f32>,
     // Цвет с освещением, a — непрозрачность.
     @location(1) color: vec4<f32>,
-    // Угол кусочка текстуры и его размер.
+    // Крошка: угол кусочка текстуры и его размер. Пятно: x — доля выпавших клеток.
     @location(2) uv: vec4<f32>,
-    // x — слой текстуры (0xffffffff — мягкое пятно).
+    // x — слой текстуры (0xffffffff — пиксельное пятно); у пятна y — клеток по стороне,
+    // z — зерно узора, w — форма (`SHAPE_*`).
     @location(3) layer: vec4<u32>,
 };
 
@@ -56,6 +57,9 @@ struct VertexOutput {
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) layer: u32,
     @location(4) world_position: vec3<f32>,
+    // Пятно: клеток, зерно, форма (как `layer.yzw`).
+    @location(5) @interpolate(flat) pattern: vec3<u32>,
+    @location(6) @interpolate(flat) dissolve: f32,
 };
 
 var<private> CORNERS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -87,6 +91,8 @@ fn vs_main(@builtin(vertex_index) index: u32, particle: ParticleInput) -> Vertex
     output.color = particle.color;
     output.layer = particle.layer.x;
     output.world_position = world_position;
+    output.pattern = particle.layer.yzw;
+    output.dissolve = particle.uv.x;
     return output;
 }
 
@@ -123,14 +129,58 @@ fn fs_solid(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog(input.world_position)), 1.0);
 }
 
-// Мягкое круглое пятно: дым, искра, капля, пылинка.
+// Формы пиксельного пятна (`Shape` в renderer/particles.rs).
+const SHAPE_BLOB: u32 = 0u;
+const SHAPE_HEART: u32 = 1u;
+const SHAPE_RING: u32 = 2u;
+
+// Сердечко 7×7, строки сверху вниз, бит x — столбец.
+var<private> HEART: array<u32, 7> = array<u32, 7>(
+    0x00u, 0x36u, 0x7fu, 0x7fu, 0x3eu, 0x1cu, 0x08u,
+);
+
+// Случайное 0..1 для клетки пятна.
+fn cell_hash(cell: vec2<u32>, seed: u32) -> f32 {
+    var h = (cell.x * 73856093u) ^ (cell.y * 19349663u) ^ (seed * 83492791u);
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+// Пиксельное пятно: дым, искра, капля, пылинка. Квадрат делится на клетки; клетка либо
+// есть целиком, либо нет — плавных краёв и размытия нет, как у текстур блоков.
 @fragment
-fn fs_soft(input: VertexOutput) -> @location(0) vec4<f32> {
-    let radius = length(input.corner);
-    let alpha = input.color.a * (1.0 - smoothstep(0.45, 1.0, radius));
-    if alpha < 0.01 {
+fn fs_pixel(input: VertexOutput) -> @location(0) vec4<f32> {
+    let cells = input.pattern.x;
+    let seed = input.pattern.y;
+    let shape = input.pattern.z;
+    let grid = (vec2<f32>(input.corner.x, -input.corner.y) * 0.5 + 0.5) * f32(cells);
+    let cell = min(vec2<u32>(grid), vec2<u32>(cells - 1u));
+    // Центр клетки в −1..1, y вверх.
+    let offset = ((vec2<f32>(cell) + 0.5) / f32(cells) * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
+
+    var keep = true;
+    if shape == SHAPE_HEART {
+        keep = ((HEART[min(cell.y, 6u)] >> min(cell.x, 6u)) & 1u) != 0u;
+    } else if shape == SHAPE_RING {
+        let last = cells - 1u;
+        let edge = cell.x == 0u || cell.y == 0u || cell.x == last || cell.y == last;
+        let corner = (cell.x == 0u || cell.x == last) && (cell.y == 0u || cell.y == last);
+        keep = edge && !corner;
+    } else if cells > 2u {
+        // Неровный круг: край клеток у каждой частицы свой.
+        keep = length(offset) < 0.95 + 0.3 * (cell_hash(cell, seed) - 0.5);
+    }
+    if !keep || cell_hash(cell, seed + 1u) < input.dissolve {
         discard;
     }
-    let rgb = mix(input.color.rgb, frame.fog_color.rgb, fog(input.world_position));
-    return vec4<f32>(rgb, alpha);
+
+    // Ступенчатые оттенки клеток и чуть светлее сверху — без градиентов.
+    let roll = cell_hash(cell, seed + 2u);
+    var shade = 1.0;
+    if cells > 2u && shape == SHAPE_BLOB {
+        shade = select(select(1.0, 0.82, roll < 0.3), 1.14, roll > 0.8) + 0.08 * offset.y;
+    }
+    let rgb = mix(input.color.rgb * shade, frame.fog_color.rgb, fog(input.world_position));
+    return vec4<f32>(rgb, input.color.a);
 }
