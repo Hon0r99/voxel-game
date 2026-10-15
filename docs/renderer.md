@@ -49,8 +49,9 @@
   shadow-pass × каскад (только обновляемые): чанки с casts_shadow (сплошное — shadow-solid без
       фрагментного шейдера, вырезанное — fs_shadow), LOD (каскады ≥ 2), модели (каскады < 2)
   depth-prepass (если SSAO включено): непрозрачные чанки только в глубину — сплошное вне полосы
-      перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth; сплошное вне
-      полосы у чанков дальше PREPASS_DISTANCE сюда не идёт ([ssao.md](ssao.md#кадр))
+      перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth; у чанков
+      дальше PREPASS_DISTANCE сюда не идут сплошное и полоса, а вырезанное — только в кадрах
+      без отсечения по глубине ([ssao.md](ssao.md#кадр))
   hzb (если SSAO включено и отсечение выгодно — `Hzb::wanted`): пирамида глубины и проход
       отсечения → отрисовки основного прохода из буфера после отсечения
       ([ниже](#отсечение-перекрытого-по-глубине-hzb))
@@ -58,8 +59,9 @@
   world-pass → HDR (Rgba16Float), глубина очищается 0 (с SSAO — Load, чанки Equal без записи):
       небо (без глубины; не под водой)
       группы 0/1/2 = кадр / текстуры блоков / тени
+      с SSAO и отсечением по глубине: depth_in_world — глубина вырезанного дальних чанков
       opaque-пайплайн (с SSAO — opaque_prepassed): чанки + декор; с SSAO затем opaque_plain —
-          дальние сплошные грани без прохода глубины
+          дальние сплошные грани без прохода глубины, и opaque — полоса перехода дальних
       LOD
       трещины добычи (cracks.rs: умножение цвета, глубина только для чтения),
       модели, предметы на земле и в руках других игроков (items.draw_world), крошки
@@ -126,9 +128,13 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   world-pass после LOD при включённом каркасе (F6). Границы чанков (F7) — `ChunkBorders`
   в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`).
 - Пайплайны чанков — пары `PipelinePair` (вершинные меши / упакованные квады с раскладкой
-  `quad_pipeline_layout` = группы 0–2 + квады): `depth_prepass`, `depth_plain`, `opaque`,
-  `opaque_prepassed`, `opaque_plain`, `wireframe`; тени — `ShadowMap::solid_pipelines`.
-- `opaque` (без прохода глубины): back-face culling, запись глубины, `GreaterEqual`, `fs_main`.
+  `quad_pipeline_layout` = группы 0–2 + квады): `depth_prepass`, `depth_plain`,
+  `depth_in_world`, `opaque`, `opaque_prepassed`, `opaque_plain`, `wireframe`; тени —
+  `ShadowMap::solid_pipelines`.
+- `opaque` (без прохода глубины; с ним — полоса перехода дальних чанков): back-face culling,
+  запись глубины, `GreaterEqual`, `fs_main`.
+- `depth_in_world` (`BlockPass::DepthInWorld`): `fs_depth` внутри world-pass — цель цвета
+  объявлена с пустой маской записи; запись глубины, `Greater`.
 - `depth_prepass` (`fs_depth`) и `depth_plain` (без фрагментного шейдера — только для
   сплошных граней чанков вне полосы перехода к LOD, где `surface_color` ничего не отбрасывает):
   запись глубины, `Greater`.

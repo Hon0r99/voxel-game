@@ -1537,38 +1537,58 @@ impl Renderer {
             .map(|chunk| (*chunk, chunk.sides_seen_from(camera.position)))
             .collect();
 
-        // Проход глубины (с SSAO): сплошные грани чанков вне полосы перехода к LOD — без
-        // фрагментного шейдера, остальное (вырезанное, полоса, декор) — с `fs_depth`; основной
-        // проход — по готовой глубине. Сплошные грани вне полосы у чанков дальше
-        // `PREPASS_DISTANCE` в проход глубины не идут: в основном проходе они пишут глубину
-        // сами, без `discard` (перекрытое отсекает HSR).
+        // Проход глубины (с SSAO) — только у чанков ближе `PREPASS_DISTANCE`: сплошные грани
+        // вне полосы перехода к LOD — без фрагментного шейдера, остальное (вырезанное, полоса,
+        // декор) — с `fs_depth`; основной проход — по готовой глубине. Дальние чанки в проход
+        // глубины не идут (затенения там нет): в основном проходе они пишут глубину сами —
+        // сплошные грани вне полосы без `discard` (перекрытое отсекает HSR), остальное — с ним.
         let mut depth_plain = ChunkDraws::default();
         let mut depth_shaded = ChunkDraws::default();
         let mut far_plain = ChunkDraws::default();
+        let mut far_shaded = ChunkDraws::default();
+        let mut far_cutout = ChunkDraws::default();
+        // Отсекать ли закрытое по глубине в этом кадре (только с проходом глубины).
+        let cull_wanted = self.ssao_enabled && self.hzb.wanted();
         let opaque_draws = if self.ssao_enabled {
             let reach = PREPASS_DISTANCE * PREPASS_DISTANCE;
             let mut prepassed = Vec::with_capacity(seen.len());
             let mut near_plain = Vec::new();
+            let mut near_shaded = Vec::with_capacity(seen.len());
             let mut far = Vec::new();
-            let mut shaded = Vec::with_capacity(seen.len());
+            let mut far_rest = Vec::new();
+            let mut far_cut = Vec::new();
             for &(chunk, sides) in &seen {
-                if !chunk.inside_lod_clip(self.lod_clip) {
-                    prepassed.push((chunk, sides));
-                    shaded.push((chunk, sides));
-                    continue;
-                }
-                shaded.push((chunk, sides & !SOLID_PARTS));
+                let inside = chunk.inside_lod_clip(self.lod_clip);
+                let (plain, rest) = if inside {
+                    (sides & SOLID_PARTS, sides & !SOLID_PARTS)
+                } else {
+                    (0, sides)
+                };
                 if chunk.nearest_distance_squared(camera.position) < reach {
                     prepassed.push((chunk, sides));
-                    near_plain.push((chunk, sides & SOLID_PARTS));
+                    near_plain.push((chunk, plain));
+                    near_shaded.push((chunk, rest));
+                } else if inside {
+                    // Дальняя листва и растения — с цветом по готовой глубине (с `discard`
+                    // прямо в основном проходе их слои шейдились бы каждый — вид сверху на
+                    // лес). Глубина — в проходе глубины, а в кадрах с отсечением по глубине
+                    // — в начале основного прохода: закрытое отсекается и там.
+                    prepassed.push((chunk, rest));
+                    if cull_wanted {
+                        far_cut.push((chunk, rest));
+                    } else {
+                        near_shaded.push((chunk, rest));
+                    }
+                    far.push((chunk, plain));
                 } else {
-                    prepassed.push((chunk, sides & !SOLID_PARTS));
-                    far.push((chunk, sides & SOLID_PARTS));
+                    far_rest.push((chunk, rest));
                 }
             }
             depth_plain = ChunkDraws::collect(&mut draws, &near_plain, &[]);
-            depth_shaded = ChunkDraws::collect(&mut draws, &shaded, &decor);
+            depth_shaded = ChunkDraws::collect(&mut draws, &near_shaded, &decor);
             far_plain = ChunkDraws::collect(&mut draws, &far, &[]);
+            far_shaded = ChunkDraws::collect(&mut draws, &far_rest, &[]);
+            far_cutout = ChunkDraws::collect(&mut draws, &far_cut, &[]);
             ChunkDraws::collect(&mut draws, &prepassed, &decor)
         } else {
             ChunkDraws::collect(&mut draws, &seen, &decor)
@@ -1590,7 +1610,7 @@ impl Renderer {
                 .map(|(chunk, range)| range.draw_args(chunk.slot)),
         );
         let translucent_draws = translucent_start..draws.len();
-        stats.triangles = [&opaque_draws, &far_plain]
+        stats.triangles = [&opaque_draws, &far_plain, &far_shaded]
             .into_iter()
             .flat_map(|list| [list.vertices.clone(), list.quads.clone()])
             .chain([translucent_draws.clone()])
@@ -1730,11 +1750,10 @@ impl Renderer {
                     kind: Bounds::Chunks,
                     range: chunk_range.clone(),
                 });
-            let wanted = self.hzb.wanted();
             let targets: Vec<_> = chunks
                 .into_iter()
                 .chain(self.lod.cull_target())
-                .filter(|target| wanted && target.range.len() <= hzb::MAX_DRAWS)
+                .filter(|target| cull_wanted && target.range.len() <= hzb::MAX_DRAWS)
                 .collect();
             let (cull_chunks, cull_lod) = (
                 targets
@@ -1807,6 +1826,7 @@ impl Renderer {
             pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
             pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
 
+            far_cutout.draw(&self.chunk_pool, &mut pass, &self.pipelines.depth_in_world);
             opaque_draws.draw(
                 &self.chunk_pool,
                 &mut pass,
@@ -1817,12 +1837,13 @@ impl Renderer {
                 },
             );
             far_plain.draw(&self.chunk_pool, &mut pass, &self.pipelines.opaque_plain);
+            far_shaded.draw(&self.chunk_pool, &mut pass, &self.pipelines.opaque);
             // Дальний рельеф после чанков: ближний мир уже закрыл часть пикселей.
             self.lod.draw(&mut pass);
             if self.wireframe
                 && let Some(wireframe) = &self.pipelines.wireframe
             {
-                for list in [&opaque_draws, &far_plain] {
+                for list in [&opaque_draws, &far_plain, &far_shaded] {
                     list.draw(&self.chunk_pool, &mut pass, wireframe);
                 }
             }
@@ -2076,6 +2097,9 @@ struct WorldPipelines {
     depth_prepass: PipelinePair,
     /// Проход глубины сплошных граней, где отбрасывать нечего: без фрагментного шейдера.
     depth_plain: PipelinePair,
+    /// Глубина вырезанного у дальних чанков в начале основного прохода (после отсечения по
+    /// глубине): цвет не пишется.
+    depth_in_world: PipelinePair,
     /// Основной проход без прохода глубины: сам решает перекрытия и пишет глубину.
     opaque: PipelinePair,
     /// Основной проход по готовой глубине: сравнение на равенство, без записи и `discard`.
@@ -2234,6 +2258,7 @@ impl WorldPipelines {
         Self {
             depth_prepass: pair(BlockPass::Depth),
             depth_plain: pair(BlockPass::DepthPlain),
+            depth_in_world: pair(BlockPass::DepthInWorld),
             opaque: pair(BlockPass::Opaque),
             opaque_prepassed: pair(BlockPass::OpaquePrepassed),
             opaque_plain: pair(BlockPass::OpaquePlain),
@@ -2265,6 +2290,8 @@ enum BlockPass {
     Depth,
     /// Только глубина без фрагментного шейдера — для граней, где отбрасывать нечего.
     DepthPlain,
+    /// Только глубина (`fs_depth`) внутри основного прохода: цвет не пишется.
+    DepthInWorld,
     Opaque,
     /// Основной проход после прохода глубины.
     OpaquePrepassed,
@@ -2291,8 +2318,14 @@ fn create_block_pipeline(
         blend: translucent.then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
+    let depth_only_target = [Some(wgpu::ColorTargetState {
+        format: color_format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::empty(),
+    })];
     let (label, entry, targets): (_, _, &[Option<wgpu::ColorTargetState>]) = match pass {
         BlockPass::Depth => ("block-depth-pipeline", "fs_depth", &[]),
+        BlockPass::DepthInWorld => ("block-depth-in-world-pipeline", "fs_depth", &depth_only_target),
         BlockPass::DepthPlain => ("block-depth-plain-pipeline", "", &[]),
         BlockPass::Opaque => ("block-opaque-pipeline", "fs_main", &color_target),
         BlockPass::OpaquePrepassed => (
@@ -2348,7 +2381,11 @@ fn create_block_pipeline(
             // основной проход после прохода глубины — поверх готовой глубины.
             depth_write_enabled: Some(matches!(
                 pass,
-                BlockPass::Depth | BlockPass::DepthPlain | BlockPass::Opaque | BlockPass::OpaquePlain
+                BlockPass::Depth
+                    | BlockPass::DepthPlain
+                    | BlockPass::DepthInWorld
+                    | BlockPass::Opaque
+                    | BlockPass::OpaquePlain
             )),
             // Основной проход по готовой глубине совпадает с ней до бита (позиции
             // `@invariant`) — сравнение на равенство; каркас лежит на тех же гранях.
