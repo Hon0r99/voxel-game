@@ -80,6 +80,7 @@ impl Server {
             }
             Action::CloseInventory => {
                 player.open_container = None;
+                player.crafting_table = None;
                 for stack in player.gameplay.close_inventory() {
                     self.throw_stack(player, stack, player.look());
                 }
@@ -296,8 +297,12 @@ impl Server {
             player.open_container = Some(pos);
             return;
         }
-        if targeted == Some(BlockId::CRAFTING_TABLE) && !player.gameplay.is_creative() {
+        if let Some((pos, _)) = hit
+            && targeted == Some(BlockId::CRAFTING_TABLE)
+            && !player.gameplay.is_creative()
+        {
             player.gameplay.open_crafting(3);
+            player.crafting_table = Some(pos);
             return;
         }
         match (held.map(|item| item.def().kind), hit) {
@@ -306,10 +311,15 @@ impl Server {
             }
             // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
             (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
-                if normal != IVec3::NEG_Y && farming::till(&mut self.world, pos) {
+                if normal != IVec3::NEG_Y
+                    && let Some(tilled) = farming::till(&mut self.world, pos)
+                {
+                    if let Some(grass) = tilled.cut {
+                        self.drop_block_loot(tilled.soil + IVec3::Y, grass);
+                    }
                     self.sound_at(
                         Sound::Place(Material::Earth),
-                        pos.as_vec3() + Vec3::splat(0.5),
+                        tilled.soil.as_vec3() + Vec3::splat(0.5),
                         None,
                     );
                     self.wear_held(player, 1);

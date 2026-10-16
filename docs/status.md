@@ -10,7 +10,7 @@
 
 | Что | Где | Значение |
 |-----|-----|----------|
-| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 10 |
+| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 11 |
 | Формат столбца на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 2 |
 | Зависимости-якоря | `Cargo.toml` | `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` |
 

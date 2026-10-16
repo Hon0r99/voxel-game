@@ -37,6 +37,9 @@ devurandom), переименованы под имена текстур игр�
 | `mud.png` | `blocks/earth_loam.png` |
 | `dead_bush.png` | `blocks/plant_dead_bush_3.png` |
 
+Игра тонирует `raw_beef.png` и `cooked_beef.png` при загрузке в иконки баранины и гнилой
+плоти (`src/renderer/texture_pack.rs`); такие изменённые версии — под той же CC BY 4.0.
+
 **Minecraft-Textures** — Auseawesome, https://github.com/Auseawesome/Minecraft-Textures
 (коммит 149e1b2a852de778841d85b0acc0fef9562538ba). Лицензия: CC0 1.0 Universal,
 https://creativecommons.org/publicdomain/zero/1.0/

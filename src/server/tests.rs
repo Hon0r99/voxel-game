@@ -562,3 +562,51 @@ fn player_cannot_place_block_into_self_and_full_inventory_drops_leftovers() {
             .any(|item| item.stack == ItemStack::new(ItemId::STICK, 3))
     );
 }
+
+#[test]
+fn crafting_table_closes_when_player_walks_away() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x, feet.z);
+    let table = ground + IVec3::new(2, 1, 0);
+    harness
+        .server
+        .world
+        .set_block(table, BlockId::CRAFTING_TABLE);
+    let player = harness.player();
+    player.gameplay.mode = GameMode::Survival;
+    player.position = ground.as_vec3() + glam::Vec3::new(0.5, 1.0, 0.5);
+    let eye = player.eye();
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Use(Aim {
+            eye,
+            forward: glam::Vec3::X,
+            block: Some((table, IVec3::NEG_X)),
+        }),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 1, .. } => Some(()),
+        _ => None,
+    });
+    let player = harness.player();
+    assert_eq!(player.gameplay.craft_size, 3);
+    player.gameplay.craft_grid[8] = Some(ItemStack::new(ItemId::STICK, 2));
+
+    // Рядом — окно открыто; отошёл на 20 блоков — закрыто, палки вернулись в инвентарь.
+    harness.step();
+    assert_eq!(harness.player().gameplay.craft_size, 3);
+    harness.player().position.x += 20.0;
+    harness.step();
+    let player = harness.player();
+    assert_eq!(player.gameplay.craft_size, 2);
+    assert_eq!(player.gameplay.craft_grid[8], None);
+    assert_eq!(
+        player.gameplay.inventory.slots[0],
+        Some(ItemStack::new(ItemId::STICK, 2))
+    );
+}
