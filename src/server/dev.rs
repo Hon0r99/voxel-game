@@ -1,33 +1,39 @@
 //! Режим разработчика (`--dev`): команды в чате для постройки шаблонов — выделение,
-//! заливка, копирование, отмена, сохранение в `assets/structures`. Команды решает сервер,
-//! как и любые действия. Список и правила — docs/structures.md.
+//! заливка, копирование, отмена, сохранение в `assets/structures`, проверка построек
+//! генерации. Команды решает сервер, как и любые действия. Список и правила —
+//! docs/structures.md.
 
 use std::path::{Path, PathBuf};
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use super::{Server, ServerPlayer, Target};
 use crate::{
     net::protocol::ServerMessage,
+    streaming::column_of,
     world::{
+        MAX_CHUNK_Y, MIN_CHUNK_Y,
         block::BlockId,
+        chunk::{CHUNK_SIZE, ChunkPos},
+        generation::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure},
         raycast::raycast,
-        structure::{MAX_TEMPLATE_SIDE, Rotation, Template},
+        structure::{MAX_TEMPLATE_SIDE, Rotation, TEMPLATE_EXTENSION, Template},
     },
 };
 
-/// Каталог шаблонов относительно рабочего каталога — `cargo run` из корня репозитория
-/// пишет прямо в ассеты игры.
-pub const STRUCTURES_DIR: &str = "assets/structures";
-pub const TEMPLATE_EXTENSION: &str = "vxs";
 /// Сколько правок помнит `/undo`.
 const UNDO_DEPTH: usize = 16;
 /// Дальше этого `/pos1`, `/pos2` и `/paste` не целятся.
 const AIM_DISTANCE: f32 = 160.0;
+/// `/locate` ищет не дальше стольких клеток сетки построек.
+const LOCATE_CELLS: i32 = 40;
+/// `/regen` — не больше стольких столбцов от игрока.
+const MAX_REGEN_RADIUS: i32 = 4;
 
 const HELP: &str = "/pos1 /pos2 [x y z] - углы выделения (блок под прицелом), /desel, \
 /fill [блок], /replace <блок> [блок], /copy, /paste, /rotate, /undo, \
-/save <имя> [слоёв под землёй], /load <имя>, /list, /tp <x y z>. \
+/save <имя> [слоёв под землёй], /load <имя>, /list, /tp <x y z>, \
+/test <имя> [поворот 0-3], /locate <вид>, /regen [радиус в столбцах]. \
 Блок - номер, air или пусто (блок в руке)";
 
 /// Выделение, буфер и отмена игрока в дев-режиме.
@@ -193,6 +199,51 @@ impl Server {
                     format!("Шаблоны: {}", names.join(", "))
                 })
             }
+            "test" => {
+                let name = template_name(args)?;
+                let rotation = match args.get(1) {
+                    Some(value) => Rotation(value.parse().map_err(|_| "поворот - 0..3")?),
+                    None => Rotation::default(),
+                };
+                self.test_structure(player, name, rotation)
+            }
+            "locate" => {
+                let name = *args.first().ok_or("какую постройку искать?")?;
+                let kind = STRUCTURE_KINDS
+                    .iter()
+                    .position(|kind| kind.name == name)
+                    .ok_or_else(|| {
+                        let names: Vec<&str> =
+                            STRUCTURE_KINDS.iter().map(|kind| kind.name).collect();
+                        format!("нет вида {name}; есть: {}", names.join(", "))
+                    })?;
+                let near = player.position.floor().as_ivec3();
+                let placement = self
+                    .generator
+                    .locate_structure(name, near, LOCATE_CELLS)
+                    .ok_or("рядом не найдено")?;
+                let template = self.generator.structure_template(kind, placement.rotation);
+                let size = template.size();
+                let center =
+                    placement.origin + IVec3::new(size.x / 2, template.ground + 1, size.z / 2);
+                let distance = (center - near).as_vec3().length() as i32;
+                Ok(format!(
+                    "{name}: {} {} {} ({distance} блоков), /tp {} {} {}",
+                    center.x,
+                    center.y,
+                    center.z,
+                    center.x,
+                    center.y + size.y,
+                    center.z
+                ))
+            }
+            "regen" => {
+                let radius: i32 = match args.first() {
+                    Some(value) => value.parse().map_err(|_| "радиус - число столбцов")?,
+                    None => 0,
+                };
+                self.regenerate(player, radius.clamp(0, MAX_REGEN_RADIUS))
+            }
             "tp" => {
                 let target = coordinates(args)?.ok_or("куда? /tp x y z")?;
                 self.teleport(player, target.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
@@ -268,33 +319,145 @@ impl Server {
     /// Ставит клетки шаблона с углом `origin`, запоминая прежние блоки для `/undo`.
     /// Клетки в незагруженных столбцах пропускаются.
     fn apply(&mut self, player: &mut ServerPlayer, template: &Template, origin: IVec3) -> Reply {
-        let mut edit = Vec::new();
-        let mut skipped = 0;
+        let mut edit = Edit::new(self);
         for (pos, block) in template.blocks() {
-            let cell = origin + pos;
-            if !self.loaded(cell) {
-                skipped += 1;
-                continue;
-            }
-            let old = self.world.block(cell);
-            if old != block {
-                edit.push((cell, old));
-                self.containers.remove(cell);
-                self.world.set_block(cell, block);
+            edit.set(origin + pos, block);
+        }
+        edit.finish(player)
+    }
+
+    /// `/test`: шаблон с диска (или вид генерации) ставится в блок под прицелом так же, как
+    /// его ставит генератор, — со срезом рельефа и фундаментом.
+    fn test_structure(
+        &mut self,
+        player: &mut ServerPlayer,
+        name: &str,
+        rotation: Rotation,
+    ) -> Reply {
+        let kind = STRUCTURE_KINDS.iter().position(|kind| kind.name == name);
+        let path = template_path(&self.structures_dir, name);
+        let template = match (std::fs::read(&path), kind) {
+            (Ok(data), _) => Template::decode(&data)?,
+            (Err(_), Some(kind)) => self.generator.structure_template(kind, Rotation(0)).clone(),
+            (Err(err), None) => return Err(format!("не прочитан {}: {err}", path.display())),
+        };
+        let template = template.rotated(rotation);
+        let (siting, foundation) = kind.map_or((Siting::Surface { max_drop: 0 }, None), |kind| {
+            (
+                STRUCTURE_KINDS[kind].siting,
+                STRUCTURE_KINDS[kind].foundation,
+            )
+        });
+        let ground = self.aimed_cell(player, false);
+        let origin = match siting {
+            Siting::Surface { .. } => ground - IVec3::Y * template.ground,
+            Siting::Underground { .. } => ground + IVec3::Y,
+        };
+        let size = template.size();
+        let columns = (
+            IVec2::new(origin.x, origin.z),
+            IVec2::new(origin.x + size.x, origin.z + size.z),
+        );
+        let mut edit = Edit::new(self);
+        build_structure(&template, siting, foundation, origin, columns, &mut edit);
+        edit.finish(player)
+    }
+
+    /// `/regen`: столбцы вокруг игрока снова такие, как их генерирует генератор сервера
+    /// (с шаблонами, прочитанными при открытии мира). Без отмены.
+    fn regenerate(&mut self, player: &ServerPlayer, radius: i32) -> Reply {
+        let center = column_of(ChunkPos::split(player.position.floor().as_ivec3()).0);
+        let mut changed = 0;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let column = center + IVec2::new(dx, dz);
+                if !self.streamer.is_loaded(column) {
+                    continue;
+                }
+                let generated: std::collections::HashMap<ChunkPos, _> = self
+                    .generator
+                    .generate_column(column.x, column.y)
+                    .into_iter()
+                    .collect();
+                for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
+                    let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
+                    let chunk = generated.get(&pos);
+                    let origin = pos.origin();
+                    for index in 0..(CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as i32 {
+                        let size = CHUNK_SIZE as i32;
+                        let local =
+                            IVec3::new(index % size, index / (size * size), index / size % size);
+                        let block = chunk.map_or(BlockId::AIR, |chunk| chunk.get_local(local));
+                        let cell = origin + local;
+                        if self.world.block(cell) != block {
+                            self.containers.remove(cell);
+                            self.world.set_block(cell, block);
+                            changed += 1;
+                        }
+                    }
+                }
             }
         }
-        let changed = edit.len();
-        if !edit.is_empty() {
-            player.dev.undo.push(edit);
+        Ok(format!(
+            "Столбцы перегенерированы, изменено {changed} блоков"
+        ))
+    }
+}
+
+/// Правка мира командой: пишет блоки только в загруженные столбцы и запоминает прежние
+/// для `/undo`.
+struct Edit<'a> {
+    server: &'a mut Server,
+    old: Vec<(IVec3, BlockId)>,
+    skipped: usize,
+}
+
+impl<'a> Edit<'a> {
+    fn new(server: &'a mut Server) -> Self {
+        Self {
+            server,
+            old: Vec::new(),
+            skipped: 0,
+        }
+    }
+
+    fn finish(self, player: &mut ServerPlayer) -> Reply {
+        let changed = self.old.len();
+        if !self.old.is_empty() {
+            player.dev.undo.push(self.old);
             if player.dev.undo.len() > UNDO_DEPTH {
                 player.dev.undo.remove(0);
             }
         }
-        Ok(if skipped > 0 {
-            format!("Изменено {changed} блоков, {skipped} вне загруженного мира")
+        Ok(if self.skipped > 0 {
+            format!(
+                "Изменено {changed} блоков, {} вне загруженного мира",
+                self.skipped
+            )
         } else {
             format!("Изменено {changed} блоков")
         })
+    }
+}
+
+impl BlockAccess for Edit<'_> {
+    fn get(&self, pos: IVec3) -> Option<BlockId> {
+        self.server
+            .loaded(pos)
+            .then(|| self.server.world.block(pos))
+    }
+
+    fn set(&mut self, pos: IVec3, block: BlockId) {
+        if !self.server.loaded(pos) {
+            self.skipped += 1;
+            return;
+        }
+        let old = self.server.world.block(pos);
+        if old != block {
+            self.old.push((pos, old));
+            self.server.containers.remove(pos);
+            self.server.world.set_block(pos, block);
+        }
     }
 }
 

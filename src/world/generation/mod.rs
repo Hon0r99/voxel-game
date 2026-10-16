@@ -7,6 +7,7 @@
 
 mod biomes;
 mod features;
+mod structures;
 mod terrain;
 mod trees;
 
@@ -14,6 +15,7 @@ mod trees;
 pub use trees::gallery as tree_gallery;
 
 pub use biomes::{Biome, Precipitation, Soundscape};
+pub use structures::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure};
 use biomes::{BiomeInput, Surface};
 
 use glam::IVec3;
@@ -46,11 +48,14 @@ const FLAT_HEIGHT: i32 = 64;
 pub struct WorldOptions {
     /// Плоский мир (мастерская дев-режима): бедрок, камень, три слоя земли и трава.
     pub flat: bool,
+    /// Шаблоны построек — с диска, если там есть (дев-режим), а не вшитые.
+    pub dev: bool,
 }
 
 pub struct TerrainGenerator {
     seed: u64,
     options: WorldOptions,
+    structures: structures::Structures,
     continents: Perlin,
     erosion: Perlin,
     ridges: Perlin,
@@ -125,6 +130,7 @@ impl TerrainGenerator {
         Self {
             seed,
             options,
+            structures: structures::Structures::load(options.dev),
             continents: layer(1),
             hills: layer(2),
             mountains: layer(3),
@@ -366,6 +372,7 @@ impl TerrainGenerator {
             hash ^= value;
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         };
+        self.structures.digest(&mut mix);
         for (cx, cz) in COLUMNS {
             for (pos, chunk) in self.generate_column(cx, cz) {
                 mix(pos.0.y as u64);
@@ -391,6 +398,7 @@ impl TerrainGenerator {
         let infos = self.column_infos(&column);
         self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
+        self.place_structures(&mut column);
         self.place_ground_cover(&mut column, &infos);
         self.place_clutter(&mut column, &infos);
         self.plant_trees(&mut column);
@@ -630,7 +638,13 @@ mod tests {
 
     #[test]
     fn flat_world_is_grass_over_dirt_and_stone() {
-        let flat = TerrainGenerator::with_options(5, WorldOptions { flat: true });
+        let flat = TerrainGenerator::with_options(
+            5,
+            WorldOptions {
+                flat: true,
+                dev: false,
+            },
+        );
         let blocks: HashMap<ChunkPos, Chunk> = flat.generate_column(-3, 2).into_iter().collect();
         let at = |y: i32| {
             let (pos, local) = ChunkPos::split(IVec3::new(-40, y, 37));
@@ -797,6 +811,7 @@ mod bench {
             phases[1] += lap.elapsed();
             lap = Instant::now();
             generator.place_ores(&mut column);
+            generator.place_structures(&mut column);
             phases[2] += lap.elapsed();
             lap = Instant::now();
             generator.place_ground_cover(&mut column, &infos);

@@ -414,7 +414,11 @@ impl Server {
         });
         let seed = saved.as_ref().map_or(config.seed, |meta| meta.seed);
         let flat = saved.as_ref().map_or(config.flat, |meta| meta.flat);
-        let generator = Arc::new(TerrainGenerator::with_options(seed, WorldOptions { flat }));
+        let options = WorldOptions {
+            flat,
+            dev: config.dev,
+        };
+        let generator = Arc::new(TerrainGenerator::with_options(seed, options));
         let meta = saved.clone().unwrap_or_else(|| {
             let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
             WorldMeta {
@@ -467,7 +471,7 @@ impl Server {
             owner: config.owner,
             owner_creative: config.creative,
             dev: config.dev,
-            structures_dir: PathBuf::from(dev::STRUCTURES_DIR),
+            structures_dir: PathBuf::from(crate::world::structure::STRUCTURES_DIR),
             fingerprint: generator.fingerprint(),
             light_scheduler: LightScheduler::default(),
             tasks,

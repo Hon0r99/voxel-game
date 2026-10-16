@@ -692,8 +692,12 @@ struct State {
 }
 
 /// Генератор мира сервера: клиент генерирует столбцы сам (см. docs/multiplayer.md).
-fn generator_for(welcome: &Welcome, _dev: bool) -> TerrainGenerator {
-    TerrainGenerator::with_options(welcome.seed, WorldOptions { flat: welcome.flat })
+fn generator_for(welcome: &Welcome, dev: bool) -> TerrainGenerator {
+    let options = WorldOptions {
+        flat: welcome.flat,
+        dev,
+    };
+    TerrainGenerator::with_options(welcome.seed, options)
 }
 
 /// Что сделать с циклом событий после обработки ввода.

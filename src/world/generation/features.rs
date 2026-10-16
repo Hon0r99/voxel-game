@@ -731,7 +731,7 @@ impl TerrainGenerator {
         let z = cell_z * DECOR_CELL + ((hash >> 8) % DECOR_CELL as u64) as i32;
         let roll = ((hash >> 16) & 0xffff) as f32 / 65535.0;
         let relief = self.relief(x, z);
-        if relief.overhang > 0.0 {
+        if relief.overhang > 0.0 || self.near_surface_structure(x, z) {
             return None;
         }
         // Доли куста, валуна и ствола; листва куста и древесина ствола — по биому.
@@ -927,7 +927,7 @@ impl TerrainGenerator {
         // Сначала — биом без уклона: уклон только отнимает деревья (каменные пики,
         // скалы), поэтому это верхняя граница густоты, а уклон стоит четырёх рельефов.
         let (density, _) = Self::tree_choice(&self.info_from(x, z, relief, 0.0), hash)?;
-        if roll >= density * massing {
+        if roll >= density * massing || self.near_surface_structure(x, z) {
             return None;
         }
         let info = self.column_info_with(x, z, relief);

@@ -1,0 +1,549 @@
+//! Постройки из шаблонов в генерации: сетка клеток, как у деревьев, — в клетке не больше
+//! одной постройки, вид, поворот и место заданы хешем клетки, а пригодность места (биом,
+//! уклон, суша) — рельефом. Всё — чистые функции seed и координат. Устройство —
+//! docs/structures.md.
+
+use glam::{IVec2, IVec3};
+
+use super::{Biome, ColumnBuilder, TerrainGenerator, trees::MAX_REACH};
+use crate::world::{
+    WORLD_MAX_Y, WORLD_MIN_Y,
+    block::BlockId,
+    chunk::CHUNK_SIZE,
+    noise::{derive_seed, hash2},
+    structure::{Rotation, STRUCTURES_DIR, TEMPLATE_EXTENSION, Template},
+};
+
+/// Сторона клетки сетки построек.
+pub const STRUCTURE_CELL: i32 = 128;
+/// Отступ постройки от края клетки: в нём не растут деревья и декор этой постройки, и
+/// полоса целиком лежит в своей клетке — столбцу хватает проверить одну клетку.
+const CLEARANCE: i32 = MAX_REACH + 1;
+/// Доля клеток, в которых выбирается постройка (дальше её место ещё проверяется).
+const STRUCTURE_CHANCE: f32 = 0.85;
+/// Выше пола рельеф в следе постройки срезается на столько блоков, ниже нижнего слоя —
+/// фундамент до земли не глубже стольких.
+const MAX_CUT: i32 = 16;
+const MAX_FOUNDATION: i32 = 24;
+
+const _: () = assert!(
+    STRUCTURE_CELL - 2 * CLEARANCE >= crate::world::structure::MAX_TEMPLATE_SIDE,
+    "шаблон любого размера помещается в клетку"
+);
+
+/// Где ставится постройка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Siting {
+    /// На поверхности суши: перепад высот под постройкой не больше `max_drop`; рельеф
+    /// над полом срезается, под нижним слоем — фундамент.
+    Surface { max_drop: i32 },
+    /// Под землёй, низом на высоте `min_y..max_y`, — в породе как есть.
+    Underground { min_y: i32, max_y: i32 },
+}
+
+/// Вид постройки: шаблон и правила размещения.
+pub struct StructureKind {
+    pub name: &'static str,
+    /// Шаблон, вшитый в игру.
+    file: &'static [u8],
+    /// Биомы, где постройка встречается (для поверхности).
+    biomes: &'static [Biome],
+    pub siting: Siting,
+    /// Вес среди видов при выборе постройки клетки.
+    weight: u32,
+    /// Чем заполнить фундамент; `None` — блоком нижнего слоя.
+    pub foundation: Option<BlockId>,
+}
+
+/// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`.
+pub const STRUCTURE_KINDS: &[StructureKind] = &[
+    StructureKind {
+        name: "hut",
+        file: include_bytes!("../../../assets/structures/hut.vxs"),
+        biomes: &[
+            Biome::Plains,
+            Biome::Forest,
+            Biome::BirchForest,
+            Biome::FlowerMeadow,
+            Biome::Taiga,
+            Biome::SnowyPlains,
+            Biome::Savanna,
+        ],
+        siting: Siting::Surface { max_drop: 3 },
+        weight: 4,
+        foundation: Some(BlockId::COBBLESTONE),
+    },
+    StructureKind {
+        name: "well",
+        file: include_bytes!("../../../assets/structures/well.vxs"),
+        biomes: &[
+            Biome::Plains,
+            Biome::FlowerMeadow,
+            Biome::Savanna,
+            Biome::Forest,
+        ],
+        siting: Siting::Surface { max_drop: 2 },
+        weight: 2,
+        foundation: None,
+    },
+    StructureKind {
+        name: "desert_well",
+        file: include_bytes!("../../../assets/structures/desert_well.vxs"),
+        biomes: &[Biome::Desert, Biome::Badlands],
+        siting: Siting::Surface { max_drop: 2 },
+        weight: 3,
+        foundation: None,
+    },
+    StructureKind {
+        name: "ruins",
+        file: include_bytes!("../../../assets/structures/ruins.vxs"),
+        biomes: &[
+            Biome::Forest,
+            Biome::DarkForest,
+            Biome::Taiga,
+            Biome::SnowyTaiga,
+            Biome::Jungle,
+            Biome::Swamp,
+            Biome::Plains,
+        ],
+        siting: Siting::Surface { max_drop: 4 },
+        weight: 3,
+        foundation: Some(BlockId::COBBLESTONE),
+    },
+    StructureKind {
+        name: "watchtower",
+        file: include_bytes!("../../../assets/structures/watchtower.vxs"),
+        biomes: &[
+            Biome::Plains,
+            Biome::Savanna,
+            Biome::SnowyPlains,
+            Biome::Taiga,
+            Biome::AlpineMeadow,
+        ],
+        siting: Siting::Surface { max_drop: 3 },
+        weight: 2,
+        foundation: Some(BlockId::COBBLESTONE),
+    },
+    StructureKind {
+        name: "dungeon",
+        file: include_bytes!("../../../assets/structures/dungeon.vxs"),
+        biomes: &[],
+        siting: Siting::Underground {
+            min_y: -40,
+            max_y: 30,
+        },
+        weight: 3,
+        foundation: None,
+    },
+];
+
+/// Шаблоны видов во всех четырёх поворотах (индексы — как в `STRUCTURE_KINDS`).
+pub(super) struct Structures {
+    rotations: Vec<[Template; 4]>,
+}
+
+impl Structures {
+    /// Шаблоны, вшитые в игру; `from_disk` (дев-режим) — файлы из `assets/structures`, если
+    /// они есть и читаются: новый шаблон виден без пересборки.
+    pub(super) fn load(from_disk: bool) -> Self {
+        let rotations = STRUCTURE_KINDS
+            .iter()
+            .map(|kind| {
+                let disk = from_disk
+                    .then(|| {
+                        let path = std::path::Path::new(STRUCTURES_DIR)
+                            .join(format!("{}.{TEMPLATE_EXTENSION}", kind.name));
+                        let data = std::fs::read(&path).ok()?;
+                        Template::decode(&data)
+                            .inspect_err(|err| {
+                                tracing::error!("Шаблон {} не прочитан: {err}", path.display())
+                            })
+                            .ok()
+                    })
+                    .flatten();
+                let template = disk.unwrap_or_else(|| {
+                    Template::decode(kind.file).unwrap_or_else(|err| {
+                        panic!("вшитый шаблон {} повреждён: {err}", kind.name)
+                    })
+                });
+                [0, 1, 2, 3].map(|quarters| template.rotated(Rotation(quarters)))
+            })
+            .collect();
+        Self { rotations }
+    }
+
+    fn template(&self, kind: usize, rotation: Rotation) -> &Template {
+        &self.rotations[kind][usize::from(rotation.quarters())]
+    }
+
+    /// Хеш всех шаблонов — часть отпечатка генератора.
+    pub(super) fn digest(&self, mut mix: impl FnMut(u64)) {
+        for rotations in &self.rotations {
+            let template = &rotations[0];
+            let size = template.size();
+            mix((size.x as u64) << 32 | (size.y as u64) << 16 | size.z as u64);
+            mix(template.ground as u64);
+            for (pos, block) in template.blocks() {
+                mix(((pos.x as u64) << 48) | ((pos.y as u64) << 32) | ((pos.z as u64) << 16));
+                mix(u64::from(block.0));
+            }
+        }
+    }
+}
+
+/// Постройка, которую генератор поставил в клетке.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// Индекс в `STRUCTURE_KINDS`.
+    pub kind: usize,
+    pub rotation: Rotation,
+    /// Угол шаблона с наименьшими координатами.
+    pub origin: IVec3,
+}
+
+/// Место постройки клетки по одному хешу — до проверки рельефа.
+struct Site {
+    kind: usize,
+    rotation: Rotation,
+    /// Угол следа и его размер по X, Z.
+    corner: IVec2,
+    size: IVec2,
+}
+
+impl Site {
+    /// След, раздвинутый на `margin`, содержит точку.
+    fn covers(&self, x: i32, z: i32, margin: i32) -> bool {
+        let min = self.corner - IVec2::splat(margin);
+        let max = self.corner + self.size + IVec2::splat(margin);
+        (min.x..max.x).contains(&x) && (min.y..max.y).contains(&z)
+    }
+}
+
+/// Куда ставится постройка: столбец генерации или мир сервера (`/test` дев-режима).
+pub trait BlockAccess {
+    /// Блок клетки; `None` — клетка недоступна (вне столбца или мира).
+    fn get(&self, pos: IVec3) -> Option<BlockId>;
+    fn set(&mut self, pos: IVec3, block: BlockId);
+}
+
+impl BlockAccess for ColumnBuilder {
+    fn get(&self, pos: IVec3) -> Option<BlockId> {
+        ColumnBuilder::get(self, pos)
+    }
+
+    fn set(&mut self, pos: IVec3, block: BlockId) {
+        ColumnBuilder::set(self, pos, block);
+    }
+}
+
+/// Земля, на которой держится постройка и до которой идёт фундамент.
+fn is_ground(block: BlockId) -> bool {
+    let def = block.def();
+    def.solid && !def.shape.is_ground_cover()
+}
+
+/// Ставит шаблон углом `origin` со вписыванием в рельеф по `siting`, только в столбцах
+/// `columns` (`[min, max)` по X, Z). На поверхности: в следе (столбцы, где у шаблона есть
+/// клетки) рельеф выше пола срезается, под нижним слоем с блоком — фундамент до земли.
+pub fn build_structure(
+    template: &Template,
+    siting: Siting,
+    foundation: Option<BlockId>,
+    origin: IVec3,
+    columns: (IVec2, IVec2),
+    access: &mut impl BlockAccess,
+) {
+    let size = template.size();
+    let floor = origin.y + template.ground;
+    let min = columns.0.max(IVec2::new(origin.x, origin.z));
+    let max = columns
+        .1
+        .min(IVec2::new(origin.x + size.x, origin.z + size.z));
+    for z in min.y..max.y {
+        for x in min.x..max.x {
+            let local = |y: i32| IVec3::new(x - origin.x, y, z - origin.z);
+            if (0..size.y).all(|y| template.get(local(y)).is_none()) {
+                continue;
+            }
+            if matches!(siting, Siting::Surface { .. }) {
+                for y in floor + 1..(floor + MAX_CUT).min(WORLD_MAX_Y) {
+                    let pos = IVec3::new(x, y, z);
+                    match access.get(pos) {
+                        Some(BlockId::AIR) | None => break,
+                        Some(_) => access.set(pos, BlockId::AIR),
+                    }
+                }
+                if let Some(bottom) = template.get(local(0))
+                    && is_ground(bottom)
+                {
+                    let fill = foundation.unwrap_or(bottom);
+                    for y in ((origin.y - MAX_FOUNDATION).max(WORLD_MIN_Y)..origin.y).rev() {
+                        let pos = IVec3::new(x, y, z);
+                        match access.get(pos) {
+                            Some(block) if !is_ground(block) => access.set(pos, fill),
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            for y in 0..size.y {
+                if let Some(block) = template.get(local(y)) {
+                    access.set(origin + local(y), block);
+                }
+            }
+        }
+    }
+}
+
+impl TerrainGenerator {
+    /// Вид, поворот и след постройки клетки — только по хешу, без рельефа (дёшево).
+    fn structure_site(&self, cell_x: i32, cell_z: i32) -> Option<Site> {
+        if self.options.flat {
+            return None;
+        }
+        let hash = hash2(derive_seed(self.seed, 600), cell_x, cell_z);
+        if (hash & 0xffff) as f32 / 65535.0 >= STRUCTURE_CHANCE {
+            return None;
+        }
+        let total: u32 = STRUCTURE_KINDS.iter().map(|kind| kind.weight).sum();
+        let mut pick = ((hash >> 16) % u64::from(total)) as u32;
+        let kind = STRUCTURE_KINDS.iter().position(|kind| {
+            let chosen = pick < kind.weight;
+            pick = pick.saturating_sub(kind.weight);
+            chosen
+        })?;
+        let rotation = Rotation(((hash >> 32) & 3) as u8);
+        let size = self.structures.template(kind, rotation).size();
+        let size = IVec2::new(size.x, size.z);
+        let span = IVec2::splat(STRUCTURE_CELL - 2 * CLEARANCE) - size + IVec2::ONE;
+        let offset = IVec2::new(
+            ((hash >> 36) % span.x as u64) as i32,
+            ((hash >> 50) % span.y as u64) as i32,
+        );
+        Some(Site {
+            kind,
+            rotation,
+            corner: IVec2::new(cell_x, cell_z) * STRUCTURE_CELL + IVec2::splat(CLEARANCE) + offset,
+            size,
+        })
+    }
+
+    /// Постройка клетки, если место ей подходит: биом в середине, суша и перепад высот
+    /// по углам и середине следа (поверхность) или глубина (подземелье).
+    pub fn structure_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<Placement> {
+        let site = self.structure_site(cell_x, cell_z)?;
+        let kind = &STRUCTURE_KINDS[site.kind];
+        let template = self.structures.template(site.kind, site.rotation);
+        let center = site.corner + site.size / 2;
+        let relief = self.relief(center.x, center.y);
+        let y = match kind.siting {
+            Siting::Surface { max_drop } => {
+                if relief.overhang > 0.0 {
+                    return None;
+                }
+                let biome = self.info_from(center.x, center.y, relief, 0.0).biome;
+                if !kind.biomes.contains(&biome) {
+                    return None;
+                }
+                let far = site.corner + site.size - IVec2::ONE;
+                let mut heights = Vec::with_capacity(5);
+                for (x, z) in [
+                    (center.x, center.y),
+                    (site.corner.x, site.corner.y),
+                    (far.x, site.corner.y),
+                    (site.corner.x, far.y),
+                    (far.x, far.y),
+                ] {
+                    let (height, _, water) = self.terrain(x, z);
+                    if height < water || self.relief(x, z).overhang > 0.0 {
+                        return None;
+                    }
+                    heights.push(height);
+                }
+                let low = *heights.iter().min()?;
+                let high = *heights.iter().max()?;
+                if high - low > max_drop {
+                    return None;
+                }
+                let floor = (heights.iter().sum::<i32>() as f32 / heights.len() as f32).round();
+                floor as i32 - template.ground
+            }
+            Siting::Underground { min_y, max_y } => {
+                let hash = hash2(derive_seed(self.seed, 601), cell_x, cell_z);
+                let y = min_y + (hash % (max_y - min_y).max(1) as u64) as i32;
+                let (height, _, _) = self.terrain(center.x, center.y);
+                if y + template.size().y + 4 > height {
+                    return None;
+                }
+                y
+            }
+        };
+        Some(Placement {
+            kind: site.kind,
+            rotation: site.rotation,
+            origin: IVec3::new(site.corner.x, y, site.corner.y),
+        })
+    }
+
+    /// Постройки, задевающие столбец, — после руд, до травы и деревьев.
+    pub(super) fn place_structures(&self, column: &mut ColumnBuilder) {
+        let min = IVec2::new(column.origin.x, column.origin.z);
+        let max = min + IVec2::splat(CHUNK_SIZE as i32);
+        for cell_z in min.y.div_euclid(STRUCTURE_CELL)..=(max.y - 1).div_euclid(STRUCTURE_CELL) {
+            for cell_x in min.x.div_euclid(STRUCTURE_CELL)..=(max.x - 1).div_euclid(STRUCTURE_CELL)
+            {
+                let Some(site) = self.structure_site(cell_x, cell_z) else {
+                    continue;
+                };
+                let touches =
+                    site.corner.cmplt(max).all() && (site.corner + site.size).cmpgt(min).all();
+                if !touches {
+                    continue;
+                }
+                let Some(placement) = self.structure_in_cell(cell_x, cell_z) else {
+                    continue;
+                };
+                let kind = &STRUCTURE_KINDS[placement.kind];
+                build_structure(
+                    self.structures.template(placement.kind, placement.rotation),
+                    kind.siting,
+                    kind.foundation,
+                    placement.origin,
+                    (min, max),
+                    column,
+                );
+            }
+        }
+    }
+
+    /// Точка у постройки на поверхности (в её следе с полосой `CLEARANCE`): деревья и декор
+    /// здесь не растут.
+    pub(super) fn near_surface_structure(&self, x: i32, z: i32) -> bool {
+        let (cell_x, cell_z) = (x.div_euclid(STRUCTURE_CELL), z.div_euclid(STRUCTURE_CELL));
+        let Some(site) = self.structure_site(cell_x, cell_z) else {
+            return false;
+        };
+        matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. })
+            && site.covers(x, z, CLEARANCE)
+            && self.structure_in_cell(cell_x, cell_z).is_some()
+    }
+
+    /// Ближайшая к `near` постройка вида `name` не дальше `radius` клеток: угол шаблона.
+    pub fn locate_structure(&self, name: &str, near: IVec3, radius: i32) -> Option<Placement> {
+        let kind = STRUCTURE_KINDS.iter().position(|kind| kind.name == name)?;
+        let center = IVec2::new(near.x, near.z).div_euclid(IVec2::splat(STRUCTURE_CELL));
+        (0..=radius).find_map(|ring| {
+            let mut found: Option<(i64, Placement)> = None;
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
+                        continue;
+                    }
+                    let cell = center + IVec2::new(dx, dz);
+                    let Some(placement) = self
+                        .structure_in_cell(cell.x, cell.y)
+                        .filter(|placement| placement.kind == kind)
+                    else {
+                        continue;
+                    };
+                    let offset = placement.origin - near;
+                    let distance = i64::from(offset.x).pow(2) + i64::from(offset.z).pow(2);
+                    if found.is_none_or(|(best, _)| distance < best) {
+                        found = Some((distance, placement));
+                    }
+                }
+            }
+            found.map(|(_, placement)| placement)
+        })
+    }
+
+    /// Шаблон вида постройки в повороте — для дев-режима.
+    pub fn structure_template(&self, kind: usize, rotation: Rotation) -> &Template {
+        self.structures.template(kind, rotation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::world::chunk::{Chunk, ChunkPos};
+
+    #[test]
+    fn embedded_templates_load_and_fit_cells() {
+        let structures = Structures::load(false);
+        for (index, kind) in STRUCTURE_KINDS.iter().enumerate() {
+            let size = structures.template(index, Rotation(0)).size();
+            assert!(size.x <= STRUCTURE_CELL - 2 * CLEARANCE, "{}", kind.name);
+            assert!(kind.weight > 0, "{}", kind.name);
+            assert_eq!(
+                STRUCTURE_KINDS
+                    .iter()
+                    .filter(|other| other.name == kind.name)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    /// Постройки встречаются, их блоки в сгенерированных столбцах — как в шаблоне (воздух
+    /// шаблона могут занять только трава и снег сверху), деревья в них не растут, а
+    /// `/locate` находит ту же постройку.
+    #[test]
+    fn structures_generate_as_their_templates() {
+        let generator = TerrainGenerator::new(42);
+        let mut found: HashMap<usize, Placement> = HashMap::new();
+        for cell_z in -12..12 {
+            for cell_x in -12..12 {
+                if let Some(placement) = generator.structure_in_cell(cell_x, cell_z) {
+                    found.entry(placement.kind).or_insert(placement);
+                }
+            }
+        }
+        assert!(found.len() >= 4, "видов в области: {}", found.len());
+        assert!(found.values().any(|placement| {
+            matches!(
+                STRUCTURE_KINDS[placement.kind].siting,
+                Siting::Surface { .. }
+            )
+        }));
+
+        for placement in found.values() {
+            let template = generator.structure_template(placement.kind, placement.rotation);
+            let min = placement.origin.div_euclid(IVec3::splat(CHUNK_SIZE as i32));
+            let max = (placement.origin + template.size() - IVec3::ONE)
+                .div_euclid(IVec3::splat(CHUNK_SIZE as i32));
+            let mut chunks: HashMap<ChunkPos, Chunk> = HashMap::new();
+            for cz in min.z..=max.z {
+                for cx in min.x..=max.x {
+                    chunks.extend(generator.generate_column(cx, cz));
+                }
+            }
+            let block_at = |pos: IVec3| {
+                let (chunk, local) = ChunkPos::split(pos);
+                chunks
+                    .get(&chunk)
+                    .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+            };
+            for (pos, block) in template.blocks() {
+                let world = block_at(placement.origin + pos);
+                let covered = block == BlockId::AIR
+                    && (world.def().shape.is_ground_cover()
+                        || world.snow_layer_eighths().is_some());
+                assert!(
+                    world == block || covered,
+                    "{}: {:?} вместо {block:?} в {}",
+                    STRUCTURE_KINDS[placement.kind].name,
+                    world,
+                    placement.origin + pos
+                );
+            }
+            let name = STRUCTURE_KINDS[placement.kind].name;
+            let located = generator
+                .locate_structure(name, placement.origin, 2)
+                .expect("постройка рядом находится");
+            assert_eq!(located, *placement);
+        }
+    }
+}

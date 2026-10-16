@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use super::block::{BlockId, Facing};
 
+/// Каталог шаблонов относительно рабочего каталога: `cargo run` из корня репозитория
+/// пишет и читает прямо ассеты игры (дев-режим).
+pub const STRUCTURES_DIR: &str = "assets/structures";
+pub const TEMPLATE_EXTENSION: &str = "vxs";
 /// Больше по любой оси шаблон не бывает: столько помещается в сетку построек генератора
 /// и столько разумно править командами.
 pub const MAX_TEMPLATE_SIDE: i32 = 64;
@@ -90,7 +94,6 @@ impl Template {
     }
 
     /// Клетка шаблона; `None` — «не трогать» или вне шаблона.
-    #[cfg(test)]
     pub fn get(&self, pos: IVec3) -> Option<BlockId> {
         self.index(pos).and_then(|index| self.cells[index])
     }

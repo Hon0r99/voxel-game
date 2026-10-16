@@ -556,6 +556,22 @@ fn dev_commands_fill_undo_and_save_templates() {
     assert!(command(&mut harness, &link, "/list").contains("cube"));
     assert!(command(&mut harness, &link, "/fly").starts_with("Ошибка"));
 
+    // Колодец ставится тем же кодом, что в генерации, и отменяется целиком.
+    let reply = command(&mut harness, &link, "/test well");
+    assert!(reply.starts_with("Изменено"), "{reply}");
+    let water = harness.server.world.block(IVec3::new(9, 64, 9)).is_water();
+    assert!(water, "в колодце вода");
+    command(&mut harness, &link, "/undo");
+    assert_eq!(harness.server.world.block(IVec3::new(9, 64, 9)), BlockId::GRASS);
+    assert!(command(&mut harness, &link, "/locate hut").starts_with("Ошибка"));
+
+    // В обычном мире подземелья находятся.
+    let normal = TempDir::new();
+    let mut world = Harness::open(&normal.0, "Мастер", true, false);
+    let (link, _) = world.join("Мастер");
+    let reply = command(&mut world, &link, "/locate dungeon");
+    assert!(reply.starts_with("dungeon: "), "{reply}");
+
     // Без режима разработчика команды не выполняются.
     let other = TempDir::new();
     let mut plain = Harness::new(&other.0, "Игрок");
