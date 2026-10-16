@@ -71,10 +71,19 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let sun = shafts.sun.xy;
     let step = (sun - input.uv) * REACH / f32(SAMPLES);
-    var position = input.uv + step * noise(input.position.xy);
-    var weight = 1.0;
+    let jitter = noise(input.position.xy);
+    // Свет дают только выборки ближе `SOURCE_RADIUS` к солнцу, а луч идёт прямо к нему:
+    // расстояние убывает линейно, и первую такую выборку можно найти сразу. Выборки до неё
+    // пусты, а раз вышедший за экран луч не возвращается, пропустить их можно без проверок.
+    let reach = length((input.uv - sun) * vec2<f32>(shafts.sun.w, 1.0));
+    let first = max(ceil((1.0 - SOURCE_RADIUS / max(reach, 1e-6)) * f32(SAMPLES) / REACH - jitter), 0.0);
+    if first >= f32(SAMPLES) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    var position = input.uv + step * (jitter + first);
+    var weight = pow(DECAY, first);
     var sum = 0.0;
-    for (var i = 0; i < SAMPLES; i += 1) {
+    for (var i = i32(first); i < SAMPLES; i += 1) {
         if any(position < vec2<f32>(0.0)) || any(position > vec2<f32>(1.0)) {
             break;
         }

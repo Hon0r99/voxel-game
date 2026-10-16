@@ -15,8 +15,10 @@ const SHADOW_SIZE: f32 = 2048.0;
 // (больше 1 — снаружи). Сдвиг по нормали против самозатенения — два текселя каскада.
 fn cascade_point(index: i32, world_position: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     let texel = 2.0 * frame.shadow_radii[index] / SHADOW_SIZE;
-    let clip = frame.shadow_cascades[index] * vec4<f32>(world_position + normal * texel * 2.0, 1.0);
-    let ndc = clip.xyz / clip.w;
+    // Проекция каскада ортографическая (w ≡ 1): без строки w и деления.
+    let m = frame.shadow_cascades[index];
+    let p = world_position + normal * texel * 2.0;
+    let ndc = m[0].xyz * p.x + m[1].xyz * p.y + m[2].xyz * p.z + m[3].xyz;
     var edge = max(abs(ndc.x), abs(ndc.y));
     if ndc.z < 0.0 || ndc.z > 1.0 {
         edge = 2.0;
