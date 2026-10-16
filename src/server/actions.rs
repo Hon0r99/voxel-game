@@ -60,8 +60,12 @@ impl Server {
                 let valid = match target {
                     InventoryTarget::Slot(slot) => slot < INVENTORY_SLOTS,
                     InventoryTarget::Palette(_) => player.gameplay.is_creative(),
-                    InventoryTarget::CraftGrid(cell) => cell < 9,
-                    InventoryTarget::CraftOutput => true,
+                    // Сетка крафта — только своего размера и когда не открыт сундук или печь.
+                    InventoryTarget::CraftGrid(cell) => {
+                        let side = player.gameplay.craft_size;
+                        cell < side * side && player.open_container.is_none()
+                    }
+                    InventoryTarget::CraftOutput => player.open_container.is_none(),
                     InventoryTarget::Armor(index) => index < ARMOR_SLOTS,
                     InventoryTarget::Container(_)
                     | InventoryTarget::Panel
@@ -77,7 +81,7 @@ impl Server {
                 }
             }
             Action::CloseInventory => {
-                player.gameplay.close_inventory();
+                self.close_inventory(player);
                 player.open_container = None;
             }
             Action::Throw(aim) => self.throw_selected(player, aim),
@@ -145,19 +149,28 @@ impl Server {
         );
     }
 
+    /// Окно инвентаря закрыто: рука и сетка крафта — в инвентарь, не влезшее выпадает
+    /// перед игроком.
+    pub(super) fn close_inventory(&mut self, player: &mut ServerPlayer) {
+        let forward = player.look_direction();
+        for stack in player.gameplay.close_inventory() {
+            self.drop_item(player.eye() - Vec3::Y * 0.3, stack, forward * 3.0);
+        }
+    }
+
     fn break_block(&mut self, player: &mut ServerPlayer, pos: IVec3) {
         let block = self.world.block(pos);
-        if !self.reachable(player, pos)
-            || block == BlockId::AIR
-            || (block == BlockId::BEDROCK && !player.gameplay.is_creative())
-        {
-            return;
-        }
         let held = player
             .gameplay
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
+        // В выживании ломается только добываемое: не бедрок, не вода и не лава.
+        let mineable =
+            player.gameplay.is_creative() || gameplay::break_time(block, held).is_some();
+        if !self.reachable(player, pos) || block == BlockId::AIR || !mineable {
+            return;
+        }
         // Кровать и дверь ломаются целиком, добыча — одна.
         let other = sleep::bed_at(&self.world, pos)
             .map(|(head, foot, _)| if head == pos { foot } else { head })

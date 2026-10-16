@@ -49,6 +49,8 @@
   иначе — в соседнюю клетку, только если она заменяема (воздух, жидкость, трава): факел,
   цветок, пшеница, лестница не затираются.
 - `attack_damage(held)`: рука 1, инструменты 2–3.5, мечи 4–7.
+- Сервер ломает в выживании только добываемое (`break_time` не `None`): бедрок, воду и лаву
+  поддельным `Action::Break` не убрать.
 - `App::update_mining` — прогресс растёт, пока ЛКМ зажата и прицел на том же блоке; смена
   блока сбрасывает. Сломанный сундук/печь вываливают содержимое (`Containers::remove`).
 
@@ -67,12 +69,14 @@
   `add` (сначала в существующие стеки), `selected_stack`, `take_selected`, `click`,
   `serialize`/`deserialize`.
 - `click_slot(slot, cursor, ClickButton)` — правила кликов как в Minecraft: ЛКМ — взять,
-  положить, объединить, поменять; ПКМ — половину или один.
+  положить, объединить, поменять; ПКМ — половину или один (с износом: перенос не чинит).
 
 `Gameplay` хранит `mode`, `inventory`, `cursor_stack` (стек «в руке» в окне), `craft_grid`
 (9 клеток) и `craft_size` (2 — инвентарь, 3 — верстак). `inventory_click(InventoryTarget, button)`
 разбирает клик (палитра, сетка, результат крафта); `close_inventory` возвращает руку и сетку
-в инвентарь; `take_all_items` — всё (и броня) рассыпается при смерти.
+в инвентарь, а не влезшее отдаёт серверу — оно выпадает перед игроком (`Server::close_inventory`,
+и при выходе с сервера); `take_all_items` — всё (и броня) рассыпается при смерти. Сервер
+принимает клики по сетке только в пределах `craft_size` и пока не открыт сундук или печь.
 
 ## Прочность инструментов
 
@@ -162,8 +166,9 @@
 - `Container::Chest(27 слотов)` и `Container::Furnace(Furnace)` (вход, топливо, результат,
   `burn_left/burn_total`, `progress`).
 - Плавка: `SMELT_TIME` = 10 с; `smelting_result`: руды → слитки, сырое мясо → жареное,
-  песок → стекло, булыжник → камень. Топливо `fuel_time`: уголь 80 с, бревна/доски/верстак/
-  сундук/забор/лестница/дверь 15 с, палка 5 с.
+  песок → стекло, булыжник → камень, глина → терракота. Топливо `fuel_time`: уголь 80 с,
+  бревна/доски/верстак/сундук/забор/лестница/дверь/люк/книжная полка/бочка 15 с,
+  деревянные инструменты 10 с, полублок досок 7.5 с, палка 5 с.
 - `Containers::tick(dt)` — печи горят всегда (и в паузе инвентаря, и когда игрок далеко);
   возвращает смены огня → `Server::update_containers` меняет блок `FURNACE` ↔ `FURNACE_LIT`
   (светится, `light_emission` 13).
@@ -273,10 +278,11 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 (`placement_keeps_torches_and_crops_and_replaces_grass`), бесконечные блоки и палитра в творческом,
 инструменты ускоряют добычу и ограничивают выпадение, крафт тратит по одному, хотбар по кругу;
 `items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки,
-износ (`tool_wear_survives_saving_moving_and_breaks_at_limit`); `gameplay.rs` — ещё
-`tools_wear_out_in_survival_only`;
+износ (`tool_wear_survives_saving_moving_and_breaks_at_limit`, ПКМ его не сбрасывает);
+`gameplay.rs` — ещё `tools_wear_out_in_survival_only`, `closing_full_inventory_returns_what_did_not_fit`;
 `crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь, дверь/лестница/забор, ведро,
 броня (`armor_pieces_craft_from_their_material`); `items.rs` — `armor_fits_its_slot_protects_and_wears_out`;
-`server/tests.rs`: `buckets_scoop_and_pour_liquid_sources`;
-`containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены,
+`server/tests.rs`: `buckets_scoop_and_pour_liquid_sources`,
+`survival_cannot_break_liquids_and_closing_full_inventory_drops_leftovers`;
+`containers.rs`: плавка, печь без топлива, топливо из дерева и обжиг глины, сериализация; `audio.rs`: звуки слышимы и ограничены,
 у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).

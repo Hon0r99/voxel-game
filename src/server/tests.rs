@@ -506,3 +506,52 @@ fn buckets_scoop_and_pour_liquid_sources() {
         Some(ItemStack::new(ItemId::BUCKET, 1))
     );
 }
+
+#[test]
+fn survival_cannot_break_liquids_and_closing_full_inventory_drops_leftovers() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::ToggleMode,
+    });
+    let feet = welcome.position.floor().as_ivec3();
+    let water = harness.ground(feet.x + 2, feet.z) + IVec3::Y;
+    harness.server.world.set_block(water, BlockId::WATER);
+    harness.step();
+    let player = harness.player();
+    assert_eq!(player.gameplay.mode, GameMode::Survival);
+    player.position = water.as_vec3() + glam::Vec3::new(-1.5, 0.0, 0.5);
+
+    // Подделанное клиентом «сломать воду» в выживании не проходит.
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Break(water),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 2, .. } => Some(()),
+        _ => None,
+    });
+    assert_eq!(harness.server.world.block(water), BlockId::WATER);
+
+    // Инвентарь полон: не влезшее из сетки крафта выпадает, а не пропадает.
+    let player = harness.player();
+    player.gameplay.inventory.slots = [Some(ItemStack::new(ItemId::DIRT, 64)); 36];
+    player.gameplay.craft_grid[0] = Some(ItemStack::new(ItemId::DIAMOND, 3));
+    let items_before = harness.server.entities.items.len();
+    host.send(ClientMessage::Action {
+        seq: 3,
+        action: Action::CloseInventory,
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 3, .. } => Some(()),
+        _ => None,
+    });
+    let dropped: Vec<ItemStack> = harness.server.entities.items[items_before..]
+        .iter()
+        .map(|item| item.stack)
+        .collect();
+    assert_eq!(dropped, [ItemStack::new(ItemId::DIAMOND, 3)]);
+}

@@ -814,9 +814,13 @@ pub fn click_slot(
             *cursor = Some(stack);
             *target = None;
         }
+        // Часть стека уносит с собой износ: правая кнопка не чинит инструмент.
         (ClickButton::Secondary, None, Some(mut stack)) => {
             let taken = stack.count.div_ceil(2);
-            *cursor = Some(ItemStack::new(stack.item, taken));
+            *cursor = Some(ItemStack {
+                count: taken,
+                ..stack
+            });
             stack.count -= taken;
             *target = (stack.count > 0).then_some(stack);
         }
@@ -825,7 +829,7 @@ pub fn click_slot(
             *cursor = None;
         }
         (ClickButton::Secondary, Some(mut held), None) => {
-            *target = Some(ItemStack::new(held.item, 1));
+            *target = Some(ItemStack { count: 1, ..held });
             held.count -= 1;
             *cursor = (held.count > 0).then_some(held);
         }
@@ -1189,6 +1193,13 @@ mod tests {
         let mut cursor = Some(ItemStack::new(pickaxe, 1));
         inventory.click(0, &mut cursor, ClickButton::Primary);
         assert_eq!(cursor, Some(worn));
+
+        // Правая кнопка переносит инструмент с износом — не чинит его.
+        let mut empty = None;
+        click_slot(&mut empty, &mut cursor, ClickButton::Secondary);
+        assert_eq!((empty, cursor), (Some(worn), None));
+        click_slot(&mut empty, &mut cursor, ClickButton::Secondary);
+        assert_eq!((empty, cursor), (None, Some(worn)));
 
         assert!(worn.wear_out(50));
         assert!(!ItemStack::new(ItemId::DIRT, 1).wear_out(1000));

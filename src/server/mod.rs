@@ -287,6 +287,13 @@ impl ServerPlayer {
         self.body().eye_position()
     }
 
+    /// Куда смотрит игрок (как `Camera::forward`).
+    fn look_direction(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        Vec3::new(cos_pitch * sin_yaw, sin_pitch, -cos_pitch * cos_yaw)
+    }
+
     fn view(&self) -> PlayerView {
         PlayerView {
             id: self.id,
@@ -583,7 +590,7 @@ impl Server {
         let Some(mut player) = connection.player else {
             return;
         };
-        player.gameplay.close_inventory();
+        self.close_inventory(&mut player);
         self.store_player(&player);
         tracing::info!(name = %player.name, "Игрок вышел");
         self.send(Target::All, ServerMessage::PlayerLeft(player.id));

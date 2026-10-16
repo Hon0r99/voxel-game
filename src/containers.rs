@@ -6,7 +6,10 @@ use std::collections::{HashMap, hash_map::Entry};
 use glam::IVec3;
 
 use crate::{
-    items::{ClickButton, ItemId, ItemStack, click_slot, parse_slots, serialize_slots},
+    items::{
+        ClickButton, ItemId, ItemKind, ItemStack, ToolTier, click_slot, parse_slots,
+        serialize_slots,
+    },
     world::block::BlockId,
 };
 
@@ -20,6 +23,10 @@ const SMELT_TIME: f32 = 10.0;
 
 /// Что получается из предмета в печи.
 pub fn smelting_result(item: ItemId) -> Option<ItemId> {
+    // Глина обжигается в терракоту.
+    if Some(item) == ItemId::for_block(BlockId::CLAY) {
+        return ItemId::for_block(BlockId::TERRACOTTA);
+    }
     Some(match item {
         ItemId::IRON_ORE => ItemId::IRON_INGOT,
         ItemId::GOLD_ORE => ItemId::GOLD_INGOT,
@@ -33,6 +40,10 @@ pub fn smelting_result(item: ItemId) -> Option<ItemId> {
 
 /// Сколько секунд горит предмет как топливо.
 pub fn fuel_time(item: ItemId) -> Option<f32> {
+    // Деревянные инструменты и мотыги — как в Minecraft, по 10 с.
+    if matches!(item.def().kind, ItemKind::Tool(_, ToolTier::Wood)) {
+        return Some(10.0);
+    }
     Some(match item {
         ItemId::COAL => 80.0,
         ItemId::OAK_LOG
@@ -42,9 +53,15 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
         | ItemId::DARK_OAK_LOG
         | ItemId::JUNGLE_LOG
         | ItemId::PLANKS => 15.0,
-        ItemId::CRAFTING_TABLE | ItemId::CHEST | ItemId::FENCE | ItemId::LADDER | ItemId::DOOR => {
-            15.0
-        }
+        ItemId::CRAFTING_TABLE
+        | ItemId::CHEST
+        | ItemId::FENCE
+        | ItemId::LADDER
+        | ItemId::DOOR
+        | ItemId::TRAPDOOR
+        | ItemId::BOOKSHELF
+        | ItemId::BARREL => 15.0,
+        ItemId::PLANKS_SLAB => 7.5,
         ItemId::STICK => 5.0,
         _ => return None,
     })
@@ -304,6 +321,7 @@ fn parse_line(line: &str) -> Option<(IVec3, Container)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::ToolKind;
 
     fn furnace(input: ItemStack, fuel: ItemStack) -> Furnace {
         Furnace {
@@ -347,6 +365,22 @@ mod tests {
             Some(ItemStack::new(ItemId::COAL, 1))
         );
         assert!(!furnace.is_burning());
+    }
+
+    #[test]
+    fn wooden_things_burn_and_clay_bakes() {
+        let clay = ItemId::for_block(BlockId::CLAY).unwrap();
+        let mut furnace = furnace(
+            ItemStack::new(clay, 1),
+            ItemStack::new(ItemId::tool(ToolKind::Hoe, ToolTier::Wood), 1),
+        );
+        furnace.tick(SMELT_TIME);
+        assert_eq!(
+            furnace.slots[FURNACE_OUTPUT].map(|stack| stack.item),
+            ItemId::for_block(BlockId::TERRACOTTA)
+        );
+        assert_eq!(fuel_time(ItemId::BARREL), Some(15.0));
+        assert_eq!(fuel_time(ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone)), None);
     }
 
     #[test]
