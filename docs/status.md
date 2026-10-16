@@ -10,7 +10,7 @@
 
 | Что | Где | Значение |
 |-----|-----|----------|
-| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 10 |
+| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 11 |
 | Формат столбца на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 2 |
 | Зависимости-якоря | `Cargo.toml` | `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` |
 
@@ -58,7 +58,8 @@
 - Сетевая игра: всегда через сервер (встроенный или выделенный), TCP, предсказание блоков и
   инвентаря, снимки сущностей, чат, модели других игроков — [multiplayer.md](multiplayer.md).
 - Главное меню, список миров, настройки (`settings.cfg`), отладка F3/F5–F8 —
-  [app.md](app.md); тесты, замеры и превью — [testing-and-tools.md](testing-and-tools.md).
+  [app.md](app.md); дев-режим (`--dev`): плоская мастерская, команды строительства и
+  шаблоны построек — [structures.md](structures.md); тесты, замеры и превью — [testing-and-tools.md](testing-and-tools.md).
 
 ## Отложено решением пользователя
 

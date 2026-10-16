@@ -109,7 +109,7 @@ impl Server {
         self.event(Target::Player(player.id), Event::Notice(text.into()));
     }
 
-    fn loaded(&self, cell: IVec3) -> bool {
+    pub(super) fn loaded(&self, cell: IVec3) -> bool {
         self.streamer.is_loaded(column_of(ChunkPos::split(cell).0))
     }
 

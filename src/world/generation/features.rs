@@ -618,7 +618,11 @@ impl TerrainGenerator {
             // Сугроб у ствола или стены.
             let sheltered = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
                 .into_iter()
-                .any(|side| column.get(cell + side).is_some_and(|block| block.is_opaque()));
+                .any(|side| {
+                    column
+                        .get(cell + side)
+                        .is_some_and(|block| block.is_opaque())
+                });
             if sheltered {
                 eighths += 2;
             }
@@ -858,6 +862,9 @@ impl TerrainGenerator {
     /// дальнего рельефа: ствол и крона коробками по габаритам настоящего чертежа.
     pub fn tree_boxes(&self, min: glam::IVec2, max: glam::IVec2) -> Vec<TreeBox> {
         let mut boxes = Vec::new();
+        if self.options.flat {
+            return boxes;
+        }
         for cell_z in min.y.div_euclid(TREE_CELL)..=(max.y - 1).div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=(max.x - 1).div_euclid(TREE_CELL) {
                 let Some(tree) = self.tree_in_cell(cell_x, cell_z) else {

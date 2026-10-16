@@ -73,7 +73,7 @@ use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use occlusion::OcclusionCuller;
-use outline::{BlockOutline, ChunkBorders};
+use outline::{BlockOutline, ChunkBorders, SelectionBox};
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
 use post::{GradeInput, HDR_FORMAT, PostProcess};
@@ -513,6 +513,7 @@ pub struct Renderer {
     cracks: CrackRenderer,
     /// Отладка: границы чанков (F7), режим отображения (F5), каркас (F6).
     chunk_borders: ChunkBorders,
+    selection: SelectionBox,
     debug_view: DebugView,
     wireframe: bool,
     sky: SkyRenderer,
@@ -705,6 +706,7 @@ impl Renderer {
         let outline = BlockOutline::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let cracks = CrackRenderer::new(&device, &pipelines.layout, HDR_FORMAT);
         let chunk_borders = ChunkBorders::new(&device, &pipelines.frame_layout, HDR_FORMAT);
+        let selection = SelectionBox::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let sky = SkyRenderer::new(&device, HDR_FORMAT);
         let clouds = CloudLayer::new(&device, &pipelines.frame_layout, HDR_FORMAT);
         let post = PostProcess::new(
@@ -767,6 +769,7 @@ impl Renderer {
             outline,
             cracks,
             chunk_borders,
+            selection,
             debug_view: DebugView::Normal,
             wireframe: false,
             sky,
@@ -933,6 +936,11 @@ impl Renderer {
     /// Трещины добычи: свои и других игроков.
     pub fn set_cracks(&mut self, boxes: &[CrackBox]) {
         self.cracks.prepare(&self.device, &self.queue, boxes);
+    }
+
+    /// Рамка выделения дев-режима `(min, max)` включительно; `None` — нет рамки.
+    pub fn set_selection(&mut self, selection: Option<(glam::IVec3, glam::IVec3)>) {
+        self.selection.set(&self.queue, selection);
     }
 
     /// Отладка: границы чанков вокруг чанка камеры (`None` — выключены).
@@ -1919,6 +1927,7 @@ impl Renderer {
 
             self.outline.draw(&mut pass, &self.frame_bind_group);
             self.chunk_borders.draw(&mut pass, &self.frame_bind_group);
+            self.selection.draw(&mut pass, &self.frame_bind_group);
         }
 
         // Рука от первого лица: своя матрица, глубина у ближней плоскости (не уходит в

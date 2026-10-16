@@ -32,7 +32,7 @@
 
 | Метод | Кто вызывает | Что даёт |
 |-------|--------------|----------|
-| `new(seed)` | `State::new`, тесты | Генератор (дешёвый, `Arc` на мир) |
+| `with_options(seed, options)` | сервер, клиент (`generator_for`) | Генератор (дешёвый, `Arc` на мир); `WorldOptions` — вид мира; `new(seed)` — обычный мир для тестов |
 | `generate_column(cx, cz)` | `WorldJob::Generate` | Все непустые чанки столбца |
 | `surface_sample(x, z)` | LOD, карта | `SurfaceSample { height, slab, top, below, deep, canopy, water }` — верхний блок, блок под ним и под слоем почвы (ими окрашены обрывы вдали); без пещер и деревьев |
 | `tree_boxes(min, max)` | LOD | Коробки ствола и кроны деревьев с основанием в прямоугольнике |
@@ -41,6 +41,10 @@
 | `spawn_point()` | новый мир | Ближайшая к (0, 0) суша не в горах (кольцами с шагом 16) |
 | `surface_level(x, z)` | телепорт по карте | Верх рельефа или воды |
 | `describe(x, z)` | F3, карта | Строка: биом, высота, вода, климат |
+
+Плоский мир (`TerrainGenerator::with_options`, `WorldOptions::flat`, мастерская дев-режима,
+[structures.md](structures.md)): `fill_flat` — бедрок, камень, три слоя земли, трава на
+`FLAT_HEIGHT` = 64; биом — равнина, деревьев (`tree_boxes`) нет.
 
 ## Конвейер столбца: `generate_column`
 

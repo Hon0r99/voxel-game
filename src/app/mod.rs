@@ -67,7 +67,7 @@ use crate::{
         block::{BlockId, BlockShape, Material},
         chunk::{CHUNK_SIZE, ChunkPos},
         fixtures,
-        generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator},
+        generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator, WorldOptions},
         lighting,
         map::{self, MapView},
         meshing::DECOR_RADIUS,
@@ -181,6 +181,8 @@ pub struct WorldLaunch {
     pub seed_explicit: bool,
     /// Начать (или продолжить мир) в творческом режиме.
     pub creative: bool,
+    /// Новый мир — плоский (мастерская дев-режима).
+    pub flat: bool,
 }
 
 pub struct AppOptions {
@@ -198,6 +200,8 @@ pub struct AppOptions {
     pub log_frames: bool,
     /// `--exit-after`: выйти (с сохранением) через столько времени — для автоматических замеров.
     pub exit_after: Option<Duration>,
+    /// `--dev`: режим разработчика — команды в чате, шаблоны построек с диска.
+    pub dev: bool,
 }
 
 pub struct App {
@@ -226,7 +230,12 @@ impl App {
         let Some(Mode::Menu(menu)) = self.mode.take() else {
             return;
         };
-        let mut state = State::new(menu.shell, launch, self.options.log_frames);
+        let mut state = State::new(
+            menu.shell,
+            launch,
+            self.options.log_frames,
+            self.options.dev,
+        );
         state.set_cursor_grab(state.screen == Screen::Playing);
         state.window.request_redraw();
         self.mode = Some(Mode::Game(Box::new(state)));
@@ -263,7 +272,7 @@ impl App {
     }
 
     fn connect(&self, shell: Shell, address: &str) -> Mode {
-        match State::connect(shell, address, self.options.log_frames) {
+        match State::connect(shell, address, self.options.log_frames, self.options.dev) {
             Ok(mut state) => {
                 state.set_cursor_grab(state.screen == Screen::Playing);
                 state.window.request_redraw();
@@ -682,6 +691,11 @@ struct State {
     initial_loading: Option<Instant>,
 }
 
+/// Генератор мира сервера: клиент генерирует столбцы сам (см. docs/multiplayer.md).
+fn generator_for(welcome: &Welcome, _dev: bool) -> TerrainGenerator {
+    TerrainGenerator::with_options(welcome.seed, WorldOptions { flat: welcome.flat })
+}
+
 /// Что сделать с циклом событий после обработки ввода.
 enum Request {
     None,
@@ -693,7 +707,7 @@ enum Request {
 
 impl State {
     /// Одиночная игра: свой сервер в отдельном потоке и подключение к нему по каналам.
-    fn new(shell: Shell, launch: &WorldLaunch, log_frames: bool) -> Self {
+    fn new(shell: Shell, launch: &WorldLaunch, log_frames: bool, dev: bool) -> Self {
         let name = shell.settings.player_name.clone();
         let server = ServerHandle::start(ServerConfig {
             dir: launch.dir.clone(),
@@ -701,6 +715,8 @@ impl State {
             creative: launch.creative,
             owner: Some(name.clone()),
             world_threads: INTEGRATED_SERVER_THREADS,
+            dev,
+            flat: launch.flat,
         })
         .unwrap_or_else(|err| {
             panic!(
@@ -725,6 +741,7 @@ impl State {
             Some(server),
             launch.dir.clone(),
             log_frames,
+            dev,
         )
     }
 
@@ -733,6 +750,7 @@ impl State {
         shell: Shell,
         address: &str,
         log_frames: bool,
+        dev: bool,
     ) -> Result<Self, Box<(Shell, String)>> {
         let name = shell.settings.player_name.clone();
         let link = match tcp::connect(address) {
@@ -746,7 +764,7 @@ impl State {
             Err(reason) => return Err(Box::new((shell, reason))),
         };
         // Мир клиент генерирует сам: он должен совпасть с миром сервера до блока.
-        if TerrainGenerator::new(welcome.seed).fingerprint() != welcome.fingerprint {
+        if generator_for(&welcome, dev).fingerprint() != welcome.fingerprint {
             return Err(Box::new((
                 shell,
                 "Мир сервера генерируется иначе - нужна та же версия игры".into(),
@@ -759,6 +777,7 @@ impl State {
             None,
             PathBuf::from("maps"),
             log_frames,
+            dev,
         ))
     }
 
@@ -770,6 +789,7 @@ impl State {
         server: Option<ServerHandle>,
         map_dir: PathBuf,
         log_frames: bool,
+        dev: bool,
     ) -> Self {
         let Shell {
             window,
@@ -783,7 +803,7 @@ impl State {
         window.set_title(&format!("{WINDOW_TITLE} - {}", welcome.world_name));
 
         let seed = welcome.seed;
-        let generator = Arc::new(TerrainGenerator::new(seed));
+        let generator = Arc::new(generator_for(&welcome, dev));
         let tasks = spawn_world_tasks(generator.clone());
         tracing::info!(
             seed,
@@ -2895,9 +2915,12 @@ impl ApplicationHandler for App {
         shell.window.request_redraw();
         self.mode = Some(match (&self.options.world, &self.options.connect) {
             (_, Some(address)) => self.connect(shell, &address.clone()),
-            (Some(launch), None) => {
-                Mode::Game(Box::new(State::new(shell, launch, self.options.log_frames)))
-            }
+            (Some(launch), None) => Mode::Game(Box::new(State::new(
+                shell,
+                launch,
+                self.options.log_frames,
+                self.options.dev,
+            ))),
             (None, None) => Mode::Menu(Box::new(MenuMode::new(
                 shell,
                 self.options.saves_dir.clone(),
