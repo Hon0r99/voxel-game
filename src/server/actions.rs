@@ -28,6 +28,8 @@ use crate::{
 /// Дальность действий клиента (`app::REACH`) и запас на задержку и округления.
 const REACH: f32 = 6.0;
 const REACH_SLACK: f32 = 2.0;
+/// Дальше этого от глаз открытый сундук или печь закрываются.
+pub(super) const CONTAINER_RANGE: f32 = REACH + REACH_SLACK;
 
 impl Server {
     /// Действие игрока. Возвращает клетки, чьё итоговое состояние нужно клиенту в `Ack`:
@@ -77,8 +79,10 @@ impl Server {
                 }
             }
             Action::CloseInventory => {
-                player.gameplay.close_inventory();
                 player.open_container = None;
+                for stack in player.gameplay.close_inventory() {
+                    self.throw_stack(player, stack, player.look());
+                }
             }
             Action::Throw(aim) => self.throw_selected(player, aim),
             Action::Respawn => self.respawn(player),
@@ -119,9 +123,11 @@ impl Server {
         self.loaded(cell) && player.eye().distance(center) <= REACH + REACH_SLACK
     }
 
-    /// Клетку не занимает ни один игрок — туда можно поставить твёрдый блок.
-    fn free_of_players(&self, cell: IVec3) -> bool {
-        self.players()
+    /// Клетку не занимает ни один игрок — туда можно поставить твёрдый блок. Действующий
+    /// игрок `actor` на время действия вынут из подключений, его тело проверяется отдельно.
+    fn free_of_players(&self, actor: &ServerPlayer, cell: IVec3) -> bool {
+        std::iter::once(actor)
+            .chain(self.players())
             .all(|player| player.dead || !player.body().intersects_block(cell))
     }
 
@@ -395,6 +401,13 @@ impl Server {
 
     /// Кровать — точка возрождения; ночью или в грозу, если рядом нет монстров, — сон.
     fn use_bed(&mut self, player: &mut ServerPlayer, head: IVec3, facing: Facing) {
+        if self
+            .players()
+            .any(|other| other.sleep.is_some_and(|sleep| sleep.head == head))
+        {
+            self.notify(player, "Кровать занята");
+            return;
+        }
         let new_spawn = player.bed != Some(head);
         player.bed = Some(head);
         if !self.clock.is_night() && self.weather.thunder() <= 0.0 {
@@ -447,7 +460,7 @@ impl Server {
         else {
             return;
         };
-        let blocks_player = block.is_solid() && !self.free_of_players(target);
+        let blocks_player = block.is_solid() && !self.free_of_players(player, target);
         if self.loaded(target) && !blocks_player {
             self.world.set_block(target, block);
             player.gameplay.consume_placed();
@@ -464,8 +477,8 @@ impl Server {
         let head = foot + sleep::step(facing);
         if !self.loaded(foot)
             || !self.loaded(head)
-            || !self.free_of_players(foot)
-            || !self.free_of_players(head)
+            || !self.free_of_players(player, foot)
+            || !self.free_of_players(player, head)
             || !sleep::can_place_bed(&self.world, foot, facing)
         {
             self.notify(
@@ -487,8 +500,8 @@ impl Server {
         let upper = lower + IVec3::Y;
         if !self.loaded(lower)
             || !self.loaded(upper)
-            || !self.free_of_players(lower)
-            || !self.free_of_players(upper)
+            || !self.free_of_players(player, lower)
+            || !self.free_of_players(player, upper)
             || !fixtures::can_place_door(&self.world, lower)
         {
             self.notify(
@@ -569,19 +582,20 @@ impl Server {
         );
     }
 
-    /// Выбросить предмет из выбранного слота вперёд.
+    /// Выбросить предмет из выбранного слота вперёд (инструмент — с его износом).
     fn throw_selected(&mut self, player: &mut ServerPlayer, aim: Aim) {
-        let Some(item) = player.gameplay.inventory.take_selected() else {
+        let Some(stack) = player.gameplay.inventory.take_selected_one() else {
             return;
         };
+        self.throw_stack(player, stack, aim.forward);
+    }
+
+    /// Стек вылетает из рук игрока в направлении `forward`.
+    pub(super) fn throw_stack(&mut self, player: &ServerPlayer, stack: ItemStack, forward: Vec3) {
         // Глаза — по серверу: клиент мог прислать что угодно.
-        let forward = aim.forward.normalize_or_zero();
+        let forward = forward.normalize_or_zero();
         let position = player.eye() + forward * 0.5 - Vec3::Y * 0.3;
-        self.drop_item(
-            position,
-            ItemStack::new(item, 1),
-            forward * 6.0 + Vec3::Y * 1.5,
-        );
+        self.drop_item(position, stack, forward * 6.0 + Vec3::Y * 1.5);
     }
 
     fn respawn(&mut self, player: &mut ServerPlayer) {

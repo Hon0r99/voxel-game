@@ -816,7 +816,11 @@ pub fn click_slot(
         }
         (ClickButton::Secondary, None, Some(mut stack)) => {
             let taken = stack.count.div_ceil(2);
-            *cursor = Some(ItemStack::new(stack.item, taken));
+            // Копия стека, а не новый: износ инструмента сохраняется.
+            *cursor = Some(ItemStack {
+                count: taken,
+                ..stack
+            });
             stack.count -= taken;
             *target = (stack.count > 0).then_some(stack);
         }
@@ -825,7 +829,7 @@ pub fn click_slot(
             *cursor = None;
         }
         (ClickButton::Secondary, Some(mut held), None) => {
-            *target = Some(ItemStack::new(held.item, 1));
+            *target = Some(ItemStack { count: 1, ..held });
             held.count -= 1;
             *cursor = (held.count > 0).then_some(held);
         }
@@ -968,14 +972,19 @@ impl Inventory {
 
     /// Забирает один предмет из выбранного слота.
     pub fn take_selected(&mut self) -> Option<ItemId> {
+        self.take_selected_one().map(|stack| stack.item)
+    }
+
+    /// Забирает один предмет из выбранного слота стеком из одного — с износом инструмента.
+    pub fn take_selected_one(&mut self) -> Option<ItemStack> {
         let slot = &mut self.slots[self.selected];
         let stack = slot.as_mut()?;
-        let item = stack.item;
+        let one = ItemStack { count: 1, ..*stack };
         stack.count -= 1;
         if stack.count == 0 {
             *slot = None;
         }
-        Some(item)
+        Some(one)
     }
 
     /// Клик по слоту с предметом «в руке» (`cursor`), как в Minecraft:
@@ -1189,6 +1198,14 @@ mod tests {
         let mut cursor = Some(ItemStack::new(pickaxe, 1));
         inventory.click(0, &mut cursor, ClickButton::Primary);
         assert_eq!(cursor, Some(worn));
+
+        // Правая кнопка и выброс не чинят инструмент.
+        inventory.click(5, &mut cursor, ClickButton::Secondary);
+        assert_eq!((inventory.slots[5], cursor), (Some(worn), None));
+        inventory.click(5, &mut cursor, ClickButton::Secondary);
+        assert_eq!((inventory.slots[5], cursor), (None, Some(worn)));
+        inventory.slots[inventory.selected] = cursor.take();
+        assert_eq!(inventory.take_selected_one(), Some(worn));
 
         assert!(worn.wear_out(50));
         assert!(!ItemStack::new(ItemId::DIRT, 1).wear_out(1000));

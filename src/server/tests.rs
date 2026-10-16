@@ -506,3 +506,59 @@ fn buckets_scoop_and_pour_liquid_sources() {
         Some(ItemStack::new(ItemId::BUCKET, 1))
     );
 }
+
+#[test]
+fn player_cannot_place_block_into_self_and_full_inventory_drops_leftovers() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+
+    // Игрок стоит на земле; камень по верху земли попал бы ему в ноги.
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x, feet.z);
+    harness.player().position = ground.as_vec3() + glam::Vec3::new(0.5, 1.0, 0.5);
+    let eye = harness.player().eye();
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::PickBlock(BlockId::STONE),
+    });
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(Aim {
+            eye,
+            forward: glam::Vec3::NEG_Y,
+            block: Some((ground, IVec3::Y)),
+        }),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 2, .. } => Some(()),
+        _ => None,
+    });
+    assert_ne!(
+        harness.server.world.block(ground + IVec3::Y),
+        BlockId::STONE
+    );
+
+    // Полный инвентарь в выживании: предмет из руки при закрытии окна выпадает в мир.
+    let player = harness.player();
+    player.gameplay.mode = GameMode::Survival;
+    player.gameplay.inventory.slots = [Some(ItemStack::new(ItemId::DIRT, 64)); 36];
+    player.gameplay.cursor_stack = Some(ItemStack::new(ItemId::STICK, 3));
+    host.send(ClientMessage::Action {
+        seq: 3,
+        action: Action::CloseInventory,
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 3, .. } => Some(()),
+        _ => None,
+    });
+    assert!(
+        harness
+            .server
+            .entities
+            .items
+            .iter()
+            .any(|item| item.stack == ItemStack::new(ItemId::STICK, 3))
+    );
+}

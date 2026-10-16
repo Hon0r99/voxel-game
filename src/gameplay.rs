@@ -316,20 +316,29 @@ impl Gameplay {
     }
 
     /// Окно инвентаря закрыто: предмет из руки и содержимое сетки крафта возвращаются
-    /// в инвентарь.
-    pub fn close_inventory(&mut self) {
-        let creative = self.is_creative();
-        let leftovers = self
+    /// в инвентарь. Возвращает то, что не поместилось, — его выбрасывают в мир.
+    #[must_use]
+    pub fn close_inventory(&mut self) -> Vec<ItemStack> {
+        self.craft_size = 2;
+        let returned: Vec<ItemStack> = self
             .cursor_stack
             .take()
             .into_iter()
-            .chain(self.craft_grid.iter_mut().filter_map(Option::take));
-        for stack in leftovers {
-            if !creative {
-                self.inventory.add_stack(stack);
-            }
+            .chain(self.craft_grid.iter_mut().filter_map(Option::take))
+            .collect();
+        if self.is_creative() {
+            return Vec::new();
         }
-        self.craft_size = 2;
+        returned
+            .into_iter()
+            .filter_map(|stack| {
+                let left = self.inventory.add_stack(stack);
+                (left > 0).then_some(ItemStack {
+                    count: left,
+                    ..stack
+                })
+            })
+            .collect()
     }
 
     /// Выбор слота хотбара колесом мыши: `steps` > 0 — вправо, с переходом по кругу.
@@ -464,10 +473,35 @@ mod tests {
         assert_eq!(gameplay.craft_grid[0], None);
 
         // Закрытие окна возвращает всё в инвентарь.
-        gameplay.close_inventory();
+        assert_eq!(gameplay.close_inventory(), []);
         assert_eq!(
             gameplay.inventory.slots[0],
             Some(ItemStack::new(ItemId::PLANKS, 8))
+        );
+    }
+
+    #[test]
+    fn closing_full_inventory_returns_what_did_not_fit() {
+        let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
+        gameplay.inventory.slots =
+            [Some(ItemStack::new(ItemId::DIRT, 64)); crate::items::INVENTORY_SLOTS];
+        gameplay.inventory.slots[0] = Some(ItemStack::new(ItemId::PLANKS, 60));
+        gameplay.cursor_stack = Some(ItemStack::new(ItemId::PLANKS, 10));
+        gameplay.craft_grid[3] = Some(ItemStack::new(ItemId::STICK, 2));
+        assert_eq!(
+            gameplay.close_inventory(),
+            [
+                ItemStack::new(ItemId::PLANKS, 6),
+                ItemStack::new(ItemId::STICK, 2)
+            ]
+        );
+        assert_eq!(
+            gameplay.inventory.slots[0],
+            Some(ItemStack::new(ItemId::PLANKS, 64))
+        );
+        assert_eq!(
+            (gameplay.cursor_stack, gameplay.craft_grid),
+            (None, [None; 9])
         );
     }
 

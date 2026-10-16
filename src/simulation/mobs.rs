@@ -578,6 +578,13 @@ impl Mobs {
             around.x + (angle.cos() * distance) as i32,
             around.z + (angle.sin() * distance) as i32,
         );
+        // Кольцо отсчитано от одного игрока, а рядом может стоять другой: не на глазах ни у кого.
+        let spot = Vec2::new(column.x as f32 + 0.5, column.y as f32 + 0.5);
+        if context.players.iter().any(|(other, _)| {
+            spot.distance(Vec2::new(other.x, other.z)) < SPAWN_MIN_DISTANCE as f32
+        }) {
+            return;
+        }
 
         // Животные — на поверхности, на траве под открытым небом, группами одного вида.
         // Прирученные в предел не входят.
@@ -897,6 +904,45 @@ mod tests {
         assert!(mobs.list[0].position.distance(player) < 2.0);
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|(index, _, _)| *index == 1));
+    }
+
+    #[test]
+    fn mobs_do_not_spawn_next_to_another_player() {
+        // Тёмный каменный пол 128×128: ночью на нём появляются зомби.
+        let mut world = World::default();
+        for z in -64..64 {
+            for x in -64..64 {
+                world.set_block(IVec3::new(x, 10, z), BlockId::STONE);
+            }
+        }
+        for cz in -4..4 {
+            for cx in -4..4 {
+                let column = IVec2::new(cx, cz);
+                let light =
+                    lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        let mut mobs = Mobs::new(3);
+        // Второй игрок — на кольце появления первого.
+        let players = [
+            (Vec3::new(-20.0, 11.0, 0.5), true),
+            (Vec3::new(20.0, 11.0, 0.5), true),
+        ];
+        let context = MobContext {
+            players: &players,
+            daylight: 0.0,
+        };
+        for _ in 0..400 {
+            mobs.try_spawn(&world, players[0].0, context);
+        }
+        assert!(!mobs.list.is_empty());
+        for mob in &mobs.list {
+            for (player, _) in players {
+                let distance = mob.position.with_y(0.0).distance(player.with_y(0.0));
+                assert!(distance >= 23.0, "моб в {distance} блоках от игрока");
+            }
+        }
     }
 
     #[test]

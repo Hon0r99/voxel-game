@@ -287,6 +287,13 @@ impl ServerPlayer {
         self.body().eye_position()
     }
 
+    /// Направление взгляда по углам из последнего `Move` (как у камеры клиента).
+    fn look(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        Vec3::new(sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch)
+    }
+
     fn view(&self) -> PlayerView {
         PlayerView {
             id: self.id,
@@ -583,7 +590,10 @@ impl Server {
         let Some(mut player) = connection.player else {
             return;
         };
-        player.gameplay.close_inventory();
+        // Не поместившееся в инвентарь остаётся в мире, а не пропадает.
+        for stack in player.gameplay.close_inventory() {
+            self.throw_stack(&player, stack, player.look());
+        }
         self.store_player(&player);
         tracing::info!(name = %player.name, "Игрок вышел");
         self.send(Target::All, ServerMessage::PlayerLeft(player.id));
@@ -1420,8 +1430,13 @@ impl Server {
                 }
             }
 
+            // Сломан или игрок отошёл — закрывается и у клиента.
+            let eye = player.eye();
             let open = player
                 .open_container
+                .filter(|pos| {
+                    (pos.as_vec3() + Vec3::splat(0.5)).distance(eye) <= actions::CONTAINER_RANGE
+                })
                 .and_then(|pos| Some((pos, containers.get(pos)?.clone())));
             if player.open_container.is_some() && open.is_none() {
                 player.open_container = None;
