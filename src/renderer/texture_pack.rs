@@ -213,8 +213,9 @@ fn source(texture: TextureId) -> Option<Source> {
         // Иконки забора в паке нет (у Luanti она рисуется из модели) — процедурная.
         FenceItem => None,
         // Трещины — процедурные: в наборе файлов пака их нет.
-        Crack0 | Crack1 | Crack2 | Crack3 | Crack4 | Crack5 | Crack6 | Crack7 | Crack8
-        | Crack9 => None,
+        Crack0 | Crack1 | Crack2 | Crack3 | Crack4 | Crack5 | Crack6 | Crack7 | Crack8 | Crack9 => {
+            None
+        }
         // Мелочи на земле в наборе файлов пака нет — процедурные.
         Clover | BrownMushroom | RedMushroom => None,
         // Пламени и иконки костра в наборе файлов пака нет.
@@ -222,6 +223,11 @@ fn source(texture: TextureId) -> Option<Source> {
         // Декоративных блоков в наборе файлов пака нет — процедурные.
         Lantern | Chain | Trapdoor | BookshelfSide | BarrelTop | BarrelSide => None,
         Obsidian | Bucket | WaterBucket | LavaBucket => None,
+        // Кожи и брони в наборе файлов пака нет — процедурные.
+        Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings | LeatherBoots
+        | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
+        | IronLeggings | IronBoots | DiamondHelmet | DiamondChestplate | DiamondLeggings
+        | DiamondBoots => None,
     }
 }
 

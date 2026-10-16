@@ -1,7 +1,7 @@
 //! Процедурные пиксельные текстуры-заглушки.
 //! Заменятся загрузкой PNG из `assets/textures`, когда появятся настоящие текстуры.
 
-use crate::world::block::TextureId;
+use crate::{items::ArmorTier, world::block::TextureId};
 
 const STONE: [u8; 3] = [125, 125, 125];
 const DIRT: [u8; 3] = [134, 96, 67];
@@ -278,6 +278,23 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::Bucket => bucket(x * 16 / size, y * 16 / size, None),
         TextureId::WaterBucket => bucket(x * 16 / size, y * 16 / size, Some([50, 95, 210])),
         TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
+        TextureId::Leather => leather(x * 16 / size, y * 16 / size),
+        TextureId::LeatherHelmet
+        | TextureId::LeatherChestplate
+        | TextureId::LeatherLeggings
+        | TextureId::LeatherBoots
+        | TextureId::GoldHelmet
+        | TextureId::GoldChestplate
+        | TextureId::GoldLeggings
+        | TextureId::GoldBoots
+        | TextureId::IronHelmet
+        | TextureId::IronChestplate
+        | TextureId::IronLeggings
+        | TextureId::IronBoots
+        | TextureId::DiamondHelmet
+        | TextureId::DiamondChestplate
+        | TextureId::DiamondLeggings
+        | TextureId::DiamondBoots => armor_icon(texture, x * 16 / size, y * 16 / size),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::Crack0
@@ -379,6 +396,136 @@ fn bucket(x: u32, y: u32, contents: Option<[u8; 3]>) -> [u8; 4] {
         (4..=5, None) => opaque([45, 45, 50]),
         _ => opaque(tint(IRON, 0.85 + 0.03 * (x as f32 - 7.0).abs())),
     }
+}
+
+/// Кожа: неровный коричневый лоскут.
+fn leather(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "...####...###...",
+        "..############..",
+        "..#############.",
+        "...############.",
+        "...###########..",
+        "..############..",
+        "..############..",
+        ".#############..",
+        ".############...",
+        "..###########...",
+        "..####..#####...",
+        "...##....###....",
+        "................",
+        "................",
+    ];
+    shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
+}
+
+/// Иконка части брони: силуэт по виду (шлем, нагрудник, поножи, ботинки) и цвет материала.
+fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
+    const HELMET: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "....########....",
+        "...##########...",
+        "..############..",
+        "..############..",
+        "..####....####..",
+        "..##........##..",
+        "..##........##..",
+        "..##........##..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    const CHESTPLATE: [&str; 16] = [
+        "................",
+        "..###......###..",
+        ".#####....#####.",
+        ".##############.",
+        ".##############.",
+        ".##.########.##.",
+        ".##.########.##.",
+        "....########....",
+        "....########....",
+        "....########....",
+        "....########....",
+        "....########....",
+        "....########....",
+        "................",
+        "................",
+        "................",
+    ];
+    const LEGGINGS: [&str; 16] = [
+        "................",
+        "................",
+        "...##########...",
+        "...##########...",
+        "...##########...",
+        "...####..####...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "................",
+        "................",
+        "................",
+    ];
+    const BOOTS: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "...###....###...",
+        "..####...####...",
+        ".#####..#####...",
+        ".#####..#####...",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    let index = texture.layer() - TextureId::LeatherHelmet.layer();
+    let rows = match index % 4 {
+        0 => &HELMET,
+        1 => &CHESTPLATE,
+        2 => &LEGGINGS,
+        _ => &BOOTS,
+    };
+    let tier = ArmorTier::ALL[(index / 4) as usize];
+    shaded_mask(rows, x, y, tier.color(), 2600)
+}
+
+/// Силуэт по маске 16×16 (`#` — закрашено): блик у верхнего левого края, тень у нижнего
+/// правого, лёгкий шум.
+fn shaded_mask(rows: &[&str; 16], x: u32, y: u32, color: [u8; 3], seed: u32) -> [u8; 4] {
+    let filled = |x: i32, y: i32| {
+        (0..16).contains(&x)
+            && (0..16).contains(&y)
+            && rows[y as usize].as_bytes()[x as usize] == b'#'
+    };
+    let (xi, yi) = (x as i32, y as i32);
+    if !filled(xi, yi) {
+        return CLEAR;
+    }
+    let shade = if !filled(xi + 1, yi) || !filled(xi, yi + 1) {
+        0.62
+    } else if !filled(xi - 1, yi) || !filled(xi, yi - 1) {
+        1.18
+    } else {
+        0.92 + 0.12 * noise(x, y, seed)
+    };
+    opaque(tint(color, shade))
 }
 
 fn stone(x: u32, y: u32) -> [u8; 3] {

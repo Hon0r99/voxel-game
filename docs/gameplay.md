@@ -54,15 +54,16 @@
 
 ## Предметы и инвентарь (`items.rs`)
 
-- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 103]`. **Новые — только в конец** (ID
+- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 134]`. **Новые — только в конец** (ID
   сохраняются в `world.meta` и `containers.txt`).
 - `ItemDef { name, kind, max_stack, icon }` (`icon` у блочного — своя иконка вместо боковой
 грани, `block_with_icon`); `ItemKind`: `Block(BlockId)`, `Material`,
   `Tool(ToolKind, ToolTier)`, `Food(nourishment)`, `Seed(BlockId)` (сажается на пашню).
-`Bucket(Option<BlockId>)` (ведро: пустое или с источником жидкости). `ToolKind`: кирка, топор, лопата, меч, мотыга (`ItemId::tool` — мотыги с ID 93, остальные с 31);
+`Bucket(Option<BlockId>)` (ведро: пустое или с источником жидкости), `Armor(ArmorSlot, ArmorTier)` (броня, см. ниже). `ToolKind`: кирка, топор, лопата, меч, мотыга (`ItemId::tool` — мотыги с ID 93, остальные с 31);
   `ToolTier`: дерево < камень < железо < алмаз.
 - `ItemId::for_block`, `block()`, `icon_layer()` (у блока — его боковая текстура), `all()`.
-- `ItemStack { item, count, wear }`; `Inventory` — 36 слотов (первые 9 — хотбар), `selected`;
+- `ItemStack { item, count, wear }`; `Inventory` — 36 слотов (первые 9 — хотбар), `selected`,
+  надетая броня `armor` (4 слота);
   `add` (сначала в существующие стеки), `selected_stack`, `take_selected`, `click`,
   `serialize`/`deserialize`.
 - `click_slot(slot, cursor, ClickButton)` — правила кликов как в Minecraft: ЛКМ — взять,
@@ -71,7 +72,7 @@
 `Gameplay` хранит `mode`, `inventory`, `cursor_stack` (стек «в руке» в окне), `craft_grid`
 (9 клеток) и `craft_size` (2 — инвентарь, 3 — верстак). `inventory_click(InventoryTarget, button)`
 разбирает клик (палитра, сетка, результат крафта); `close_inventory` возвращает руку и сетку
-в инвентарь; `take_all_items` — всё рассыпается при смерти.
+в инвентарь; `take_all_items` — всё (и броня) рассыпается при смерти.
 
 ## Прочность инструментов
 
@@ -85,6 +86,28 @@
   предметах и при перекладывании (`Inventory::add_stack`); одинаковые инструменты в слоте
   не сливаются, а меняются местами.
 
+## Броня
+
+- `ArmorSlot` (`Head`, `Chest`, `Legs`, `Feet` — индекс слота `Inventory::armor`) ×
+  `ArmorTier` (`Leather`, `Gold`, `Iron`, `Diamond`): 16 предметов с ID 118
+  (`ItemId::armor(slot, tier)`), стек 1, иконки процедурные (`placeholder_textures::armor_icon`,
+  цвет `ArmorTier::color`). Кожа (`ItemId::LEATHER`, 117) — 0–2 с коровы.
+- Рецепты (материал `ArmorTier::material`: кожа, золотой и железный слиток, алмаз): шлем
+  `MMM/M M`, нагрудник `M M/MMM/MMM`, поножи `MMM/M M/M M`, ботинки `M M/M M`.
+- Очки защиты (`ItemDef::defense`, как в Minecraft): кожа 1/3/2/1, золото 2/5/3/1, железо
+  2/6/5/2, алмаз 3/8/6/3 (шлем/нагрудник/поножи/ботинки). `Inventory::protection` — каждое очко
+  снимает 1/25 урона, не больше `MAX_DEFENSE` = 20 очков (80 %).
+- Защищает только от ударов мобов (`Server::update_mobs`): урон × (1 − защита), каждая часть
+  изнашивается на четверть урона, не меньше 1 (`Inventory::wear_armor`); сломанная исчезает
+  со звуком (`Event::ToolBroke`). Падение, утопление, голод, лава и костёр броня не снижает.
+- Прочность (`ItemDef::durability`): основа шлем 11, нагрудник 16, поножи 15, ботинки 13 ×
+  кожа 5, золото 7, железо 15, алмаз 33.
+- Надеть: в окне инвентаря — слот брони (`InventoryTarget::Armor`, `Inventory::click_armor`
+  кладёт только подходящую часть), или ПКМ с бронёй в руке (`Gameplay::equip_selected`:
+  надетая встаёт на её место; сервер в `use_item`, клиент предсказывает со звуком `Pickup`).
+- Сохраняется ключом `armor` ([storage.md](storage.md)); другие игроки видят броню на модели
+  ([simulation.md](simulation.md#модели-мобов-mob_modelsrs--renderermodelsrs)).
+
 ## Крафт (`crafting.rs`)
 
 `craft(grid, side) -> Option<ItemStack>` — рецепты с формой (`pattern` + `key`, смещение в
@@ -92,7 +115,7 @@
 любой породы. Рецепты: доски, палки, верстак, факелы, 16 инструментов, печь (кольцо
 булыжника), сундук, кровать (3 шерсти + 3 доски), 4 мотыги (`MM / S / S`), хлеб (3 пшеницы в ряд), полублоки (камень, булыжник, доски,
 песчаник, снег), дверь, лестница, забор, костёр, 4 слоя снега из снежного полублока, фонарь,
-цепь, люк, книжная полка, бочка. Результат забирается по одному
+цепь, люк, книжная полка, бочка, 16 частей брони. Результат забирается по одному
 предмету из каждой клетки.
 
 ## Фермерство (`simulation/farming.rs`)
@@ -252,7 +275,8 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 `items.rs`: заполнение стеков, правила кликов, сериализация, блочные предметы ↔ блоки,
 износ (`tool_wear_survives_saving_moving_and_breaks_at_limit`); `gameplay.rs` — ещё
 `tools_wear_out_in_survival_only`;
-`crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь, дверь/лестница/забор, ведро;
+`crafting.rs`: бревно → доски, формы со смещением и зеркалом, неверные формы, печь, дверь/лестница/забор, ведро,
+броня (`armor_pieces_craft_from_their_material`); `items.rs` — `armor_fits_its_slot_protects_and_wears_out`;
 `server/tests.rs`: `buckets_scoop_and_pour_liquid_sources`;
 `containers.rs`: плавка, печь без топлива, сериализация; `audio.rs`: звуки слышимы и ограничены,
 у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).

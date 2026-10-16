@@ -138,6 +138,9 @@ fn player_text(player: &PlayerRecord) -> String {
         player.health,
         player.food,
     );
+    if player.inventory.armor.iter().any(Option::is_some) {
+        text += &format!("armor={}\n", player.inventory.serialize_armor());
+    }
     if let Some(bed) = player.bed {
         text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
     }
@@ -479,6 +482,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
     let mut creative = false;
     let mut selected = 0;
     let mut inventory_text = None;
+    let mut armor_text = None;
     let mut world_time = None;
     let (mut health, mut food) = (20.0, 20.0);
     let mut spawn = None;
@@ -507,6 +511,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
             "mode" => creative = value.trim() == "creative",
             "selected" => selected = value.trim().parse().map_err(|_| invalid(line))?,
             "inventory" => inventory_text = Some(value.trim().to_string()),
+            "armor" => armor_text = Some(value.trim().to_string()),
             "time" => world_time = Some(value.trim().parse().map_err(|_| invalid(line))?),
             "health" => health = value.trim().parse().map_err(|_| invalid(line))?,
             "food" => food = value.trim().parse().map_err(|_| invalid(line))?,
@@ -541,11 +546,19 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
         pitch,
         flying,
         creative,
-        inventory: match inventory_text {
-            Some(text) => {
-                Inventory::deserialize(&text, selected).ok_or_else(|| invalid("inventory"))?
+        inventory: {
+            let mut inventory = match inventory_text {
+                Some(text) => {
+                    Inventory::deserialize(&text, selected).ok_or_else(|| invalid("inventory"))?
+                }
+                None => Inventory::default(),
+            };
+            if let Some(text) = armor_text {
+                inventory
+                    .deserialize_armor(&text)
+                    .ok_or_else(|| invalid("armor"))?;
             }
-            None => Inventory::default(),
+            inventory
         },
         world_time: world_time.unwrap_or_default(),
         health,
@@ -661,6 +674,15 @@ pub(crate) mod tests {
                 let mut inventory = Inventory::default();
                 inventory.add(crate::items::ItemId::PLANKS, 30);
                 inventory.selected = 3;
+                let mut boots = crate::items::ItemStack::new(
+                    crate::items::ItemId::armor(
+                        crate::items::ArmorSlot::Feet,
+                        crate::items::ArmorTier::Iron,
+                    ),
+                    1,
+                );
+                boots.wear = 40;
+                inventory.armor[3] = Some(boots);
                 inventory
             },
             world_time: 1234.5,

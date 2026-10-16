@@ -39,11 +39,11 @@ use crate::{
         farming::Farming,
         leaves::LeafDecay,
         liquids::{LiquidEvent, Liquids},
-        random_ticks::RandomTicks,
-        snowfall::Snowfall,
         mobs::{MobContext, Mobs},
         player::Player,
+        random_ticks::RandomTicks,
         sleep::{self, Sleep},
+        snowfall::Snowfall,
         time::WorldClock,
         vitals::{Exposure, Vitals},
         weather::{Sky, Weather},
@@ -302,6 +302,11 @@ impl ServerPlayer {
                 .selected_stack()
                 .map(|stack| stack.item),
             swings: self.swings,
+            armor: self
+                .gameplay
+                .inventory
+                .armor
+                .map(|stack| stack.map(|stack| stack.item)),
         }
     }
 
@@ -1216,7 +1221,13 @@ impl Server {
             else {
                 continue;
             };
-            player.vitals.health = (player.vitals.health - damage).max(0.0);
+            // Броня снимает часть урона и изнашивается.
+            let inventory = &mut player.gameplay.inventory;
+            let taken = damage * (1.0 - inventory.protection());
+            if inventory.wear_armor(damage) {
+                self.event(Target::Player(player.id), Event::ToolBroke);
+            }
+            player.vitals.health = (player.vitals.health - taken).max(0.0);
             self.event(
                 Target::Player(player.id),
                 Event::Hurt {

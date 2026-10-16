@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use crate::items::{ItemId, ItemStack, ToolKind, ToolTier};
+use crate::items::{ArmorSlot, ArmorTier, ItemId, ItemStack, ToolKind, ToolTier};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ingredient {
@@ -151,6 +151,19 @@ fn recipes() -> &'static [Recipe] {
             ];
             for (pattern, kind) in tools {
                 recipes.push(shaped(pattern, &key, ItemId::tool(kind, tier), 1));
+            }
+        }
+
+        for tier in ArmorTier::ALL {
+            let key = [('M', Item(tier.material()))];
+            let pieces: [(&[&'static str], ArmorSlot); 4] = [
+                (&["MMM", "M M"], ArmorSlot::Head),
+                (&["M M", "MMM", "MMM"], ArmorSlot::Chest),
+                (&["MMM", "M M", "M M"], ArmorSlot::Legs),
+                (&["M M", "M M"], ArmorSlot::Feet),
+            ];
+            for (pattern, slot) in pieces {
+                recipes.push(shaped(pattern, &key, ItemId::armor(slot, tier), 1));
             }
         }
         recipes
@@ -336,6 +349,45 @@ mod tests {
         assert_eq!(
             grid3([N, N, N, P, S, P, P, S, P]),
             Some(ItemStack::new(ItemId::FENCE, 3))
+        );
+    }
+
+    #[test]
+    fn armor_pieces_craft_from_their_material() {
+        let piece = |cells, slot, tier| {
+            assert_eq!(
+                grid3(cells),
+                Some(ItemStack::new(ItemId::armor(slot, tier), 1))
+            );
+        };
+        let l = Some(ItemId::LEATHER);
+        piece(
+            [l, l, l, l, N, l, N, N, N],
+            ArmorSlot::Head,
+            ArmorTier::Leather,
+        );
+        let g = Some(ItemId::GOLD_INGOT);
+        piece(
+            [g, N, g, g, g, g, g, g, g],
+            ArmorSlot::Chest,
+            ArmorTier::Gold,
+        );
+        let d = Some(ItemId::DIAMOND);
+        piece(
+            [d, d, d, d, N, d, d, N, d],
+            ArmorSlot::Legs,
+            ArmorTier::Diamond,
+        );
+        // Ботинки внизу сетки; уголок из трёх слитков — по-прежнему ведро.
+        let i = Some(ItemId::IRON_INGOT);
+        piece(
+            [N, N, N, i, N, i, i, N, i],
+            ArmorSlot::Feet,
+            ArmorTier::Iron,
+        );
+        assert_eq!(
+            grid3([i, N, i, N, i, N, N, N, N]).map(|s| s.item),
+            Some(ItemId::BUCKET)
         );
     }
 }

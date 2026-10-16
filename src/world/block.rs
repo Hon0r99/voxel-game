@@ -223,11 +223,29 @@ pub enum TextureId {
     Bucket,
     WaterBucket,
     LavaBucket,
+    // Кожа и броня: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
+    Leather,
+    LeatherHelmet,
+    LeatherChestplate,
+    LeatherLeggings,
+    LeatherBoots,
+    GoldHelmet,
+    GoldChestplate,
+    GoldLeggings,
+    GoldBoots,
+    IronHelmet,
+    IronChestplate,
+    IronLeggings,
+    IronBoots,
+    DiamondHelmet,
+    DiamondChestplate,
+    DiamondLeggings,
+    DiamondBoots,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 149] = [
+    pub const ALL: [TextureId; 166] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -377,6 +395,23 @@ impl TextureId {
         TextureId::Bucket,
         TextureId::WaterBucket,
         TextureId::LavaBucket,
+        TextureId::Leather,
+        TextureId::LeatherHelmet,
+        TextureId::LeatherChestplate,
+        TextureId::LeatherLeggings,
+        TextureId::LeatherBoots,
+        TextureId::GoldHelmet,
+        TextureId::GoldChestplate,
+        TextureId::GoldLeggings,
+        TextureId::GoldBoots,
+        TextureId::IronHelmet,
+        TextureId::IronChestplate,
+        TextureId::IronLeggings,
+        TextureId::IronBoots,
+        TextureId::DiamondHelmet,
+        TextureId::DiamondChestplate,
+        TextureId::DiamondLeggings,
+        TextureId::DiamondBoots,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -1090,7 +1125,10 @@ impl BlockFamily {
         let (stride, count) = self.place(prop)?;
         let value = usize::from(value);
         (value < count)
-            .then(|| self.states.get(index - index / stride % count * stride + value * stride))
+            .then(|| {
+                self.states
+                    .get(index - index / stride % count * stride + value * stride)
+            })
             .flatten()
             .copied()
     }
@@ -2391,8 +2429,14 @@ mod tests {
                 assert_eq!(family.replace(index, prop, values), None);
             }
             match block.def().shape {
-                BlockShape::Bed { head, facing } => assert_eq!(block.bed_part(), Some((head, facing))),
-                BlockShape::Door { upper, facing, open } => {
+                BlockShape::Bed { head, facing } => {
+                    assert_eq!(block.bed_part(), Some((head, facing)))
+                }
+                BlockShape::Door {
+                    upper,
+                    facing,
+                    open,
+                } => {
                     assert_eq!(block.door_part(), Some((upper, facing, open)))
                 }
                 BlockShape::Trapdoor { facing, open } => {

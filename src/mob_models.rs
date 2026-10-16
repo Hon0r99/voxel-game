@@ -5,17 +5,21 @@ use glam::{Mat4, Vec3};
 
 use crate::{
     hand,
+    items::{ArmorSlot, ItemKind},
     net::protocol::{MobView, PlayerView},
     renderer::{ItemDraw, ItemShape, ModelBox},
     simulation::mobs::MobKind,
 };
 
-/// Часть модели в координатах моба (блоки, перед — по −Z); качается вокруг своего верхнего края.
+/// Часть модели в координатах моба (блоки, перед — по −Z); качается вокруг своего верхнего
+/// края или вокруг высоты `hinge` (ботинок качается вместе с ногой — от бедра).
+#[derive(Clone, Copy)]
 struct Part {
     center: [f32; 3],
     size: [f32; 3],
     color: [u8; 3],
     swing: Swing,
+    hinge: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +49,98 @@ const fn part(center: [f32; 3], size: [f32; 3], color: [u8; 3], swing: Swing) ->
         size,
         color,
         swing,
+        hinge: None,
     }
+}
+
+/// Часть брони, качающаяся вокруг высоты `hinge` — оси части тела под ней.
+const fn hinged(
+    center: [f32; 3],
+    size: [f32; 3],
+    color: [u8; 3],
+    swing: Swing,
+    hinge: f32,
+) -> Part {
+    Part {
+        center,
+        size,
+        color,
+        swing,
+        hinge: Some(hinge),
+    }
+}
+
+/// Верх ног и рук игрока — ось их качания (`player_parts`).
+const HIP: f32 = 0.68;
+const SHOULDER: f32 = 1.33;
+
+/// Надетая на игрока броня — коробки чуть больше частей тела под ними: шлем открывает лицо,
+/// нагрудник с наплечниками, поножи с поясом до колен, ботинки на низ ног.
+fn armor_parts(player: &PlayerView) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for (slot, item) in ArmorSlot::ALL.into_iter().zip(player.armor) {
+        let Some(ItemKind::Armor(_, tier)) = item.map(|item| item.def().kind) else {
+            continue;
+        };
+        let c = tier.color();
+        match slot {
+            ArmorSlot::Head => parts.extend([
+                part([0.0, 1.735, 0.0], [0.52, 0.17, 0.52], c, Swing::Head),
+                part([0.0, 1.56, 0.13], [0.52, 0.3, 0.27], c, Swing::Head),
+            ]),
+            ArmorSlot::Chest => parts.extend([
+                part([0.0, 1.03, 0.0], [0.5, 0.6, 0.28], c, Swing::None),
+                hinged(
+                    [-0.34, 1.2, 0.0],
+                    [0.24, 0.26, 0.24],
+                    c,
+                    Swing::Leg(-0.8),
+                    SHOULDER,
+                ),
+                hinged(
+                    [0.34, 1.2, 0.0],
+                    [0.24, 0.26, 0.24],
+                    c,
+                    Swing::RightArm,
+                    SHOULDER,
+                ),
+            ]),
+            ArmorSlot::Legs => parts.extend([
+                part([0.0, 0.72, 0.0], [0.5, 0.1, 0.28], c, Swing::None),
+                hinged(
+                    [-0.115, 0.48, 0.0],
+                    [0.25, 0.4, 0.25],
+                    c,
+                    Swing::Leg(1.0),
+                    HIP,
+                ),
+                hinged(
+                    [0.115, 0.48, 0.0],
+                    [0.25, 0.4, 0.25],
+                    c,
+                    Swing::Leg(-1.0),
+                    HIP,
+                ),
+            ]),
+            ArmorSlot::Feet => parts.extend([
+                hinged(
+                    [-0.115, 0.11, -0.01],
+                    [0.25, 0.22, 0.27],
+                    c,
+                    Swing::Leg(1.0),
+                    HIP,
+                ),
+                hinged(
+                    [0.115, 0.11, -0.01],
+                    [0.25, 0.22, 0.27],
+                    c,
+                    Swing::Leg(-1.0),
+                    HIP,
+                ),
+            ]),
+        }
+    }
+    parts
 }
 
 const PIG_PARTS: [Part; 9] = [
@@ -330,6 +425,7 @@ pub fn player_boxes(
     let shirt = SHIRTS[player.id as usize % SHIRTS.len()];
     let pose = player_pose(player, swing);
     model_boxes(&player_parts(shirt), pose, brightness, 0.0, out);
+    model_boxes(&armor_parts(player), pose, brightness, 0.0, out);
 }
 
 /// Предмет в правой руке другого игрока: у кисти, иконка — вдоль взгляда, блок — кубиком.
@@ -388,7 +484,10 @@ fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut
     for part in parts {
         let center = Vec3::from_array(part.center);
         let size = Vec3::from_array(part.size);
-        let top = center + Vec3::Y * size.y * 0.5;
+        let top = match part.hinge {
+            Some(hinge) => center.with_y(hinge),
+            None => center + Vec3::Y * size.y * 0.5,
+        };
         // Поворот вокруг оси X в верхней точке части; голова — вокруг шеи.
         let (pivot, angle) = match part.swing {
             Swing::None => (top, 0.0),

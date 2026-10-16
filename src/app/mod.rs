@@ -44,8 +44,8 @@ use crate::{
         tcp,
     },
     renderer::{
-        Atmosphere, Camera, DebugView, FrameOutcome, MAP_SIZE, ModelBox, ParticleInstance,
-        CrackBox, ItemDraw, RenderStats, Renderer, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
+        Atmosphere, Camera, CrackBox, DebugView, FrameOutcome, ItemDraw, MAP_SIZE, ModelBox,
+        ParticleInstance, RenderStats, Renderer, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
@@ -1138,30 +1138,35 @@ impl State {
         }
         let aim = self.aim();
         let seq = self.act(Action::Use(aim));
-        let Some((pos, _)) = aim.block else {
-            return;
-        };
-        let block = self.world.block(pos);
-        let held = self
-            .gameplay
-            .inventory
-            .selected_stack()
-            .map(|stack| stack.item);
-        if fixtures::door_at(&self.world, pos).is_some()
-            || sleep::bed_at(&self.world, pos).is_some()
-            || gameplay::campfire_toggle(block, held).is_some()
-            || block.trapdoor_part().is_some()
-        {
-            return;
+        if let Some((pos, _)) = aim.block {
+            let block = self.world.block(pos);
+            let held = self
+                .gameplay
+                .inventory
+                .selected_stack()
+                .map(|stack| stack.item);
+            if fixtures::door_at(&self.world, pos).is_some()
+                || sleep::bed_at(&self.world, pos).is_some()
+                || gameplay::campfire_toggle(block, held).is_some()
+                || block.trapdoor_part().is_some()
+            {
+                return;
+            }
+            if has_container(block) {
+                self.set_screen(Screen::Inventory);
+                self.open_container = Some(pos);
+                return;
+            }
+            if block == BlockId::CRAFTING_TABLE && !self.gameplay.is_creative() {
+                self.set_screen(Screen::Inventory);
+                self.gameplay.open_crafting(3);
+                return;
+            }
         }
-        if has_container(block) {
-            self.set_screen(Screen::Inventory);
-            self.open_container = Some(pos);
-            return;
-        }
-        if block == BlockId::CRAFTING_TABLE && !self.gameplay.is_creative() {
-            self.set_screen(Screen::Inventory);
-            self.gameplay.open_crafting(3);
+        // Броня надевается сразу, как и на сервере (`Server::use_item`).
+        if self.gameplay.equip_selected() {
+            self.audio.play(Sound::Pickup);
+            self.selection_changed = Instant::now();
             return;
         }
         self.predict_place(seq);

@@ -3,16 +3,16 @@ mod camera;
 mod chunk_pool;
 mod cloud_volume;
 mod clouds;
+mod cracks;
 mod crosshair;
 mod dynamic_resolution;
 mod font;
 mod gpu_timer;
 mod hzb;
+mod items;
 mod map_view;
 mod models;
 mod occlusion;
-mod cracks;
-mod items;
 mod outline;
 mod particles;
 mod placeholder_textures;
@@ -58,21 +58,21 @@ use crate::world::{
 };
 use cloud_volume::{CloudLight, CloudVolume};
 use clouds::CloudLayer;
+pub use cracks::CrackBox;
+use cracks::CrackRenderer;
 use crosshair::Crosshair;
 use dynamic_resolution::DynamicResolution;
 pub use font::has_glyph;
 pub use gpu_timer::{GpuFrameTime, SECTION_NAMES, SECTIONS as GPU_SECTIONS};
 use gpu_timer::{GpuTimer, Mark};
 use hzb::{Bounds, CullTarget, Hzb};
+use items::ItemRenderer;
+pub use items::{ItemDraw, ItemShape};
 pub use map_view::MAP_SIZE;
 use map_view::MapOverlay;
 pub use models::ModelBox;
 use models::ModelRenderer;
 use occlusion::OcclusionCuller;
-pub use cracks::CrackBox;
-use cracks::CrackRenderer;
-pub use items::{ItemDraw, ItemShape};
-use items::ItemRenderer;
 use outline::{BlockOutline, ChunkBorders};
 pub use particles::ParticleInstance;
 use particles::ParticleRenderer;
@@ -1029,7 +1029,6 @@ impl Renderer {
         self.item_list = world;
         self.hand_list = hand;
     }
-
 
     /// Модели мобов для следующих кадров.
     pub fn set_models(&mut self, models: Vec<ModelBox>) {
@@ -3419,6 +3418,21 @@ mod tests {
                 crate::items::ToolTier::Iron,
             )),
             swings: 0,
+            armor: [
+                Some(crate::items::ItemId::armor(
+                    crate::items::ArmorSlot::Head,
+                    crate::items::ArmorTier::Iron,
+                )),
+                Some(crate::items::ItemId::armor(
+                    crate::items::ArmorSlot::Chest,
+                    crate::items::ArmorTier::Diamond,
+                )),
+                None,
+                Some(crate::items::ItemId::armor(
+                    crate::items::ArmorSlot::Feet,
+                    crate::items::ArmorTier::Leather,
+                )),
+            ],
         };
         let mut boxes = Vec::new();
         crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);

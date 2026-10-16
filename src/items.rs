@@ -44,6 +44,61 @@ pub enum ToolTier {
     Diamond,
 }
 
+/// Куда надевается броня; порядок — индекс слота брони (`Inventory::armor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmorSlot {
+    Head,
+    Chest,
+    Legs,
+    Feet,
+}
+
+impl ArmorSlot {
+    pub const ALL: [ArmorSlot; ARMOR_SLOTS] = [Self::Head, Self::Chest, Self::Legs, Self::Feet];
+
+    /// Название пустого слота (подсказка в окне инвентаря).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Head => "Шлем",
+            Self::Chest => "Нагрудник",
+            Self::Legs => "Поножи",
+            Self::Feet => "Ботинки",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ArmorTier {
+    Leather,
+    Gold,
+    Iron,
+    Diamond,
+}
+
+impl ArmorTier {
+    pub const ALL: [ArmorTier; 4] = [Self::Leather, Self::Gold, Self::Iron, Self::Diamond];
+
+    /// Цвет материала: иконки и броня на моделях игроков.
+    pub const fn color(self) -> [u8; 3] {
+        match self {
+            Self::Leather => [140, 88, 50],
+            Self::Gold => [235, 195, 60],
+            Self::Iron => [205, 205, 212],
+            Self::Diamond => [90, 222, 212],
+        }
+    }
+
+    /// Из чего крафтится.
+    pub fn material(self) -> ItemId {
+        match self {
+            Self::Leather => ItemId::LEATHER,
+            Self::Gold => ItemId::GOLD_INGOT,
+            Self::Iron => ItemId::IRON_INGOT,
+            Self::Diamond => ItemId::DIAMOND,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemKind {
     Block(BlockId),
@@ -55,6 +110,8 @@ pub enum ItemKind {
     Seed(BlockId),
     /// Ведро: пустое (`None`) черпает источник жидкости, полное выливает этот источник.
     Bucket(Option<BlockId>),
+    /// Часть брони: надевается в свой слот и снижает урон от ударов.
+    Armor(ArmorSlot, ArmorTier),
 }
 
 pub struct ItemDef {
@@ -75,7 +132,34 @@ impl ItemDef {
                 ToolTier::Iron => 251,
                 ToolTier::Diamond => 1562,
             }),
+            // Как в Minecraft: основа части × множитель материала.
+            ItemKind::Armor(slot, tier) => {
+                let base = [11, 16, 15, 13][slot as usize];
+                let factor = [5, 7, 15, 33][tier as usize];
+                Some(base * factor)
+            }
             _ => None,
+        }
+    }
+
+    /// Очки защиты части брони (полный алмазный комплект — 20, максимум); у прочих — 0.
+    pub fn defense(&self) -> u8 {
+        match self.kind {
+            ItemKind::Armor(slot, tier) => {
+                const POINTS: [[u8; ARMOR_SLOTS]; 4] =
+                    [[1, 3, 2, 1], [2, 5, 3, 1], [2, 6, 5, 2], [3, 8, 6, 3]];
+                POINTS[tier as usize][slot as usize]
+            }
+            _ => 0,
+        }
+    }
+
+    const fn armor(name: &'static str, slot: ArmorSlot, tier: ArmorTier, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Armor(slot, tier),
+            max_stack: 1,
+            icon: Some(icon),
         }
     }
 
@@ -223,10 +307,17 @@ impl ItemId {
     pub const BUCKET: Self = Self(114);
     pub const WATER_BUCKET: Self = Self(115);
     pub const LAVA_BUCKET: Self = Self(116);
+    pub const LEATHER: Self = Self(117);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
     const FIRST_HOE: u16 = 93;
+    /// Первая из 16 частей брони: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
+    const FIRST_ARMOR: u16 = 118;
+
+    pub fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
+        Self(Self::FIRST_ARMOR + tier as u16 * 4 + slot as u16)
+    }
 
     pub fn tool(kind: ToolKind, tier: ToolTier) -> Self {
         match kind {
@@ -280,7 +371,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 117] = [
+static ITEMS: [ItemDef; 134] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -498,6 +589,103 @@ static ITEMS: [ItemDef; 117] = [
     ItemDef::bucket("Ведро", None, TextureId::Bucket),
     ItemDef::bucket("Ведро воды", Some(BlockId::WATER), TextureId::WaterBucket),
     ItemDef::bucket("Ведро лавы", Some(BlockId::LAVA), TextureId::LavaBucket),
+    ItemDef::material("Кожа", TextureId::Leather),
+    ItemDef::armor(
+        "Кожаный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Leather,
+        TextureId::LeatherHelmet,
+    ),
+    ItemDef::armor(
+        "Кожаная куртка",
+        ArmorSlot::Chest,
+        ArmorTier::Leather,
+        TextureId::LeatherChestplate,
+    ),
+    ItemDef::armor(
+        "Кожаные штаны",
+        ArmorSlot::Legs,
+        ArmorTier::Leather,
+        TextureId::LeatherLeggings,
+    ),
+    ItemDef::armor(
+        "Кожаные ботинки",
+        ArmorSlot::Feet,
+        ArmorTier::Leather,
+        TextureId::LeatherBoots,
+    ),
+    ItemDef::armor(
+        "Золотой шлем",
+        ArmorSlot::Head,
+        ArmorTier::Gold,
+        TextureId::GoldHelmet,
+    ),
+    ItemDef::armor(
+        "Золотой нагрудник",
+        ArmorSlot::Chest,
+        ArmorTier::Gold,
+        TextureId::GoldChestplate,
+    ),
+    ItemDef::armor(
+        "Золотые поножи",
+        ArmorSlot::Legs,
+        ArmorTier::Gold,
+        TextureId::GoldLeggings,
+    ),
+    ItemDef::armor(
+        "Золотые ботинки",
+        ArmorSlot::Feet,
+        ArmorTier::Gold,
+        TextureId::GoldBoots,
+    ),
+    ItemDef::armor(
+        "Железный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Iron,
+        TextureId::IronHelmet,
+    ),
+    ItemDef::armor(
+        "Железный нагрудник",
+        ArmorSlot::Chest,
+        ArmorTier::Iron,
+        TextureId::IronChestplate,
+    ),
+    ItemDef::armor(
+        "Железные поножи",
+        ArmorSlot::Legs,
+        ArmorTier::Iron,
+        TextureId::IronLeggings,
+    ),
+    ItemDef::armor(
+        "Железные ботинки",
+        ArmorSlot::Feet,
+        ArmorTier::Iron,
+        TextureId::IronBoots,
+    ),
+    ItemDef::armor(
+        "Алмазный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Diamond,
+        TextureId::DiamondHelmet,
+    ),
+    ItemDef::armor(
+        "Алмазный нагрудник",
+        ArmorSlot::Chest,
+        ArmorTier::Diamond,
+        TextureId::DiamondChestplate,
+    ),
+    ItemDef::armor(
+        "Алмазные поножи",
+        ArmorSlot::Legs,
+        ArmorTier::Diamond,
+        TextureId::DiamondLeggings,
+    ),
+    ItemDef::armor(
+        "Алмазные ботинки",
+        ArmorSlot::Feet,
+        ArmorTier::Diamond,
+        TextureId::DiamondBoots,
+    ),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:
@@ -558,6 +746,10 @@ impl ItemStack {
 
 pub const HOTBAR_SLOTS: usize = 9;
 pub const INVENTORY_SLOTS: usize = 36;
+/// Слоты брони: голова, грудь, ноги, ступни (`ArmorSlot`).
+pub const ARMOR_SLOTS: usize = 4;
+/// Очки защиты сверх этого не помогают; каждое снимает 1/25 урона (максимум — 80 %).
+pub const MAX_DEFENSE: u8 = 20;
 
 /// Кнопка мыши в экране инвентаря.
 /// Слоты через запятую: `id:количество`, у изношенного инструмента `id:количество:износ`,
@@ -659,19 +851,23 @@ pub fn click_slot(
     }
 }
 
-/// 36 слотов; первые 9 — хотбар.
+/// 36 слотов (первые 9 — хотбар) и надетая броня.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "InventoryData", try_from = "InventoryData")]
 pub struct Inventory {
     pub slots: [Option<ItemStack>; INVENTORY_SLOTS],
     pub selected: usize,
+    /// Надетая броня по `ArmorSlot`; в слоте — только подходящая часть.
+    pub armor: [Option<ItemStack>; ARMOR_SLOTS],
 }
 
-/// Инвентарь в сети: `serde` не умеет массивы длиннее 32, а выбранный слот надо проверить.
+/// Инвентарь в сети: `serde` не умеет массивы длиннее 32, а выбранный слот и броню надо
+/// проверить.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InventoryData {
     slots: Vec<Option<ItemStack>>,
     selected: u8,
+    armor: [Option<ItemStack>; ARMOR_SLOTS],
 }
 
 impl From<Inventory> for InventoryData {
@@ -679,8 +875,14 @@ impl From<Inventory> for InventoryData {
         Self {
             slots: inventory.slots.to_vec(),
             selected: inventory.selected as u8,
+            armor: inventory.armor,
         }
     }
+}
+
+/// Подходит ли стек в слот брони `index`.
+fn fits_armor_slot(index: usize, stack: &ItemStack) -> bool {
+    matches!(stack.item.def().kind, ItemKind::Armor(slot, _) if slot as usize == index)
 }
 
 impl TryFrom<InventoryData> for Inventory {
@@ -695,7 +897,16 @@ impl TryFrom<InventoryData> for Inventory {
         if selected >= HOTBAR_SLOTS {
             return Err(format!("выбран слот {selected}"));
         }
-        Ok(Self { slots, selected })
+        for (index, stack) in data.armor.iter().enumerate() {
+            if stack.is_some_and(|stack| !fits_armor_slot(index, &stack)) {
+                return Err(format!("в слоте брони {index} не та часть"));
+            }
+        }
+        Ok(Self {
+            slots,
+            selected,
+            armor: data.armor,
+        })
     }
 }
 
@@ -704,6 +915,7 @@ impl Default for Inventory {
         Self {
             slots: [None; INVENTORY_SLOTS],
             selected: 0,
+            armor: [None; ARMOR_SLOTS],
         }
     }
 }
@@ -771,6 +983,77 @@ impl Inventory {
     /// правой — взять половину или положить один предмет.
     pub fn click(&mut self, slot: usize, cursor: &mut Option<ItemStack>, button: ClickButton) {
         click_slot(&mut self.slots[slot], cursor, button);
+    }
+
+    /// Клик по слоту брони: класть можно только подходящую часть, забирать — всегда.
+    pub fn click_armor(
+        &mut self,
+        index: usize,
+        cursor: &mut Option<ItemStack>,
+        button: ClickButton,
+    ) {
+        if index < ARMOR_SLOTS && cursor.is_none_or(|stack| fits_armor_slot(index, &stack)) {
+            click_slot(&mut self.armor[index], cursor, button);
+        }
+    }
+
+    /// Надеть броню из выбранного слота (правая кнопка): снятая часть, если была, встаёт
+    /// на её место. `false` — в руке не броня.
+    pub fn equip_selected(&mut self) -> bool {
+        let Some(stack) = self.selected_stack() else {
+            return false;
+        };
+        let ItemKind::Armor(slot, _) = stack.item.def().kind else {
+            return false;
+        };
+        let slot = slot as usize;
+        self.slots[self.selected] = self.armor[slot].replace(stack);
+        true
+    }
+
+    /// Сумма очков защиты надетой брони.
+    pub fn defense(&self) -> u8 {
+        self.armor
+            .iter()
+            .flatten()
+            .map(|stack| stack.item.def().defense())
+            .sum()
+    }
+
+    /// Доля урона от удара, которую снимает броня (0–0.8).
+    pub fn protection(&self) -> f32 {
+        f32::from(self.defense().min(MAX_DEFENSE)) / 25.0
+    }
+
+    /// Броня приняла удар силой `damage`: каждая часть изнашивается на четверть урона (не
+    /// меньше 1). `true` — какая-то часть сломалась и исчезла.
+    pub fn wear_armor(&mut self, damage: f32) -> bool {
+        let amount = ((damage / 4.0) as u16).max(1);
+        let mut broke = false;
+        for slot in &mut self.armor {
+            if slot.as_mut().is_some_and(|stack| stack.wear_out(amount)) {
+                *slot = None;
+                broke = true;
+            }
+        }
+        broke
+    }
+
+    /// Броня для сохранения — в формате `serialize_slots`.
+    pub fn serialize_armor(&self) -> String {
+        serialize_slots(&self.armor)
+    }
+
+    /// Надеть броню из сохранения; `None` — строка повреждена или часть не в своём слоте.
+    pub fn deserialize_armor(&mut self, text: &str) -> Option<()> {
+        let armor = parse_slots(text, ARMOR_SLOTS)?;
+        for (index, stack) in armor.iter().enumerate() {
+            if stack.is_some_and(|stack| !fits_armor_slot(index, &stack)) {
+                return None;
+            }
+        }
+        self.armor.copy_from_slice(&armor);
+        Some(())
     }
 
     /// Текстовая форма для сохранения: `id:количество` через запятую, `-` — пустой слот.
@@ -909,5 +1192,59 @@ mod tests {
 
         assert!(worn.wear_out(50));
         assert!(!ItemStack::new(ItemId::DIRT, 1).wear_out(1000));
+    }
+
+    #[test]
+    fn armor_fits_its_slot_protects_and_wears_out() {
+        let helmet = ItemStack::new(ItemId::armor(ArmorSlot::Head, ArmorTier::Iron), 1);
+        let boots = ItemStack::new(ItemId::armor(ArmorSlot::Feet, ArmorTier::Leather), 1);
+        let mut inventory = Inventory::default();
+
+        // В слот шлема ботинки не кладутся, шлем — кладётся.
+        let mut cursor = Some(boots);
+        inventory.click_armor(0, &mut cursor, ClickButton::Primary);
+        assert_eq!((inventory.armor[0], cursor), (None, Some(boots)));
+        cursor = Some(helmet);
+        inventory.click_armor(0, &mut cursor, ClickButton::Primary);
+        assert_eq!((inventory.armor[0], cursor), (Some(helmet), None));
+
+        // Правая кнопка с бронёй в руке надевает её, снятая встаёт на её место.
+        let other = ItemStack::new(ItemId::armor(ArmorSlot::Head, ArmorTier::Gold), 1);
+        inventory.slots[0] = Some(other);
+        assert!(inventory.equip_selected());
+        assert_eq!((inventory.armor[0], inventory.slots[0]), (Some(other), Some(helmet)));
+        inventory.slots[0] = Some(ItemStack::new(ItemId::DIRT, 1));
+        assert!(!inventory.equip_selected());
+
+        // Полный алмазный комплект — 20 очков, 80 % урона.
+        let mut diamond = Inventory::default();
+        for slot in ArmorSlot::ALL {
+            diamond.armor[slot as usize] =
+                Some(ItemStack::new(ItemId::armor(slot, ArmorTier::Diamond), 1));
+        }
+        assert_eq!(diamond.defense(), MAX_DEFENSE);
+        assert!((diamond.protection() - 0.8).abs() < 1e-6);
+        assert_eq!(Inventory::default().protection(), 0.0);
+
+        // Кожаные ботинки (65 ударов) ломаются, сильный удар изнашивает больше.
+        let mut leather = Inventory::default();
+        leather.armor[3] = Some(boots);
+        assert!(!leather.wear_armor(12.0));
+        assert_eq!(leather.armor[3].map(|stack| stack.wear), Some(3));
+        assert!((0..70).any(|_| leather.wear_armor(1.0)));
+        assert_eq!(leather.armor[3], None);
+
+        // Сохранение и сеть: часть не в своём слоте отвергается.
+        let text = diamond.serialize_armor();
+        let mut loaded = Inventory::default();
+        assert_eq!(loaded.deserialize_armor(&text), Some(()));
+        assert_eq!(loaded.armor, diamond.armor);
+        assert_eq!(loaded.deserialize_armor(&serialize_slots(&[None, None, None, Some(helmet)])), None);
+        let body = postcard::to_stdvec(&diamond).unwrap();
+        assert_eq!(postcard::from_bytes::<Inventory>(&body).unwrap(), diamond);
+        let mut wrong = diamond.clone();
+        wrong.armor.swap(0, 1);
+        let body = postcard::to_stdvec(&wrong).unwrap();
+        assert!(postcard::from_bytes::<Inventory>(&body).is_err());
     }
 }

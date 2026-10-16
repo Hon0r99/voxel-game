@@ -3,8 +3,8 @@
 use glam::{IVec2, IVec3, Vec2, Vec3};
 
 use super::{
-    pathfinding::find_path,
     liquids::CURRENT_SPEED,
+    pathfinding::find_path,
     player::{Collision, body_contact, body_current, body_touches, move_body},
 };
 use crate::{
@@ -102,15 +102,22 @@ impl MobKind {
         }
     }
 
-    fn drop(self, rng: &mut SplitMix64) -> Option<ItemStack> {
+    /// Добыча с убитого: мясо 1–3, шерсть; с коровы ещё 0–2 кожи.
+    fn drops(self, rng: &mut SplitMix64) -> Vec<ItemStack> {
         match self {
-            Self::Pig => Some(ItemStack::new(
+            Self::Pig => vec![ItemStack::new(
                 ItemId::RAW_PORKCHOP,
                 1 + (rng.next() % 3) as u8,
-            )),
-            Self::Sheep => Some(ItemStack::new(ItemId::WOOL, 1)),
-            Self::Cow => Some(ItemStack::new(ItemId::RAW_BEEF, 1 + (rng.next() % 3) as u8)),
-            Self::Zombie => None,
+            )],
+            Self::Sheep => vec![ItemStack::new(ItemId::WOOL, 1)],
+            Self::Cow => {
+                let beef = ItemStack::new(ItemId::RAW_BEEF, 1 + (rng.next() % 3) as u8);
+                let leather = (rng.next() % 3) as u8;
+                std::iter::once(beef)
+                    .chain((leather > 0).then(|| ItemStack::new(ItemId::LEATHER, leather)))
+                    .collect()
+            }
+            Self::Zombie => Vec::new(),
         }
     }
 }
@@ -405,10 +412,10 @@ impl Mobs {
         let rng = &mut self.rng;
         self.list.retain(|mob| {
             if mob.health <= 0.0 {
-                if !mob.is_baby()
-                    && let Some(stack) = mob.kind.drop(rng)
-                {
-                    events.drops.push((mob.position + Vec3::Y * 0.5, stack));
+                if !mob.is_baby() {
+                    for stack in mob.kind.drops(rng) {
+                        events.drops.push((mob.position + Vec3::Y * 0.5, stack));
+                    }
                 }
                 return false;
             }
@@ -911,5 +918,15 @@ mod tests {
         let events = mobs.update(&world, 1.0 / 60.0, context);
         assert!(mobs.list.is_empty());
         assert_eq!(events.drops[0].1.item, ItemId::RAW_PORKCHOP);
+    }
+
+    #[test]
+    fn cows_drop_beef_and_sometimes_leather() {
+        let mut rng = SplitMix64(7);
+        let drops: Vec<_> = (0..30).map(|_| MobKind::Cow.drops(&mut rng)).collect();
+        assert!(drops.iter().all(|drop| drop[0].item == ItemId::RAW_BEEF));
+        let leather = |drop: &&Vec<ItemStack>| drop.iter().any(|s| s.item == ItemId::LEATHER);
+        assert!(drops.iter().any(|drop| leather(&drop)));
+        assert!(!drops.iter().all(|drop| leather(&drop)));
     }
 }

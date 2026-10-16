@@ -9,7 +9,7 @@ use crate::{
     containers::has_container,
     gameplay::{self, GameMode},
     hud::{InventoryTarget, WeatherChange},
-    items::{HOTBAR_SLOTS, INVENTORY_SLOTS, ItemId, ItemKind, ItemStack, ToolKind},
+    items::{ARMOR_SLOTS, HOTBAR_SLOTS, INVENTORY_SLOTS, ItemId, ItemKind, ItemStack, ToolKind},
     net::protocol::{Action, Aim, CreativeCommand, Event, ServerMessage},
     simulation::{
         farming,
@@ -62,6 +62,7 @@ impl Server {
                     InventoryTarget::Palette(_) => player.gameplay.is_creative(),
                     InventoryTarget::CraftGrid(cell) => cell < 9,
                     InventoryTarget::CraftOutput => true,
+                    InventoryTarget::Armor(index) => index < ARMOR_SLOTS,
                     InventoryTarget::Container(_)
                     | InventoryTarget::Panel
                     | InventoryTarget::Outside => false,
@@ -228,7 +229,7 @@ impl Server {
         }
     }
 
-    /// Правая кнопка: дверь, кровать, сундук и печь, верстак, мотыга, семена, еда,
+    /// Правая кнопка: дверь, кровать, сундук и печь, верстак, мотыга, семена, броня, еда,
     /// иначе установка блока. Животных кормят отдельным действием (`FeedMob`).
     fn use_item(&mut self, player: &mut ServerPlayer, aim: Aim) {
         let hit = aim
@@ -321,6 +322,11 @@ impl Server {
                 return;
             }
             _ => {}
+        }
+        // Броня надевается; клиент предсказывает это и звучит сам.
+        if player.gameplay.equip_selected() {
+            self.sound_at(Sound::Pickup, player.eye(), Some(player.id));
+            return;
         }
         if let Some(stack) = player.gameplay.inventory.selected_stack()
             && let ItemKind::Food(nourishment) = stack.item.def().kind

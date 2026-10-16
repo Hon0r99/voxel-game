@@ -10,13 +10,13 @@ use crate::{
     containers::Container,
     gameplay::GameMode,
     hud::{InventoryTarget, WeatherChange},
-    items::{ClickButton, Inventory, ItemId, ItemStack},
+    items::{ARMOR_SLOTS, ClickButton, Inventory, ItemId, ItemStack},
     simulation::{mobs::MobKind, weather::Weather},
     world::block::{BlockId, Facing},
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -276,6 +276,8 @@ pub struct PlayerView {
     pub held: Option<ItemId>,
     /// Счётчик замахов из `PlayerMove::swings`.
     pub swings: u16,
+    /// Надетая броня по `ArmorSlot` — для модели.
+    pub armor: [Option<ItemId>; ARMOR_SLOTS],
 }
 
 /// Разовые события: звуки, частицы, урон.
@@ -302,7 +304,7 @@ pub enum Event {
     },
     /// Молния: смещение от игрока по (x, z).
     Strike(glam::Vec2),
-    /// Инструмент в руке сломался.
+    /// Инструмент в руке или часть брони сломались.
     ToolBroke,
     Notice(String),
 }

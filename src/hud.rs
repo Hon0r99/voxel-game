@@ -5,7 +5,7 @@
 
 use crate::{
     containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
-    items::{HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
+    items::{ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
     renderer::{Color, UiBuilder},
     settings::{SettingChange, Settings},
 };
@@ -203,6 +203,8 @@ pub enum InventoryTarget {
     CraftOutput,
     /// Слот сундука или печи.
     Container(usize),
+    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
+    Armor(usize),
     /// Внутри окна, но не на слоте.
     Panel,
     Outside,
@@ -281,6 +283,7 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     }
     if let Some(vitals) = view.vitals {
         draw_vitals(ui, size, vitals);
+        draw_defense(ui, size, view.inventory.defense());
         if let Some(air) = view.air {
             draw_air(ui, size, air);
         }
@@ -422,7 +425,12 @@ fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
         && let Some(name) = label
     {
         let x = ((size.0 - UiBuilder::text_width(name)) / 2.0).floor();
-        let y = selected.y - 12.0 - if view.vitals.is_some() { 10.0 } else { 0.0 };
+        let bars = match view.vitals {
+            None => 0.0,
+            Some(_) if view.inventory.defense() > 0 => 19.0,
+            Some(_) => 10.0,
+        };
+        let y = selected.y - 12.0 - bars;
         ui.text(x, y, name, [1.0, 1.0, 1.0, view.selection_label]);
     }
 }
@@ -437,6 +445,19 @@ fn draw_vitals(ui: &mut UiBuilder, size: (f32, f32), (health, food): (u8, u8)) {
         let food_x = last.x + last.w - 7.0 - index as f32 * 8.0;
         draw_pip(ui, heart_x, y, health, index, [0.9, 0.15, 0.15, 1.0]);
         draw_pip(ui, food_x, y, food, index, [0.85, 0.55, 0.2, 1.0]);
+    }
+}
+
+/// Защита брони над сердцами: 10 значков по 2 очка, без брони полосы нет.
+fn draw_defense(ui: &mut UiBuilder, size: (f32, f32), defense: u8) {
+    if defense == 0 {
+        return;
+    }
+    let first = hotbar_slot(size, 0);
+    let y = first.y - 18.0;
+    for index in 0..10u8 {
+        let x = first.x + index as f32 * 8.0;
+        draw_pip(ui, x, y, defense, index, [0.78, 0.8, 0.86, 1.0]);
     }
 }
 
@@ -531,6 +552,8 @@ struct InventoryLayout {
     top_rows: usize,
     /// Левый верхний угол станции и что это; `None` — палитра творческого режима.
     station: Option<(f32, f32, Station)>,
+    /// Левый верхний угол колонки брони (окно инвентаря выживания).
+    armor: Option<(f32, f32)>,
 }
 
 /// Зазор под станцией.
@@ -543,6 +566,8 @@ fn palette_rows() -> usize {
 /// Высота станции в рядах слотов.
 fn station_rows(station: Station) -> usize {
     match station {
+        // Окно инвентаря: колонка брони выше сетки 2×2.
+        Station::Craft(2) => ARMOR_SLOTS,
         Station::Craft(side) => side,
         Station::Chest | Station::Furnace => 3,
     }
@@ -572,15 +597,14 @@ fn inventory_layout(size: (f32, f32), station: Option<Station>) -> InventoryLayo
     let left = panel.x + PANEL_PADDING;
     InventoryLayout {
         grid: (left, top + station_height),
-        station: station.map(|station| {
+        station: station.map(|station| match station {
+            // Броня слева, сетка 2×2 — посередине её высоты.
+            Station::Craft(2) => (left + 3.0 * SLOT, top + SLOT, station),
             // Сетка крафта сдвинута на слот вправо, чтобы справа уместился результат.
-            let x = if matches!(station, Station::Craft(_)) {
-                left + SLOT
-            } else {
-                left
-            };
-            (x, top, station)
+            Station::Craft(_) => (left + SLOT, top, station),
+            _ => (left, top, station),
         }),
+        armor: (station == Some(Station::Craft(2))).then_some((left, top)),
         panel,
         top_rows,
     }
@@ -637,6 +661,12 @@ impl InventoryLayout {
             },
             Station::Craft(_) => None,
         }
+    }
+
+    /// Слот брони: колонка сверху вниз — шлем, нагрудник, поножи, ботинки.
+    fn armor_cell(&self, index: usize) -> Option<Rect> {
+        let (x, y) = self.armor?;
+        (index < ARMOR_SLOTS).then(|| slot_at(x, y + index as f32 * SLOT))
     }
 
     fn container_slots(&self) -> usize {
@@ -704,6 +734,14 @@ pub fn inventory_target(
             return InventoryTarget::Container(index);
         }
     }
+    for index in 0..ARMOR_SLOTS {
+        if layout
+            .armor_cell(index)
+            .is_some_and(|rect| rect.contains(point))
+        {
+            return InventoryTarget::Armor(index);
+        }
+    }
     for index in 0..HOTBAR_SLOTS {
         if layout.slot(index).contains(point) {
             return InventoryTarget::Slot(index);
@@ -766,6 +804,11 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             !view.creative,
         );
     }
+    for (index, stack) in view.inventory.armor.iter().enumerate() {
+        if let Some(cell) = layout.armor_cell(index) {
+            draw_slot(ui, cell, *stack, false);
+        }
+    }
     match view.station {
         Some(StationView::Crafting(crafting)) => {
             for index in 0..crafting.size * crafting.size {
@@ -816,7 +859,8 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     let Some(mouse) = view.mouse else {
         return;
     };
-    let hovered = match inventory_target(size, station, mouse) {
+    let target = inventory_target(size, station, mouse);
+    let hovered = match target {
         InventoryTarget::Slot(index) => Some((layout.slot(index), view.inventory.slots[index])),
         InventoryTarget::CraftGrid(index) => match view.station {
             Some(StationView::Crafting(crafting)) => layout
@@ -838,6 +882,9 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             };
             layout.container_cell(index).map(|cell| (cell, stack))
         }
+        InventoryTarget::Armor(index) => layout
+            .armor_cell(index)
+            .map(|cell| (cell, view.inventory.armor[index])),
         InventoryTarget::Palette(item) => {
             let index = item.0 as usize;
             Some((
@@ -855,8 +902,20 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             cell.h - 2.0,
             HOVER,
         );
-        if let (Some(stack), None) = (stack, view.cursor_stack) {
-            draw_tooltip(ui, mouse, stack.item.def().name);
+        match (stack, view.cursor_stack, target) {
+            (Some(stack), None, _) => {
+                let def = stack.item.def();
+                let text = match def.defense() {
+                    0 => def.name.to_string(),
+                    defense => format!("{}, защита {defense}", def.name),
+                };
+                draw_tooltip(ui, mouse, &text);
+            }
+            // Пустой слот брони подсказывает, что в него надевается.
+            (None, None, InventoryTarget::Armor(index)) => {
+                draw_tooltip(ui, mouse, ArmorSlot::ALL[index].name());
+            }
+            _ => {}
         }
     }
     if let Some(stack) = view.cursor_stack {
@@ -1451,6 +1510,31 @@ mod tests {
                 InventoryTarget::Slot(30)
             );
         }
+    }
+
+    #[test]
+    fn armor_slots_are_hit_only_in_survival_inventory() {
+        let station = Some(Station::Craft(2));
+        let layout = inventory_layout(SIZE, station);
+        for index in 0..ARMOR_SLOTS {
+            let cell = layout.armor_cell(index).unwrap();
+            assert_eq!(
+                inventory_target(SIZE, station, center(cell)),
+                InventoryTarget::Armor(index)
+            );
+        }
+        for index in 0..4 {
+            let cell = layout.craft_cell(index).unwrap();
+            assert_eq!(
+                inventory_target(SIZE, station, center(cell)),
+                InventoryTarget::CraftGrid(index)
+            );
+        }
+        assert_eq!(
+            inventory_target(SIZE, station, center(layout.craft_output().unwrap())),
+            InventoryTarget::CraftOutput
+        );
+        assert!(inventory_layout(SIZE, Some(Station::Craft(3))).armor_cell(0).is_none());
     }
 
     #[test]

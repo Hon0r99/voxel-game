@@ -237,12 +237,18 @@ impl Gameplay {
         }
     }
 
-    /// Всё содержимое инвентаря, сетки крафта и руки — то, что рассыпается при смерти.
+    /// Всё содержимое инвентаря, брони, сетки крафта и руки — то, что рассыпается при смерти.
     pub fn take_all_items(&mut self) -> Vec<ItemStack> {
         let mut items: Vec<ItemStack> = self.cursor_stack.take().into_iter().collect();
         items.extend(self.craft_grid.iter_mut().filter_map(Option::take));
         items.extend(self.inventory.slots.iter_mut().filter_map(Option::take));
+        items.extend(self.inventory.armor.iter_mut().filter_map(Option::take));
         items
+    }
+
+    /// Правая кнопка с бронёй в руке — надеть её (в обоих режимах).
+    pub fn equip_selected(&mut self) -> bool {
+        self.inventory.equip_selected()
     }
 
     /// Износ предмета в руке (только в выживании); `true` — инструмент сломался и исчез.
@@ -300,6 +306,10 @@ impl Gameplay {
                 click_slot(&mut self.craft_grid[cell], &mut self.cursor_stack, button);
             }
             InventoryTarget::CraftOutput => self.take_craft_result(),
+            InventoryTarget::Armor(index) => {
+                self.inventory
+                    .click_armor(index, &mut self.cursor_stack, button)
+            }
             // Сундуки и печи хранит игра, клик по ним обрабатывает она.
             InventoryTarget::Container(_) | InventoryTarget::Panel | InventoryTarget::Outside => {}
         }
