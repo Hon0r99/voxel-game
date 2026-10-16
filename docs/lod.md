@@ -17,7 +17,7 @@ multi-draw, отбрасывают тени в дальние каскады и 
 связка — `chunk_edge`, `lod_blend`, `State::apply_lod`, `update_world`, `apply_task_results`, клавиша `L` в [`src/app/mod.rs`](../src/app/mod.rs) ·
 задача — `WorldJob::Lod` в [`src/streaming/jobs.rs`](../src/streaming/jobs.rs)
 
-**Связано:** [world-generation.md](world-generation.md) (`surface_sample`, `tree_boxes`) ·
+**Связано:** [world-generation.md](world-generation.md) (`surface_sample`, `tree_boxes`, `structure_boxes`) ·
 [streaming.md](streaming.md) (приоритеты, `TaskPool`) · [renderer.md](renderer.md) (`ChunkPool`, порядок проходов, `FrameUniform`) ·
 [renderer-shadows.md](renderer-shadows.md) (`FIRST_LOD_CASCADE`) ·
 [renderer-textures.md](renderer-textures.md) (texture array, карта оттенков) ·
@@ -146,7 +146,10 @@ pub struct LodTile { pub level: u8, pub pos: IVec2 }   // pos — в сетке 
    `data`, верх стенки — `@interpolate(flat)` от первой вершины квада, она всегда верхняя.
    Раньше стенка была 2–3 квадами: треугольников LOD на ~30 % меньше (кадр 4.19 → 3.51 млн,
    −0.3…−0.4 мс), картинка та же (тест `wall_bands_in_shader_match_tiles`).
-4. **Деревья** (`level < TREE_LEVELS`): `generator.tree_boxes(origin, origin + blocks)` —
+4. **Постройки и деревья** (`level < TREE_LEVELS`): постройки на поверхности с углом в
+   плитке — коробки `generator.structure_boxes` по карте высот шаблона над полом
+   ([structures.md](structures.md#дальний-рельеф-и-превью)). Деревья —
+   `generator.tree_boxes(origin, origin + blocks)` —
    те же клетки и породы, что вблизи, с основанием внутри плитки. Ствол — коробка (только на
    уровнях `< TRUNK_LEVELS`); крона по
    габаритам листвы × `CROWN_SHRINK` (не меньше 1³): на уровнях `< ROUND_CROWN_LEVELS` — крест

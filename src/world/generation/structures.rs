@@ -204,6 +204,67 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
 /// Шаблоны видов во всех четырёх поворотах (индексы — как в `STRUCTURE_KINDS`).
 pub(super) struct Structures {
     rotations: Vec<[Template; 4]>,
+    /// Коробки для дальнего рельефа в тех же поворотах — в координатах шаблона.
+    boxes: Vec<[Vec<StructureBox>; 4]>,
+}
+
+/// Постройка вдали — коробками по карте высот шаблона над полом (`structure_boxes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructureBox {
+    pub min: IVec3,
+    /// Не включая.
+    pub max: IVec3,
+    /// Верхний блок — им окрашена коробка.
+    pub block: BlockId,
+}
+
+/// Карта высот шаблона над полом — столбцы с одинаковыми высотой и верхним блоком,
+/// слитые в прямоугольники (как верхние грани плиток LOD).
+fn lod_boxes(template: &Template) -> Vec<StructureBox> {
+    let size = template.size();
+    let top = |x: i32, z: i32| {
+        (template.ground..size.y).rev().find_map(|y| {
+            template
+                .get(IVec3::new(x, y, z))
+                .filter(|&block| block != BlockId::AIR)
+                .map(|block| (y + 1, block))
+        })
+    };
+    let mut done = vec![false; (size.x * size.z) as usize];
+    let mut boxes = Vec::new();
+    for z in 0..size.z {
+        for x in 0..size.x {
+            let here = top(x, z);
+            let Some((height, block)) = here else {
+                continue;
+            };
+            if done[(z * size.x + x) as usize] {
+                continue;
+            }
+            let free = |x: i32, z: i32, done: &[bool]| {
+                !done[(z * size.x + x) as usize] && top(x, z) == here
+            };
+            let mut width = 1;
+            while x + width < size.x && free(x + width, z, &done) {
+                width += 1;
+            }
+            let mut depth = 1;
+            while z + depth < size.z && (0..width).all(|i| free(x + i, z + depth, &done)) {
+                depth += 1;
+            }
+            for row in z..z + depth {
+                for column in x..x + width {
+                    done[(row * size.x + column) as usize] = true;
+                }
+            }
+            boxes.push(StructureBox {
+                min: IVec3::new(x, template.ground, z),
+                max: IVec3::new(x + width, height, z + depth),
+                block,
+            });
+        }
+    }
+    boxes
 }
 
 impl Structures {
@@ -232,8 +293,12 @@ impl Structures {
                 });
                 [0, 1, 2, 3].map(|quarters| template.rotated(Rotation(quarters)))
             })
+            .collect::<Vec<_>>();
+        let boxes = rotations
+            .iter()
+            .map(|turned: &[Template; 4]| turned.each_ref().map(lod_boxes))
             .collect();
-        Self { rotations }
+        Self { rotations, boxes }
     }
 
     fn template(&self, kind: usize, rotation: Rotation) -> &Template {
@@ -553,6 +618,40 @@ impl TerrainGenerator {
         Some(stacks)
     }
 
+    /// Постройки на поверхности с углом в прямоугольнике `[min, max)` (блоки x, z) — для
+    /// дальнего рельефа: коробки по карте высот шаблона в мире.
+    pub fn structure_boxes(&self, min: IVec2, max: IVec2) -> Vec<StructureBox> {
+        let mut boxes = Vec::new();
+        let cells = |low: i32, high: i32| {
+            low.div_euclid(STRUCTURE_CELL)..=(high - 1).div_euclid(STRUCTURE_CELL)
+        };
+        for cell_z in cells(min.y, max.y) {
+            for cell_x in cells(min.x, max.x) {
+                let Some(site) = self.structure_site(cell_x, cell_z) else {
+                    continue;
+                };
+                let inside = site.corner.cmpge(min).all() && site.corner.cmplt(max).all();
+                if !inside || !matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. }) {
+                    continue;
+                }
+                let Some(placement) = self.structure_in_cell(cell_x, cell_z) else {
+                    continue;
+                };
+                let rotation = usize::from(placement.rotation.quarters());
+                boxes.extend(
+                    self.structures.boxes[placement.kind][rotation]
+                        .iter()
+                        .map(|part| StructureBox {
+                            min: placement.origin + part.min,
+                            max: placement.origin + part.max,
+                            block: part.block,
+                        }),
+                );
+            }
+        }
+        boxes
+    }
+
     /// Шаблон вида постройки в повороте — для дев-режима.
     pub fn structure_template(&self, kind: usize, rotation: Rotation) -> &Template {
         self.structures.template(kind, rotation)
@@ -642,6 +741,22 @@ mod tests {
                 if storage && !STRUCTURE_KINDS[placement.kind].loot.is_empty() {
                     assert!(!loot.unwrap().is_empty());
                 }
+            }
+            if matches!(
+                STRUCTURE_KINDS[placement.kind].siting,
+                Siting::Surface { .. }
+            ) {
+                let corner = IVec2::new(placement.origin.x, placement.origin.z);
+                let boxes = generator.structure_boxes(corner, corner + IVec2::ONE);
+                assert!(!boxes.is_empty());
+                // Коробки стоят на полу и не выше шаблона.
+                let floor = placement.origin.y + template.ground;
+                let top = placement.origin.y + template.size().y;
+                assert!(
+                    boxes
+                        .iter()
+                        .all(|part| part.min.y == floor && part.max.y <= top)
+                );
             }
             let name = STRUCTURE_KINDS[placement.kind].name;
             let located = generator

@@ -304,5 +304,5 @@ LOD отсекается), сверка констант WGSL
 frustum (`without_near_plane_keeps_boxes_before_it`), аллокатор, слияние порций
 (`parts_merge_across_small_gaps_only`), выбор сторон (`chunk_sides_face_the_viewer_and_the_light`),
 `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
-текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `hud_preview`,
+текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `structures_preview`, `hud_preview`,
 `textures_preview` ([testing-and-tools.md](testing-and-tools.md)).

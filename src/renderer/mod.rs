@@ -3149,6 +3149,9 @@ mod tests {
                 }
             }
         }
+        // Без дальнего рельефа: чанки видны до тумана.
+        renderer.set_lod_clip(glam::Vec2::new(80.0, 0.0), 1000.0, 32.0);
+        renderer.set_fog_range(300.0, 620.0);
         renderer.set_atmosphere(Atmosphere {
             sun_angle: 1.1,
             ..Atmosphere::default()
@@ -3163,6 +3166,87 @@ mod tests {
             std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
             println!("деревья: {}", path.display());
         }
+    }
+
+    /// Все шаблоны построек в ряд на ровной траве — так же, как их ставит генерация, —
+    /// → `target/structures-preview.png`. `cargo test --release structures_preview -- --ignored`.
+    #[test]
+    #[ignore]
+    fn structures_preview() {
+        use crate::world::{
+            block::BlockId,
+            generation::{
+                BlockAccess, STRUCTURE_KINDS, Siting, TerrainGenerator, WorldOptions,
+                build_structure,
+            },
+            structure::Rotation,
+        };
+
+        /// Правки поверх плоского мира: трава на 64, ниже — земля.
+        struct Edits(std::collections::HashMap<glam::IVec3, BlockId>);
+        impl BlockAccess for Edits {
+            fn get(&self, pos: glam::IVec3) -> Option<BlockId> {
+                let flat = match pos.y {
+                    65.. => BlockId::AIR,
+                    64 => BlockId::GRASS,
+                    _ => BlockId::DIRT,
+                };
+                Some(self.0.get(&pos).copied().unwrap_or(flat))
+            }
+            fn set(&mut self, pos: glam::IVec3, block: BlockId) {
+                self.0.insert(pos, block);
+            }
+        }
+
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("GPU недоступен — превью не построено");
+            return;
+        };
+        let (width, height) = (1600, 800);
+        let mut renderer = Renderer::headless(device, queue, width, height);
+        let options = WorldOptions {
+            flat: true,
+            dev: false,
+        };
+        let flat = TerrainGenerator::with_options(1, options);
+        let templates = TerrainGenerator::new(1);
+        let mut edits = Edits(std::collections::HashMap::new());
+        let mut x = 0;
+        for (kind, def) in STRUCTURE_KINDS.iter().enumerate() {
+            let template = templates.structure_template(kind, Rotation(0));
+            let size = template.size();
+            // Подземелье — тоже на траве: превью показывает шаблон, а не место.
+            let origin = glam::IVec3::new(x, 64 - template.ground, -size.z / 2);
+            let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
+            let siting = Siting::Surface { max_drop: 0 };
+            build_structure(template, siting, def.foundation, origin, columns, &mut edits);
+            x += size.x + 4;
+        }
+        let edits: Vec<_> = edits.0.into_iter().collect();
+        let center = x / 2;
+        load_preview_world(
+            &mut renderer,
+            &flat,
+            glam::IVec2::new(center / 16, 0),
+            4,
+            false,
+            &edits,
+        );
+        let center = center as f32;
+        // Без дальнего рельефа: чанки видны до тумана.
+        renderer.set_lod_clip(glam::Vec2::new(center, 0.0), 1000.0, 32.0);
+        renderer.set_fog_range(300.0, 620.0);
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 1.1,
+            ..Atmosphere::default()
+        });
+        let camera =
+            Camera::looking_at(Vec3::new(center, 76.0, 24.0), Vec3::new(center, 67.0, 0.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/structures-preview.png");
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("постройки: {}", path.display());
     }
 
     /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим

@@ -42,7 +42,8 @@
 | `spawn_point()` | новый мир | Ближайшая к (0, 0) суша не в горах (кольцами с шагом 16) |
 | `surface_level(x, z)` | телепорт по карте | Верх рельефа или воды |
 | `describe(x, z)` | F3, карта | Строка: биом, высота, вода, климат |
-| `structure_in_cell`, `locate_structure`, `structure_template` | дев-режим, тесты | Постройка клетки сетки, ближайшая постройка вида, шаблон вида в повороте ([structures.md](structures.md)) |
+| `structure_boxes(min, max)` | LOD | Коробки построек на поверхности с углом в прямоугольнике |
+| `structure_in_cell`, `locate_structure`, `structure_template`, `structure_loot` | дев-режим, сервер, тесты | Постройка клетки сетки, ближайшая постройка вида, шаблон вида в повороте, добыча сундука ([structures.md](structures.md)) |
 
 Плоский мир (`TerrainGenerator::with_options`, `WorldOptions::flat`, мастерская дев-режима,
 [structures.md](structures.md)): `fill_flat` — бедрок, камень, три слоя земли, трава на
