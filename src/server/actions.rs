@@ -105,6 +105,13 @@ impl Server {
         Vec::new()
     }
 
+    /// Содержимое хранилища; сундук постройки при первом открытии получает добычу.
+    fn open_container(&mut self, pos: IVec3, block: BlockId) {
+        let generator = &self.generator;
+        self.containers
+            .open_with_loot(pos, block, || generator.structure_loot(pos));
+    }
+
     fn notify(&mut self, player: &ServerPlayer, text: impl Into<String>) {
         self.event(Target::Player(player.id), Event::Notice(text.into()));
     }
@@ -196,6 +203,8 @@ impl Server {
                 self.drop_item(above.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 2.0);
             }
         }
+        // Сундук постройки, который ни разу не открывали, — с добычей.
+        self.open_container(pos, block);
         for stack in self.containers.remove(pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
@@ -286,7 +295,7 @@ impl Server {
         if let (Some((pos, _)), Some(block)) = (hit, targeted)
             && has_container(block)
         {
-            self.containers.open(pos, block);
+            self.open_container(pos, block);
             player.open_container = Some(pos);
             return;
         }

@@ -315,11 +315,11 @@ impl ItemId {
     /// Первая из 16 частей брони: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
     const FIRST_ARMOR: u16 = 118;
 
-    pub fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
+    pub const fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
         Self(Self::FIRST_ARMOR + tier as u16 * 4 + slot as u16)
     }
 
-    pub fn tool(kind: ToolKind, tier: ToolTier) -> Self {
+    pub const fn tool(kind: ToolKind, tier: ToolTier) -> Self {
         match kind {
             ToolKind::Hoe => Self(Self::FIRST_HOE + tier as u16),
             _ => Self(Self::FIRST_TOOL + tier as u16 * 4 + kind as u16),

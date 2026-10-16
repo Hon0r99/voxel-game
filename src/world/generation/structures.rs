@@ -6,12 +6,15 @@
 use glam::{IVec2, IVec3};
 
 use super::{Biome, ColumnBuilder, TerrainGenerator, trees::MAX_REACH};
-use crate::world::{
-    WORLD_MAX_Y, WORLD_MIN_Y,
-    block::BlockId,
-    chunk::CHUNK_SIZE,
-    noise::{derive_seed, hash2},
-    structure::{Rotation, STRUCTURES_DIR, TEMPLATE_EXTENSION, Template},
+use crate::{
+    items::{ArmorSlot, ArmorTier, ItemId, ItemStack, ToolKind, ToolTier},
+    world::{
+        WORLD_MAX_Y, WORLD_MIN_Y,
+        block::BlockId,
+        chunk::CHUNK_SIZE,
+        noise::{SplitMix64, derive_seed, hash2},
+        structure::{Rotation, STRUCTURES_DIR, TEMPLATE_EXTENSION, Template},
+    },
 };
 
 /// Сторона клетки сетки построек.
@@ -53,7 +56,62 @@ pub struct StructureKind {
     weight: u32,
     /// Чем заполнить фундамент; `None` — блоком нижнего слоя.
     pub foundation: Option<BlockId>,
+    /// Добыча сундуков и бочек постройки.
+    loot: &'static [LootEntry],
 }
+
+/// Строка добычи: предмет с вероятностью `chance`, от `min` до `max` штук.
+pub struct LootEntry {
+    item: ItemId,
+    chance: f32,
+    min: u8,
+    max: u8,
+}
+
+const fn loot(item: ItemId, chance: f32, min: u8, max: u8) -> LootEntry {
+    LootEntry {
+        item,
+        chance,
+        min,
+        max,
+    }
+}
+
+const HUT_LOOT: &[LootEntry] = &[
+    loot(ItemId::BREAD, 0.7, 1, 3),
+    loot(ItemId::APPLE, 0.5, 1, 3),
+    loot(ItemId::WHEAT, 0.4, 2, 6),
+    loot(ItemId::SEEDS, 0.5, 2, 5),
+    loot(ItemId::TORCH, 0.6, 2, 6),
+    loot(ItemId::COAL, 0.4, 2, 5),
+    loot(ItemId::IRON_INGOT, 0.25, 1, 2),
+    loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone), 0.2, 1, 1),
+];
+const RUINS_LOOT: &[LootEntry] = &[
+    loot(ItemId::IRON_INGOT, 0.5, 1, 3),
+    loot(ItemId::GOLD_INGOT, 0.3, 1, 3),
+    loot(ItemId::COAL, 0.5, 2, 6),
+    loot(ItemId::BREAD, 0.4, 1, 2),
+    loot(ItemId::DIAMOND, 0.08, 1, 1),
+    loot(ItemId::tool(ToolKind::Sword, ToolTier::Iron), 0.1, 1, 1),
+];
+const WATCHTOWER_LOOT: &[LootEntry] = &[
+    loot(ItemId::TORCH, 0.7, 3, 8),
+    loot(ItemId::COOKED_BEEF, 0.5, 1, 3),
+    loot(ItemId::IRON_INGOT, 0.4, 1, 3),
+    loot(ItemId::LEATHER, 0.4, 1, 3),
+    loot(ItemId::armor(ArmorSlot::Head, ArmorTier::Iron), 0.1, 1, 1),
+];
+const DUNGEON_LOOT: &[LootEntry] = &[
+    loot(ItemId::IRON_INGOT, 0.6, 1, 4),
+    loot(ItemId::GOLD_INGOT, 0.4, 1, 4),
+    loot(ItemId::COAL, 0.5, 3, 8),
+    loot(ItemId::BREAD, 0.4, 1, 3),
+    loot(ItemId::BUCKET, 0.2, 1, 1),
+    loot(ItemId::DIAMOND, 0.15, 1, 2),
+    loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.15, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
+];
 
 /// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`.
 pub const STRUCTURE_KINDS: &[StructureKind] = &[
@@ -72,6 +130,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         siting: Siting::Surface { max_drop: 3 },
         weight: 4,
         foundation: Some(BlockId::COBBLESTONE),
+        loot: HUT_LOOT,
     },
     StructureKind {
         name: "well",
@@ -85,6 +144,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         siting: Siting::Surface { max_drop: 2 },
         weight: 2,
         foundation: None,
+        loot: &[],
     },
     StructureKind {
         name: "desert_well",
@@ -93,6 +153,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         siting: Siting::Surface { max_drop: 2 },
         weight: 3,
         foundation: None,
+        loot: &[],
     },
     StructureKind {
         name: "ruins",
@@ -109,6 +170,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         siting: Siting::Surface { max_drop: 4 },
         weight: 3,
         foundation: Some(BlockId::COBBLESTONE),
+        loot: RUINS_LOOT,
     },
     StructureKind {
         name: "watchtower",
@@ -123,6 +185,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         siting: Siting::Surface { max_drop: 3 },
         weight: 2,
         foundation: Some(BlockId::COBBLESTONE),
+        loot: WATCHTOWER_LOOT,
     },
     StructureKind {
         name: "dungeon",
@@ -134,6 +197,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         },
         weight: 3,
         foundation: None,
+        loot: DUNGEON_LOOT,
     },
 ];
 
@@ -457,6 +521,38 @@ impl TerrainGenerator {
         })
     }
 
+    /// Добыча сундука или бочки постройки в `pos` — по `hash(seed, pos)`; `None` — в этой
+    /// клетке шаблона нет хранилища. Хотя бы один предмет есть всегда (если у вида есть
+    /// добыча).
+    pub fn structure_loot(&self, pos: IVec3) -> Option<Vec<ItemStack>> {
+        let placement = self.structure_in_cell(
+            pos.x.div_euclid(STRUCTURE_CELL),
+            pos.z.div_euclid(STRUCTURE_CELL),
+        )?;
+        let template = self.structures.template(placement.kind, placement.rotation);
+        let block = template.get(pos - placement.origin)?;
+        if !matches!(block, BlockId::CHEST | BlockId::BARREL) {
+            return None;
+        }
+        let table = STRUCTURE_KINDS[placement.kind].loot;
+        let salt = hash2(derive_seed(self.seed, 602), pos.x, pos.z);
+        let mut rng = SplitMix64(derive_seed(salt, pos.y as u64));
+        let mut stacks = Vec::new();
+        for entry in table {
+            let roll = (rng.next() & 0xffff) as f32 / 65535.0;
+            let count = entry.min + (rng.next() % u64::from(entry.max - entry.min + 1)) as u8;
+            if roll < entry.chance {
+                stacks.push(ItemStack::new(entry.item, count));
+            }
+        }
+        if stacks.is_empty()
+            && let Some(entry) = table.first()
+        {
+            stacks.push(ItemStack::new(entry.item, entry.min));
+        }
+        Some(stacks)
+    }
+
     /// Шаблон вида постройки в повороте — для дев-режима.
     pub fn structure_template(&self, kind: usize, rotation: Rotation) -> &Template {
         self.structures.template(kind, rotation)
@@ -488,8 +584,8 @@ mod tests {
     }
 
     /// Постройки встречаются, их блоки в сгенерированных столбцах — как в шаблоне (воздух
-    /// шаблона могут занять только трава и снег сверху), деревья в них не растут, а
-    /// `/locate` находит ту же постройку.
+    /// шаблона могут занять только трава и снег сверху), деревья в них не растут, у
+    /// сундуков есть добыча, а `/locate` находит ту же постройку.
     #[test]
     fn structures_generate_as_their_templates() {
         let generator = TerrainGenerator::new(42);
@@ -538,6 +634,14 @@ mod tests {
                     world,
                     placement.origin + pos
                 );
+            }
+            for (pos, block) in template.blocks() {
+                let loot = generator.structure_loot(placement.origin + pos);
+                let storage = matches!(block, BlockId::CHEST | BlockId::BARREL);
+                assert_eq!(loot.is_some(), storage);
+                if storage && !STRUCTURE_KINDS[placement.kind].loot.is_empty() {
+                    assert!(!loot.unwrap().is_empty());
+                }
             }
             let name = STRUCTURE_KINDS[placement.kind].name;
             let located = generator

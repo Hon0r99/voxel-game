@@ -66,6 +66,17 @@
 - `Structures::load`: в дев-режиме (`WorldOptions::dev`) шаблон вида берётся из
   `assets/structures/<имя>.vxs`, если файл есть и читается, иначе — вшитый.
 
+## Добыча
+
+`StructureKind::loot` — строки `LootEntry` (предмет, вероятность, от и до штук; таблицы
+`HUT_LOOT`, `RUINS_LOOT`, `WATCHTOWER_LOOT`, `DUNGEON_LOOT`, у колодцев добычи нет).
+`TerrainGenerator::structure_loot(pos)` — чистая функция: постройка клетки сетки, в её
+шаблоне в `pos` сундук или бочка → броски по `hash(seed, pos)`, хотя бы один предмет.
+Сервер (`open_container` в `actions.rs`) зовёт её, когда хранилище создаётся — при
+первом открытии или ломании; `Containers::open_with_loot` раскладывает предметы через
+`LOOT_STRIDE` слотов и запоминает клетку в `looted` (`containers.txt`: `looted x y z`) —
+поставленный на её место сундук пуст.
+
 ## Дев-режим (`--dev`)
 
 - `--dev` без `--world` открывает плоский мир `saves/workshop` в творческом режиме
@@ -121,8 +132,9 @@
 
 `generation::structures::tests`: вшитые шаблоны читаются и помещаются в клетку; постройки
 встречаются, их блоки в сгенерированных столбцах — как в шаблоне (воздух могут занять
-только трава и снег), `/locate` находит ту же постройку.
+только трава и снег), у сундуков есть добыча, `/locate` находит ту же постройку.
 `world::structure::tests`: снятие с мира (воздух снаружи — «не трогать», комната —
 воздух), запись-чтение файла, четыре поворота — тождество, поворот переносит клетки и
-направления. `server::tests::dev_commands_fill_undo_and_save_templates` — заливка, отмена,
+направления. `containers::tests::structure_loot_is_given_once` — добыча один раз и после
+сохранения. `server::tests::dev_commands_fill_undo_and_save_templates` — заливка, отмена,
 сохранение, отказ без `--dev`. `generation::tests::flat_world_is_grass_over_dirt_and_stone`.
