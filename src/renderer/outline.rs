@@ -1,5 +1,5 @@
 //! Контур блока под прицелом: 12 рёбер куба линиями поверх мира с учётом глубины.
-//! Тем же способом — отладочные границы чанков вокруг камеры (F7).
+//! Тем же способом — отладочные границы чанков вокруг камеры (F7) и выделение дев-режима.
 
 use glam::{IVec3, Vec3};
 
@@ -182,6 +182,58 @@ impl ChunkBorders {
         pass.set_bind_group(0, frame_bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..BORDER_VERTEX_COUNT as u32, 0..1);
+    }
+}
+
+/// Рамка выделения дев-режима (`/pos1`, `/pos2`): рёбра коробки из блоков `min..=max`.
+pub struct SelectionBox {
+    pipeline: wgpu::RenderPipeline,
+    vertex_buffer: wgpu::Buffer,
+    selection: Option<(IVec3, IVec3)>,
+}
+
+/// Рамка выделения раздута сильнее контура блока — видна поверх него.
+const SELECTION_INFLATE: f32 = 0.02;
+
+impl SelectionBox {
+    pub fn new(
+        device: &wgpu::Device,
+        frame_layout: &wgpu::BindGroupLayout,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        Self {
+            pipeline: line_pipeline(device, frame_layout, color_format, "fs_selection"),
+            vertex_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("selection-vertices"),
+                size: (VERTEX_COUNT as usize * std::mem::size_of::<[f32; 3]>())
+                    as wgpu::BufferAddress,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            selection: None,
+        }
+    }
+
+    pub fn set(&mut self, queue: &wgpu::Queue, selection: Option<(IVec3, IVec3)>) {
+        self.selection = selection;
+        if let Some((min, max)) = selection {
+            let edges = edges_of(
+                min.as_vec3(),
+                (max + IVec3::ONE).as_vec3(),
+                SELECTION_INFLATE,
+            );
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&edges));
+        }
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame_bind_group: &wgpu::BindGroup) {
+        if self.selection.is_none() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, frame_bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        pass.draw(0..VERTEX_COUNT, 0..1);
     }
 }
 

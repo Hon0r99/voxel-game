@@ -240,7 +240,9 @@ impl State {
                     self.push_chat(format!("{name} вышел"));
                 }
             }
+            ServerMessage::Chat { from, text } if from.is_empty() => self.push_chat(text),
             ServerMessage::Chat { from, text } => self.push_chat(format!("<{from}> {text}")),
+            ServerMessage::Selection(selection) => self.renderer.set_selection(selection),
         }
     }
 

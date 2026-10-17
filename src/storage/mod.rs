@@ -61,6 +61,8 @@ pub struct WorldMeta {
     pub bed: Option<IVec3>,
     /// Погода; `None` — мир сохранён до появления погоды.
     pub weather: Option<Weather>,
+    /// Плоский мир (мастерская дев-режима) — ключ `kind=flat`.
+    pub flat: bool,
 }
 
 /// Игрок мира: где он, что у него с собой. Хозяин мира (одиночная игра) хранится в
@@ -330,6 +332,9 @@ impl WorldStorage {
         if let Some(weather) = &meta.weather {
             text += &format!("weather={}\n", weather.serialize());
         }
+        if meta.flat {
+            text += "kind=flat\n";
+        }
         write_atomically(&self.root.join(META_FILE), text.as_bytes())
     }
 
@@ -488,6 +493,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
     let mut spawn = None;
     let mut bed = None;
     let mut weather = None;
+    let mut flat = false;
 
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
@@ -530,6 +536,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
                 }
             }
             "weather" => weather = Some(Weather::parse(value).ok_or_else(|| invalid(line))?),
+            "kind" => flat = value.trim() == "flat",
             // Неизвестные ключи пропускаются: их могла записать более новая версия.
             _ => {}
         }
@@ -566,6 +573,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
         spawn: spawn.unwrap_or(player_position),
         bed,
         weather,
+        flat,
     })
 }
 
@@ -695,6 +703,7 @@ pub(crate) mod tests {
                 weather.set(crate::simulation::weather::Sky::Thunder);
                 weather
             }),
+            flat: true,
         };
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta.clone()));
@@ -728,6 +737,7 @@ pub(crate) mod tests {
             spawn: Vec3::ZERO,
             bed: None,
             weather: None,
+            flat: false,
         };
         storage.save_meta(&meta).unwrap();
         fs::create_dir_all(saves.0.join("пустой")).unwrap();

@@ -25,12 +25,19 @@ struct Harness {
 
 impl Harness {
     fn new(dir: &std::path::Path, owner: &str) -> Self {
+        Self::open(dir, owner, false, false)
+    }
+
+    /// `dev` — режим разработчика, `flat` — плоский мир.
+    fn open(dir: &std::path::Path, owner: &str, dev: bool, flat: bool) -> Self {
         let server = Server::open(ServerConfig {
             dir: dir.to_path_buf(),
             seed: 11,
             creative: true,
             owner: Some(owner.into()),
             world_threads: 2,
+            dev,
+            flat,
         })
         .unwrap();
         let (sender, input) = mpsc::channel();
@@ -284,6 +291,8 @@ fn threaded_server_serves_a_generating_client() {
         creative: false,
         owner: Some("Хозяин".into()),
         world_threads: 2,
+        dev: false,
+        flat: false,
     })
     .unwrap();
     let link = server.connect_local();
@@ -634,4 +643,67 @@ fn survival_cannot_break_liquids() {
         _ => None,
     });
     assert_eq!(harness.server.world.block(water), BlockId::WATER);
+}
+
+/// Ответ сервера на команду в чате.
+fn command(harness: &mut Harness, link: &ClientLink, text: &str) -> String {
+    link.send(ClientMessage::Chat(text.into()));
+    harness.wait(link, |message| match message {
+        ServerMessage::Chat { from, text } if from.is_empty() => Some(text),
+        _ => None,
+    })
+}
+
+#[test]
+fn dev_commands_fill_undo_and_save_templates() {
+    let dir = TempDir::new();
+    let templates = TempDir::new();
+    let mut harness = Harness::open(&dir.0, "Мастер", true, true);
+    harness.server.structures_dir = templates.0.clone();
+    let (link, welcome) = harness.join("Мастер");
+    assert!(welcome.flat);
+    harness.wait_loaded(column_at(welcome.position));
+
+    assert!(command(&mut harness, &link, "/pos1 8 70 12").starts_with("Угол 1"));
+    let reply = command(&mut harness, &link, "/pos2 10 71 14");
+    assert!(reply.ends_with("3×2×3"), "{reply}");
+    let cell = IVec3::new(9, 70, 13);
+    assert_eq!(
+        command(&mut harness, &link, "/fill 1"),
+        "Изменено 18 блоков"
+    );
+    assert_eq!(harness.server.world.block(cell), BlockId::STONE);
+    command(&mut harness, &link, "/undo");
+    assert_eq!(harness.server.world.block(cell), BlockId::AIR);
+
+    command(&mut harness, &link, "/fill 25");
+    let reply = command(&mut harness, &link, "/save cube");
+    assert!(reply.starts_with("Шаблон cube (3×2×3)"), "{reply}");
+    let data = std::fs::read(templates.0.join("cube.vxs")).unwrap();
+    let template = crate::world::structure::Template::decode(&data).unwrap();
+    assert_eq!(template.blocks().count(), 18);
+    assert!(command(&mut harness, &link, "/list").contains("cube"));
+    assert!(command(&mut harness, &link, "/fly").starts_with("Ошибка"));
+
+    // Колодец ставится тем же кодом, что в генерации, и отменяется целиком.
+    let reply = command(&mut harness, &link, "/test well");
+    assert!(reply.starts_with("Изменено"), "{reply}");
+    let water = harness.server.world.block(IVec3::new(9, 64, 9)).is_water();
+    assert!(water, "в колодце вода");
+    command(&mut harness, &link, "/undo");
+    assert_eq!(harness.server.world.block(IVec3::new(9, 64, 9)), BlockId::GRASS);
+    assert!(command(&mut harness, &link, "/locate hut").starts_with("Ошибка"));
+
+    // В обычном мире подземелья находятся.
+    let normal = TempDir::new();
+    let mut world = Harness::open(&normal.0, "Мастер", true, false);
+    let (link, _) = world.join("Мастер");
+    let reply = command(&mut world, &link, "/locate dungeon");
+    assert!(reply.starts_with("dungeon: "), "{reply}");
+
+    // Без режима разработчика команды не выполняются.
+    let other = TempDir::new();
+    let mut plain = Harness::new(&other.0, "Игрок");
+    let (link, _) = plain.join("Игрок");
+    assert!(command(&mut plain, &link, "/fill 1").contains("--dev"));
 }

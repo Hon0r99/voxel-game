@@ -4,6 +4,7 @@
 //! только изменения игроков. Устройство — docs/multiplayer.md.
 
 mod actions;
+mod dev;
 #[cfg(test)]
 mod tests;
 
@@ -53,7 +54,12 @@ use crate::{
         ChunkStreamer, ColumnPos, LightScheduler, WorldJobResult, WorldTasks, column_of,
         spawn_world_tasks_with,
     },
-    world::{World, chunk::ChunkPos, generation::TerrainGenerator, noise::SplitMix64},
+    world::{
+        World,
+        chunk::ChunkPos,
+        generation::{TerrainGenerator, WorldOptions},
+        noise::SplitMix64,
+    },
 };
 
 /// Шаг симуляции: 20 тиков в секунду.
@@ -100,6 +106,10 @@ pub struct ServerConfig {
     pub owner: Option<String>,
     /// Потоков генерации и света.
     pub world_threads: usize,
+    /// Режим разработчика: команды в чате, шаблоны построек с диска.
+    pub dev: bool,
+    /// Новый мир — плоский (у существующего — из `world.meta`).
+    pub flat: bool,
 }
 
 /// Запущенный в своём потоке сервер.
@@ -214,6 +224,8 @@ struct ServerPlayer {
     columns: HashMap<ColumnPos, bool>,
     sent_state: Option<PlayerState>,
     sent_container: Option<(IVec3, Container)>,
+    /// Выделение, буфер и отмена команд дев-режима.
+    dev: dev::DevTools,
 }
 
 impl ServerPlayer {
@@ -249,6 +261,7 @@ impl ServerPlayer {
             columns: HashMap::new(),
             sent_state: None,
             sent_container: None,
+            dev: dev::DevTools::default(),
         }
     }
 
@@ -363,6 +376,10 @@ pub struct Server {
     meta: WorldMeta,
     owner: Option<String>,
     owner_creative: bool,
+    /// Режим разработчика: сообщения чата с `/` — команды (`dev.rs`).
+    dev: bool,
+    /// Куда `/save` пишет шаблоны и откуда `/load` их читает.
+    structures_dir: PathBuf,
     fingerprint: u64,
     streamer: ChunkStreamer,
     light_scheduler: LightScheduler,
@@ -406,7 +423,12 @@ impl Server {
             None
         });
         let seed = saved.as_ref().map_or(config.seed, |meta| meta.seed);
-        let generator = Arc::new(TerrainGenerator::new(seed));
+        let flat = saved.as_ref().map_or(config.flat, |meta| meta.flat);
+        let options = WorldOptions {
+            flat,
+            dev: config.dev,
+        };
+        let generator = Arc::new(TerrainGenerator::with_options(seed, options));
         let meta = saved.clone().unwrap_or_else(|| {
             let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
             WorldMeta {
@@ -423,6 +445,7 @@ impl Server {
                 spawn,
                 bed: None,
                 weather: None,
+                flat,
             }
         });
         let containers =
@@ -457,6 +480,8 @@ impl Server {
             meta,
             owner: config.owner,
             owner_creative: config.creative,
+            dev: config.dev,
+            structures_dir: PathBuf::from(crate::world::structure::STRUCTURES_DIR),
             fingerprint: generator.fingerprint(),
             light_scheduler: LightScheduler::default(),
             tasks,
@@ -635,7 +660,9 @@ impl Server {
             ClientMessage::Pause(paused) => player.paused = paused,
             ClientMessage::Chat(text) => {
                 let text: String = text.trim().chars().take(MAX_CHAT_CHARS).collect();
-                if !text.is_empty() {
+                if text.starts_with('/') {
+                    self.command(&mut player, &text);
+                } else if !text.is_empty() {
                     let from = player.name.clone();
                     self.send(Target::All, ServerMessage::Chat { from, text });
                 }
@@ -678,6 +705,7 @@ impl Server {
             player: player_id,
             seed: self.meta.seed,
             fingerprint: self.fingerprint,
+            flat: self.meta.flat,
             world_name: self.world_name.clone(),
             position: player.position,
             yaw: player.yaw,
