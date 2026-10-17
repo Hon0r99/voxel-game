@@ -1,0 +1,1710 @@
+use super::*;
+use crate::world::lod;
+
+#[test]
+fn water_layer_in_shader_matches_texture_table() {
+    let expected = format!(
+        "const WATER_LAYER: u32 = {}u;",
+        crate::world::block::TextureId::Water.layer()
+    );
+    assert!(SHADER.contains(&expected), "{expected}");
+    assert!(
+        include_str!("../../shaders/lod.wgsl").contains(&expected),
+        "lod.wgsl: {expected}"
+    );
+}
+
+#[test]
+fn ambient_tints_keep_brightness() {
+    for sun_angle in [0.1_f32, 0.9, 1.57, 3.0, 4.5] {
+        for sky in [
+            [0.35, 0.65, 0.9],
+            [0.9, 0.5, 0.3],
+            [0.01, 0.01, 0.03],
+            [0.0; 3],
+        ] {
+            let [top, bottom, bounce] = ambient_tints(sky, sun_angle, 0.0);
+            for tint in [top, bottom] {
+                let luma = luminance(Vec3::new(tint[0], tint[1], tint[2]));
+                assert!((luma - 1.0).abs() < 1e-3, "{tint:?}");
+                assert!(tint[..3].iter().all(|&c| c > 0.0));
+            }
+            assert!(bounce[1] == 0.0 && (0.0..=0.5).contains(&bottom[3]));
+        }
+    }
+}
+
+#[test]
+fn chunk_sides_face_the_viewer_and_the_light() {
+    use crate::world::meshing::side_part;
+    let bit = |face: Face| 1 << side_part(face);
+    // Солнце сверху-сбоку: верх, +X и −Z.
+    let light = Vec3::new(0.6, 0.7, -0.2);
+    assert_eq!(
+        sides_toward_light(light),
+        bit(Face::PosY) | bit(Face::PosX) | bit(Face::NegZ)
+    );
+    let chunk = GpuChunkMesh {
+        pos: ChunkPos(glam::IVec3::ZERO),
+        slot: 0,
+        origin: Vec3::ZERO,
+        opaque: None,
+        opaque_parts: [0; OPAQUE_PARTS],
+        quads: None,
+        quad_parts: [0; 6],
+        translucent: None,
+        decor: None,
+        decor_built: false,
+        casts_shadow: false,
+    };
+    // Камера выше и правее чанка, по Z — в его пределах: обе стороны по Z.
+    let seen = chunk.sides_seen_from(Vec3::new(30.0, 40.0, 8.0));
+    assert_eq!(
+        seen,
+        bit(Face::PosX)
+            | bit(Face::PosY)
+            | bit(Face::PosZ)
+            | bit(Face::NegZ)
+            | 1 << CUTOUT_PART
+    );
+    assert!(chunk.inside_lod_clip([0.0, 0.0, 40.0, 10.0]));
+    assert!(!chunk.inside_lod_clip([0.0, 0.0, 30.0, 10.0]));
+    assert!(chunk.inside_lod_clip([0.0, 0.0, f32::INFINITY, 0.0]));
+    assert!(!chunk.inside_lod_clip([0.0; 4]));
+}
+
+#[test]
+fn decor_constants_in_shader_match_mesher() {
+    let distance = format!("const DECOR_DISTANCE: f32 = {:.1};", DECOR_DISTANCE);
+    assert!(SHADER.contains(&distance), "{distance}");
+    assert!(SHADER.contains("const DECOR_FACE: u32 = 7u;"));
+}
+
+/// Флаги слоёв в шейдерах совпадают с `texture::LAYER_*`, все слои помещаются в буфер.
+#[test]
+fn layer_flags_in_shaders_match_textures() {
+    assert!(TextureId::ALL.len() <= texture::MAX_LAYERS);
+    let shaders = [
+        SHADER,
+        include_str!("../../shaders/lod.wgsl"),
+        include_str!("../../shaders/particles.wgsl"),
+        include_str!("../../shaders/items.wgsl"),
+    ];
+    for shader in shaders {
+        for (name, value) in [
+            ("LAYER_TINTED", texture::LAYER_TINTED),
+            ("LAYER_TINT_MASK", texture::LAYER_TINT_MASK),
+        ] {
+            let line = format!("const {name}: u32 = {value}u;");
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
+    for shader in &shaders[..2] {
+        for (name, value) in [
+            ("LAYER_EMISSIVE", texture::LAYER_EMISSIVE),
+            ("LAYER_FLOWING", texture::LAYER_FLOWING),
+        ] {
+            let line = format!("const {name}: u32 = {value}u;");
+            assert!(shader.contains(&line), "{line}");
+        }
+    }
+    let flags = texture::layer_flags();
+    assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
+    assert_ne!(flags[TextureId::GrassSide.layer() as usize] & texture::LAYER_TINT_MASK, 0);
+    assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_EMISSIVE, 0);
+    assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_FLOWING, 0);
+}
+
+#[test]
+fn shadow_constants_in_shader_match_cascades() {
+    let count = format!("const CASCADE_COUNT: i32 = {CASCADE_COUNT};");
+    let size = format!(
+        "const SHADOW_SIZE: f32 = {:.1};",
+        shadows::SHADOW_SIZE as f32
+    );
+    assert!(SHADER.contains(&count), "{count}");
+    assert!(SHADER.contains(&size), "{size}");
+    assert!(SHADER.contains(&format!("array<mat4x4<f32>, {CASCADE_COUNT}>")));
+}
+
+/// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
+pub(super) fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::default(),
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: true,
+    }))
+    .ok()?;
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (ChunkPool::FEATURES | WorldPipelines::FEATURES),
+        ..Default::default()
+    }))
+    .ok()
+}
+
+/// Пул с крошечными буферами: загрузка растит их с копированием, multi-draw проходит
+/// валидацию в настоящем проходе отрисовки.
+#[test]
+fn chunk_pool_grows_and_draws() {
+    use crate::world::meshing::MeshData;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — проверка пула пропущена");
+        return;
+    };
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let block_textures = BlockTextures::new(&device, &queue);
+    let pipelines = WorldPipelines::new(&device, &block_textures, format);
+    let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
+    let occlusion_depth = DepthTexture::new(&device, 64, 64);
+    let ssao = Ssao::new(&device, &occlusion_depth.view, 64, 64);
+    let cloud_volume = CloudVolume::new(&device, &queue, &occlusion_depth.view, 64, 64);
+    let frame_bind_group = frame_bind_group(
+        &device,
+        &pipelines.frame_layout,
+        &frame_buffer,
+        &BiomeTint::new(&device),
+        ssao.output(),
+        &cloud_volume,
+    );
+
+    let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
+    let mut pool = ChunkPool::with_capacity(&device, vertex_size, false, [8, 12, 1]);
+    let quad = MeshData {
+        vertices: vec![
+            BlockVertex {
+                position: 0,
+                uv: 0,
+                lighting: 0
+            };
+            4
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    let mut draws = Vec::new();
+    let mut ranges = Vec::new();
+    for i in 0..10 {
+        let range = pool
+            .upload(&device, &queue, &quad.vertices, &quad.indices)
+            .unwrap();
+        let slot = pool.allocate_slot(&device, &queue, Vec3::splat(i as f32));
+        draws.push(range.draw_args(slot));
+        ranges.push(range);
+    }
+    // Освобождённое место переиспользуется.
+    pool.release(ranges[3]);
+    let reused = pool
+        .upload(&device, &queue, &quad.vertices, &quad.indices)
+        .unwrap();
+    assert_eq!(reused.draw_args(0).base_vertex, draws[3].base_vertex);
+    pool.prepare_draws(&device, &queue, draws);
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let depth = DepthTexture::new(&device, 64, 64);
+    // Глубина для воды — своя: буфер этого прохода пишется.
+    let scene_depth = DepthTexture::new(&device, 64, 64);
+    let scene = SceneCopy::new(&device, &pipelines.scene_layout, &scene_depth.view, 64, 64);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    // Отсечение по глубине (пустой глубине — ничего не закрыто) на тех же отрисовках.
+    let mut hzb = Hzb::new(&device, &depth.view, 64, 64);
+    if let Some((draws, culled)) = pool.indirect_buffers() {
+        hzb.cull(
+            &device,
+            &queue,
+            &mut encoder,
+            glam::Mat4::IDENTITY,
+            &[CullTarget {
+                draws,
+                culled,
+                bounds: pool.origins_buffer(),
+                kind: Bounds::Chunks,
+                range: 0..10,
+            }],
+        );
+        pool.use_culled(0..10);
+    }
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &frame_bind_group, &[]);
+        pass.set_bind_group(1, &block_textures.bind_group, &[]);
+        pass.set_bind_group(2, &pipelines.shadows.bind_group, &[]);
+        pass.set_pipeline(&pipelines.opaque.vertices);
+        pool.draw(&mut pass, 0..6);
+        pass.set_bind_group(3, &scene.bind_group, &[]);
+        pass.set_pipeline(&pipelines.translucent);
+        pool.draw(&mut pass, 6..10);
+    }
+    queue.submit([encoder.finish()]);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+impl Renderer {
+    /// Рендерер без окна: кадр рисуется в текстуру `width × height`.
+    pub(in crate::renderer) fn headless(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: Vec::new(),
+        };
+        Self::build(device, queue, config, 1.0, None)
+    }
+
+    /// Кадр в текстуру и её RGBA-пиксели.
+    fn render_to_pixels(&mut self, camera: &Camera) -> Vec<u8> {
+        let (width, height) = (self.config.width, self.config.height);
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview-target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut stats = RenderStats::default();
+        let mut encoder = self.encode_frame(camera, &view, None, &mut stats);
+
+        // Ширина строки должна быть кратна 256 байтам.
+        let bytes_per_row = width * 4;
+        assert_eq!(bytes_per_row % 256, 0);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview-readback"),
+            size: (bytes_per_row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        self.hzb.after_submit();
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU не завершил работу");
+        self.hzb.collect(&self.device);
+        readback.get_mapped_range(..).unwrap().to_vec()
+    }
+}
+
+/// Отсечение по глубине не меняет кадр: у земли, сверху и в пещере кадры с отсечением и
+/// без совпадают до пикселя, а в пещере дальний рельеф действительно отсекается.
+#[test]
+fn occlusion_culling_keeps_the_image() {
+    use crate::world::generation::TerrainGenerator;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — тест пропущен");
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 512, 288);
+    if renderer.chunk_pool.indirect_buffers().is_none() {
+        eprintln!("нет multi-draw — отсечения нет");
+        return;
+    }
+    let generator = TerrainGenerator::new(42);
+    let radius = 10;
+    let world = load_preview_world(
+        &mut renderer,
+        &generator,
+        glam::IVec2::ZERO,
+        radius,
+        true,
+        &[],
+    );
+    let edge = (radius as f32 - 1.75) * CHUNK_SIZE as f32;
+    load_preview_lod(
+        &mut renderer,
+        &generator,
+        glam::IVec2::ZERO,
+        PREVIEW_RINGS,
+        (edge, CHUNK_SIZE as f32 * 2.0),
+        3,
+    );
+    renderer.set_view_distance(radius);
+    renderer.set_fog_range(600.0, 2400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        ..Atmosphere::default()
+    });
+    let ground = |x: i32, z: i32| generator.height(x, z) as f32;
+    let cave = (crate::world::WORLD_MIN_Y + 8..generator.height(0, 0) - 20)
+        .rev()
+        .find(|&y| {
+            let at = glam::IVec3::new(0, y, 0);
+            !world.block(at).is_opaque() && !world.block(at + glam::IVec3::Y).is_opaque()
+        })
+        .map(|y| Vec3::new(0.5, y as f32 + 1.6, 0.5));
+    let mut views = vec![
+        (
+            Vec3::new(0.5, ground(0, 0) + 1.7, 0.5),
+            Vec3::new(300.0, ground(0, 0) - 10.0, -400.0),
+        ),
+        (
+            Vec3::new(0.5, ground(0, 0) + 90.0, 0.5),
+            Vec3::new(120.0, ground(0, 0), -160.0),
+        ),
+    ];
+    views.extend(cave.map(|eye| (eye, eye + Vec3::new(20.0, -3.0, 14.0))));
+    for (index, &(eye, target)) in views.iter().enumerate() {
+        let camera = Camera::looking_at(eye, target);
+        renderer.hzb.force(Some(false));
+        let plain = renderer.render_to_pixels(&camera);
+        renderer.hzb.force(Some(true));
+        let culled = renderer.render_to_pixels(&camera);
+        assert!(plain == culled, "вид {index}: кадр с отсечением отличается");
+        if Some(index) == views.len().checked_sub(1).filter(|_| cave.is_some()) {
+            let (total, hidden) = renderer.hzb.last_counters().expect("счётчики прочитаны");
+            assert!(
+                total > 0 && hidden * 2 > total,
+                "в пещере LOD не отсечён: {hidden}/{total}"
+            );
+        }
+    }
+}
+
+/// Кольца дальнего рельефа по умолчанию (как в игре).
+const PREVIEW_RINGS: lod::LodRings = lod::LodRings {
+    first: 16,
+    horizon: 256,
+};
+
+/// Плитки дальнего рельефа первых `levels` уровней колец `rings` вокруг столбца `center`
+/// (строятся параллельно) и граница с чанками, как в игре (`app::lod_blend`): край чанков
+/// `edge` и полоса перехода `blend` в блоках. Возвращает загруженные плитки.
+pub(super) fn load_preview_lod(
+    renderer: &mut Renderer,
+    generator: &crate::world::generation::TerrainGenerator,
+    center: glam::IVec2,
+    rings: lod::LodRings,
+    (edge, blend): (f32, f32),
+    levels: usize,
+) -> Vec<LodTile> {
+    let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
+    renderer.set_lod_clip(middle, edge, blend);
+    let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
+    let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, rings)
+        .into_iter()
+        .filter(|tile| (tile.level as usize) < levels)
+        .collect();
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
+    let meshes: Vec<(LodTile, LodMesh)> = std::thread::scope(|scope| {
+        tiles
+            .chunks(tiles.len().div_ceil(threads).max(1))
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|&tile| (tile, lod::build_tile(generator, tile)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    for (tile, mesh) in &meshes {
+        renderer.upload_lod_tile(*tile, mesh);
+    }
+    tiles
+}
+
+/// Граница чанков и LOD превью: чанки в квадрате `radius` столбцов, полоса в два чанка.
+fn preview_lod_edge(radius: i32) -> (f32, f32) {
+    (
+        (radius as f32 - 1.75) * CHUNK_SIZE as f32,
+        2.0 * CHUNK_SIZE as f32,
+    )
+}
+
+/// `f` для каждого элемента в потоках по числу ядер; порядок результатов — как у `items`.
+pub(super) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let f = &f;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(items.len().div_ceil(threads).max(1))
+            .map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    })
+}
+
+/// Мир превью: столбцы в квадрате `radius` вокруг `center` (`round` — в круге, как
+/// загружает игра) — генерация, свет и меши в потоках; на GPU — меши всех столбцов,
+/// кроме крайних.
+pub(super) fn load_preview_world(
+    renderer: &mut Renderer,
+    generator: &crate::world::generation::TerrainGenerator,
+    center: glam::IVec2,
+    radius: i32,
+    round: bool,
+    edits: &[(glam::IVec3, crate::world::block::BlockId)],
+) -> crate::world::World {
+    use crate::world::{
+        World,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+        visibility::ChunkVisibility,
+    };
+
+    // Круг на столбец шире: у крайних столбцов внутри круга есть соседи для света.
+    let within = |offset: glam::IVec2, radius: i32| {
+        if round {
+            offset.length_squared() <= radius * radius
+        } else {
+            offset.abs().max_element() <= radius
+        }
+    };
+    let columns: Vec<glam::IVec2> = (-radius - 1..=radius + 1)
+        .flat_map(|z| (-radius - 1..=radius + 1).map(move |x| glam::IVec2::new(x, z)))
+        .filter(|&offset| within(offset, radius + i32::from(round)))
+        .map(|offset| center + offset)
+        .collect();
+    let generated = par_map(&columns, |column| {
+        generator.generate_column(column.x, column.y)
+    });
+    let mut world = World::default();
+    for (pos, chunk) in generated.into_iter().flatten() {
+        world.insert_chunk(pos, chunk);
+    }
+    for &(pos, block) in edits {
+        world.set_block(pos, block);
+    }
+    let inner: Vec<glam::IVec2> = columns
+        .iter()
+        .copied()
+        .filter(|column| {
+            let offset = *column - center;
+            if round {
+                within(offset, radius)
+            } else {
+                offset.abs().max_element() < radius
+            }
+        })
+        .collect();
+    let lights = par_map(&inner, |&column| {
+        compute_column_light(&LightRegion::gather(&world, column))
+    });
+    for (&column, light) in inner.iter().zip(lights) {
+        world.set_column_light(column, light);
+    }
+    // Меши — порциями: все сразу заняли бы гигабайты памяти при большой дальности.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for part in inner.chunks(threads * 8) {
+        let meshes = par_map(part, |&column| {
+            let light = world.column_light(column).unwrap().clone();
+            (crate::world::MIN_CHUNK_Y..crate::world::MAX_CHUNK_Y)
+                .filter_map(|cy| {
+                    let pos = ChunkPos(glam::IVec3::new(column.x, cy, column.y));
+                    let chunk = world.chunk(pos)?;
+                    let visibility = ChunkVisibility::of(chunk);
+                    let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                    let neighborhood = snapshot.build();
+                    let mut mesh = build_chunk_mesh(&neighborhood);
+                    mesh.decor =
+                        crate::world::meshing::build_decor(&neighborhood, pos.origin());
+                    mesh.visibility = visibility;
+                    Some((pos, mesh))
+                })
+                .collect::<Vec<_>>()
+        });
+        for (pos, mesh) in meshes.into_iter().flatten() {
+            renderer.upload_chunk_mesh(pos, &mesh, true);
+        }
+    }
+    world
+}
+
+/// Пейзаж вокруг точки `LANDSCAPE=x,z` (по умолчанию — горы у начала мира; камера ближе
+/// или дальше — `LANDSCAPE_DISTANCE`, например `0.15`): вид сверху
+/// наискосок на рельеф с дальностью 16 столбцов и дальним рельефом за ней →
+/// `target/landscape-preview.png`. `cargo test --release landscape_preview -- --ignored`.
+#[test]
+#[ignore]
+fn landscape_preview() {
+    use crate::world::generation::TerrainGenerator;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let target = std::env::var("LANDSCAPE")
+        .ok()
+        .and_then(|value| {
+            let (x, z) = value.split_once(',')?;
+            Some(glam::IVec2::new(
+                x.trim().parse().ok()?,
+                z.trim().parse().ok()?,
+            ))
+        })
+        .unwrap_or(glam::IVec2::new(224, 1024));
+    let generator = TerrainGenerator::new(42);
+    let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
+    let radius = 16;
+    load_preview_world(&mut renderer, &generator, center, radius, false, &[]);
+    load_preview_lod(
+        &mut renderer,
+        &generator,
+        center,
+        PREVIEW_RINGS,
+        preview_lod_edge(radius),
+        lod::MAX_LEVELS,
+    );
+    // Туман как в игре: до края дальнего рельефа (app.rs, `apply_lod`).
+    let fog_end = (PREVIEW_RINGS.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
+    renderer.set_fog_range(fog_end * 0.25, fog_end);
+    let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
+    let tint_origin = target - glam::IVec2::splat(side / 2);
+    let pixels = generator.foliage_tint_map(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
+    renderer.set_biome_tint(tint_origin, &pixels);
+    // `LANDSCAPE_SUN` — угол солнца (0 — восход, π/2 — полдень).
+    let sun_angle = std::env::var("LANDSCAPE_SUN")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.9);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle,
+        ..Atmosphere::default()
+    });
+
+    // `LANDSCAPE_DISTANCE` — во сколько раз ближе или дальше обычного стоит камера.
+    let distance: f32 = std::env::var("LANDSCAPE_DISTANCE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0);
+    let ground = generator.height(target.x, target.y) as f32;
+    let (eye_x, eye_z) = (
+        target.x + (200.0 * distance) as i32,
+        target.y + (260.0 * distance) as i32,
+    );
+    let eye_ground = generator.height(eye_x, eye_z).max(ground as i32) as f32;
+    // Под облаками (192), если рельеф позволяет.
+    let eye_height = (eye_ground + 70.0 * distance)
+        .min(185.0)
+        .max(eye_ground + 6.0);
+    let eye = Vec3::new(eye_x as f32, eye_height, eye_z as f32);
+    let mut camera =
+        Camera::looking_at(eye, Vec3::new(target.x as f32, ground, target.y as f32));
+    camera.z_far = fog_end * 1.5;
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/landscape-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("пейзаж: {}", path.display());
+}
+
+/// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`.
+/// `cargo test --release trees_preview -- --ignored`.
+#[test]
+#[ignore]
+fn trees_preview() {
+    use crate::world::{
+        World,
+        block::BlockId,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1600, 800);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let mut world = World::default();
+    for z in -24..24 {
+        for x in -24..184 {
+            for y in 60..64 {
+                world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
+            }
+            world.set_block(glam::IVec3::new(x, 64, z), BlockId::GRASS);
+        }
+    }
+    for (pos, block) in crate::world::generation::tree_gallery(glam::IVec3::new(0, 65, 0)) {
+        let leaves = block.def().waves;
+        if !leaves || world.block(pos) == BlockId::AIR {
+            world.set_block(pos, block);
+        }
+    }
+    for cz in -2..=1 {
+        for cx in -2..=11 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = compute_column_light(&LightRegion::gather(&world, column));
+            world.set_column_light(column, light);
+        }
+    }
+    for cz in -1..=0 {
+        for cx in -1..=10 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = world.column_light(column).unwrap().clone();
+            for cy in 3..6 {
+                let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                if world.chunk(pos).is_some() {
+                    let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                    renderer.upload_chunk_mesh(
+                        pos,
+                        &build_chunk_mesh(&snapshot.build()),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    // Без дальнего рельефа: чанки видны до тумана.
+    renderer.set_lod_clip(glam::Vec2::new(80.0, 0.0), 1000.0, 32.0);
+    renderer.set_fog_range(300.0, 620.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 1.1,
+        ..Atmosphere::default()
+    });
+    // Два кадра: первые пять пород и остальные.
+    for (half, center) in [(1, 32.0), (2, 112.0)] {
+        let camera =
+            Camera::looking_at(Vec3::new(center, 78.0, 38.0), Vec3::new(center, 72.0, 0.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/trees-preview-{half}.png"));
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("деревья: {}", path.display());
+    }
+}
+
+/// Все шаблоны построек в ряд на ровной траве — так же, как их ставит генерация, —
+/// → `target/structures-preview.png`. `cargo test --release structures_preview -- --ignored`.
+#[test]
+#[ignore]
+fn structures_preview() {
+    use crate::world::{
+        block::BlockId,
+        generation::{
+            BlockAccess, STRUCTURE_KINDS, Siting, TerrainGenerator, WorldOptions,
+            build_structure,
+        },
+        structure::Rotation,
+    };
+
+    /// Правки поверх плоского мира: трава на 64, ниже — земля.
+    struct Edits(std::collections::HashMap<glam::IVec3, BlockId>);
+    impl BlockAccess for Edits {
+        fn get(&self, pos: glam::IVec3) -> Option<BlockId> {
+            let flat = match pos.y {
+                65.. => BlockId::AIR,
+                64 => BlockId::GRASS,
+                _ => BlockId::DIRT,
+            };
+            Some(self.0.get(&pos).copied().unwrap_or(flat))
+        }
+        fn set(&mut self, pos: glam::IVec3, block: BlockId) {
+            self.0.insert(pos, block);
+        }
+    }
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1600, 800);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let options = WorldOptions {
+        flat: true,
+        dev: false,
+    };
+    let flat = TerrainGenerator::with_options(1, options);
+    let templates = TerrainGenerator::new(1);
+    let mut edits = Edits(std::collections::HashMap::new());
+    let mut x = 0;
+    for (kind, def) in STRUCTURE_KINDS.iter().enumerate() {
+        let template = templates.structure_template(kind, Rotation(0));
+        let size = template.size();
+        // Подземелье — тоже на траве: превью показывает шаблон, а не место.
+        let origin = glam::IVec3::new(x, 64 - template.ground, -size.z / 2);
+        let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
+        let siting = Siting::Surface { max_drop: 0 };
+        build_structure(template, siting, def.foundation, origin, columns, &mut edits);
+        x += size.x + 4;
+    }
+    let edits: Vec<_> = edits.0.into_iter().collect();
+    let center = x / 2;
+    load_preview_world(
+        &mut renderer,
+        &flat,
+        glam::IVec2::new(center / 16, 0),
+        4,
+        false,
+        &edits,
+    );
+    let center = center as f32;
+    // Без дальнего рельефа: чанки видны до тумана.
+    renderer.set_lod_clip(glam::Vec2::new(center, 0.0), 1000.0, 32.0);
+    renderer.set_fog_range(300.0, 620.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 1.1,
+        ..Atmosphere::default()
+    });
+    let camera =
+        Camera::looking_at(Vec3::new(center, 76.0, 24.0), Vec3::new(center, 67.0, 0.0));
+    let pixels = renderer.render_to_pixels(&camera);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/structures-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("постройки: {}", path.display());
+}
+
+/// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
+/// рендерером в `target/world-preview.png`. Запуск: `cargo test world_preview -- --ignored`.
+#[test]
+#[ignore]
+fn world_preview() {
+    use crate::world::generation::TerrainGenerator;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    // `PREVIEW_RENDER_SCALE=0.7` — превью с уменьшенным разрешением 3D.
+    if let Some(scale) = std::env::var("PREVIEW_RENDER_SCALE")
+        .ok()
+        .and_then(|scale| scale.parse().ok())
+    {
+        renderer.set_render_scale(scale);
+    }
+
+    let radius = 8;
+    let generator = TerrainGenerator::new(42);
+    // Ночная сцена шестого кадра: лавовая яма, факелы и горящая печь в стороне от остальных.
+    use crate::world::block::BlockId;
+    let sea = crate::world::generation::SEA_LEVEL;
+    let camp = (0..40)
+        .map(|step| glam::IVec2::new(-90 + step * 4, -90))
+        .find(|column| generator.height(column.x, column.y) > sea + 3)
+        .unwrap_or(glam::IVec2::new(-60, -60));
+    let camp_ground = generator.height(camp.x, camp.y);
+    let mut edits = Vec::new();
+    for z in -10..=10 {
+        for x in -10..=10 {
+            // Площадка на уровне земли: над ней воздух, под ней камень.
+            let column = camp + glam::IVec2::new(x, z);
+            for y in camp_ground + 1..camp_ground + 12 {
+                edits.push((glam::IVec3::new(column.x, y, column.y), BlockId::AIR));
+            }
+            let pit = x.abs() <= 1 && (0..=2).contains(&z);
+            let top = if pit { BlockId::LAVA } else { BlockId::STONE };
+            edits.push((glam::IVec3::new(column.x, camp_ground, column.y), top));
+        }
+    }
+    for (x, z, block) in [
+        (-3, -1, BlockId::TORCH),
+        (3, -1, BlockId::TORCH),
+        (0, -3, BlockId::TORCH),
+        (-2, 3, BlockId::FURNACE_LIT),
+        (3, 3, BlockId::CAMPFIRE),
+    ] {
+        let pos = glam::IVec3::new(camp.x + x, camp_ground + 1, camp.y + z);
+        edits.push((pos, block));
+    }
+    // Постройка тринадцатого кадра на своей площадке у центра (у ночной площадки чанки
+    // уже растворяются в дальнем рельефе): стена из досок с закрытой и открытой дверью,
+    // лестница на стене, забор с углом.
+    // Суша не дальше ~45 блоков от центра: дальше чанки переходят в дальний рельеф.
+    let yard = (-40..=0)
+        .flat_map(|z| (-40..=0).map(move |x| glam::IVec2::new(x, z)))
+        .filter(|column| generator.height(column.x, column.y) > sea + 3)
+        .min_by_key(|column| (*column - glam::IVec2::new(-25, -25)).length_squared())
+        .unwrap_or(glam::IVec2::new(-25, -25));
+    let yard_ground = generator.height(yard.x, yard.y);
+    {
+        use crate::world::block::Facing;
+        let at = |x: i32, y: i32, z: i32| {
+            glam::IVec3::new(yard.x + x, yard_ground + 1 + y, yard.y + z)
+        };
+        for z in -10..=4 {
+            for x in -8..=8 {
+                for y in 0..12 {
+                    edits.push((at(x, y, z), BlockId::AIR));
+                }
+                edits.push((at(x, -1, z), BlockId::GRASS));
+            }
+        }
+        for x in -7..=7 {
+            for y in 0..4 {
+                edits.push((at(x, y, -8), BlockId::PLANKS));
+            }
+        }
+        for (x, open) in [(0, false), (3, true)] {
+            edits.push((at(x, 0, -8), BlockId::door(false, Facing::North, open)));
+            edits.push((at(x, 1, -8), BlockId::door(true, Facing::North, open)));
+        }
+        for y in 0..4 {
+            edits.push((at(-4, y, -7), BlockId::ladder(Facing::South)));
+        }
+        for x in 2..=6 {
+            edits.push((at(x, 0, -5), BlockId::FENCE));
+        }
+        edits.push((at(6, 0, -6), BlockId::FENCE));
+        edits.push((at(6, 0, -7), BlockId::FENCE));
+        // Декоративные блоки у стены: полка, бочка, люки, фонари, цепь под навесом.
+        edits.push((at(-6, 0, -7), BlockId::BOOKSHELF));
+        edits.push((at(-6, 1, -7), BlockId::BOOKSHELF));
+        edits.push((at(-5, 0, -7), BlockId::BARREL));
+        edits.push((at(-2, 0, -6), BlockId::trapdoor(Facing::North, false)));
+        edits.push((at(-1, 0, -6), BlockId::trapdoor(Facing::North, true)));
+        edits.push((at(4, 1, -5), BlockId::LANTERN));
+        edits.push((at(-3, 3, -7), BlockId::PLANKS));
+        edits.push((at(-3, 2, -7), BlockId::CHAIN));
+        edits.push((at(-3, 1, -7), BlockId::LANTERN_HANGING));
+        // Окно 3 × 2 из стекла — без рамок между стёклами.
+        for x in 4..=6 {
+            for y in 1..=2 {
+                edits.push((at(x, y, -8), BlockId::GLASS));
+            }
+        }
+    }
+    let world = load_preview_world(
+        &mut renderer,
+        &generator,
+        glam::IVec2::ZERO,
+        radius,
+        false,
+        &edits,
+    );
+
+    // Дальний рельеф — ближние уровни (до километра).
+    load_preview_lod(
+        &mut renderer,
+        &generator,
+        glam::IVec2::ZERO,
+        PREVIEW_RINGS,
+        preview_lod_edge(radius),
+        3,
+    );
+
+    let ground = generator.height(8, 8) as f32;
+    // Камера смотрит на берег и мобов на нём, за ними — дальний рельеф.
+    let mut camera = Camera::looking_at(
+        Vec3::new(10.0, ground + 6.0, 12.0),
+        Vec3::new(40.0, ground - 2.0, -30.0),
+    );
+    camera.z_far = 1500.0;
+    renderer.set_fog_range(300.0, 620.0);
+    // Солнце после полудня: тени длинные и видны.
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 2.35,
+        ..Atmosphere::default()
+    });
+
+    // Мобы перед камерой: проверка моделей.
+    use crate::simulation::mobs::{Mob, MobKind};
+    let mut boxes = Vec::new();
+    for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+        .into_iter()
+        .enumerate()
+    {
+        // В 7 блоках перед камерой, цепочкой вправо по берегу.
+        let side = 2.0 + index as f32 * 1.8;
+        let (x, z) = (
+            10.0 + 0.58 * 7.0 + 0.81 * side,
+            12.0 - 0.81 * 7.0 + 0.58 * side,
+        );
+        let ground = generator
+            .height(x.floor() as i32, z.floor() as i32)
+            .max(crate::world::generation::SEA_LEVEL);
+        let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
+        mob.yaw = -2.0;
+        mob.walk_phase = 0.6;
+        // Овца и корова на месте пасутся (голова опущена), остальные смотрят вперёд.
+        let idle = crate::mob_models::Idle {
+            time: 7.0,
+            still: 5.0,
+        };
+        crate::mob_models::mob_boxes(&mob.view(), 1.0, idle, &mut boxes);
+    }
+    renderer.set_models(boxes);
+    let pixels = renderer.render_to_pixels(&camera);
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Второй кадр: лес сбоку при утреннем солнце — видны тени крон на траве.
+    renderer.set_models(Vec::new());
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.6,
+        ..Atmosphere::default()
+    });
+    let forest = generator.height(60, 20) as f32;
+    let camera = Camera::looking_at(
+        Vec3::new(38.0, forest + 14.0, 48.0),
+        Vec3::new(64.0, forest, 14.0),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-2.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Третий кадр: закат над океаном, камера смотрит на солнце — небо, зарево, блики.
+    let sun_angle = std::f32::consts::PI - 0.12;
+    let daylight = 0.75;
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle,
+        daylight,
+        sky_color: [0.55, 0.45, 0.45],
+        ..Atmosphere::default()
+    });
+    let camera = Camera::looking_at(
+        Vec3::new(10.0, ground + 4.0, 12.0),
+        Vec3::new(10.0, ground + 4.0, 12.0)
+            + sun_direction(sun_angle) * Vec3::new(1.0, 0.4, 1.0),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-3.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Четвёртый кадр: склон вблизи — полублоки рельефа, деревья, трава на полублоках.
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        ..Atmosphere::default()
+    });
+    let slope = generator.height(30, 30) as f32;
+    let camera = Camera::looking_at(
+        Vec3::new(22.0, slope + 5.0, 40.0),
+        Vec3::new(38.0, slope - 1.0, 22.0),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-4.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Тринадцатый кадр (снят после четвёртого, при том же солнце): у постройки на площадке —
+    // двери, лестница, забор.
+    let ground = yard_ground as f32;
+    let pixels = renderer.render_to_pixels(&Camera::looking_at(
+        Vec3::new(yard.x as f32 + 1.5, ground + 3.2, yard.y as f32 + 1.0),
+        Vec3::new(yard.x as f32 + 0.5, ground + 1.5, yard.y as f32 - 8.0),
+    ));
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-13.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Четырнадцатый и пятнадцатый кадры там же: кирка и блок в руке, перед камерой —
+    // другой игрок с мечом посреди замаха.
+    let camera = Camera::looking_at(
+        Vec3::new(yard.x as f32 + 1.5, ground + 1.62, yard.y as f32 + 1.0),
+        Vec3::new(yard.x as f32 + 0.5, ground + 1.0, yard.y as f32 - 8.0),
+    );
+    let other = crate::net::protocol::PlayerView {
+        id: 2,
+        position: Vec3::new(yard.x as f32 - 1.0, ground + 1.0, yard.y as f32 - 2.5),
+        yaw: 2.6,
+        pitch: 0.2,
+        sleeping: false,
+        walk_phase: 0.0,
+        mining: None,
+        held: Some(crate::items::ItemId::tool(
+            crate::items::ToolKind::Sword,
+            crate::items::ToolTier::Iron,
+        )),
+        swings: 0,
+        armor: [
+            Some(crate::items::ItemId::armor(
+                crate::items::ArmorSlot::Head,
+                crate::items::ArmorTier::Iron,
+            )),
+            Some(crate::items::ItemId::armor(
+                crate::items::ArmorSlot::Chest,
+                crate::items::ArmorTier::Diamond,
+            )),
+            None,
+            Some(crate::items::ItemId::armor(
+                crate::items::ArmorSlot::Feet,
+                crate::items::ArmorTier::Leather,
+            )),
+        ],
+    };
+    let mut boxes = Vec::new();
+    crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);
+    renderer.set_models(boxes);
+    let mut held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
+        .into_iter()
+        .collect::<Vec<_>>();
+    // Выпавшие предметы на траве перед камерой: блок, стопка блоков, инструмент, яблоко.
+    for (index, (item, count)) in [
+        (crate::items::ItemId::DIRT, 1),
+        (crate::items::ItemId::STONE, 20),
+        (
+            crate::items::ItemId::tool(
+                crate::items::ToolKind::Axe,
+                crate::items::ToolTier::Diamond,
+            ),
+            1,
+        ),
+        (crate::items::ItemId::STICK, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = crate::net::protocol::ItemView {
+            id: index as u32,
+            item,
+            count,
+            position: Vec3::new(
+                yard.x as f32 + 0.3 + index as f32 * 0.7,
+                ground + 1.13,
+                yard.y as f32 - 1.5,
+            ),
+            age: 0.4 * index as f32,
+        };
+        held.extend(crate::hand::dropped_item(&view, 1.0));
+    }
+    for (index, item) in [
+        crate::items::ItemId::tool(crate::items::ToolKind::Pickaxe, crate::items::ToolTier::Iron),
+        crate::items::ItemId::DIRT,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut hand = crate::hand::Hand::default();
+        hand.update(1.0, Some(item), 0.0, false);
+        hand.update(1.0, Some(item), 0.0, false);
+        renderer.set_items(held.clone(), hand.draws(camera.position, camera.forward(), 1.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/world-preview-{}.png", 14 + index));
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("превью: {}", path.display());
+    }
+    renderer.set_items(Vec::new(), Vec::new());
+    renderer.set_models(Vec::new());
+
+    // Пятый кадр: открытый экран карты мира поверх игры.
+    let view = crate::world::map::MapView {
+        center: glam::IVec2::new(8, 8),
+        scale: 4,
+        size: MAP_SIZE,
+    };
+    renderer.set_map_image(&crate::world::map::render(&generator, view));
+    let mut ui = renderer.ui_begin();
+    renderer.set_map_rect(Some(crate::hud::map_rect(ui.size())));
+    crate::hud::draw_preview(&mut ui, 5);
+    renderer.set_ui(&ui);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-5.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Шестой кадр: ночь у лавовой ямы — светящиеся лава, факелы и печь.
+    renderer.set_map_rect(None);
+    renderer.set_ui(&renderer.ui_begin());
+    renderer.set_atmosphere(Atmosphere {
+        sky_color: [0.01, 0.015, 0.04],
+        daylight: 0.2,
+        sun_angle: std::f32::consts::PI + 1.2,
+        // Факел в руке освещает площадку перед камерой.
+        held_light: 14,
+        ..Atmosphere::default()
+    });
+    let ground = camp_ground as f32;
+    let camera = Camera::looking_at(
+        Vec3::new(camp.x as f32 + 0.5, ground + 4.0, camp.y as f32 + 8.0),
+        Vec3::new(camp.x as f32 + 0.5, ground, camp.y as f32),
+    );
+    // Частицы: дым факелов и печи, искры лавы, крошки только что разбитого блока.
+    let mut particles = crate::simulation::particles::Particles::new(3);
+    for step in 0..240 {
+        if step == 228 {
+            let broken = glam::IVec3::new(camp.x + 2, camp_ground, camp.y + 4);
+            particles.break_block(broken, BlockId::STONE);
+        }
+        particles.update(&world, camera.position, 1.0 / 60.0);
+    }
+    renderer.set_particles(
+        particles
+            .list
+            .iter()
+            .map(|particle| {
+                // Как `State::brightness_at`: ночь, свет от блоков.
+                use crate::world::lighting;
+                let light = world.light_at(particle.position.floor().as_ivec3());
+                let sky = 0.8f32.powi(15 - lighting::sky_of(light) as i32) * 0.2;
+                let block = 0.8f32.powi(15 - lighting::block_of(light) as i32);
+                ParticleInstance::of(particle, sky.max(block).max(0.06))
+            })
+            .collect(),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-6.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Седьмой кадр: тёмная стена выемки вдали от лавы — её освещает только факел в руке.
+    renderer.set_particles(Vec::new());
+    let camera = Camera::looking_at(
+        Vec3::new(camp.x as f32 + 0.5, ground + 2.6, camp.y as f32 + 5.0),
+        Vec3::new(camp.x as f32 + 0.5, ground + 2.0, camp.y as f32 + 11.0),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-7.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Восьмой кадр: гроза над склоном четвёртого кадра — тучи, дождь, мокрая земля, молния.
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        daylight: 0.4,
+        sky_color: [0.16, 0.18, 0.21],
+        haze_density: 0.6,
+        overcast: 1.0,
+        wetness: 1.0,
+        rain: 1.0,
+        ..Atmosphere::default()
+    });
+    let eye = Vec3::new(22.0, slope + 5.0, 40.0);
+    let mut strips = Vec::new();
+    for dz in -10..=10 {
+        for dx in -10..=10 {
+            let (x, z) = (eye.x as i32 + dx, eye.z as i32 + dz);
+            let bottom = (generator.height(x, z) + 1) as f32;
+            strips.push(WeatherStrip::column(
+                x,
+                z,
+                bottom.max(eye.y - 10.0),
+                eye.y + 12.0,
+                WeatherKind::Rain,
+                1.0,
+            ));
+        }
+    }
+    let strike = Vec3::new(70.0, generator.height(70, -10) as f32, -10.0);
+    let mut point = strike + Vec3::Y * 110.0;
+    for step in 0..22 {
+        let next = if step == 21 {
+            strike
+        } else {
+            Vec3::new(
+                strike.x + ((step * 7) % 5) as f32 - 2.0,
+                point.y - 5.0,
+                strike.z + ((step * 3) % 4) as f32 - 1.5,
+            )
+        };
+        strips.push(WeatherStrip::bolt(point, next, 0.35, 1.0));
+        point = next;
+    }
+    renderer.set_weather(strips);
+    let camera = Camera::looking_at(eye, Vec3::new(38.0, slope - 1.0, 22.0));
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-8.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Девятый кадр: вода у берега низко над ней — отражение холма, дно на мелководье,
+    // пена у кромки.
+    renderer.set_weather(Vec::new());
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 1.1,
+        ..Atmosphere::default()
+    });
+    let sea_level = crate::world::generation::SEA_LEVEL;
+    let sea = sea_level as f32;
+    // Точка над водой в загруженной области, откуда в 20–45 блоках виден берег.
+    let (eye, land) = (-90..=90)
+        .step_by(6)
+        .flat_map(|z| (-90..=90).step_by(6).map(move |x| glam::IVec2::new(x, z)))
+        .filter(|point| generator.height(point.x, point.y) < sea_level - 3)
+        .find_map(|point| {
+            (0..8).find_map(|direction| {
+                let angle = direction as f32 * std::f32::consts::FRAC_PI_4;
+                let step = glam::Vec2::new(angle.cos(), angle.sin());
+                (20..=45).find_map(|distance| {
+                    let target = point.as_vec2() + step * distance as f32;
+                    let height = generator.height(target.x as i32, target.y as i32);
+                    (height > sea_level + 4).then_some((point, target.extend(height as f32)))
+                })
+            })
+        })
+        .expect("в превью есть берег");
+    let camera = Camera::looking_at(
+        Vec3::new(eye.x as f32 + 0.5, sea + 2.0, eye.y as f32 + 0.5),
+        Vec3::new(land.x, sea + 2.0 + (land.z - sea) * 0.3, land.y),
+    );
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-9.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Десятый кадр: ночное небо в холодном биоме — северное сияние, мерцающие звёзды и
+    // падающая звезда (момент, когда она в середине полёта; камера смотрит на неё).
+    let (time, head) = (0..20_000)
+        .map(|step| f64::from(step) * 0.05)
+        .find_map(|time| {
+            sky::meteor(time).and_then(|(head, _, fade)| (fade > 0.4).then_some((time, head)))
+        })
+        .expect("падающая звезда за 1000 с");
+    renderer.set_atmosphere(Atmosphere {
+        sky_color: [0.012, 0.016, 0.04],
+        daylight: 0.2,
+        time,
+        sun_angle: 4.6,
+        aurora: 1.0,
+        ..Atmosphere::default()
+    });
+    let eye = Vec3::new(0.0, 150.0, 0.0);
+    let look = Vec3::new(head.x, head.y.min(0.35), head.z).normalize();
+    let pixels = renderer.render_to_pixels(&Camera::looking_at(eye, eye + look));
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-10.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Одиннадцатый кадр: радуга после дождя — земля мокрая, тучи ушли, солнце низко за
+    // спиной (на востоке), взгляд на запад.
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.3,
+        wetness: 0.9,
+        ..Atmosphere::default()
+    });
+    let pixels =
+        renderer.render_to_pixels(&Camera::looking_at(eye, eye + Vec3::new(-1.0, 0.25, -0.2)));
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-11.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Двенадцатый кадр: отладка — чанки разными цветами, каркас и границы чанков.
+    renderer.set_atmosphere(Atmosphere::default());
+    renderer.set_debug_view(DebugView::Chunks);
+    renderer.set_wireframe(true);
+    let low = Vec3::new(4.0, 110.0, 4.0);
+    renderer.set_chunk_borders(Some(
+        low.floor().as_ivec3().div_euclid(glam::IVec3::splat(16)),
+    ));
+    let pixels =
+        renderer.render_to_pixels(&Camera::looking_at(low, low + Vec3::new(1.0, -0.8, 0.6)));
+    renderer.set_debug_view(DebugView::Normal);
+    renderer.set_wireframe(false);
+    renderer.set_chunk_borders(None);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/world-preview-12.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+}
+
+/// Шейдеры компилируются только при запуске, поэтому их совместимость с раскладками вершин,
+/// uniform-структурой и привязками проверяется созданием всех пайплайнов на реальном устройстве.
+#[test]
+fn shaders_and_pipelines_pass_validation() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — проверка пайплайнов пропущена");
+        return;
+    };
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let block_textures = BlockTextures::new(&device, &queue);
+    let pipelines = WorldPipelines::new(&device, &block_textures, format);
+    let crosshair = Crosshair::new(&device, format);
+    crosshair.resize(&queue, 1280, 800, 2.0);
+    let _sky = SkyRenderer::new(&device, format);
+    let _clouds = CloudLayer::new(&device, &pipelines.frame_layout, format);
+    let mut items = ItemRenderer::new(
+        &device,
+        &pipelines.layout,
+        format,
+        block_textures.opaque_masks.clone(),
+    );
+    items.prepare(
+        &device,
+        &queue,
+        &[ItemDraw {
+            shape: ItemShape::Flat {
+                layer: TextureId::IronPickaxe.layer(),
+            },
+            transform: glam::Mat4::IDENTITY,
+            brightness: 1.0,
+        }],
+        &[ItemDraw {
+            shape: ItemShape::Solid { color: [200, 150, 120] },
+            transform: glam::Mat4::IDENTITY,
+            brightness: 1.0,
+        }],
+    );
+    let mut cracks = CrackRenderer::new(&device, &pipelines.layout, format);
+    cracks.prepare(
+        &device,
+        &queue,
+        &[CrackBox {
+            min: glam::Vec3::new(1.0, 2.0, 3.0),
+            max: glam::Vec3::new(2.0, 2.5, 4.0),
+            stage: 9,
+        }],
+    );
+    let _weather = WeatherRenderer::new(&device, &pipelines.layout, format);
+    let _particles = ParticleRenderer::new(&device, &pipelines.layout, format);
+    let ssao_depth = DepthTexture::new(&device, 64, 64);
+    let ssao = Ssao::new(&device, &ssao_depth.view, 64, 64);
+    let mut ssao_encoder = device.create_command_encoder(&Default::default());
+    ssao.encode(&mut ssao_encoder, None);
+    let clouds = CloudVolume::new(&device, &queue, &ssao_depth.view, 64, 64);
+    clouds.encode_march(&mut ssao_encoder);
+    queue.submit([ssao_encoder.finish()]);
+    let _models =
+        ModelRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
+    let _lod = LodRenderer::new(&device, &pipelines.layout, &pipelines.shadow_layout, format);
+    let depth = DepthTexture::new(&device, 1280, 800);
+    let _post = PostProcess::new(
+        &device,
+        &queue,
+        format,
+        &depth.view,
+        (1280, 800),
+        (1280, 800),
+    );
+    let _map = MapOverlay::new(&device, format);
+    let mut outline = BlockOutline::new(&device, &pipelines.frame_layout, format);
+    outline.set_target(&queue, Some(glam::IVec3::new(1, 2, 3)));
+    let mut borders = ChunkBorders::new(&device, &pipelines.frame_layout, format);
+    borders.set_chunk(&queue, Some(glam::IVec3::new(-1, 2, 3)));
+    let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
+    ui.resize(&queue, 1280, 800, 2.0);
+    let mut frame = ui.begin();
+    frame.text(1.0, 1.0, "FPS 60 кадр 16.6 мс", [1.0; 4]);
+    frame.icon(1.0, 10.0, 16.0, 3);
+    ui.upload(&device, &queue, &frame);
+    let error = pollster::block_on(scope.pop());
+
+    assert!(error.is_none(), "{error:?}");
+}
+
+/// Превью интерфейса без запуска игры: рисует экраны на GPU без окна и пишет
+/// `target/hud-preview-N.png` (инвентарь, палитра, пауза, игра).
+/// Запуск: `cargo test hud_preview -- --ignored`.
+#[test]
+#[ignore]
+fn hud_preview() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    // 10 и дальше — экраны главного меню.
+    for variant in (0..7).filter(|&variant| variant != 5).chain(10..14) {
+        render_hud_preview(&device, &queue, variant);
+    }
+}
+
+fn render_hud_preview(device: &wgpu::Device, queue: &wgpu::Queue, variant: usize) {
+    let (device, queue) = (device.clone(), queue.clone());
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    // Как окно 1280×800 на экране Retina: 2 физических пикселя на логический.
+    // Ширина строки 2560 · 4 байта кратна 256, как требует копирование текстуры в буфер.
+    let (width, height) = (2560, 1600);
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hud-preview"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let block_textures = BlockTextures::new(&device, &queue);
+    let mut ui = UiRenderer::new(&device, &queue, format, &block_textures);
+    ui.resize(&queue, width, height, 2.0);
+    let mut frame = ui.begin();
+    if variant >= 10 {
+        crate::menu::draw_preview(&mut frame, variant - 10);
+    } else {
+        crate::hud::draw_preview(&mut frame, variant);
+    }
+    ui.upload(&device, &queue, &frame);
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hud-preview-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.35,
+                        g: 0.65,
+                        b: 0.90,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        ui.draw(&mut pass);
+    }
+
+    let bytes_per_row = width * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("hud-preview-readback"),
+        size: (bytes_per_row * height) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("GPU не завершил работу");
+    let pixels = readback.get_mapped_range(..).unwrap().to_vec();
+
+    // Текст должен быть: заметная доля пикселей — белая.
+    let white = pixels
+        .chunks(4)
+        .filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
+        .count();
+    assert!(white > 1000, "белых пикселей {white}");
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("target/hud-preview-{variant}.png"));
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+}
+
+/// Минимальный кодировщик PNG для превью в тестах: RGBA 8 бит, deflate без сжатия.
+/// Сетка всех текстур блоков ×8 на шахматном фоне (видна прозрачность) —
+/// `target/textures-preview.png`. Запуск: `cargo test textures_preview -- --ignored`.
+#[test]
+#[ignore]
+fn textures_preview() {
+    use crate::world::block::TextureId;
+
+    const SIZE: u32 = 16;
+    const ZOOM: u32 = 8;
+    const COLUMNS: u32 = 7;
+    let cell = SIZE * ZOOM + 4;
+    let rows = (TextureId::ALL.len() as u32).div_ceil(COLUMNS);
+    let (width, height) = (COLUMNS * cell, rows * cell);
+
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let light = ((x / 8 + y / 8) % 2) as u8 * 60 + 120;
+            let i = ((y * width + x) * 4) as usize;
+            pixels[i..i + 4].copy_from_slice(&[light, light, light, 255]);
+        }
+    }
+    for (index, texture) in TextureId::ALL.into_iter().enumerate() {
+        let texels = texture_pack::load(
+            std::path::Path::new(texture_pack::TEXTURES_DIR),
+            texture,
+            SIZE,
+        )
+        .unwrap_or_else(|| placeholder_textures::generate(texture, SIZE));
+        let (ox, oy) = (
+            (index as u32 % COLUMNS) * cell,
+            (index as u32 / COLUMNS) * cell,
+        );
+        for y in 0..SIZE * ZOOM {
+            for x in 0..SIZE * ZOOM {
+                let t = (((y / ZOOM) * SIZE + x / ZOOM) * 4) as usize;
+                if texels[t + 3] == 0 {
+                    continue;
+                }
+                let i = (((oy + y) * width + ox + x) * 4) as usize;
+                pixels[i..i + 3].copy_from_slice(&texels[t..t + 3]);
+            }
+        }
+    }
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/textures-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("{}", path.display());
+}
+
+mod png {
+    pub fn encode_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        // Каждая строка изображения начинается с байта фильтра (0 — без фильтра).
+        let mut raw = Vec::with_capacity(pixels.len() + height as usize);
+        for row in pixels.chunks(width as usize * 4) {
+            raw.push(0);
+            raw.extend_from_slice(row);
+        }
+
+        // zlib: заголовок, блоки deflate «без сжатия» по 65535 байт, Adler-32.
+        let mut zlib = vec![0x78, 0x01];
+        let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
+        for (index, block) in blocks.iter().enumerate() {
+            let last = index + 1 == blocks.len();
+            zlib.push(last as u8);
+            let length = block.len() as u16;
+            zlib.extend_from_slice(&length.to_le_bytes());
+            zlib.extend_from_slice(&(!length).to_le_bytes());
+            zlib.extend_from_slice(block);
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut header = Vec::new();
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&height.to_be_bytes());
+        // 8 бит на канал, RGBA, стандартные сжатие, фильтры и без чересстрочности.
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut png, b"IHDR", &header);
+        chunk(&mut png, b"IDAT", &zlib);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = png.len();
+        png.extend_from_slice(kind);
+        png.extend_from_slice(data);
+        let crc = crc32(&png[start..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in bytes {
+            a = (a + byte as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+}

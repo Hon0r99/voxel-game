@@ -4,7 +4,10 @@
 тенями, небом, пост-обработкой и интерфейсом. Приложение только загружает меши и задаёт
 состояние кадра, затем вызывает `render(&camera)`.
 
-**Файлы:** [`src/renderer/mod.rs`](../src/renderer/mod.rs) (`Renderer`, `FrameUniform`, пайплайны мира, превью-тесты) ·
+**Файлы:** [`src/renderer/mod.rs`](../src/renderer/mod.rs) (`Renderer`, `FrameUniform`) ·
+[`frame.rs`](../src/renderer/frame.rs) (`encode_frame`: порядок проходов) ·
+[`pipelines.rs`](../src/renderer/pipelines.rs) (`WorldPipelines`, `ChunkDraws`) ·
+[`tests.rs`](../src/renderer/tests.rs) (проверки пайплайнов, превью) ·
 [`camera.rs`](../src/renderer/camera.rs) (`Camera`, `Frustum`) ·
 [`chunk_pool.rs`](../src/renderer/chunk_pool.rs) (общие буферы, multi-draw) ·
 [`occlusion.rs`](../src/renderer/occlusion.rs) (отсечение пещер) ·

@@ -14,7 +14,7 @@ multi-draw, отбрасывают тени в дальние каскады и 
 [`shaders/lod.wgsl`](../shaders/lod.wgsl) — шейдер плиток ·
 [`shaders/surface.wgsl`](../shaders/surface.wgsl) — общий с `block.wgsl`: `far_terrain_here` (переход), `sample_crisp`, вода ·
 настройки — `lod_horizon`, `lod_detail`, `lod_blend`, `Settings::lod_rings` в [`src/settings.rs`](../src/settings.rs) ·
-связка — `chunk_edge`, `lod_blend`, `State::apply_lod`, `update_world`, `apply_task_results`, клавиша `L` в [`src/app/mod.rs`](../src/app/mod.rs) ·
+связка — `chunk_edge`, `lod_blend`, `State::apply_lod`, `update_world`, `apply_task_results` в [`src/app/mod.rs`](../src/app/mod.rs), клавиша `L` — [`src/app/input.rs`](../src/app/input.rs) ·
 задача — `WorldJob::Lod` в [`src/streaming/jobs.rs`](../src/streaming/jobs.rs)
 
 **Связано:** [world-generation.md](world-generation.md) (`surface_sample`, `tree_boxes`, `structure_boxes`) ·

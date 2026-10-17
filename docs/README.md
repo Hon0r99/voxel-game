@@ -14,7 +14,7 @@
 |----------|-------|
 | [status.md](status.md) | Что сделано, что отложено, известные ограничения, что дальше, версии форматов |
 | [architecture.md](architecture.md) | Слои, потоки, путь данных от генерации до кадра, бюджеты кадра, **все инварианты**, координаты |
-| [app.md](app.md) | `main.rs`, `app/mod.rs`: меню и мир, вход в мир, цикл кадра, `update_world`, ввод, пауза, настройки, творческие клавиши, карта |
+| [app.md](app.md) | `main.rs`, `app/*`: меню и мир, вход в мир, цикл кадра, `update_world`, ввод, пауза, настройки, творческие клавиши, карта |
 | [multiplayer.md](multiplayer.md) | Сервер и клиент: кто чем владеет, цикл сервера, протокол, предсказание, снимки сущностей, TCP, выделенный сервер, решения |
 | [testing-and-tools.md](testing-and-tools.md) | Все тесты, замеры с целями, превью-картинки, переменные окружения, замеры в живой игре |
 
@@ -97,7 +97,7 @@
 
 | Файл | Документ |
 |------|----------|
-| `src/main.rs`, `src/app/mod.rs`, `src/input.rs`, `src/settings.rs`, `src/frame_stats.rs` | [app.md](app.md) |
+| `src/main.rs`, `src/app/mod.rs`, `input.rs`, `chat.rs`, `effects.rs`, `map_screen.rs`, `menu_mode.rs`, `overlay.rs`, `src/input.rs`, `src/settings.rs`, `src/frame_stats.rs` | [app.md](app.md) |
 | `src/app/remote.rs`, `src/server/*`, `src/net/*` | [multiplayer.md](multiplayer.md) |
 | `src/bench.rs`, `src/docs_check.rs` | [testing-and-tools.md](testing-and-tools.md) |
 | `src/tasks.rs`, `src/streaming/mod.rs`, `jobs.rs`, `light_scheduler.rs`, `mesh_scheduler.rs` | [streaming.md](streaming.md) |
@@ -108,7 +108,7 @@
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
 | `src/world/structure.rs`, `src/server/dev.rs`, `assets/structures/` | [structures.md](structures.md) |
-| `src/renderer/mod.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |
+| `src/renderer/mod.rs`, `frame.rs`, `pipelines.rs`, `tests.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [plans/performance.md](plans/performance.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |
 | `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `dynamic_resolution.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |

@@ -7,7 +7,7 @@
 
 **Файлы:** [`src/renderer/ssao.rs`](../src/renderer/ssao.rs) + [`shaders/ssao.wgsl`](../shaders/ssao.wgsl) ·
 `fs_depth`, `surface_color`, `occlusion_at` в [`block.wgsl`](../shaders/block.wgsl) ·
-`BlockPass::Depth` / `depth_prepass` и порядок проходов в [`renderer/mod.rs`](../src/renderer/mod.rs)
+`BlockPass::Depth` / `depth_prepass` и порядок проходов в [`renderer/pipelines.rs`](../src/renderer/pipelines.rs) и [`frame.rs`](../src/renderer/frame.rs)
 
 **Связано:** [renderer.md](renderer.md#порядок-кадра-encode_frame) · [shaders.md](shaders.md) ·
 [renderer-shadows.md](renderer-shadows.md) · [water.md](water.md)

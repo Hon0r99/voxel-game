@@ -9,7 +9,7 @@
 `fs_translucent` / `shade` в [`block.wgsl`](../shaders/block.wgsl) ·
 [`src/renderer/water.rs`](../src/renderer/water.rs) (`SceneCopy`) ·
 `water_normal` в [`surface.wgsl`](../shaders/surface.wgsl) ·
-порядок проходов — `encode_frame` в [`renderer/mod.rs`](../src/renderer/mod.rs)
+порядок проходов — `encode_frame` в [`renderer/frame.rs`](../src/renderer/frame.rs)
 
 **Связано:** [renderer.md](renderer.md#порядок-кадра-encode_frame) · [shaders.md](shaders.md) ·
 [renderer-atmosphere-post.md](renderer-atmosphere-post.md) · [weather.md](weather.md) (дождь)

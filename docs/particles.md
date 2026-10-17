@@ -10,7 +10,7 @@
 
 **Файлы:** [`src/simulation/particles.rs`](../src/simulation/particles.rs) (симуляция, источники) ·
 [`src/renderer/particles.rs`](../src/renderer/particles.rs) + [`shaders/particles.wgsl`](../shaders/particles.wgsl) (отрисовка) ·
-вызовы — [`app/mod.rs`](../src/app/mod.rs) (`update_particles`, `particle_instances`, `break_block`, `update_mining`, `land`, `mob_hearts`) и события сервера в [`app/remote.rs`](../src/app/remote.rs) (`BlockBroken`, `Hearts`, `Puff`)
+вызовы — [`app/effects.rs`](../src/app/effects.rs) (`update_particles`, `particle_instances`, `land`, `mob_hearts`), [`app/mod.rs`](../src/app/mod.rs) (`break_block`, `update_mining`) и события сервера в [`app/remote.rs`](../src/app/remote.rs) (`BlockBroken`, `Hearts`, `Puff`)
 
 **Связано:** [weather.md](weather.md) (брызги дождя) · [renderer.md](renderer.md#порядок-кадра-encode_frame) ·
 [shaders.md](shaders.md) · [simulation.md](simulation.md)

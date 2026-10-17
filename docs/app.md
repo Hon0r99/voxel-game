@@ -4,7 +4,10 @@
 за кадр. Игра в мире — клиент сервера ([multiplayer.md](multiplayer.md)): одиночная игра
 запускает встроенный сервер, сетевая подключается к чужому.
 
-**Файлы:** [`src/main.rs`](../src/main.rs) · [`src/app/mod.rs`](../src/app/mod.rs) ·
+**Файлы:** [`src/main.rs`](../src/main.rs) · [`src/app/mod.rs`](../src/app/mod.rs) (`App`, `State`, цикл кадра) ·
+[`input.rs`](../src/app/input.rs) (ввод в мире) · [`menu_mode.rs`](../src/app/menu_mode.rs) (главное меню) ·
+[`map_screen.rs`](../src/app/map_screen.rs) (экран карты) · [`chat.rs`](../src/app/chat.rs) ·
+[`effects.rs`](../src/app/effects.rs) (руки, модели, частицы, звуки) · [`overlay.rs`](../src/app/overlay.rs) (F3) ·
 [`src/app/remote.rs`](../src/app/remote.rs) (сообщения сервера) ·
 [`src/input.rs`](../src/input.rs) · [`src/settings.rs`](../src/settings.rs) ·
 [`src/frame_stats.rs`](../src/frame_stats.rs)
@@ -145,7 +148,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 Подробно — [lod.md](lod.md).
 
-## Ввод (`input.rs`, обработчики в `app/mod.rs`)
+## Ввод (`input.rs`, обработчики в `app/input.rs`)
 
 `InputState` хранит нажатые WASD/Space/Shift/Control и накопленное движение мыши;
 `movement()` → `MovementInput` (физика не знает о winit); `apply_mouse_look` поворачивает

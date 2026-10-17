@@ -7,7 +7,7 @@
 **Файлы:** [`src/renderer/shadows.rs`](../src/renderer/shadows.rs) (`ShadowMap`, `light_view_projection`) ·
 [`shaders/shadow.wgsl`](../shaders/shadow.wgsl) (выборка, дописывается к `block.wgsl` и `lod.wgsl`) ·
 `vs_shadow`/`fs_shadow` в [`shaders/block.wgsl`](../shaders/block.wgsl) и [`lod.wgsl`](../shaders/lod.wgsl) ·
-проходы — `Renderer::encode_frame` в [`src/renderer/mod.rs`](../src/renderer/mod.rs)
+проходы — `Renderer::encode_frame` в [`src/renderer/frame.rs`](../src/renderer/frame.rs)
 
 **Связано:** [renderer.md](renderer.md) · [lod.md](lod.md) · [renderer-atmosphere-post.md](renderer-atmosphere-post.md) · [shaders.md](shaders.md)
 
