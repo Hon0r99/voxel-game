@@ -121,7 +121,9 @@ finish_load:
 
 ## `LightScheduler`
 
-`dispatch(world, streamer, tasks, budget)`: столбцы из `world.light_dirty_by_distance(center,
+`dispatch(world, streamer, tasks, budget)`: сначала `world.apply_light_edits` — пошаговый
+свет правок блоков в пределах того же бюджета ([world-lighting.md](world-lighting.md#пошаговое-обновление-relightrs));
+затем столбцы из `world.light_dirty_by_distance(center,
 1024)` (ближние первыми) → `mark_light_clean`; если столбец не `is_renderable` — пропуск
 (загрузка соседа пометит его снова); иначе новая ревизия в `in_flight`,
 `LightRegion::gather` (только `Arc`-ссылки — дёшево) и `submit`. Прерывается по бюджету.

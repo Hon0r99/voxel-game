@@ -25,7 +25,8 @@ impl LightScheduler {
         self.in_flight.len()
     }
 
-    /// Разбирает столбцы с устаревшим светом, ближние первыми, в пределах бюджета.
+    /// Сначала обновляет свет правок блоков пошагово (`World::apply_light_edits`), затем
+    /// разбирает столбцы с устаревшим светом, ближние первыми, в пределах бюджета.
     /// Свет считается, только когда загружены все 8 соседей: иначе расчёт был бы неверным;
     /// загрузка недостающего соседа сама пометит столбец заново.
     pub fn dispatch(
@@ -36,6 +37,7 @@ impl LightScheduler {
         budget: Duration,
     ) {
         let started = Instant::now();
+        world.apply_light_edits(|column| self.in_flight.contains_key(&column), budget);
         let center = streamer.center().unwrap_or_default();
 
         for column in world.light_dirty_by_distance(center, DISPATCH_LIMIT) {

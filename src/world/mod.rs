@@ -8,6 +8,7 @@ pub mod map;
 pub mod meshing;
 pub mod noise;
 pub mod raycast;
+mod relight;
 pub mod shape;
 pub mod structure;
 pub mod visibility;
@@ -22,6 +23,11 @@ use glam::{IVec2, IVec3, Vec3};
 use block::BlockId;
 use chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 use lighting::ColumnLight;
+use relight::LightEdit;
+
+/// Больше правок света до очередного `apply_light_edits` — массовая правка (команды
+/// дев-режима): её столбцы пересчитываются целиком в рабочих потоках.
+const MAX_LIGHT_EDITS: usize = 256;
 
 /// Мир по высоте — блоки с `WORLD_MIN_Y` до `WORLD_MAX_Y` (не включая), 384 блока;
 /// блоки вне этого диапазона не хранятся.
@@ -49,6 +55,8 @@ pub struct World {
     /// Небесный свет столбцов — производные данные, как меши.
     light: HashMap<IVec2, Arc<ColumnLight>>,
     light_dirty: HashSet<IVec2>,
+    /// Правки блоков, чей свет обновится пошагово (`apply_light_edits`).
+    light_edits: Vec<LightEdit>,
     /// Клетки, изменённые `set_block`, — сервер рассылает их клиентам. `None` — не нужно
     /// (клиент), иначе копится до `take_changes`.
     changes: Option<Vec<IVec3>>,
@@ -216,7 +224,8 @@ impl World {
             return;
         };
 
-        if chunk.get_local(local) == block {
+        let before = chunk.get_local(local);
+        if before == block {
             return;
         }
         Arc::make_mut(chunk).set_local(local, block);
@@ -225,8 +234,12 @@ impl World {
         }
         self.modified.insert(chunk_pos);
         self.dirty.insert(chunk_pos);
-        // Свет меняется в пределах 15 блоков — это сам столбец и его соседи.
-        self.mark_light_dirty_around(chunk_pos.column());
+        // Свет обновится пошагово; при лавине правок дешевле пересчитать столбцы.
+        if self.light_edits.len() < MAX_LIGHT_EDITS {
+            self.light_edits.push(LightEdit { pos, before });
+        } else {
+            self.mark_light_dirty_around(chunk_pos.column());
+        }
 
         // Блок на границе попадает в рамку мешей соседних чанков, в том числе диагональных
         // (через AO): для каждой оси — смещение 0 и, если блок на краю, ещё ±1.
@@ -306,6 +319,16 @@ impl World {
 
     pub fn mark_light_clean(&mut self, column: IVec2) {
         self.light_dirty.remove(&column);
+    }
+
+    /// Обновляет свет после правок блоков пошагово (`relight`) в пределах `budget`; `busy` —
+    /// столбец, чей свет сейчас считается в рабочем потоке. Вызывает `LightScheduler::dispatch`.
+    pub fn apply_light_edits(&mut self, busy: impl Fn(IVec2) -> bool, budget: std::time::Duration) {
+        if self.light_edits.is_empty() {
+            return;
+        }
+        let edits = std::mem::take(&mut self.light_edits);
+        relight::apply(self, edits, busy, budget);
     }
 
     /// Принимает пересчитанный свет столбца и помечает на перестройку только те чанки,

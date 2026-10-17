@@ -104,7 +104,7 @@
 | `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |
 | `src/storage/mod.rs`, `src/storage/format.rs` | [storage.md](storage.md) |
 | `src/world/mod.rs`, `block.rs`, `chunk.rs`, `shape.rs`, `raycast.rs`, `fixtures.rs` | [world-blocks-chunks.md](world-blocks-chunks.md), [gameplay.md](gameplay.md) |
-| `src/world/lighting.rs` | [world-lighting.md](world-lighting.md) |
+| `src/world/lighting.rs`, `src/world/relight.rs` | [world-lighting.md](world-lighting.md) |
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
 | `src/world/structure.rs`, `src/server/dev.rs`, `assets/structures/` | [structures.md](structures.md) |

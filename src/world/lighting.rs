@@ -25,12 +25,12 @@ const PADDED: usize = CHUNK_SIZE + 2;
 /// Каждый байт — оба канала: младшие 4 бита — небо, старшие — свет от блоков.
 /// Хранится по секциям высотой в чанк: однородная секция (открытое небо над рельефом,
 /// темнота в толще камня) — один байт.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ColumnLight {
     sections: Box<[SectionLight]>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum SectionLight {
     Uniform(u8),
     /// `CHUNK_SIZE` слоёв `PADDED × PADDED` в порядке `y, z, x`.
@@ -106,6 +106,36 @@ impl ColumnLight {
             SectionLight::Uniform(value) => *value,
             SectionLight::Data(data) => {
                 data[((y % CHUNK_SIZE) * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize]
+            }
+        }
+    }
+
+    /// Меняет свет клетки (координаты как у `packed`, `y` — в пределах мира); однородная
+    /// секция становится данными.
+    pub(super) fn set(&mut self, x: i32, y: i32, z: i32, value: u8) {
+        let y = (y - WORLD_MIN_Y) as usize;
+        let section = &mut self.sections[y / CHUNK_SIZE];
+        if let SectionLight::Uniform(uniform) = *section {
+            if uniform == value {
+                return;
+            }
+            *section = SectionLight::Data(vec![uniform; SECTION_LEN].into());
+        }
+        if let SectionLight::Data(data) = section {
+            data[((y % CHUNK_SIZE) * PADDED + (z + 1) as usize) * PADDED + (x + 1) as usize] = value;
+        }
+    }
+
+    /// Секции с одинаковым светом в мировых высотах `ys` снова хранятся одним байтом — как
+    /// после `from_layers`.
+    pub(super) fn compact(&mut self, ys: std::ops::RangeInclusive<i32>) {
+        let first = (*ys.start() - WORLD_MIN_Y) as usize / CHUNK_SIZE;
+        let last = (*ys.end() - WORLD_MIN_Y) as usize / CHUNK_SIZE;
+        for section in &mut self.sections[first..=last] {
+            if let SectionLight::Data(data) = section
+                && data.iter().all(|&v| v == data[0])
+            {
+                *section = SectionLight::Uniform(data[0]);
             }
         }
     }
