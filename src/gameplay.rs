@@ -316,17 +316,17 @@ impl Gameplay {
     }
 
     /// Окно инвентаря закрыто: предмет из руки и содержимое сетки крафта возвращаются
-    /// в инвентарь. Возвращает то, что не поместилось, — сервер роняет это в мир.
+    /// в инвентарь. Возвращает то, что не поместилось, — его выбрасывают в мир.
+    #[must_use]
     pub fn close_inventory(&mut self) -> Vec<ItemStack> {
-        let creative = self.is_creative();
+        self.craft_size = 2;
         let returned: Vec<ItemStack> = self
             .cursor_stack
             .take()
             .into_iter()
             .chain(self.craft_grid.iter_mut().filter_map(Option::take))
             .collect();
-        self.craft_size = 2;
-        if creative {
+        if self.is_creative() {
             return Vec::new();
         }
         returned
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(gameplay.craft_grid[0], None);
 
         // Закрытие окна возвращает всё в инвентарь.
-        assert!(gameplay.close_inventory().is_empty());
+        assert_eq!(gameplay.close_inventory(), []);
         assert_eq!(
             gameplay.inventory.slots[0],
             Some(ItemStack::new(ItemId::PLANKS, 8))
@@ -485,24 +485,24 @@ mod tests {
         let mut gameplay = Gameplay::new(GameMode::Survival, Inventory::default());
         gameplay.inventory.slots =
             [Some(ItemStack::new(ItemId::DIRT, 64)); crate::items::INVENTORY_SLOTS];
-        gameplay.inventory.slots[5] = Some(ItemStack::new(ItemId::PLANKS, 60));
-        gameplay.craft_grid[0] = Some(ItemStack::new(ItemId::PLANKS, 10));
-        gameplay.cursor_stack = Some(ItemStack::new(ItemId::STICK, 3));
-        let mut left = gameplay.close_inventory();
-        left.sort_by_key(|stack| stack.item.0);
+        gameplay.inventory.slots[0] = Some(ItemStack::new(ItemId::PLANKS, 60));
+        gameplay.cursor_stack = Some(ItemStack::new(ItemId::PLANKS, 10));
+        gameplay.craft_grid[3] = Some(ItemStack::new(ItemId::STICK, 2));
         assert_eq!(
-            left,
+            gameplay.close_inventory(),
             [
                 ItemStack::new(ItemId::PLANKS, 6),
-                ItemStack::new(ItemId::STICK, 3)
+                ItemStack::new(ItemId::STICK, 2)
             ]
         );
         assert_eq!(
-            gameplay.inventory.slots[5],
+            gameplay.inventory.slots[0],
             Some(ItemStack::new(ItemId::PLANKS, 64))
         );
-        assert!(gameplay.craft_grid.iter().all(Option::is_none));
-        assert_eq!(gameplay.cursor_stack, None);
+        assert_eq!(
+            (gameplay.cursor_stack, gameplay.craft_grid),
+            (None, [None; 9])
+        );
     }
 
     #[test]

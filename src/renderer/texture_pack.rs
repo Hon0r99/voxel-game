@@ -170,6 +170,10 @@ fn source(texture: TextureId) -> Option<Source> {
         CookedPorkchop => file("cooked_porkchop.png"),
         RawBeef => file("raw_beef.png"),
         CookedBeef => file("cooked_beef.png"),
+        // Баранины и гнилой плоти нет и там — тонированная говядина.
+        RawMutton => tinted("raw_beef.png", [1.05, 1.25, 1.2]),
+        CookedMutton => tinted("cooked_beef.png", [1.12, 1.05, 0.95]),
+        RottenFlesh => tinted("raw_beef.png", [0.75, 1.35, 0.55]),
         // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
         Glass => None,
         // Пород и поверхностей биомов в паке нет — они взяты из других CC-наборов

@@ -98,7 +98,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `mining: Option<Mining>` | `.mined(m)`, `.of(..)` | Прочность, ускоряющий инструмент, нужный уровень (`pickaxe`, `pickaxe_optional`, `axe`, `shovel`, `by_hand`, `INSTANT`; общие `MINE_*` — для полного блока и полублока, `Mining::half`); `None` — не ломается | `gameplay::break_time`, `harvestable`, `block_wear` |
 | `loot: [Loot; 2]` | `.drops(l)`, `.drops_two(a, b)` | До двух независимых выпадений: `Itself` (предмет `base()`), `Nothing`, `Item { item, min, max }`, `Rare { item, one_in }` | `items::block_loot` |
 | `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
-| `contact: Option<Contact>` | `.contact(damage, interval)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с, кактус 1 за 0.5 с (вплотную) | `body_contact` → `Vitals`, мобы |
+| `contact: Option<Contact>` | `.contact(damage, interval, fire)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с (огонь — жарит добычу мобов), кактус 1 за 0.5 с (вплотную) | `body_contact` → `Vitals`, мобы |
 | `spread: Option<Spread>` | `.spreads_on_dirt()` | Покров: разрастается на `onto` при свете, гибнет в `decays_to` под непрозрачным или водой (трава, сухая трава) | `simulation::random_ticks` |
 | `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6) | физика игрока |
 | `falls: bool` | `.falls()` | Сыпучий: без опоры падает (песок, красный песок, гравий) | `simulation::falling` |

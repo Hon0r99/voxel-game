@@ -508,39 +508,43 @@ fn buckets_scoop_and_pour_liquid_sources() {
 }
 
 #[test]
-fn survival_cannot_break_liquids_and_closing_full_inventory_drops_leftovers() {
+fn player_cannot_place_block_into_self_and_full_inventory_drops_leftovers() {
     let dir = TempDir::new();
     let mut harness = Harness::new(&dir.0, "Хозяин");
     let (host, welcome) = harness.join("Хозяин");
     harness.wait_loaded(column_at(welcome.position));
+
+    // Игрок стоит на земле; камень по верху земли попал бы ему в ноги.
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x, feet.z);
+    harness.player().position = ground.as_vec3() + glam::Vec3::new(0.5, 1.0, 0.5);
+    let eye = harness.player().eye();
     host.send(ClientMessage::Action {
         seq: 1,
-        action: Action::ToggleMode,
+        action: Action::PickBlock(BlockId::STONE),
     });
-    let feet = welcome.position.floor().as_ivec3();
-    let water = harness.ground(feet.x + 2, feet.z) + IVec3::Y;
-    harness.server.world.set_block(water, BlockId::WATER);
-    harness.step();
-    let player = harness.player();
-    assert_eq!(player.gameplay.mode, GameMode::Survival);
-    player.position = water.as_vec3() + glam::Vec3::new(-1.5, 0.0, 0.5);
-
-    // Подделанное клиентом «сломать воду» в выживании не проходит.
     host.send(ClientMessage::Action {
         seq: 2,
-        action: Action::Break(water),
+        action: Action::Use(Aim {
+            eye,
+            forward: glam::Vec3::NEG_Y,
+            block: Some((ground, IVec3::Y)),
+        }),
     });
     harness.wait(&host, |message| match message {
         ServerMessage::Ack { seq: 2, .. } => Some(()),
         _ => None,
     });
-    assert_eq!(harness.server.world.block(water), BlockId::WATER);
+    assert_ne!(
+        harness.server.world.block(ground + IVec3::Y),
+        BlockId::STONE
+    );
 
-    // Инвентарь полон: не влезшее из сетки крафта выпадает, а не пропадает.
+    // Полный инвентарь в выживании: предмет из руки при закрытии окна выпадает в мир.
     let player = harness.player();
+    player.gameplay.mode = GameMode::Survival;
     player.gameplay.inventory.slots = [Some(ItemStack::new(ItemId::DIRT, 64)); 36];
-    player.gameplay.craft_grid[0] = Some(ItemStack::new(ItemId::DIAMOND, 3));
-    let items_before = harness.server.entities.items.len();
+    player.gameplay.cursor_stack = Some(ItemStack::new(ItemId::STICK, 3));
     host.send(ClientMessage::Action {
         seq: 3,
         action: Action::CloseInventory,
@@ -549,9 +553,85 @@ fn survival_cannot_break_liquids_and_closing_full_inventory_drops_leftovers() {
         ServerMessage::Ack { seq: 3, .. } => Some(()),
         _ => None,
     });
-    let dropped: Vec<ItemStack> = harness.server.entities.items[items_before..]
-        .iter()
-        .map(|item| item.stack)
-        .collect();
-    assert_eq!(dropped, [ItemStack::new(ItemId::DIAMOND, 3)]);
+    assert!(
+        harness
+            .server
+            .entities
+            .items
+            .iter()
+            .any(|item| item.stack == ItemStack::new(ItemId::STICK, 3))
+    );
+}
+
+#[test]
+fn crafting_table_closes_when_player_walks_away() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x, feet.z);
+    let table = ground + IVec3::new(2, 1, 0);
+    harness
+        .server
+        .world
+        .set_block(table, BlockId::CRAFTING_TABLE);
+    let player = harness.player();
+    player.gameplay.mode = GameMode::Survival;
+    player.position = ground.as_vec3() + glam::Vec3::new(0.5, 1.0, 0.5);
+    let eye = player.eye();
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Use(Aim {
+            eye,
+            forward: glam::Vec3::X,
+            block: Some((table, IVec3::NEG_X)),
+        }),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 1, .. } => Some(()),
+        _ => None,
+    });
+    let player = harness.player();
+    assert_eq!(player.gameplay.craft_size, 3);
+    player.gameplay.craft_grid[8] = Some(ItemStack::new(ItemId::STICK, 2));
+
+    // Рядом — окно открыто; отошёл на 20 блоков — закрыто, палки вернулись в инвентарь.
+    harness.step();
+    assert_eq!(harness.player().gameplay.craft_size, 3);
+    harness.player().position.x += 20.0;
+    harness.step();
+    let player = harness.player();
+    assert_eq!(player.gameplay.craft_size, 2);
+    assert_eq!(player.gameplay.craft_grid[8], None);
+    assert_eq!(
+        player.gameplay.inventory.slots[0],
+        Some(ItemStack::new(ItemId::STICK, 2))
+    );
+}
+
+#[test]
+fn survival_cannot_break_liquids() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    let feet = welcome.position.floor().as_ivec3();
+    let water = harness.ground(feet.x + 2, feet.z) + IVec3::Y;
+    harness.server.world.set_block(water, BlockId::WATER);
+    let player = harness.player();
+    player.gameplay.mode = GameMode::Survival;
+    player.position = water.as_vec3() + glam::Vec3::new(-1.5, 0.0, 0.5);
+
+    // Подделанное клиентом «сломать воду» в выживании не проходит.
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Break(water),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 1, .. } => Some(()),
+        _ => None,
+    });
+    assert_eq!(harness.server.world.block(water), BlockId::WATER);
 }

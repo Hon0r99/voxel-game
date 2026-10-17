@@ -149,7 +149,10 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::RawPorkchop
         | TextureId::CookedPorkchop
         | TextureId::RawBeef
-        | TextureId::CookedBeef => item_icon(texture, x, y),
+        | TextureId::CookedBeef
+        | TextureId::RawMutton
+        | TextureId::CookedMutton
+        | TextureId::RottenFlesh => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -843,12 +846,18 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         TextureId::RawPorkchop
         | TextureId::CookedPorkchop
         | TextureId::RawBeef
-        | TextureId::CookedBeef => {
+        | TextureId::CookedBeef
+        | TextureId::RawMutton
+        | TextureId::CookedMutton
+        | TextureId::RottenFlesh => {
             // Кусок мяса: овал с полосой жира и косточкой; цвет — по виду и прожарке.
             let (meat_color, fat_color) = match texture {
                 TextureId::RawPorkchop => ([230, 120, 125], [250, 220, 215]),
                 TextureId::RawBeef => ([190, 40, 40], [240, 200, 190]),
                 TextureId::CookedBeef => ([110, 60, 35], [200, 150, 100]),
+                TextureId::RawMutton => ([200, 70, 75], [235, 225, 205]),
+                TextureId::CookedMutton => ([125, 70, 40], [215, 175, 125]),
+                TextureId::RottenFlesh => ([120, 95, 55], [95, 120, 60]),
                 _ => ([150, 85, 45], [225, 180, 120]),
             };
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);

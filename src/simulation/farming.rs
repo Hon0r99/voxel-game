@@ -55,14 +55,37 @@ fn farmland_for(world: &World, pos: IVec3) -> BlockId {
     BlockId::FARMLAND.with(Wet(water_near(world, pos)))
 }
 
-/// Вспахать землю в `pos`, если над ней пусто. `true` — получилось.
-pub fn till(world: &mut World, pos: IVec3) -> bool {
-    if !tillable(world.block(pos)) || world.block(pos + IVec3::Y) != BlockId::AIR {
-        return false;
+/// Вспаханная клетка и срезанная над ней трава (её добыча выпадает).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tilled {
+    pub soil: IVec3,
+    pub cut: Option<BlockId>,
+}
+
+/// Над землёй можно пахать: пусто или заменяемая трава (не вода, не цветок).
+fn clear_above(block: BlockId) -> bool {
+    block == BlockId::AIR || (block.is_replaceable() && block.liquid().is_none())
+}
+
+/// Вспахать землю в `pos` или под травой в `pos`, если над землёй пусто или трава —
+/// она срезается. `None` — пахать нельзя.
+pub fn till(world: &mut World, pos: IVec3) -> Option<Tilled> {
+    let soil = if tillable(world.block(pos)) {
+        pos
+    } else {
+        pos - IVec3::Y
+    };
+    let above = world.block(soil + IVec3::Y);
+    if !tillable(world.block(soil)) || !clear_above(above) {
+        return None;
     }
-    let farmland = farmland_for(world, pos);
-    world.set_block(pos, farmland);
-    true
+    let cut = (above != BlockId::AIR).then_some(above);
+    if cut.is_some() {
+        world.set_block(soil + IVec3::Y, BlockId::AIR);
+    }
+    let farmland = farmland_for(world, soil);
+    world.set_block(soil, farmland);
+    Some(Tilled { soil, cut })
 }
 
 /// Посадить `crop` на пашню в `farmland`. `true` — получилось.
@@ -212,25 +235,43 @@ mod tests {
     fn hoe_tills_open_ground_and_water_makes_it_wet() {
         let mut world = field();
         let dry = IVec3::new(-6, 0, -6);
-        assert!(till(&mut world, dry));
+        assert!(till(&mut world, dry).is_some());
         assert_eq!(world.block(dry), BlockId::FARMLAND);
 
         world.set_block(IVec3::new(3, 0, 0), BlockId::WATER);
         let wet = IVec3::new(0, 0, 0);
-        assert!(till(&mut world, wet));
+        assert!(till(&mut world, wet).is_some());
         assert_eq!(world.block(wet), BlockId::FARMLAND_WET);
 
-        // Под блоком и не на земле — нельзя.
+        // Под блоком, под цветком и не на земле — нельзя.
         world.set_block(IVec3::new(1, 1, 1), BlockId::STONE);
-        assert!(!till(&mut world, IVec3::new(1, 0, 1)));
-        assert!(!till(&mut world, IVec3::new(1, 1, 1)));
+        assert_eq!(till(&mut world, IVec3::new(1, 0, 1)), None);
+        assert_eq!(till(&mut world, IVec3::new(1, 1, 1)), None);
+        world.set_block(IVec3::new(2, 1, 2), BlockId::YELLOW_FLOWER);
+        assert_eq!(till(&mut world, IVec3::new(2, 0, 2)), None);
+
+        // Трава срезается — и по клику на землю, и по клику на саму траву.
+        let soil = IVec3::new(-3, 0, -3);
+        for clicked in [soil, soil + IVec3::Y] {
+            world.set_block(soil, BlockId::GRASS);
+            world.set_block(soil + IVec3::Y, BlockId::TALL_GRASS);
+            assert_eq!(
+                till(&mut world, clicked),
+                Some(Tilled {
+                    soil,
+                    cut: Some(BlockId::TALL_GRASS)
+                })
+            );
+            assert_eq!(world.block(soil + IVec3::Y), BlockId::AIR);
+            assert!(world.block(soil).is_farmland());
+        }
     }
 
     #[test]
     fn seeds_go_only_on_farmland() {
         let mut world = field();
         assert!(!plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING));
-        till(&mut world, IVec3::ZERO);
+        till(&mut world, IVec3::ZERO).unwrap();
         assert!(plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING));
         assert_eq!(world.block(IVec3::Y), BlockId::WHEAT_SEEDLING);
         assert!(!plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING));
@@ -239,7 +280,7 @@ mod tests {
     #[test]
     fn wheat_grows_in_light_faster_when_wet_and_stops_when_ripe() {
         let mut world = field();
-        till(&mut world, IVec3::ZERO);
+        till(&mut world, IVec3::ZERO).unwrap();
         plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING);
         let crop = IVec3::Y;
         let dry_chance = TICK / STAGE_SECONDS_DRY;
@@ -268,7 +309,7 @@ mod tests {
     fn farmland_dries_without_water() {
         let mut world = field();
         world.set_block(IVec3::new(2, 0, 0), BlockId::WATER);
-        till(&mut world, IVec3::ZERO);
+        till(&mut world, IVec3::ZERO).unwrap();
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND_WET);
         world.set_block(IVec3::new(2, 0, 0), BlockId::DIRT);
         let mut farming = Farming::new(1);

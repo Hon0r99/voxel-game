@@ -260,6 +260,10 @@ impl State {
             self.player.flying = false;
             self.player.noclip = false;
         }
+        // Сервер закрыл верстак (сломан или игрок отошёл) — окно закрывается.
+        let table_closed = self.screen == Screen::Inventory
+            && self.gameplay.craft_size == 3
+            && state.craft_size == 2;
         self.gameplay.mode = state.mode;
         if self.gameplay.inventory.selected != state.inventory.selected {
             self.selection_changed = Instant::now();
@@ -271,6 +275,9 @@ impl State {
         self.vitals.health = state.health;
         self.vitals.food = state.food;
         self.vitals.air = state.air;
+        if table_closed {
+            self.set_screen(Screen::Playing);
+        }
         if state.dead && self.screen != Screen::Dead {
             self.set_screen(Screen::Dead);
         } else if !state.dead && self.screen == Screen::Dead {

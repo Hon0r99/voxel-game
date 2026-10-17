@@ -32,6 +32,7 @@ pub fn smelting_result(item: ItemId) -> Option<ItemId> {
         ItemId::GOLD_ORE => ItemId::GOLD_INGOT,
         ItemId::RAW_PORKCHOP => ItemId::COOKED_PORKCHOP,
         ItemId::RAW_BEEF => ItemId::COOKED_BEEF,
+        ItemId::RAW_MUTTON => ItemId::COOKED_MUTTON,
         ItemId::SAND => ItemId::GLASS,
         ItemId::COBBLESTONE => ItemId::STONE,
         _ => return None,

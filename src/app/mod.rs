@@ -1006,8 +1006,8 @@ impl State {
     /// Пауза одиночной игры останавливает сервер (сетевую — нет).
     fn set_screen(&mut self, screen: Screen) {
         if self.screen == Screen::Inventory && screen != Screen::Inventory {
-            // Не влезшее в инвентарь выронит сервер.
-            self.gameplay.close_inventory();
+            // Не поместившееся выбрасывает сервер, предмет придёт снимком.
+            let _ = self.gameplay.close_inventory();
             self.open_container = None;
             self.container = None;
             self.act(Action::CloseInventory);

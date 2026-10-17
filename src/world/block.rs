@@ -241,11 +241,14 @@ pub enum TextureId {
     DiamondChestplate,
     DiamondLeggings,
     DiamondBoots,
+    RawMutton,
+    CookedMutton,
+    RottenFlesh,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 166] = [
+    pub const ALL: [TextureId; 169] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -412,6 +415,9 @@ impl TextureId {
         TextureId::DiamondChestplate,
         TextureId::DiamondLeggings,
         TextureId::DiamondBoots,
+        TextureId::RawMutton,
+        TextureId::CookedMutton,
+        TextureId::RottenFlesh,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -1418,11 +1424,13 @@ impl Loot {
     }
 }
 
-/// Урон касанием (лава, огонь костра): `damage` раз в `interval` секунд, первый — сразу.
+/// Урон касанием (лава, огонь костра, кактус): `damage` раз в `interval` секунд, первый — сразу.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Contact {
     pub damage: f32,
     pub interval: f32,
+    /// Огонь: животное, погибшее от него, роняет жареное мясо.
+    pub fire: bool,
 }
 
 impl Contact {
@@ -1574,8 +1582,12 @@ impl BlockDef {
         self
     }
 
-    const fn contact(mut self, damage: f32, interval: f32) -> Self {
-        self.contact = Some(Contact { damage, interval });
+    const fn contact(mut self, damage: f32, interval: f32, fire: bool) -> Self {
+        self.contact = Some(Contact {
+            damage,
+            interval,
+            fire,
+        });
         self
     }
 
@@ -1788,7 +1800,7 @@ impl BlockDef {
     const fn lava(level: u8, falling: bool) -> Self {
         let mut def = Self::uniform("Лава", TextureId::Lava)
             .replaceable()
-            .contact(4.0, 0.5)
+            .contact(4.0, 0.5, true)
             .family(&LAVA_FAMILY);
         def.solid = false;
         def.targetable = false;
@@ -1834,7 +1846,7 @@ impl BlockDef {
         ]);
         if lit {
             def.light_emission = 15;
-            def.contact(1.0, 1.0)
+            def.contact(1.0, 1.0, true)
         } else {
             def
         }
@@ -2005,7 +2017,7 @@ static BLOCKS: [BlockDef; 188] = [
         TextureId::CactusTop,
     )
     .of(Material::Plant, by_hand(0.4))
-    .contact(1.0, 0.5),
+    .contact(1.0, 0.5, false),
     BlockDef::grass_plant("Высокая трава", TextureId::TallGrass),
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),

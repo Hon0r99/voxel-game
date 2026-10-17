@@ -203,6 +203,8 @@ struct ServerPlayer {
     bed: Option<IVec3>,
     sleep: Option<Sleep>,
     open_container: Option<IVec3>,
+    /// Верстак, у которого открыта сетка 3×3.
+    crafting_table: Option<IVec3>,
     paused: bool,
     /// Последнее выполненное действие.
     ack: u32,
@@ -240,6 +242,7 @@ impl ServerPlayer {
             bed: record.bed,
             sleep: None,
             open_container: None,
+            crafting_table: None,
             paused: false,
             ack: 0,
             teleport: 0,
@@ -287,11 +290,11 @@ impl ServerPlayer {
         self.body().eye_position()
     }
 
-    /// Куда смотрит игрок (как `Camera::forward`).
-    fn look_direction(&self) -> Vec3 {
+    /// Направление взгляда по углам из последнего `Move` (как у камеры клиента).
+    fn look(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        Vec3::new(cos_pitch * sin_yaw, sin_pitch, -cos_pitch * cos_yaw)
+        Vec3::new(sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch)
     }
 
     fn view(&self) -> PlayerView {
@@ -590,7 +593,10 @@ impl Server {
         let Some(mut player) = connection.player else {
             return;
         };
-        self.close_inventory(&mut player);
+        // Не поместившееся в инвентарь остаётся в мире, а не пропадает.
+        for stack in player.gameplay.close_inventory() {
+            self.throw_stack(&player, stack, player.look());
+        }
         self.store_player(&player);
         tracing::info!(name = %player.name, "Игрок вышел");
         self.send(Target::All, ServerMessage::PlayerLeft(player.id));
@@ -957,6 +963,7 @@ impl Server {
                 dt,
             );
             self.update_players(dt);
+            self.close_far_crafting();
             self.update_blocks(dt);
             self.update_entities(dt);
             self.update_mobs(dt);
@@ -1064,6 +1071,26 @@ impl Server {
         }
     }
 
+    /// Верстак сломан или игрок отошёл от него — окно закрывается: сетка возвращается в
+    /// инвентарь (остаток выпадает), клиент по `craft_size` 2 закрывает окно сам.
+    fn close_far_crafting(&mut self) {
+        self.for_each_player(|server, player| {
+            let Some(table) = player.crafting_table else {
+                return;
+            };
+            let center = table.as_vec3() + Vec3::splat(0.5);
+            if server.world.block(table) == crate::world::block::BlockId::CRAFTING_TABLE
+                && center.distance(player.eye()) <= actions::CONTAINER_RANGE
+            {
+                return;
+            }
+            player.crafting_table = None;
+            for stack in player.gameplay.close_inventory() {
+                server.throw_stack(player, stack, player.look());
+            }
+        });
+    }
+
     /// Встать с кровати: на её выход, если она цела.
     fn wake(&mut self, player: &mut ServerPlayer, slept: bool) {
         let Some(sleep) = player.sleep.take() else {
@@ -1096,6 +1123,7 @@ impl Server {
         player.dead = true;
         self.wake(player, false);
         player.open_container = None;
+        player.crafting_table = None;
         let position = player.position + Vec3::Y;
         for stack in player.gameplay.take_all_items() {
             self.drop_item(position, stack, Vec3::Y * 4.0);
@@ -1427,8 +1455,13 @@ impl Server {
                 }
             }
 
+            // Сломан или игрок отошёл — закрывается и у клиента.
+            let eye = player.eye();
             let open = player
                 .open_container
+                .filter(|pos| {
+                    (pos.as_vec3() + Vec3::splat(0.5)).distance(eye) <= actions::CONTAINER_RANGE
+                })
                 .and_then(|pos| Some((pos, containers.get(pos)?.clone())));
             if player.open_container.is_some() && open.is_none() {
                 player.open_container = None;

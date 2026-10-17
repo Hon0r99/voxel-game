@@ -8,7 +8,8 @@ use super::{
     player::{Collision, body_contact, body_current, body_touches, move_body},
 };
 use crate::{
-    items::{ItemId, ItemStack},
+    containers::smelting_result,
+    items::{ItemId, ItemKind, ItemStack},
     net::protocol::MobView,
     world::{
         WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, lighting,
@@ -47,6 +48,8 @@ const FEED_GROWTH: f32 = 0.1;
 /// Пару ищут в этом радиусе, потомство появляется, когда пара сошлась ближе `BREED_DISTANCE`.
 const PARTNER_RANGE: f32 = 8.0;
 const BREED_DISTANCE: f32 = 1.4;
+/// Сколько секунд моб горит после касания огня.
+const BURN_TIME: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
@@ -102,14 +105,18 @@ impl MobKind {
         }
     }
 
-    /// Добыча с убитого: мясо 1–3, шерсть; с коровы ещё 0–2 кожи.
+    /// Добыча с убитого: мясо 1–3 (баранины 1–2) и шерсть; с коровы ещё 0–2 кожи, с зомби —
+    /// 0–2 гнилой плоти.
     fn drops(self, rng: &mut SplitMix64) -> Vec<ItemStack> {
         match self {
             Self::Pig => vec![ItemStack::new(
                 ItemId::RAW_PORKCHOP,
                 1 + (rng.next() % 3) as u8,
             )],
-            Self::Sheep => vec![ItemStack::new(ItemId::WOOL, 1)],
+            Self::Sheep => vec![
+                ItemStack::new(ItemId::WOOL, 1),
+                ItemStack::new(ItemId::RAW_MUTTON, 1 + (rng.next() % 2) as u8),
+            ],
             Self::Cow => {
                 let beef = ItemStack::new(ItemId::RAW_BEEF, 1 + (rng.next() % 3) as u8);
                 let leather = (rng.next() % 3) as u8;
@@ -117,7 +124,13 @@ impl MobKind {
                     .chain((leather > 0).then(|| ItemStack::new(ItemId::LEATHER, leather)))
                     .collect()
             }
-            Self::Zombie => Vec::new(),
+            Self::Zombie => {
+                let flesh = (rng.next() % 3) as u8;
+                (flesh > 0)
+                    .then(|| ItemStack::new(ItemId::ROTTEN_FLESH, flesh))
+                    .into_iter()
+                    .collect()
+            }
         }
     }
 }
@@ -149,6 +162,8 @@ pub struct Mob {
     /// Пока больше нуля, животное накормлено и ищет пару.
     pub love: f32,
     breed_cooldown: f32,
+    /// Пока больше нуля, моб горит (касался лавы или огня): мясо с него выпадает жареным.
+    on_fire: f32,
     /// Прирученное (кормленое или рождённое у игрока): не исчезает вдали и сохраняется.
     pub persistent: bool,
 }
@@ -173,6 +188,7 @@ impl Mob {
             age: 0.0,
             love: 0.0,
             breed_cooldown: 0.0,
+            on_fire: 0.0,
             persistent: false,
         }
     }
@@ -403,8 +419,12 @@ impl Mobs {
                 mob.physics(world, wish, step);
                 remaining -= step;
             }
+            mob.on_fire = (mob.on_fire - dt).max(0.0);
             if let Some(contact) = body_contact(world, mob.position, mob.size()) {
                 mob.health -= contact.rate() * dt;
+                if contact.fire {
+                    mob.on_fire = BURN_TIME;
+                }
             }
         }
         self.breed(&mut events);
@@ -413,7 +433,14 @@ impl Mobs {
         self.list.retain(|mob| {
             if mob.health <= 0.0 {
                 if !mob.is_baby() {
-                    for stack in mob.kind.drops(rng) {
+                    for mut stack in mob.kind.drops(rng) {
+                        // Мясо погибшего в огне — жареное, шерсть и кожа как есть.
+                        if mob.on_fire > 0.0
+                            && let Some(cooked) = smelting_result(stack.item)
+                            && matches!(cooked.def().kind, ItemKind::Food(_))
+                        {
+                            stack.item = cooked;
+                        }
                         events.drops.push((mob.position + Vec3::Y * 0.5, stack));
                     }
                 }
@@ -578,6 +605,13 @@ impl Mobs {
             around.x + (angle.cos() * distance) as i32,
             around.z + (angle.sin() * distance) as i32,
         );
+        // Кольцо отсчитано от одного игрока, а рядом может стоять другой: не на глазах ни у кого.
+        let spot = Vec2::new(column.x as f32 + 0.5, column.y as f32 + 0.5);
+        if context.players.iter().any(|(other, _)| {
+            spot.distance(Vec2::new(other.x, other.z)) < SPAWN_MIN_DISTANCE as f32
+        }) {
+            return;
+        }
 
         // Животные — на поверхности, на траве под открытым небом, группами одного вида.
         // Прирученные в предел не входят.
@@ -900,6 +934,45 @@ mod tests {
     }
 
     #[test]
+    fn mobs_do_not_spawn_next_to_another_player() {
+        // Тёмный каменный пол 128×128: ночью на нём появляются зомби.
+        let mut world = World::default();
+        for z in -64..64 {
+            for x in -64..64 {
+                world.set_block(IVec3::new(x, 10, z), BlockId::STONE);
+            }
+        }
+        for cz in -4..4 {
+            for cx in -4..4 {
+                let column = IVec2::new(cx, cz);
+                let light =
+                    lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        let mut mobs = Mobs::new(3);
+        // Второй игрок — на кольце появления первого.
+        let players = [
+            (Vec3::new(-20.0, 11.0, 0.5), true),
+            (Vec3::new(20.0, 11.0, 0.5), true),
+        ];
+        let context = MobContext {
+            players: &players,
+            daylight: 0.0,
+        };
+        for _ in 0..400 {
+            mobs.try_spawn(&world, players[0].0, context);
+        }
+        assert!(!mobs.list.is_empty());
+        for mob in &mobs.list {
+            for (player, _) in players {
+                let distance = mob.position.with_y(0.0).distance(player.with_y(0.0));
+                assert!(distance >= 23.0, "моб в {distance} блоках от игрока");
+            }
+        }
+    }
+
+    #[test]
     fn killed_pig_drops_meat_and_disappears() {
         let world = floor_world();
         let mut mobs = Mobs::new(1);
@@ -918,6 +991,56 @@ mod tests {
         let events = mobs.update(&world, 1.0 / 60.0, context);
         assert!(mobs.list.is_empty());
         assert_eq!(events.drops[0].1.item, ItemId::RAW_PORKCHOP);
+    }
+
+    #[test]
+    fn sheep_drop_mutton_and_zombies_rotten_flesh() {
+        let mut rng = SplitMix64(5);
+        for _ in 0..30 {
+            let sheep = MobKind::Sheep.drops(&mut rng);
+            assert_eq!(sheep[0], ItemStack::new(ItemId::WOOL, 1));
+            assert!(matches!(
+                sheep[1],
+                ItemStack {
+                    item: ItemId::RAW_MUTTON,
+                    count: 1..=2,
+                    ..
+                }
+            ));
+        }
+        let zombies: Vec<_> = (0..30).map(|_| MobKind::Zombie.drops(&mut rng)).collect();
+        assert!(
+            zombies
+                .iter()
+                .flatten()
+                .all(|stack| stack.item == ItemId::ROTTEN_FLESH)
+        );
+        assert!(zombies.iter().any(Vec::is_empty) && zombies.iter().any(|drop| !drop.is_empty()));
+    }
+
+    #[test]
+    fn animals_killed_by_fire_drop_cooked_meat_and_by_cactus_raw() {
+        for (block, meat) in [
+            (BlockId::LAVA, ItemId::COOKED_PORKCHOP),
+            (BlockId::CACTUS, ItemId::RAW_PORKCHOP),
+        ] {
+            let mut world = floor_world();
+            world.set_block(IVec3::new(1, 11, 0), block);
+            let mut mobs = Mobs::new(1);
+            mobs.spawn_timer = f32::MAX;
+            let mut pig = Mob::new(MobKind::Pig, Vec3::new(0.5, 11.0, 0.5));
+            pig.health = 0.5;
+            // Вплотную к блоку: тело касается его боком.
+            pig.position.x = 1.0 - MobKind::Pig.size().0 - 0.01;
+            mobs.list.push(pig);
+            let players = [(Vec3::new(0.5, 11.0, 5.0), true)];
+            let mut drops = Vec::new();
+            for _ in 0..40 {
+                drops.extend(mobs.update(&world, 0.05, day(&players)).drops);
+            }
+            assert!(mobs.list.is_empty(), "{block:?}");
+            assert_eq!(drops[0].1.item, meat);
+        }
     }
 
     #[test]
