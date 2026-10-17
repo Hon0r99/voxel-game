@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use glam::IVec3;
 
@@ -10,7 +7,7 @@ use super::{
     jobs::{WorldJob, WorldTasks, job_priority},
 };
 use crate::world::{
-    World,
+    CoordMap, World,
     chunk::ChunkPos,
     meshing::{self, DECOR_RADIUS, NeighborhoodSnapshot},
     visibility::ChunkVisibility,
@@ -23,7 +20,7 @@ const DISPATCH_LIMIT: usize = 2048;
 #[derive(Default)]
 pub struct MeshScheduler {
     /// Последняя отправленная ревизия для каждого чанка, чей меш ещё строится.
-    in_flight: HashMap<ChunkPos, u64>,
+    in_flight: CoordMap<ChunkPos, u64>,
     next_revision: u64,
 }
 

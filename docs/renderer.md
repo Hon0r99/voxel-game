@@ -7,6 +7,7 @@
 **Файлы:** [`src/renderer/mod.rs`](../src/renderer/mod.rs) (`Renderer`, `FrameUniform`, пайплайны мира, превью-тесты) ·
 [`camera.rs`](../src/renderer/camera.rs) (`Camera`, `Frustum`) ·
 [`chunk_pool.rs`](../src/renderer/chunk_pool.rs) (общие буферы, multi-draw) ·
+[`cull_regions.rs`](../src/renderer/cull_regions.rs) (регионы отсечения пирамидой) ·
 [`occlusion.rs`](../src/renderer/occlusion.rs) (отсечение пещер) ·
 [`gpu_timer.rs`](../src/renderer/gpu_timer.rs) (время GPU)
 
@@ -40,7 +41,9 @@
   direct_light(sun_angle) → направление, сила, цвет; prepare_shafts
   shadows.plan(...) → какие каскады перерисовать; запись FrameUniform (+ буферы каскадов)
   sky.prepare, items.prepare (и hand_buffer), weather.prepare, particles.prepare, models.prepare, clouds.prepare
-  occlusion.update(чанк камеры) → frustum ∩ reachable → visible
+  cull_regions.classify(frustum и каждый перерисовываемый каскад) → положение регионов
+  occlusion.update(чанк камеры) → frustum ∩ reachable → visible (порядок чанков — порядок
+      `chunk_meshes`, проверка по региону, поштучно — только в регионах на границе)
   аргументы отрисовки (подряд в одном буфере): основной проход (видимые стороны + вырезанное,
   декор), проход глубины (сплошное вне полосы LOD | остальное), translucent (от дальних к
   ближним), тени каскадов (стороны к светилу | вырезанное)
@@ -160,6 +163,21 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 - `Frustum::from_view_projection` (Gribb–Hartmann для глубины `[0, w]`),
   `intersects_aabb` — консервативно. `without_near_plane` — для каскадов теней: затеняющее
   перед коробкой света тоже рисуется (его глубина прижата, `shadows::primitive`).
+- `classify_aabb` → `Cull` (`Outside` / `Partial` / `Inside`) по тем же плоскостям и
+  сравнениям: `Outside` и `Inside` верны для любой вложенной коробки, `Cull::admits` берёт
+  поштучную проверку только у `Partial`.
+
+## Регионы отсечения (`cull_regions.rs`)
+
+Каждый кадр чанки проверяются пирамидой камеры и каждым перерисовываемым каскадом теней —
+до пяти проверок 23 тыс. чанков при дальности 32. `CullRegions` группирует меши чанков в
+квадраты `CULL_REGION` = 8 × 8 столбцов с общей коробкой по высоте (секции с мешами;
+коробка только растёт, пока регион не опустеет; опустевшие номера переиспользуются).
+`GpuChunkMesh::region` — номер региона, `classify` пишет положение всех регионов
+относительно пирамиды в `Renderer::region_cull` ([0] — камера, [1 + k] — каскад k), и
+`is_visible_in` проверяет чанк сам, только если его регион пересекает границу. Ответ тот же,
+что у поштучной проверки, обход идёт по `chunk_meshes` в прежнем порядке — списки отрисовок
+не меняются (`regions_match_per_chunk_test`).
 
 ## `ChunkPool`: общие буферы и multi-draw
 
@@ -188,9 +206,16 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 Стоимость CPU отрисовки — в числе команд прохода (wgpu проигрывает их в `encoder.finish()`),
 поэтому всё сведено к нескольким multi-draw.
 
+Проверка аргументов непрямых отрисовок wgpu (`VALIDATION_INDIRECT_CALL`, по умолчанию включена
+и в release) в игре и `bench_render` выключена (`instance_flags`): она добавляла вычислительный
+проход перед проходами отрисовки и работу CPU на каждую отрисовку, а аргументы пишет только
+сам рендерер (`ChunkPool`, плитки LOD, отсечение по глубине лишь обнуляет `instance_count`) и
+они всегда в границах буферов. Тесты (`headless_device`) проверяют их по-прежнему, в игре
+проверку возвращает `WGPU_VALIDATION_INDIRECT_CALL=1`.
+
 ## `GpuChunkMesh`
 
-`pos`, `slot`, `origin`, диапазоны `opaque`/`translucent`/`decor`, `opaque_parts` (концы
+`pos`, `region` (регион отсечения), `slot`, `origin`, диапазоны `opaque`/`translucent`/`decor`, `opaque_parts` (концы
 порций непрозрачного меша, [world-meshing.md](world-meshing.md#порции-непрозрачного-меша)),
 `decor_built`, `casts_shadow` — есть ли небесный свет на непрозрачных гранях. Чанки без него
 (глубоко под землёй) в проходы теней не идут: без этого дальний каскад рисовал все пещеры мира.
@@ -300,7 +325,8 @@ Apple отметка конца прохода записывается позж
 LOD отсекается), сверка констант WGSL
 (`water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`,
 `shadow_constants_in_shader_match_cascades`), `shaders_and_pipelines_pass_validation`,
-frustum (`without_near_plane_keeps_boxes_before_it`), аллокатор, слияние порций
+frustum (`without_near_plane_keeps_boxes_before_it`), регионы отсечения
+(`regions_match_per_chunk_test`, `emptied_regions_are_reused`), аллокатор, слияние порций
 (`parts_merge_across_small_gaps_only`), выбор сторон (`chunk_sides_face_the_viewer_and_the_light`),
 `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
 текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `hud_preview`,

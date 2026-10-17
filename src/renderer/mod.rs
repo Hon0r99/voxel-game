@@ -5,6 +5,7 @@ mod cloud_volume;
 mod clouds;
 mod cracks;
 mod crosshair;
+mod cull_regions;
 mod dynamic_resolution;
 mod font;
 mod gpu_timer;
@@ -33,12 +34,12 @@ mod weather;
 use biome_tint::BiomeTint;
 pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
-use camera::Frustum;
+use camera::{Cull, Frustum};
 pub use chunk_pool::PoolMemory;
 use chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange, QuadRange};
+use cull_regions::CullRegions;
 
 use std::{
-    collections::HashMap,
     ops::Range,
     sync::Arc,
     time::{Duration, Instant},
@@ -48,7 +49,7 @@ use glam::Vec3;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
-    WORLD_HEIGHT, WORLD_MIN_Y,
+    CoordMap, WORLD_HEIGHT, WORLD_MIN_Y,
     block::Face,
     block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
@@ -343,6 +344,8 @@ fn direct_light(sun_angle: f32) -> (Vec3, f32, Vec3) {
 
 struct GpuChunkMesh {
     pos: ChunkPos,
+    /// Номер региона отсечения (`CullRegions`).
+    region: u32,
     /// Слот смещения чанка в общем буфере.
     slot: u32,
     origin: Vec3,
@@ -368,6 +371,12 @@ impl GpuChunkMesh {
 
     fn is_visible(&self, frustum: &Frustum) -> bool {
         frustum.intersects_aabb(self.origin, self.origin + Vec3::splat(CHUNK_SIZE as f32))
+    }
+
+    /// `is_visible` с ответом по региону, если он целиком внутри или снаружи пирамиды
+    /// (`regions` — `CullRegions::classify` для неё же).
+    fn is_visible_in(&self, frustum: &Frustum, regions: &[Cull]) -> bool {
+        regions[self.region as usize].admits(|| self.is_visible(frustum))
     }
 
     /// Порции непрозрачного меша, видимые из точки `eye`: стороны, повёрнутые к ней хотя бы
@@ -540,7 +549,11 @@ pub struct Renderer {
     chunk_pool: ChunkPool,
     /// Меши чанков плотным массивом (обход каждый кадр) и индекс в нём по позиции.
     chunk_meshes: Vec<GpuChunkMesh>,
-    chunk_index: HashMap<ChunkPos, usize>,
+    chunk_index: CoordMap<ChunkPos, usize>,
+    /// Регионы чанков для отсечения пирамидой камеры и каскадов (`GpuChunkMesh::region`).
+    cull_regions: CullRegions,
+    /// Положение регионов относительно пирамиды камеры и каждого каскада в этом кадре.
+    region_cull: [Vec<Cull>; 1 + CASCADE_COUNT],
     /// Какие чанки вообще могут быть видны из чанка камеры (пещеры за камнем — нет).
     occlusion: OcclusionCuller,
     /// Отсечение по связности включено (камера не внутри непрозрачного блока).
@@ -550,13 +563,26 @@ pub struct Renderer {
     lod_highlight: bool,
 }
 
+/// Флаги wgpu: по умолчанию, но без проверки аргументов непрямых отрисовок
+/// (`VALIDATION_INDIRECT_CALL`, включена wgpu и в release). Аргументы пишут только `ChunkPool`,
+/// плитки LOD и отсечение по глубине (`hzb.wgsl` лишь обнуляет число экземпляров), и они всегда
+/// в границах буферов, а проверка — это вычислительный проход перед проходами отрисовки и
+/// работа CPU на каждую из тысяч отрисовок кадра. Тесты (`headless_device`) проверяют
+/// аргументы по-прежнему; в игре проверку включает `WGPU_VALIDATION_INDIRECT_CALL=1`.
+pub(super) fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default()
+        .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+        .with_env()
+}
+
 impl Renderer {
     /// `vsync` — ждать обновления экрана (FPS не выше частоты монитора, без разрывов кадра);
     /// без него кадры показываются сразу — режим для замера реального запаса производительности.
     pub async fn new(display: OwnedDisplayHandle, window: Arc<Window>, vsync: bool) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(display),
-        ));
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            flags: instance_flags(),
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
+        });
 
         let surface = instance
             .create_surface(window.clone())
@@ -789,7 +815,9 @@ impl Renderer {
             atmosphere: Atmosphere::default(),
             chunk_pool,
             chunk_meshes: Vec::new(),
-            chunk_index: HashMap::new(),
+            chunk_index: CoordMap::default(),
+            cull_regions: CullRegions::default(),
+            region_cull: Default::default(),
             occlusion: OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1),
             occlusion_enabled: true,
             lod,
@@ -1115,6 +1143,7 @@ impl Renderer {
     }
 
     fn release(&mut self, chunk: GpuChunkMesh) {
+        self.cull_regions.remove(chunk.region);
         if chunk.casts_shadow {
             self.invalidate_shadows_of_chunk(chunk.origin);
         }
@@ -1137,6 +1166,7 @@ impl Renderer {
             self.release(chunk);
         }
         self.chunk_index.clear();
+        self.cull_regions.clear();
         self.occlusion = OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1);
         self.lod.clear();
         self.lod_clip = [0.0; 4];
@@ -1197,8 +1227,10 @@ impl Renderer {
             self.invalidate_shadows_of_chunk(origin);
         }
         self.chunk_index.insert(pos, self.chunk_meshes.len());
+        let region = self.cull_regions.add(pos);
         self.chunk_meshes.push(GpuChunkMesh {
             pos,
+            region,
             slot,
             origin,
             opaque,
@@ -1503,10 +1535,18 @@ impl Renderer {
         if self.occlusion.update(camera_chunk, self.occlusion_enabled) {
             stats.occlusion_time = Some(traverse_started.elapsed());
         }
+        // Регионы чанков — относительно пирамиды камеры и перерисовываемых каскадов.
+        let [camera_regions, cascade_regions @ ..] = &mut self.region_cull;
+        self.cull_regions.classify(&frustum, camera_regions);
+        for (regions, frustum) in cascade_regions.iter_mut().zip(&cascade_frustums) {
+            if let Some(frustum) = frustum {
+                self.cull_regions.classify(frustum, regions);
+            }
+        }
         let in_frustum: Vec<&GpuChunkMesh> = self
             .chunk_meshes
             .iter()
-            .filter(|chunk| chunk.is_visible(&frustum))
+            .filter(|chunk| chunk.is_visible_in(&frustum, camera_regions))
             .collect();
         let visible: Vec<&GpuChunkMesh> = in_frustum
             .iter()
@@ -1613,22 +1653,27 @@ impl Renderer {
             .into_iter()
             .flat_map(|list| [list.vertices.clone(), list.quads.clone()])
             .chain([translucent_draws.clone()])
-        .flat_map(|range| &draws[range])
-        .map(|args| args.index_count / 3)
-        .sum();
+            .flat_map(|range| &draws[range])
+            .map(|args| args.index_count / 3)
+            .sum();
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения,
         // кроме подземных без небесного света. Сплошные грани — только повёрнутые к светилу
         // (ближайшая к нему поверхность замкнутого тела всегда такая), вырезанное — отдельно.
         let light_sides = sides_toward_light(toward_light);
-        let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
-            let frustum = frustum.as_ref()?;
-            let casters = self
+        let shadow_draws: [_; CASCADE_COUNT] = std::array::from_fn(|cascade| {
+            let frustum = cascade_frustums[cascade].as_ref()?;
+            let regions = &self.region_cull[1 + cascade];
+            let casters: Vec<&GpuChunkMesh> = self
                 .chunk_meshes
                 .iter()
-                .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum));
-            let solid: Vec<_> = casters.clone().map(|chunk| (chunk, light_sides)).collect();
-            let cutout: Vec<_> = casters.map(|chunk| (chunk, 1 << CUTOUT_PART)).collect();
+                .filter(|chunk| chunk.casts_shadow && chunk.is_visible_in(frustum, regions))
+                .collect();
+            let solid: Vec<_> = casters.iter().map(|&chunk| (chunk, light_sides)).collect();
+            let cutout: Vec<_> = casters
+                .iter()
+                .map(|&chunk| (chunk, 1 << CUTOUT_PART))
+                .collect();
             Some((
                 ChunkDraws::collect(&mut draws, &solid, &[]),
                 ChunkDraws::collect(&mut draws, &cutout, &[]),
@@ -2454,6 +2499,7 @@ mod tests {
         );
         let chunk = GpuChunkMesh {
             pos: ChunkPos(glam::IVec3::ZERO),
+            region: 0,
             slot: 0,
             origin: Vec3::ZERO,
             opaque: None,

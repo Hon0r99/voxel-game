@@ -59,15 +59,17 @@ cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 
 | Замер | Где | Цель | Последний замер (M4 Pro) |
 |-------|-----|------|--------------------------|
-| `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ | 0.6 с, 5.9 мс, 37 + 34 МБ (фаза B) |
-| `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам) | 0.58 мс (фаза E) |
-| `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец | 0.45 мс |
-| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности | 0.15 мс |
+| `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ | 1.0 с, 3.6 мс, 50 + 32 МБ (2026-10-18; до — 1.7 с, 5.2 мс) |
+| `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам) | 0.94 мс (2026-10-18: рельеф 0.20, блоки и пещеры 0.54) |
+| `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец | 0.50 мс (2026-10-18; до — 1.1 мс) |
+| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности | 0.11 мс (2026-10-18; до — 0.30 мс) |
 | `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход | 0.26 мс с поверхности, 0.007 мс из пещеры |
 | `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня | — |
 | `bench_render` | renderer/render_bench.rs | кадр без окна: время GPU по участкам, CPU, треугольники — см. ниже | [plans/performance.md](plans/performance.md#результаты-по-этапам) |
 
 Значения «последний замер» устаревают — при заметном изменении подсистемы перемерить и обновить.
+Если машина занята (сборки в соседних каталогах), средние плавают на десятки процентов:
+сравнивать «до/после» попеременными прогонами двух сборок и брать минимум.
 
 ### Кадр без окна: `bench_render`
 

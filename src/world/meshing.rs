@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use glam::{IVec3, UVec3};
 
@@ -278,6 +278,66 @@ pub const DECOR_DISTANCE: f32 = (DECOR_RADIUS * CHUNK_SIZE as i32) as f32;
 
 const PADDED_SIZE: usize = CHUNK_SIZE + 2;
 
+/// Признаки блока для мешера (`MESH_FLAGS`): горячие циклы мешинга проверяют бит в маленькой
+/// таблице вместо полей `BlockDef`.
+const OPAQUE: u8 = 1;
+/// Грань строит жадный проход (`visible_face`): куб с текстурой, не листва и не течение
+/// ниже клетки.
+const GREEDY: u8 = 1 << 1;
+/// Листва — пышные грани (`push_leaf_face`).
+const FOLIAGE: u8 = 1 << 2;
+/// Жидкость или неполная форма — по параллелепипедам и граням течения.
+const SHAPED: u8 = 1 << 3;
+/// Растение-«крестик» или пламя горящего костра.
+const CROSS: u8 = 1 << 4;
+/// Пучки травы декора (`build_decor`).
+const TUFTS: u8 = 1 << 5;
+
+/// `MESH_FLAGS` по номеру блока.
+static MESH_FLAGS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
+    (0..=u16::MAX)
+        .map_while(BlockId::from_raw)
+        .map(mesh_flags)
+        .collect()
+});
+
+fn mesh_flags(block: BlockId) -> u8 {
+    let def = block.def();
+    let textured = def.textures.is_some();
+    let cube = matches!(def.shape, BlockShape::Cube);
+    let low_liquid = def
+        .liquid
+        .is_some_and(|liquid| liquid.height(block) < shape::SUB);
+    let shaped = matches!(
+        def.shape,
+        BlockShape::Slab
+            | BlockShape::Post { .. }
+            | BlockShape::Bed { .. }
+            | BlockShape::Fence
+            | BlockShape::Ladder { .. }
+            | BlockShape::Door { .. }
+            | BlockShape::Parts(_)
+            | BlockShape::Campfire { .. }
+            | BlockShape::Layer { .. }
+            | BlockShape::Fixture(_)
+            | BlockShape::Trapdoor { .. }
+    );
+    let cross = matches!(
+        (def.shape, def.textures),
+        (BlockShape::Cross, Some(_)) | (BlockShape::Campfire { lit: true }, _)
+    );
+    [
+        (def.opaque, OPAQUE),
+        (textured && cube && !is_foliage(def) && !low_liquid, GREEDY),
+        (textured && cube && is_foliage(def), FOLIAGE),
+        (def.liquid.is_some() || (textured && shaped), SHAPED),
+        (cross, CROSS),
+        (matches!(def.shape, BlockShape::Tufts), TUFTS),
+    ]
+    .into_iter()
+    .fold(0, |flags, (set, bit)| if set { flags | bit } else { flags })
+}
+
 /// У чанка заведомо нет граней: он весь из воздуха или из непрозрачных блоков, закрытых
 /// со всех шести сторон непрозрачными слоями соседей (толща камня). Такие чанки не
 /// отправляются в мешинг — под землёй их большинство.
@@ -365,6 +425,8 @@ impl NeighborhoodSnapshot {
 pub struct ChunkNeighborhood {
     blocks: Box<[BlockId]>,
     light: Box<[u8]>,
+    /// `MESH_FLAGS`.
+    flags: &'static [u8],
 }
 
 impl ChunkNeighborhood {
@@ -394,6 +456,7 @@ impl ChunkNeighborhood {
         Self {
             blocks: blocks.into_boxed_slice(),
             light: lights.into_boxed_slice(),
+            flags: &MESH_FLAGS,
         }
     }
 
@@ -416,6 +479,37 @@ impl ChunkNeighborhood {
     #[inline]
     fn light(&self, pos: IVec3) -> u8 {
         self.light[Self::index(pos)]
+    }
+
+    /// `MESH_FLAGS` блока в клетке.
+    #[inline]
+    fn flags(&self, pos: IVec3) -> u8 {
+        self.flags_of(self.get(pos))
+    }
+
+    #[inline]
+    fn flags_of(&self, block: BlockId) -> u8 {
+        self.flags[block.0 as usize]
+    }
+
+    #[inline]
+    fn is_opaque(&self, pos: IVec3) -> bool {
+        self.flags(pos) & OPAQUE != 0
+    }
+
+    /// Признаки, которые есть хотя бы у одного блока самого чанка (без рамки): проходы
+    /// мешинга по редким формам пропускаются целиком.
+    fn present_flags(&self) -> u8 {
+        let mut present = 0;
+        for y in 1..=CHUNK_SIZE {
+            for z in 1..=CHUNK_SIZE {
+                let row = (y * PADDED_SIZE + z) * PADDED_SIZE;
+                for block in &self.blocks[row + 1..=row + CHUNK_SIZE] {
+                    present |= self.flags_of(*block);
+                }
+            }
+        }
+        present
     }
 }
 
@@ -505,27 +599,22 @@ struct FaceKey {
 /// (полублок над блоком).
 fn visible_face(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Option<FaceKey> {
     let block = neighborhood.get(cell);
-    let def = block.def();
-    let textures = def.textures?;
     // Листва строится отдельно — пышными гранями (`push_leaf_face`), течение ниже клетки —
     // по клетке (`push_liquid_faces`).
-    if def.shape != BlockShape::Cube || is_foliage(def) {
+    if neighborhood.flags_of(block) & GREEDY == 0 {
         return None;
     }
-    if def.liquid.is_some_and(|liquid| liquid.height(block) < shape::SUB) {
-        return None;
-    }
-
     let front = cell + IVec3::from(face.normal());
     let neighbor = neighborhood.get(front);
+    if neighborhood.flags_of(neighbor) & OPAQUE != 0 {
+        return None;
+    }
+    let def = block.def();
+    let textures = def.textures?;
     // Своя жидкость любого уровня закрывает грань; полоску над более низким течением
     // достраивает `push_liquid_faces`.
     let same_liquid = def.liquid.is_some() && neighbor.liquid() == def.liquid;
-    if neighbor.is_opaque()
-        || neighbor == block
-        || same_liquid
-        || shape::covers(neighbor, face.opposite())
-    {
+    if neighbor == block || same_liquid || shape::covers(neighbor, face.opposite()) {
         return None;
     }
 
@@ -582,9 +671,9 @@ fn corner_light(
     let (side_u, side_v) = (front + toward(u_axis), front + toward(v_axis));
     let diagonal = front + toward(u_axis) + toward(v_axis);
 
-    let opaque_u = neighborhood.get(side_u).is_opaque();
-    let opaque_v = neighborhood.get(side_v).is_opaque();
-    let opaque_diagonal = neighborhood.get(diagonal).is_opaque();
+    let opaque_u = neighborhood.is_opaque(side_u);
+    let opaque_v = neighborhood.is_opaque(side_v);
+    let opaque_diagonal = neighborhood.is_opaque(diagonal);
 
     // Угол между двумя стенами затенён полностью: диагональ сквозь них не видна.
     let occlusion = if opaque_u && opaque_v {
@@ -631,18 +720,34 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
     let mut quads: [Vec<PackedQuad>; 6] = Default::default();
     let mut mask = [None::<FaceKey>; SIZE * SIZE];
 
+    // Шаг индекса окрестности по осям x, y, z.
+    const STRIDES: [usize; 3] = [1, PADDED_SIZE * PADDED_SIZE, PADDED_SIZE];
+    let first = ChunkNeighborhood::index(IVec3::ZERO);
     for face in Face::ALL {
         let normal_axis = face.axis();
         let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+        let front_step = face.normal()[normal_axis] as isize * STRIDES[normal_axis] as isize;
 
         for depth in 0..SIZE {
             for v in 0..SIZE {
+                let row = first + depth * STRIDES[normal_axis] + v * STRIDES[v_axis];
                 for u in 0..SIZE {
-                    let mut cell = IVec3::ZERO;
-                    cell[normal_axis] = depth as i32;
-                    cell[u_axis] = u as i32;
-                    cell[v_axis] = v as i32;
-                    mask[v * SIZE + u] = visible_face(neighborhood, cell, face);
+                    // Почти все клетки — воздух или грань, закрытая непрозрачным соседом:
+                    // их отсекают два бита `MESH_FLAGS` без сборки координат.
+                    let index = row + u * STRIDES[u_axis];
+                    let block = neighborhood.blocks[index];
+                    let front = neighborhood.blocks[index.wrapping_add_signed(front_step)];
+                    mask[v * SIZE + u] = if neighborhood.flags_of(block) & GREEDY == 0
+                        || neighborhood.flags_of(front) & OPAQUE != 0
+                    {
+                        None
+                    } else {
+                        let mut cell = IVec3::ZERO;
+                        cell[normal_axis] = depth as i32;
+                        cell[u_axis] = u as i32;
+                        cell[v_axis] = v as i32;
+                        visible_face(neighborhood, cell, face)
+                    };
                 }
             }
 
@@ -692,113 +797,88 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
+    // Проходы ниже — по редким блокам (`MESH_FLAGS`): если таких нет в чанке, проход
+    // пропускается целиком.
+    let present = neighborhood.present_flags();
+    let cells_with = |flag: u8| {
+        let size = SIZE as i32;
+        (0..size)
+            .flat_map(move |y| {
+                (0..size).flat_map(move |z| (0..size).map(move |x| IVec3::new(x, y, z)))
+            })
+            .filter(move |&cell| present & flag != 0 && neighborhood.flags(cell) & flag != 0)
+    };
+
     // Листва: наружные грани — увеличенные и вынесенные наружу пластины, силуэт кроны
     // неровный и «лохматый»; на части верхних граней — наклонная пластинка для объёма.
-    for y in 0..SIZE as i32 {
-        for z in 0..SIZE as i32 {
-            for x in 0..SIZE as i32 {
-                let cell = IVec3::new(x, y, z);
-                let block = neighborhood.get(cell);
-                let def = block.def();
-                if def.shape != BlockShape::Cube || !is_foliage(def) {
-                    continue;
-                }
-                let Some(textures) = def.textures else {
-                    continue;
-                };
-                let layer = textures[0].layer();
-                for face in Face::ALL {
-                    let front = cell + IVec3::from(face.normal());
-                    let neighbor = neighborhood.get(front);
-                    if neighbor.is_opaque()
-                        || neighbor.base() == block.base()
-                        || shape::covers(neighbor, face.opposite())
-                    {
-                        continue;
-                    }
-                    let corners = std::array::from_fn(|corner| {
-                        corner_light(neighborhood, front, face, corner)
-                    });
-                    parts.cutout().push_leaf_face(cell, face, layer, corners);
-                    if face == Face::PosY {
-                        parts.cutout().push_leaf_card(cell, layer, corners[0]);
-                    }
-                }
+    for cell in cells_with(FOLIAGE) {
+        let block = neighborhood.get(cell);
+        let Some(textures) = block.def().textures else {
+            continue;
+        };
+        let layer = textures[0].layer();
+        for face in Face::ALL {
+            let front = cell + IVec3::from(face.normal());
+            let neighbor = neighborhood.get(front);
+            if neighborhood.flags_of(neighbor) & OPAQUE != 0
+                || neighbor.base() == block.base()
+                || shape::covers(neighbor, face.opposite())
+            {
+                continue;
+            }
+            let corners =
+                std::array::from_fn(|corner| corner_light(neighborhood, front, face, corner));
+            parts.cutout().push_leaf_face(cell, face, layer, corners);
+            if face == Face::PosY {
+                parts.cutout().push_leaf_card(cell, layer, corners[0]);
             }
         }
     }
 
     // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно; жидкости —
     // течение ниже клетки и полоски над более низкой своей жидкостью.
-    for y in 0..SIZE as i32 {
-        for z in 0..SIZE as i32 {
-            for x in 0..SIZE as i32 {
-                let cell = IVec3::new(x, y, z);
-                let block = neighborhood.get(cell);
-                let def = block.def();
-                if def.liquid.is_some() {
-                    push_liquid_faces(&mut mesh.translucent, &mut parts, neighborhood, cell);
-                    continue;
-                }
-                if !matches!(
-                    def.shape,
-                    BlockShape::Slab
-                        | BlockShape::Post { .. }
-                        | BlockShape::Bed { .. }
-                        | BlockShape::Fence
-                        | BlockShape::Ladder { .. }
-                        | BlockShape::Door { .. }
-                        | BlockShape::Parts(_)
-                        | BlockShape::Campfire { .. }
-                        | BlockShape::Layer { .. }
-                        | BlockShape::Fixture(_)
-                        | BlockShape::Trapdoor { .. }
-                ) {
-                    continue;
-                }
-                let Some(textures) = def.textures else {
-                    continue;
-                };
-                let connections = shape::connections(block, cell, |p| neighborhood.get(p));
-                for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
-                    MeshData::push_cuboid(
-                        &mut parts,
-                        neighborhood,
-                        cell,
-                        cuboid,
-                        CuboidRole::of(def.shape, index, connections),
-                        connections,
-                        &textures,
-                    );
-                }
-            }
+    for cell in cells_with(SHAPED) {
+        let block = neighborhood.get(cell);
+        let def = block.def();
+        if def.liquid.is_some() {
+            push_liquid_faces(&mut mesh.translucent, &mut parts, neighborhood, cell);
+            continue;
+        }
+        let Some(textures) = def.textures else {
+            continue;
+        };
+        let connections = shape::connections(block, cell, |p| neighborhood.get(p));
+        for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
+            MeshData::push_cuboid(
+                &mut parts,
+                neighborhood,
+                cell,
+                cuboid,
+                CuboidRole::of(def.shape, index, connections),
+                connections,
+                &textures,
+            );
         }
     }
 
     // Растения-«крестики»: две диагональные плоскости, видимые с обеих сторон.
-    for y in 0..SIZE as i32 {
-        for z in 0..SIZE as i32 {
-            for x in 0..SIZE as i32 {
-                let cell = IVec3::new(x, y, z);
-                let def = neighborhood.get(cell).def();
-                // Пламя горящего костра — тот же «крестик» над брёвнами.
-                let layer = match (def.shape, def.textures) {
-                    (BlockShape::Cross, Some(textures)) => textures[0].layer(),
-                    (BlockShape::Campfire { lit: true }, _) => TextureId::CampfireFlame.layer(),
-                    _ => continue,
-                };
-                let packed = neighborhood.light(cell);
-                let light = CornerLight::cell(packed);
-                let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
-                parts.cutout().push_cross(
-                    cell.as_uvec3(),
-                    layer,
-                    light,
-                    def.waves,
-                    lowered,
-                );
-            }
-        }
+    for cell in cells_with(CROSS) {
+        let def = neighborhood.get(cell).def();
+        // Пламя горящего костра — тот же «крестик» над брёвнами.
+        let layer = match (def.shape, def.textures) {
+            (BlockShape::Cross, Some(textures)) => textures[0].layer(),
+            (BlockShape::Campfire { lit: true }, _) => TextureId::CampfireFlame.layer(),
+            _ => continue,
+        };
+        let packed = neighborhood.light(cell);
+        let light = CornerLight::cell(packed);
+        let lowered = matches!(
+            neighborhood.get(cell - IVec3::Y).def().shape,
+            BlockShape::Slab
+        );
+        parts
+            .cutout()
+            .push_cross(cell.as_uvec3(), layer, light, def.waves, lowered);
     }
 
     (mesh.opaque, mesh.opaque_parts) = parts.concat();
@@ -959,15 +1039,21 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
     use super::noise::{SplitMix64, hash2};
 
     let mut mesh = MeshData::default();
+    if neighborhood.present_flags() & TUFTS == 0 {
+        return mesh;
+    }
     for y in 0..CHUNK_SIZE as i32 {
         for z in 0..CHUNK_SIZE as i32 {
             for x in 0..CHUNK_SIZE as i32 {
                 let cell = IVec3::new(x, y, z);
-                if neighborhood.get(cell).def().shape != BlockShape::Tufts {
+                if neighborhood.flags(cell) & TUFTS == 0 {
                     continue;
                 }
                 // Основание пучков в 1/16: на полублоке — ниже на его половину.
-                let lowered = neighborhood.get(cell - IVec3::Y).def().shape == BlockShape::Slab;
+                let lowered = matches!(
+                    neighborhood.get(cell - IVec3::Y).def().shape,
+                    BlockShape::Slab
+                );
                 let base_y = y * SUB as i32 - if lowered { SUB as i32 / 2 } else { 0 };
                 let packed = neighborhood.light(cell);
                 let light = CornerLight::cell(packed);
@@ -1048,7 +1134,7 @@ fn bed_uv(uv: &mut [u32; 2], face: Face, facing: Facing, local: [u32; 3]) {
 
 /// Листва: качающийся полупрозрачный куб (листья, хвоя).
 fn is_foliage(def: &super::block::BlockDef) -> bool {
-    def.waves && def.shape == BlockShape::Cube
+    def.waves && matches!(def.shape, BlockShape::Cube)
 }
 
 /// Псевдослучайное число для клетки — разброс пышных граней листвы.

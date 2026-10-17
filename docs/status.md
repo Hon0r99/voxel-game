@@ -35,7 +35,7 @@
   [lod.md](lod.md).
 
 **Рендер** (`wgpu` → Metal, reversed-Z)
-- Кадр, `ChunkPool` с multi-draw, отсечение пещер, время GPU по проходам —
+- Кадр, `ChunkPool` с multi-draw, регионы отсечения, отсечение пещер, время GPU по проходам —
   [renderer.md](renderer.md); контракт шейдеров — [shaders.md](shaders.md).
 - Каскадные тени — [renderer-shadows.md](renderer-shadows.md).
 - Небо, время суток, ночное небо, туман и дымка биома, HDR, bloom, солнечные лучи,
