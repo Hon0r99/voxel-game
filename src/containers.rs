@@ -1,7 +1,7 @@
 //! Блоки с содержимым: сундуки и печи. Хранятся отдельно от чанков (чанк — только ID блоков)
 //! по координатам блока и сохраняются одним текстовым файлом мира.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use glam::IVec3;
 
@@ -197,14 +197,44 @@ pub fn has_container(block: BlockId) -> bool {
 #[derive(Default)]
 pub struct Containers {
     map: HashMap<IVec3, Container>,
+    /// Клетки, где добыча постройки уже выдана: сундук, поставленный там заново, пуст.
+    looted: HashSet<IVec3>,
 }
+
+/// Через столько слотов кладётся следующий предмет добычи: 11 взаимно просто с 27 слотами
+/// сундука — обход проходит все слоты.
+const LOOT_STRIDE: usize = 11;
 
 impl Containers {
     /// Содержимое блока; создаётся пустым при первом обращении.
+    #[cfg(test)]
     pub fn open(&mut self, pos: IVec3, block: BlockId) -> Option<&Container> {
+        self.open_with_loot(pos, block, || None)
+    }
+
+    /// Как `open`, но новый сундук или бочка постройки получает добычу `loot` — один раз
+    /// за мир для клетки.
+    pub fn open_with_loot(
+        &mut self,
+        pos: IVec3,
+        block: BlockId,
+        loot: impl FnOnce() -> Option<Vec<ItemStack>>,
+    ) -> Option<&Container> {
         match self.map.entry(pos) {
             Entry::Occupied(entry) => Some(entry.into_mut()),
-            Entry::Vacant(entry) => Some(entry.insert(Container::for_block(block)?)),
+            Entry::Vacant(entry) => {
+                let mut container = Container::for_block(block)?;
+                if let Container::Chest(slots) = &mut container
+                    && !self.looted.contains(&pos)
+                    && let Some(stacks) = loot()
+                {
+                    self.looted.insert(pos);
+                    for (index, stack) in stacks.into_iter().take(CHEST_SLOTS).enumerate() {
+                        slots[index * LOOT_STRIDE % CHEST_SLOTS] = Some(stack);
+                    }
+                }
+                Some(entry.insert(container))
+            }
         }
     }
 
@@ -249,9 +279,13 @@ impl Containers {
         changed
     }
 
-    /// Строка на контейнер: `chest x y z слоты` или `furnace x y z слоты горит всего готово`.
+    /// Строка на контейнер: `chest x y z слоты` или `furnace x y z слоты горит всего готово`;
+    /// клетка с выданной добычей — `looted x y z`.
     pub fn serialize(&self) -> String {
         let mut text = String::new();
+        for pos in &self.looted {
+            text.push_str(&format!("looted {} {} {}\n", pos.x, pos.y, pos.z));
+        }
         for (pos, container) in &self.map {
             let slots = serialize_slots(container.slots());
             let line = match container {
@@ -270,6 +304,10 @@ impl Containers {
     pub fn deserialize(text: &str) -> Self {
         let mut containers = Self::default();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if let Some(pos) = parse_looted(line) {
+                containers.looted.insert(pos);
+                continue;
+            }
             match parse_line(line) {
                 Some((pos, container)) => {
                     containers.map.insert(pos, container);
@@ -279,6 +317,15 @@ impl Containers {
         }
         containers
     }
+}
+
+fn parse_looted(line: &str) -> Option<IVec3> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "looted" {
+        return None;
+    }
+    let mut coordinate = || parts.next()?.parse::<i32>().ok();
+    Some(IVec3::new(coordinate()?, coordinate()?, coordinate()?))
 }
 
 fn parse_line(line: &str) -> Option<(IVec3, Container)> {
@@ -366,5 +413,22 @@ mod tests {
         assert_eq!(restored.get(chest), containers.get(chest));
         assert_eq!(restored.get(oven), containers.get(oven));
         assert_eq!(restored.get(chest).unwrap().slots()[7].unwrap().count, 5);
+    }
+
+    /// Добыча постройки — только в первый раз: сломанный и поставленный заново сундук пуст,
+    /// и это переживает сохранение.
+    #[test]
+    fn structure_loot_is_given_once() {
+        let mut containers = Containers::default();
+        let chest = IVec3::new(5, 70, 5);
+        let loot = || Some(vec![ItemStack::new(ItemId::BREAD, 2), ItemStack::new(ItemId::COAL, 4)]);
+        let slots = containers.open_with_loot(chest, BlockId::CHEST, loot).unwrap().slots();
+        assert_eq!(slots[0], Some(ItemStack::new(ItemId::BREAD, 2)));
+        assert_eq!(slots[LOOT_STRIDE], Some(ItemStack::new(ItemId::COAL, 4)));
+        assert_eq!(containers.remove(chest).len(), 2);
+
+        let mut restored = Containers::deserialize(&containers.serialize());
+        let again = restored.open_with_loot(chest, BlockId::CHEST, loot).unwrap();
+        assert!(again.slots().iter().all(Option::is_none));
     }
 }

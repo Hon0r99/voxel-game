@@ -126,7 +126,8 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 - `wireframe` (если есть `POLYGON_MODE_LINE`, запрашивается при создании устройства):
   `PolygonMode::Line`, `fs_wire`, без записи глубины, `GreaterEqual` — рисуется в
   world-pass после LOD при включённом каркасе (F6). Границы чанков (F7) — `ChunkBorders`
-  в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`).
+  в `outline.rs` (тот же пайплайн линий, что у контура блока, цвет `fs_chunk`); рамка
+  выделения дев-режима — `SelectionBox` там же (`fs_selection`, `set_selection`).
 - Пайплайны чанков — пары `PipelinePair` (вершинные меши / упакованные квады с раскладкой
   `quad_pipeline_layout` = группы 0–2 + квады): `depth_prepass`, `depth_plain`,
   `depth_in_world`, `opaque`, `opaque_prepassed`, `opaque_plain`, `wireframe`; тени —
@@ -303,5 +304,5 @@ LOD отсекается), сверка констант WGSL
 frustum (`without_near_plane_keeps_boxes_before_it`), аллокатор, слияние порций
 (`parts_merge_across_small_gaps_only`), выбор сторон (`chunk_sides_face_the_viewer_and_the_light`),
 `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
-текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `hud_preview`,
+текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `structures_preview`, `hud_preview`,
 `textures_preview` ([testing-and-tools.md](testing-and-tools.md)).

@@ -7,6 +7,7 @@
 
 mod biomes;
 mod features;
+mod structures;
 mod terrain;
 mod trees;
 
@@ -14,6 +15,7 @@ mod trees;
 pub use trees::gallery as tree_gallery;
 
 pub use biomes::{Biome, Precipitation, Soundscape};
+pub use structures::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure};
 use biomes::{BiomeInput, Surface};
 
 use glam::IVec3;
@@ -38,9 +40,22 @@ const ALPINE_CLIFF_GRADIENT: f32 = 1.3;
 /// На сколько блоков вверх и вниз от высоты рельефа трёхмерная плотность может сдвинуть
 /// поверхность при полной силе навесов.
 const OVERHANG_BAND: i32 = 28;
+/// Верх травы плоского мира.
+const FLAT_HEIGHT: i32 = 64;
+
+/// Вид мира.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldOptions {
+    /// Плоский мир (мастерская дев-режима): бедрок, камень, три слоя земли и трава.
+    pub flat: bool,
+    /// Шаблоны построек — с диска, если там есть (дев-режим), а не вшитые.
+    pub dev: bool,
+}
 
 pub struct TerrainGenerator {
     seed: u64,
+    options: WorldOptions,
+    structures: structures::Structures,
     continents: Perlin,
     erosion: Perlin,
     ridges: Perlin,
@@ -105,10 +120,17 @@ struct ColumnInfo {
 }
 
 impl TerrainGenerator {
+    #[cfg(test)]
     pub fn new(seed: u64) -> Self {
+        Self::with_options(seed, WorldOptions::default())
+    }
+
+    pub fn with_options(seed: u64, options: WorldOptions) -> Self {
         let layer = |salt| Perlin::new(derive_seed(seed, salt));
         Self {
             seed,
+            options,
+            structures: structures::Structures::load(options.dev),
             continents: layer(1),
             hills: layer(2),
             mountains: layer(3),
@@ -144,11 +166,17 @@ impl TerrainGenerator {
 
     /// Биом в точке.
     pub fn biome_at(&self, x: i32, z: i32) -> Biome {
+        if self.options.flat {
+            return Biome::Plains;
+        }
         self.column_info(x, z).biome
     }
 
     /// Верх рельефа или воды над ним — куда ставить игрока при телепорте.
     pub fn surface_level(&self, x: i32, z: i32) -> i32 {
+        if self.options.flat {
+            return FLAT_HEIGHT;
+        }
         let (height, _, water) = self.terrain(x, z);
         height.max(water)
     }
@@ -156,6 +184,9 @@ impl TerrainGenerator {
     /// Точка появления в новом мире: ближайшая к началу координат суша не в горах
     /// (поиск по расширяющимся квадратам с шагом 16 блоков).
     pub fn spawn_point(&self) -> IVec3 {
+        if self.options.flat {
+            return IVec3::new(8, FLAT_HEIGHT + 1, 8);
+        }
         for ring in 0..256 {
             for i in -ring..=ring {
                 for (x, z) in [(i, -ring), (i, ring), (-ring, i), (ring, i)] {
@@ -211,6 +242,9 @@ impl TerrainGenerator {
 
     /// Климат и рельеф под точкой — строка для отладочной панели (F3).
     pub fn describe(&self, x: i32, z: i32) -> String {
+        if self.options.flat {
+            return format!("плоский мир, трава на {FLAT_HEIGHT}");
+        }
         let (fx, fz) = (x as f32, z as f32);
         let info = self.column_info(x, z);
         let climate = self.climate(x, z);
@@ -231,6 +265,17 @@ impl TerrainGenerator {
     /// Поверхность столбца для дальнего рельефа: высота, верхний блок и лес поверх него.
     /// Чистая функция, как и вся генерация, — без пещер, руд и отдельных деревьев.
     pub fn surface_sample(&self, x: i32, z: i32) -> SurfaceSample {
+        if self.options.flat {
+            return SurfaceSample {
+                height: FLAT_HEIGHT,
+                slab: false,
+                top: BlockId::GRASS,
+                below: BlockId::DIRT,
+                deep: BlockId::STONE,
+                canopy: None,
+                water: WORLD_MIN_Y,
+            };
+        }
         let info = self.column_info(x, z);
         let layer = |depth: i32| {
             self.ground_block(IVec3::new(x, info.height - depth, z), depth, info.surface)
@@ -327,6 +372,7 @@ impl TerrainGenerator {
             hash ^= value;
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         };
+        self.structures.digest(&mut mix);
         for (cx, cz) in COLUMNS {
             for (pos, chunk) in self.generate_column(cx, cz) {
                 mix(pos.0.y as u64);
@@ -345,14 +391,36 @@ impl TerrainGenerator {
     /// Все непустые чанки столбца `(cx, cz)`.
     pub fn generate_column(&self, cx: i32, cz: i32) -> Vec<(ChunkPos, Chunk)> {
         let mut column = ColumnBuilder::new(cx, cz);
+        if self.options.flat {
+            self.fill_flat(&mut column);
+            return column.finish();
+        }
         let infos = self.column_infos(&column);
         self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
+        self.place_structures(&mut column);
         self.place_ground_cover(&mut column, &infos);
         self.place_clutter(&mut column, &infos);
         self.plant_trees(&mut column);
         self.place_snow(&mut column, &infos);
         column.finish()
+    }
+
+    /// Плоский мир: бедрок, камень, три слоя земли и трава на `FLAT_HEIGHT`.
+    fn fill_flat(&self, column: &mut ColumnBuilder) {
+        for lz in 0..CHUNK_SIZE as i32 {
+            for lx in 0..CHUNK_SIZE as i32 {
+                for y in WORLD_MIN_Y..=FLAT_HEIGHT {
+                    let block = match FLAT_HEIGHT - y {
+                        _ if y == WORLD_MIN_Y => BlockId::BEDROCK,
+                        0 => BlockId::GRASS,
+                        1..=3 => BlockId::DIRT,
+                        _ => BlockId::STONE,
+                    };
+                    column.set_local(lx, y, lz, block);
+                }
+            }
+        }
     }
 
     /// Рельеф и биомы всех 16×16 вертикалей столбца (порядок `z, x`).
@@ -569,6 +637,31 @@ mod tests {
     }
 
     #[test]
+    fn flat_world_is_grass_over_dirt_and_stone() {
+        let flat = TerrainGenerator::with_options(
+            5,
+            WorldOptions {
+                flat: true,
+                dev: false,
+            },
+        );
+        let blocks: HashMap<ChunkPos, Chunk> = flat.generate_column(-3, 2).into_iter().collect();
+        let at = |y: i32| {
+            let (pos, local) = ChunkPos::split(IVec3::new(-40, y, 37));
+            blocks
+                .get(&pos)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        assert_eq!(at(FLAT_HEIGHT), BlockId::GRASS);
+        assert_eq!(at(FLAT_HEIGHT - 1), BlockId::DIRT);
+        assert_eq!(at(0), BlockId::STONE);
+        assert_eq!(at(WORLD_MIN_Y), BlockId::BEDROCK);
+        assert_eq!(at(FLAT_HEIGHT + 1), BlockId::AIR);
+        assert_eq!(flat.spawn_point().y, FLAT_HEIGHT + 1);
+        assert_ne!(flat.fingerprint(), TerrainGenerator::new(5).fingerprint());
+    }
+
+    #[test]
     fn same_seed_generates_identical_columns() {
         let a = TerrainGenerator::new(12345);
         let b = TerrainGenerator::new(12345);
@@ -718,6 +811,7 @@ mod bench {
             phases[1] += lap.elapsed();
             lap = Instant::now();
             generator.place_ores(&mut column);
+            generator.place_structures(&mut column);
             phases[2] += lap.elapsed();
             lap = Instant::now();
             generator.place_ground_cover(&mut column, &infos);

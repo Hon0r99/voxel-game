@@ -9,6 +9,7 @@
 [`biomes.rs`](../src/world/generation/biomes.rs) (биомы, поверхность, породы, оттенки травы) ·
 [`features.rs`](../src/world/generation/features.rs) (пещеры, руды, трава, декор, деревья, `tree_boxes`) ·
 [`trees.rs`](../src/world/generation/trees.rs) (чертежи пород деревьев) ·
+[`structures.rs`](../src/world/generation/structures.rs) (постройки из шаблонов, [structures.md](structures.md)) ·
 [`src/world/noise.rs`](../src/world/noise.rs) (Перлин, fBm, хеши) ·
 [`src/world/map.rs`](../src/world/map.rs) (карта мира из генератора)
 
@@ -32,7 +33,7 @@
 
 | Метод | Кто вызывает | Что даёт |
 |-------|--------------|----------|
-| `new(seed)` | `State::new`, тесты | Генератор (дешёвый, `Arc` на мир) |
+| `with_options(seed, options)` | сервер, клиент (`generator_for`) | Генератор (дешёвый, `Arc` на мир); `WorldOptions` — вид мира; `new(seed)` — обычный мир для тестов |
 | `generate_column(cx, cz)` | `WorldJob::Generate` | Все непустые чанки столбца |
 | `surface_sample(x, z)` | LOD, карта | `SurfaceSample { height, slab, top, below, deep, canopy, water }` — верхний блок, блок под ним и под слоем почвы (ими окрашены обрывы вдали); без пещер и деревьев |
 | `tree_boxes(min, max)` | LOD | Коробки ствола и кроны деревьев с основанием в прямоугольнике |
@@ -41,6 +42,12 @@
 | `spawn_point()` | новый мир | Ближайшая к (0, 0) суша не в горах (кольцами с шагом 16) |
 | `surface_level(x, z)` | телепорт по карте | Верх рельефа или воды |
 | `describe(x, z)` | F3, карта | Строка: биом, высота, вода, климат |
+| `structure_boxes(min, max)` | LOD | Коробки построек на поверхности с углом в прямоугольнике |
+| `structure_in_cell`, `locate_structure`, `structure_template`, `structure_loot` | дев-режим, сервер, тесты | Постройка клетки сетки, ближайшая постройка вида, шаблон вида в повороте, добыча сундука ([structures.md](structures.md)) |
+
+Плоский мир (`TerrainGenerator::with_options`, `WorldOptions::flat`, мастерская дев-режима,
+[structures.md](structures.md)): `fill_flat` — бедрок, камень, три слоя земли, трава на
+`FLAT_HEIGHT` = 64; биом — равнина, деревьев (`tree_boxes`) нет.
 
 ## Конвейер столбца: `generate_column`
 
@@ -49,6 +56,7 @@ ColumnBuilder::new(cx, cz)            плоские массивы по сек�
 column_infos     рельеф сеткой 20×20 (рамка 2 — для уклона) → ColumnInfo 16×16
 fill_terrain     сверху вниз: бедрок, твёрдое/вода/лёд, пещеры (carve), почва по глубине; полублок сверху
 place_ores       линзы пород, затем руды — в столбце и 8 соседях
+place_structures постройки из шаблонов: срез рельефа, фундамент, блоки шаблона (structures.md)
 place_ground_cover  трава, папоротники, цветы, сухие кусты, низкая трава
 place_clutter       камешки, веточки, клевер, грибы
 plant_trees      декор (кусты, валуны, стволы), затем деревья: сначала вся листва (только в воздух), потом древесина
@@ -156,8 +164,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 - Деревья — сетка `TREE_CELL` = 6 с джиттером: `tree_in_cell` → `Tree { base, kind, seed }`.
   Густота: `tree_choice(info, hash)` по биому × «массивы» леса (шум `forests`). Сначала
   проверка по биому без уклона (верхняя граница, дёшево), полный `column_info_with` (уклон —
-  4 вызова `relief`) — только для прошедших. Не на навесах, не над входом в пещеру; кактусы —
-  на песке, пальмы — на пляже.
+  4 вызова `relief`) — только для прошедших. Не на навесах, не над входом в пещеру, не у
+  построек (`near_surface_structure`); кактусы — на песке, пальмы — на пляже.
 - `TreeKind`: `Oak`, `OldOak` (полный ствол, корни), `Birch`, `Spruce`, `Cactus`, `Acacia`
   (наклон, развилка, зонтики), `DarkOak` (2×2, купол), `Jungle`, `GiantJungle` (2×2 до 20 блоков),
   `Palm`. `Tree::grow()` → `Blueprint { wood, leaves }` — полностью задан seed клетки.
@@ -186,6 +194,7 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 - **Новый биом**: вариант `Biome` + `name()`, условие в `biome()`, `surface()`, при нужде
   `haze()`/`freezes()`, трава в `place_ground_cover`, деревья в `tree_choice`, декор в
   `decor_in_cell`, цвет на карте (`map::base_color`), полог в `surface_sample` (если лес).
+- **Новая постройка** — [structures.md](structures.md#как-сделать).
 - **Новая порода дерева**: вариант `TreeKind`, функция роста в `trees.rs`, ветка в `grow()`,
   выбор в `tree_choice`, добавить в `gallery` (превью). Держать `MAX_REACH`.
 - **Новый блок поверхности**: `ground_block`/`Surface`; для полублоков — `place_surface_slab`.

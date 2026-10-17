@@ -1,4 +1,4 @@
-// Контур блока под прицелом и границы чанков вокруг камеры.
+// Контур блока под прицелом, границы чанков вокруг камеры и выделение дев-режима.
 // Раскладка совпадает со структурой `Frame` в block.wgsl и `FrameUniform` в renderer/mod.rs.
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -27,4 +27,10 @@ fn fs_main() -> @location(0) vec4<f32> {
 @fragment
 fn fs_chunk() -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 0.85, 0.1, 0.85);
+}
+
+// Выделение дев-режима: голубые линии.
+@fragment
+fn fs_selection() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.25, 0.8, 1.0, 0.9);
 }

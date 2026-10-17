@@ -35,6 +35,8 @@ const DEFAULT_SEED: u64 = 42;
 
 /// Каталог сохранений относительно рабочего каталога.
 const SAVES_DIR: &str = "saves";
+/// Плоский мир, который открывает `--dev` без `--world`.
+const WORKSHOP_WORLD: &str = "workshop";
 
 fn main() {
     tracing_subscriber::fmt::init();
@@ -51,15 +53,28 @@ fn main() {
     });
     let world_name = arg_value("--world");
     let creative = std::env::args().any(|arg| arg == "--creative");
-    // `--world` или `--seed` открывают мир сразу; без них игра начинается с главного меню.
-    // Без явного имени у каждого seed свой мир.
-    let world = (world_name.is_some() || seed.is_some()).then(|| app::WorldLaunch {
-        dir: PathBuf::from(SAVES_DIR)
-            .join(world_name.unwrap_or_else(|| format!("seed-{}", seed.unwrap_or(DEFAULT_SEED)))),
-        seed: seed.unwrap_or(DEFAULT_SEED),
-        seed_explicit: seed.is_some(),
-        creative,
-    });
+    let dev = std::env::args().any(|arg| arg == "--dev");
+    // `--world` или `--seed` открывают мир сразу; без них игра начинается с главного меню,
+    // а в дев-режиме — с плоской мастерской. Без явного имени у каждого seed свой мир.
+    let world = if world_name.is_some() || seed.is_some() {
+        Some(app::WorldLaunch {
+            dir: PathBuf::from(SAVES_DIR).join(
+                world_name.unwrap_or_else(|| format!("seed-{}", seed.unwrap_or(DEFAULT_SEED))),
+            ),
+            seed: seed.unwrap_or(DEFAULT_SEED),
+            seed_explicit: seed.is_some(),
+            creative,
+            flat: false,
+        })
+    } else {
+        dev.then(|| app::WorldLaunch {
+            dir: PathBuf::from(SAVES_DIR).join(WORKSHOP_WORLD),
+            seed: DEFAULT_SEED,
+            seed_explicit: false,
+            creative: true,
+            flat: true,
+        })
+    };
 
     let options = app::AppOptions {
         saves_dir: PathBuf::from(SAVES_DIR),
@@ -73,6 +88,7 @@ fn main() {
         connect: arg_value("--connect"),
         player_name: arg_value("--name"),
         log_frames: std::env::args().any(|arg| arg == "--log-frames"),
+        dev,
         exit_after: arg_value("--exit-after").map(|value| {
             std::time::Duration::from_secs_f64(
                 value.parse().expect("--exit-after принимает число секунд"),
@@ -110,6 +126,8 @@ fn run_dedicated_server() {
         creative: std::env::args().any(|arg| arg == "--creative"),
         owner: None,
         world_threads: threads,
+        dev: false,
+        flat: false,
     })
     .unwrap_or_else(|err| panic!("Не удалось открыть мир {name}: {err}"));
     let address = server

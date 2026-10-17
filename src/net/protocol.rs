@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -159,10 +159,13 @@ pub enum ServerMessage {
         name: String,
     },
     PlayerLeft(PlayerId),
+    /// Сообщение чата; пустой `from` — ответ сервера на команду.
     Chat {
         from: String,
         text: String,
     },
+    /// Выделение дев-режима `(min, max)` включительно — клиент рисует рамку.
+    Selection(Option<(IVec3, IVec3)>),
 }
 
 /// Ответ на `Hello`: всё, чтобы начать игру.
@@ -172,6 +175,8 @@ pub struct Welcome {
     pub seed: u64,
     /// `TerrainGenerator::fingerprint` сервера — клиент сверяет свой.
     pub fingerprint: u64,
+    /// Плоский мир: клиент генерирует его так же.
+    pub flat: bool,
     pub world_name: String,
     pub position: Vec3,
     pub yaw: f32,

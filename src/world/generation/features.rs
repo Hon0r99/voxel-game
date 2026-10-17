@@ -618,7 +618,11 @@ impl TerrainGenerator {
             // Сугроб у ствола или стены.
             let sheltered = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
                 .into_iter()
-                .any(|side| column.get(cell + side).is_some_and(|block| block.is_opaque()));
+                .any(|side| {
+                    column
+                        .get(cell + side)
+                        .is_some_and(|block| block.is_opaque())
+                });
             if sheltered {
                 eighths += 2;
             }
@@ -727,7 +731,7 @@ impl TerrainGenerator {
         let z = cell_z * DECOR_CELL + ((hash >> 8) % DECOR_CELL as u64) as i32;
         let roll = ((hash >> 16) & 0xffff) as f32 / 65535.0;
         let relief = self.relief(x, z);
-        if relief.overhang > 0.0 {
+        if relief.overhang > 0.0 || self.near_surface_structure(x, z) {
             return None;
         }
         // Доли куста, валуна и ствола; листва куста и древесина ствола — по биому.
@@ -858,6 +862,9 @@ impl TerrainGenerator {
     /// дальнего рельефа: ствол и крона коробками по габаритам настоящего чертежа.
     pub fn tree_boxes(&self, min: glam::IVec2, max: glam::IVec2) -> Vec<TreeBox> {
         let mut boxes = Vec::new();
+        if self.options.flat {
+            return boxes;
+        }
         for cell_z in min.y.div_euclid(TREE_CELL)..=(max.y - 1).div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=(max.x - 1).div_euclid(TREE_CELL) {
                 let Some(tree) = self.tree_in_cell(cell_x, cell_z) else {
@@ -920,7 +927,7 @@ impl TerrainGenerator {
         // Сначала — биом без уклона: уклон только отнимает деревья (каменные пики,
         // скалы), поэтому это верхняя граница густоты, а уклон стоит четырёх рельефов.
         let (density, _) = Self::tree_choice(&self.info_from(x, z, relief, 0.0), hash)?;
-        if roll >= density * massing {
+        if roll >= density * massing || self.near_surface_structure(x, z) {
             return None;
         }
         let info = self.column_info_with(x, z, relief);
