@@ -70,6 +70,7 @@
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов, карты оттенков, течение к обрыву) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (деревни, значки на карте, жители) |
+| [plans/animations.md](plans/animations.md) | Живые анимации мобов и игроков в духе Fresh Animations: скелет, пружины, слои, смерть |
 
 ## Задача → документы
 
