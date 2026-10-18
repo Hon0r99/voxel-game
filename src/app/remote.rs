@@ -1,7 +1,10 @@
 //! Клиент сервера: приём сообщений, подтверждения предсказанных действий, события,
 //! отправка движения. Правила игры — на сервере (`server/`), здесь только их отражение.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::{Duration, Instant},
+};
 
 use glam::{IVec3, Vec3};
 
@@ -48,6 +51,42 @@ pub fn handshake(link: &ClientLink, name: &str) -> Result<Welcome, String> {
         }
     }
     Err("Сервер не ответил".into())
+}
+
+/// Подключение к чужому серверу в фоновом потоке: TCP (до 5 с) и приветствие (до 30 с) не
+/// держат главный поток — меню рисует «Подключение…» и может его отменить.
+pub struct PendingJoin {
+    result: Receiver<Result<(ClientLink, Welcome), String>>,
+}
+
+impl PendingJoin {
+    pub fn start(address: String, name: String) -> Self {
+        let (sender, result) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("net-connect".into())
+            .spawn(move || {
+                let joined = crate::net::tcp::connect(&address)
+                    .map_err(|err| format!("Не удалось подключиться: {err}"))
+                    .and_then(|link| handshake(&link, &name).map(|welcome| (link, welcome)));
+                // Отменённое подключение никто не ждёт: соединение закроется вместе с `link`.
+                let _ = sender.send(joined);
+            });
+        if let Err(err) = spawned {
+            let (sender, failed) = mpsc::channel();
+            let _ = sender.send(Err(format!("Не удалось начать подключение: {err}")));
+            return Self { result: failed };
+        }
+        Self { result }
+    }
+
+    /// Итог подключения, если оно закончилось.
+    pub fn poll(&self) -> Option<Result<(ClientLink, Welcome), String>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("Подключение прервалось".into())),
+        }
+    }
 }
 
 impl State {
@@ -331,5 +370,39 @@ impl State {
             self.leaving_bed = true;
             self.act(Action::LeaveBed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{ServerInput, tcp::Listener};
+
+    #[test]
+    fn pending_join_waits_in_background_and_reports_refusal() {
+        let (server, input) = mpsc::channel();
+        let listener = Listener::bind("127.0.0.1:0", server).unwrap();
+        let pending = PendingJoin::start(listener.address().to_string(), "Гость".into());
+        // Сервер ещё не ответил: итога нет, а вызывающий поток не ждёт.
+        assert!(pending.poll().is_none());
+        let ServerInput::Connected { outgoing, .. } =
+            input.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("первым приходит подключение");
+        };
+        outgoing
+            .send(ServerMessage::Disconnect {
+                reason: "мест нет".into(),
+            })
+            .unwrap();
+        let started = Instant::now();
+        let result = loop {
+            if let Some(result) = pending.poll() {
+                break result;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "нет итога подключения");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(result.err().as_deref(), Some("мест нет"));
     }
 }

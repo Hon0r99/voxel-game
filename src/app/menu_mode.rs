@@ -12,6 +12,8 @@ pub(super) struct MenuMode {
     opened: Instant,
     last_frame: Instant,
     pub(super) retry_at: Option<Instant>,
+    /// Идёт вход на чужой сервер в фоне (экран «Подключение…»).
+    pub(super) pending: Option<remote::PendingJoin>,
 }
 
 impl MenuMode {
@@ -33,6 +35,7 @@ impl MenuMode {
             opened: Instant::now(),
             last_frame: Instant::now(),
             retry_at: None,
+            pending: None,
         }
     }
 

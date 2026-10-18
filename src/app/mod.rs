@@ -8,6 +8,7 @@ mod remote;
 
 #[cfg(test)]
 pub use remote::handshake;
+use remote::PendingJoin;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -275,25 +276,53 @@ impl App {
         shell.settings.server_address = address.clone();
         shell.settings.player_name = name;
         shell.settings.save(SETTINGS_FILE.as_ref());
-        self.mode = Some(self.connect(shell, &address));
+        self.mode = Some(self.connect(shell, address));
     }
 
-    fn connect(&self, shell: Shell, address: &str) -> Mode {
-        match State::connect(shell, address, self.options.log_frames, self.options.dev) {
-            Ok(mut state) => {
-                state.set_cursor_grab(state.screen == Screen::Playing);
-                state.window.request_redraw();
-                Mode::Game(Box::new(state))
-            }
-            Err(error) => {
-                let (shell, reason) = *error;
-                tracing::warn!(%address, %reason, "Не удалось войти на сервер");
-                let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
+    /// Меню с экраном «Подключение…»; вход на сервер идёт в фоне (`PendingJoin`), итог
+    /// забирает `finish_join`.
+    fn connect(&self, shell: Shell, address: String) -> Mode {
+        let name = shell.settings.player_name.clone();
+        let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
+        menu.menu.show_connecting(&address);
+        menu.pending = Some(PendingJoin::start(address, name));
+        menu.shell.window.request_redraw();
+        Mode::Menu(Box::new(menu))
+    }
+
+    /// Фоновое подключение закончилось: войти в мир или показать причину на экране сетевой игры.
+    fn finish_join(&mut self, result: Result<(ClientLink, Welcome), String>) {
+        let Some(Mode::Menu(mut menu)) = self.mode.take() else {
+            return;
+        };
+        menu.pending = None;
+        let (link, welcome) = match result {
+            Ok(joined) => joined,
+            Err(reason) => {
+                tracing::warn!(%reason, "Не удалось войти на сервер");
                 menu.menu.show_join_error(reason);
-                menu.shell.window.request_redraw();
-                Mode::Menu(Box::new(menu))
+                self.mode = Some(Mode::Menu(menu));
+                return;
             }
-        }
+        };
+        let (log_frames, dev) = (self.options.log_frames, self.options.dev);
+        self.mode = Some(
+            match State::enter_server(menu.shell, link, welcome, log_frames, dev) {
+                Ok(mut state) => {
+                    state.set_cursor_grab(state.screen == Screen::Playing);
+                    state.window.request_redraw();
+                    Mode::Game(Box::new(state))
+                }
+                Err(error) => {
+                    let (shell, reason) = *error;
+                    tracing::warn!(%reason, "Не удалось войти на сервер");
+                    let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
+                    menu.menu.show_join_error(reason);
+                    menu.shell.window.request_redraw();
+                    Mode::Menu(Box::new(menu))
+                }
+            },
+        );
     }
 }
 
@@ -569,24 +598,15 @@ impl State {
         )
     }
 
-    /// Сетевая игра на чужом сервере. Не вышло — окно и рендерер возвращаются с причиной.
-    fn connect(
+    /// Сетевая игра на чужом сервере по готовому подключению (`PendingJoin`). Не вышло —
+    /// окно и рендерер возвращаются с причиной.
+    fn enter_server(
         shell: Shell,
-        address: &str,
+        link: ClientLink,
+        welcome: Welcome,
         log_frames: bool,
         dev: bool,
     ) -> Result<Self, Box<(Shell, String)>> {
-        let name = shell.settings.player_name.clone();
-        let link = match tcp::connect(address) {
-            Ok(link) => link,
-            Err(err) => {
-                return Err(Box::new((shell, format!("Не удалось подключиться: {err}"))));
-            }
-        };
-        let welcome = match remote::handshake(&link, &name) {
-            Ok(welcome) => welcome,
-            Err(reason) => return Err(Box::new((shell, reason))),
-        };
         // Мир клиент генерирует сам: он должен совпасть с миром сервера до блока.
         if generator_for(&welcome, dev).fingerprint() != welcome.fingerprint {
             return Err(Box::new((
@@ -1776,7 +1796,7 @@ impl ApplicationHandler for App {
         }
         shell.window.request_redraw();
         self.mode = Some(match (&self.options.world, &self.options.connect) {
-            (_, Some(address)) => self.connect(shell, &address.clone()),
+            (_, Some(address)) => self.connect(shell, address.clone()),
             (Some(launch), None) => Mode::Game(Box::new(State::new(
                 shell,
                 launch,
@@ -1802,11 +1822,20 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        if let Some(Mode::Menu(menu)) = &self.mode
+            && let Some(result) = menu.pending.as_ref().and_then(PendingJoin::poll)
+        {
+            self.finish_join(result);
+        }
         let (window, retry_at) = match self.mode.as_mut() {
             None => return,
             Some(Mode::Menu(menu)) => {
                 if menu.shell.occluded {
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    // Свёрнутое меню не рисует, но ждёт итога подключения.
+                    event_loop.set_control_flow(match menu.pending {
+                        Some(_) => ControlFlow::WaitUntil(Instant::now() + OCCLUDED_NETWORK_PERIOD),
+                        None => ControlFlow::Wait,
+                    });
                     return;
                 }
                 (&menu.shell.window, &mut menu.retry_at)
@@ -1866,6 +1895,7 @@ impl ApplicationHandler for App {
             Some(Mode::Menu(menu)) => match menu.window_event(event) {
                 MenuRequest::Play(launch) => self.enter_world(&launch),
                 MenuRequest::Join { address, name } => self.join_server(address, name),
+                MenuRequest::CancelJoin => menu.pending = None,
                 MenuRequest::Quit => event_loop.exit(),
                 MenuRequest::None | MenuRequest::Setting(_) => {}
             },

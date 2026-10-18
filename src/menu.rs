@@ -52,6 +52,8 @@ enum Page {
     Settings,
     /// Сетевая игра: адрес сервера и имя игрока.
     Join,
+    /// Идёт подключение к серверу (в фоновом потоке) — можно отменить.
+    Connecting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +76,7 @@ enum Action {
     Focus(Field),
     Setting(SettingChange),
     Join,
+    CancelJoin,
 }
 
 /// Что меню просит у приложения.
@@ -86,6 +89,8 @@ pub enum MenuRequest {
         address: String,
         name: String,
     },
+    /// Прервать начатое подключение к серверу.
+    CancelJoin,
     Setting(SettingChange),
     Quit,
 }
@@ -177,6 +182,18 @@ impl Menu {
         self.player_name = settings.player_name.clone();
     }
 
+    /// Экран «Подключение…», пока приложение входит на сервер `address`.
+    pub fn show_connecting(&mut self, address: &str) {
+        self.open(Page::Connecting);
+        self.address = address.to_string();
+    }
+
+    /// Подключение отменено: обратно к экрану сетевой игры.
+    fn cancel_join(&mut self) -> MenuRequest {
+        self.open(Page::Join);
+        MenuRequest::CancelJoin
+    }
+
     /// Открыть экран сетевой игры с сообщением (не удалось войти, сервер отключил).
     pub fn show_join_error(&mut self, error: impl Into<String>) {
         self.open(Page::Join);
@@ -261,6 +278,7 @@ impl Menu {
             Action::Focus(field) => self.focus = field,
             Action::Setting(change) => return MenuRequest::Setting(change),
             Action::Join => return self.join(),
+            Action::CancelJoin => return self.cancel_join(),
         }
         MenuRequest::None
     }
@@ -274,6 +292,7 @@ impl Menu {
             Page::Create => self.create_layout(size).buttons,
             Page::Delete => delete_buttons(size),
             Page::Join => self.join_layout(size).buttons,
+            Page::Connecting => connecting_buttons(size),
         }
     }
 
@@ -322,6 +341,8 @@ impl Menu {
     pub fn key(&mut self, size: (f32, f32), code: KeyCode, text: Option<&str>) -> MenuRequest {
         match (self.page, code) {
             (Page::Main, _) => {}
+            (Page::Connecting, KeyCode::Escape) => return self.cancel_join(),
+            (Page::Connecting, _) => {}
             (Page::Worlds | Page::Settings | Page::Join, KeyCode::Escape) => {
                 self.open(Page::Main);
             }
@@ -558,6 +579,14 @@ impl Menu {
             Page::Worlds => self.draw_worlds(ui, mouse),
             Page::Create => self.draw_create(ui, mouse),
             Page::Join => self.draw_join(ui, mouse),
+            Page::Connecting => {
+                let buttons = connecting_buttons(size);
+                // Точки бегут, пока поток подключения ждёт ответа.
+                let dots = ".".repeat(1 + (self.opened.elapsed().as_millis() / 400 % 3) as usize);
+                let text = format!("Подключение к {}{dots}", self.address);
+                hud::draw_centered(ui, buttons[0].rect.y - 24.0, &text, WHITE);
+                hud::draw_buttons(ui, &buttons, mouse);
+            }
             Page::Delete => {
                 let buttons = delete_buttons(size);
                 let y = buttons[0].rect.y;
@@ -750,6 +779,10 @@ fn settings_buttons(size: (f32, f32), settings: &Settings) -> Vec<Button<Action>
     centered_column(size, rows)
 }
 
+fn connecting_buttons(size: (f32, f32)) -> Vec<Button<Action>> {
+    centered_column(size, vec![("Отмена".into(), None, Some(Action::CancelJoin))])
+}
+
 fn delete_buttons(size: (f32, f32)) -> Vec<Button<Action>> {
     centered_column(
         size,
@@ -914,6 +947,7 @@ mod tests {
             Page::Delete,
             Page::Settings,
             Page::Join,
+            Page::Connecting,
         ] {
             menu.page = page;
             let buttons = menu.buttons(SIZE, &settings);

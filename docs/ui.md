@@ -68,8 +68,8 @@
 `Menu` — страницы: главная, выбор мира (список `storage::list_worlds`: seed, режим, когда
 играли; двойной клик или Enter — войти, Delete — удалить с подтверждением), создание
 (название → `new_world_dir_name`, seed — `parse_seed`: число (в том числе отрицательное),
-любой текст — FNV-1a хеш (один текст — один мир на любой машине), пусто — случайный; режим), удаление, настройки, сетевая игра (адрес и имя из настроек — `set_network`; Enter или «Подключиться» → `Join`; ошибка входа или причина отключения — `show_join_error`). `click`/`key`/`scroll` возвращают `MenuRequest`
-(`Play(WorldLaunch)`, `Join { address, name }`, `Quit`, `Setting(change)`, `None`), `draw` — отрисовка; раскладка каждой
+любой текст — FNV-1a хеш (один текст — один мир на любой машине), пусто — случайный; режим), удаление, настройки, сетевая игра (адрес и имя из настроек — `set_network`; Enter или «Подключиться» → `Join`; пока идёт вход — экран «Подключение к …» с бегущими точками и «Отмена»/Esc → `CancelJoin`; ошибка входа или причина отключения — `show_join_error`). `click`/`key`/`scroll` возвращают `MenuRequest`
+(`Play(WorldLaunch)`, `Join { address, name }`, `CancelJoin`, `Quit`, `Setting(change)`, `None`), `draw` — отрисовка; раскладка каждой
 страницы — одна функция для отрисовки и клика (тест `every_button_of_every_page_is_clickable`).
 Кадры меню — только по `RedrawRequested`.
 

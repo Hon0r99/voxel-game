@@ -62,8 +62,14 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
 - `State::new(shell, launch)` — одиночная игра: `ServerHandle::start` (каталог мира, seed,
   `--creative`, хозяин — `settings.player_name`, `INTEGRATED_SERVER_THREADS` = 2 потока
   генерации), `connect_local`, `remote::handshake` → `Welcome`, затем `join`.
-- `State::connect(shell, address)` — сетевая игра: `tcp::connect`, `handshake`, сверка
-  `TerrainGenerator::fingerprint` с сервером; ошибка возвращает `Shell` и причину.
+- Сетевая игра (меню или `--connect`): `App::connect` открывает меню с экраном
+  «Подключение…» (`Menu::show_connecting`) и запускает `PendingJoin::start` — `tcp::connect`
+  (до 5 с) и `handshake` (до 30 с) в потоке `net-connect`, окно не замирает. `about_to_wait`
+  опрашивает `PendingJoin::poll` (свёрнутое меню просыпается раз в
+  `OCCLUDED_NETWORK_PERIOD`); итог забирает `App::finish_join` → `State::enter_server`:
+  сверка `TerrainGenerator::fingerprint` с сервером, затем `join`; ошибка — экран сетевой игры
+  с причиной. «Отмена» или Esc (`MenuRequest::CancelJoin`) бросает `PendingJoin` — поток
+  доделает своё, и соединение закроется вместе с его `ClientLink`.
 - `State::join(shell, link, welcome, server, map_dir)`: `TerrainGenerator::new(seed)`,
   `spawn_world_tasks` (свой пул клиента), игрок, камера, режим, инвентарь, здоровье, время,
   погода — из `Welcome`; `ChunkStreamer::remote(view_distance)`, `LodStreamer`, планировщики;
