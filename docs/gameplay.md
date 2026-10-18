@@ -175,7 +175,7 @@
   `burn_left/burn_total`, `progress`).
 - Плавка: `SMELT_TIME` = 10 с; `smelting_result`: руды → слитки, сырое мясо → жареное,
   песок → стекло, булыжник → камень, глина → терракота (баранина тоже). Топливо `fuel_time`:
-  уголь 80 с, бревна/доски/верстак/сундук/забор/лестница/дверь/люк/книжная полка/бочка 15 с,
+  ведро лавы 1000 с (в слоте остаётся пустое ведро — `fuel_remainder`), уголь 80 с, бревна/доски/верстак/сундук/забор/лестница/дверь/люк/книжная полка/бочка 15 с,
   деревянные инструменты 10 с, полублок досок 7.5 с, палка 5 с.
 - `Containers::tick(dt)` — печи горят всегда (и в паузе инвентаря, и когда игрок далеко);
   возвращает смены огня → `Server::update_containers` меняет блок `FURNACE` ↔ `FURNACE_LIT`
@@ -294,5 +294,5 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 броня (`armor_pieces_craft_from_their_material`); `items.rs` — `armor_fits_its_slot_protects_and_wears_out`;
 `server/tests.rs`: `buckets_scoop_and_pour_liquid_sources`,
 `player_cannot_place_block_into_self_and_full_inventory_drops_leftovers`, `survival_cannot_break_liquids`;
-`containers.rs`: плавка, печь без топлива, топливо из дерева и обжиг глины, сериализация; `audio.rs`: звуки слышимы и ограничены,
+`containers.rs`: плавка, ведро лавы как топливо, печь без топлива, топливо из дерева и обжиг глины, сериализация; `audio.rs`: звуки слышимы и ограничены,
 у каждого `Sound` и `Ambient` есть файлы в манифесте (`manifest_has_files_for_every_sound_and_ambience`).

@@ -254,7 +254,8 @@ fn step(
         return;
     }
     let wanted = flowing(liquid, next);
-    for side in SIDES {
+    let toward = spread_sides(world, pos, liquid, loaded);
+    for (index, side) in SIDES.into_iter().enumerate() {
         let target = pos + side;
         if !loaded(target) {
             continue;
@@ -264,7 +265,9 @@ fn step(
             world.set_block(target, hardened(neighbor));
             events.push(LiquidEvent::Hardened(target));
         } else if can_flow_into(neighbor) {
-            flow_into(world, target, wanted, events);
+            if toward & 1 << index != 0 {
+                flow_into(world, target, wanted, events);
+            }
         } else if same(neighbor, liquid)
             && !neighbor.is_liquid_source()
             && !is_falling(neighbor)
@@ -273,6 +276,101 @@ fn step(
             world.set_block(target, wanted);
         }
     }
+}
+
+/// Сторона сетки поиска обрыва: клетки до `slope_find` от соседей `pos` (до 4 + 1 у воды).
+const SLOPE_GRID: i32 = 2 * 5 + 1;
+
+/// В какие стороны (биты по `SIDES`) растекаться над опорой: как в Minecraft — только к
+/// ближайшему обрыву, куда жидкость сможет стечь, не дальше `slope_find` клеток по ровному
+/// через клетки, которые она может занять; без обрыва рядом — во все стороны. Ищется,
+/// только если хоть в одну сторону есть куда течь.
+fn spread_sides(
+    world: &World,
+    pos: IVec3,
+    liquid: &LiquidDef,
+    loaded: &impl Fn(IVec3) -> bool,
+) -> u8 {
+    const ALL: u8 = 0b1111;
+    let open = |cell: IVec3| loaded(cell) && can_flow_into(world.block(cell));
+    if !SIDES.iter().any(|&side| open(pos + side)) {
+        return ALL;
+    }
+    let reach = i32::from(liquid.slope_find).min(SLOPE_GRID / 2 - 1);
+    // Клетки сетки: 0 — не проверена, 1 — занять нельзя, 2 — можно, 3 — можно, и под ней обрыв.
+    let mut cells = [0u8; (SLOPE_GRID * SLOPE_GRID) as usize];
+    let mut probe = |cell: IVec3| -> u8 {
+        let local = cell - pos + IVec3::new(SLOPE_GRID / 2, 0, SLOPE_GRID / 2);
+        let slot = &mut cells[(local.z * SLOPE_GRID + local.x) as usize];
+        if *slot == 0 {
+            let passable = loaded(cell) && {
+                let block = world.block(cell);
+                can_flow_into(block) || (same(block, liquid) && !block.is_liquid_source())
+            };
+            *slot = if !passable {
+                1
+            } else if open(cell - IVec3::Y) {
+                3
+            } else {
+                2
+            };
+        }
+        *slot
+    };
+    // Расстояние до обрыва от каждой стороны — поиск в ширину, назад через `pos` не ходит.
+    let mut best = u8::MAX;
+    let mut toward = 0;
+    let mut frontier = Vec::new();
+    let mut next = Vec::new();
+    for (index, &side) in SIDES.iter().enumerate() {
+        let start = pos + side;
+        let mut seen = [false; (SLOPE_GRID * SLOPE_GRID) as usize];
+        let mark = |seen: &mut [bool], cell: IVec3| {
+            let local = cell - pos + IVec3::new(SLOPE_GRID / 2, 0, SLOPE_GRID / 2);
+            std::mem::replace(&mut seen[(local.z * SLOPE_GRID + local.x) as usize], true)
+        };
+        mark(&mut seen, pos);
+        mark(&mut seen, start);
+        frontier.clear();
+        frontier.push(start);
+        let mut found = None;
+        for distance in 0..=reach as u8 {
+            if distance > best || frontier.is_empty() {
+                break;
+            }
+            next.clear();
+            for &cell in &frontier {
+                match probe(cell) {
+                    3 => found = Some(distance),
+                    2 if found.is_none() => {
+                        for &step in &SIDES {
+                            let neighbor = cell + step;
+                            let offset = neighbor - pos;
+                            if offset.x.abs().max(offset.z.abs()) <= reach + 1
+                                && !mark(&mut seen, neighbor)
+                            {
+                                next.push(neighbor);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            std::mem::swap(&mut frontier, &mut next);
+        }
+        match found {
+            Some(distance) if distance < best => {
+                best = distance;
+                toward = 1 << index;
+            }
+            Some(distance) if distance == best => toward |= 1 << index,
+            _ => {}
+        }
+    }
+    if toward == 0 { ALL } else { toward }
 }
 
 #[cfg(test)]
@@ -346,6 +444,32 @@ mod tests {
         assert!(is_falling(world.block(IVec3::new(1, 3, 0))));
         // Внизу растекается заново, начиная с первого уровня.
         assert_eq!(world.block(IVec3::new(2, 1, 0)), flowing(&WATER_LIQUID, 1));
+    }
+
+    #[test]
+    fn water_on_flat_ground_flows_only_toward_the_nearest_drop() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        // Яма в трёх клетках по +X и подальше — в пяти по −Z (дальше, чем ищет вода).
+        world.set_block(IVec3::new(3, 0, 0), BlockId::AIR);
+        world.set_block(IVec3::new(0, 0, -5), BlockId::AIR);
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        assert_eq!(world.block(IVec3::new(1, 1, 0)), flowing(&WATER_LIQUID, 1));
+        assert!(is_falling(world.block(IVec3::new(3, 0, 0))));
+        // К другим сторонам не течёт.
+        for side in [IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            assert_eq!(world.block(IVec3::new(0, 1, 0) + side), BlockId::AIR, "{side}");
+        }
+        // Без ямы рядом — во все стороны.
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        world.set_block(IVec3::new(0, 0, -6), BlockId::AIR);
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        for side in SIDES {
+            assert_eq!(world.block(IVec3::new(0, 1, 0) + side), flowing(&WATER_LIQUID, 1));
+        }
     }
 
     #[test]

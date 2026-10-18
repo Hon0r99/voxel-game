@@ -798,7 +798,13 @@ mod bench {
     #[ignore]
     fn bench_generation() {
         let generator = TerrainGenerator::new(42);
-        let columns: Vec<(i32, i32)> = (0..64).map(|i| (i % 8 * 5, i / 8 * 5)).collect();
+        // Прогрев: первые столбцы идут с холодными кэшами и частотой ядра — без него
+        // 64 столбца давали вдвое больше устоявшегося времени.
+        for i in 0..32 {
+            std::hint::black_box(generator.generate_column(-100 - i, 100));
+        }
+        // Сетка 32×32 с шагом 5 столбцов (~2.5 км²): разные биомы и рельеф.
+        let columns: Vec<(i32, i32)> = (0..1024).map(|i| (i % 32 * 5, i / 32 * 5)).collect();
         let mut phases = [Duration::ZERO; 5];
         let started = Instant::now();
         for &(cx, cz) in &columns {
