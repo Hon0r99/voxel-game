@@ -1,16 +1,15 @@
 //! Запланированные шаги клеток (жидкости, опадание листвы): клетка → тик, когда её
 //! обновить; ранний срок побеждает, повторная запись не дублирует клетку.
 
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap},
-};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 use glam::IVec3;
 
+use crate::world::CoordMap;
+
 #[derive(Default)]
 pub struct Schedule {
-    due: HashMap<IVec3, u64>,
+    due: CoordMap<IVec3, u64>,
     /// Те же сроки по порядку; устаревшие записи пропускаются.
     queue: BinaryHeap<Reverse<(u64, [i32; 3])>>,
 }

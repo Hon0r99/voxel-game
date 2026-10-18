@@ -1241,10 +1241,11 @@ pub struct LiquidDef {
     pub source: BlockId,
     /// На сколько клеток течение уходит от источника по ровному.
     pub reach: u8,
-    /// На сколько клеток в стороны течение ищет обрыв, чтобы растечься только к ближайшему.
-    pub slope_search: u8,
     /// Тиков сервера между шагами растекания.
     pub tick_delay: u8,
+    /// На сколько клеток по ровному течение ищет обрыв: если яма есть, растекается только
+    /// к ближайшей (как в Minecraft).
+    pub slope_find: u8,
     /// Два источника по бокам над опорой рождают третий (вода).
     pub infinite: bool,
 }
@@ -1271,8 +1272,8 @@ impl LiquidDef {
 pub const WATER_LIQUID: LiquidDef = LiquidDef {
     source: BlockId::WATER,
     reach: 7,
-    slope_search: 4,
     tick_delay: 5,
+    slope_find: 4,
     infinite: true,
 };
 
@@ -1280,8 +1281,8 @@ pub const WATER_LIQUID: LiquidDef = LiquidDef {
 pub const LAVA_LIQUID: LiquidDef = LiquidDef {
     source: BlockId::LAVA,
     reach: 3,
-    slope_search: 2,
     tick_delay: 30,
+    slope_find: 2,
     infinite: false,
 };
 

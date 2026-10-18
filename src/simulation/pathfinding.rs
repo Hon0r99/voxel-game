@@ -1,13 +1,10 @@
 //! Поиск пути A* по блокам для мобов ростом до двух блоков.
 
-use std::{
-    cmp::Ordering,
-    collections::{BinaryHeap, HashMap},
-};
+use std::{cmp::Ordering, collections::BinaryHeap};
 
 use glam::IVec3;
 
-use crate::world::{World, block::BlockShape};
+use crate::world::{CoordMap, World, block::BlockShape};
 
 /// Насколько глубоко моб готов спрыгнуть.
 const MAX_DROP: i32 = 3;
@@ -88,8 +85,9 @@ fn heuristic(a: IVec3, b: IVec3) -> u32 {
 /// раскрытых клеток — путь к самой близкой к ней достигнутой клетке; `None` — двигаться некуда.
 pub fn find_path(world: &World, start: IVec3, goal: IVec3, max_nodes: usize) -> Option<Vec<IVec3>> {
     let mut open = BinaryHeap::new();
-    let mut came_from: HashMap<IVec3, IVec3> = HashMap::new();
-    let mut cost: HashMap<IVec3, u32> = HashMap::from([(start, 0)]);
+    let mut came_from: CoordMap<IVec3, IVec3> = CoordMap::default();
+    let mut cost: CoordMap<IVec3, u32> = CoordMap::default();
+    cost.insert(start, 0);
     open.push(Node {
         estimate: heuristic(start, goal),
         cell: start,
@@ -97,8 +95,13 @@ pub fn find_path(world: &World, start: IVec3, goal: IVec3, max_nodes: usize) -> 
 
     let mut best = (heuristic(start, goal), start);
     let mut expanded = 0;
-    while let Some(Node { cell, .. }) = open.pop() {
+    while let Some(Node { estimate, cell }) = open.pop() {
         let distance = heuristic(cell, goal);
+        let here = cost[&cell];
+        // Устаревшая запись: клетку уже достали дешевле — раскрывать её снова незачем.
+        if estimate > here + distance {
+            continue;
+        }
         if distance < best.0 {
             best = (distance, cell);
         }
@@ -109,7 +112,6 @@ pub fn find_path(world: &World, start: IVec3, goal: IVec3, max_nodes: usize) -> 
         if expanded > max_nodes {
             break;
         }
-        let here = cost[&cell];
         for (next, step) in moves(world, cell) {
             let candidate = here + step;
             if cost.get(&next).is_none_or(|&known| candidate < known) {
