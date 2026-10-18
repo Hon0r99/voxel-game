@@ -303,6 +303,10 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
         mesh.finish();
         return mesh;
     }
+    // Постройки — коробками по карте высот, на тех же уровнях, что деревья.
+    for part in generator.structure_boxes(origin, origin + IVec2::splat(tile.blocks())) {
+        mesh.cuboid(part.min.as_vec3(), part.max.as_vec3(), part.block);
+    }
     let round = tile.level < ROUND_CROWN_LEVELS;
     for tree in generator.tree_boxes(origin, origin + IVec2::splat(tile.blocks())) {
         if tile.level < TRUNK_LEVELS {

@@ -9,6 +9,7 @@ pub mod meshing;
 pub mod noise;
 pub mod raycast;
 pub mod shape;
+pub mod structure;
 pub mod visibility;
 
 use std::{

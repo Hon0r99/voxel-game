@@ -26,6 +26,7 @@
 | [world-lighting.md](world-lighting.md) | Два канала света, расчёт столбца по региону 3×3, `ColumnLight` по секциям |
 | [world-meshing.md](world-meshing.md) | Greedy meshing, `BlockVertex`, `PackedQuad`, AO, листва, формы, связность сторон чанка |
 | [world-generation.md](world-generation.md) | `TerrainGenerator`: климат → рельеф → реки/озёра → биомы → поверхность → пещеры/руды/деревья; чистые функции |
+| [structures.md](structures.md) | Шаблоны построек (`Template`, поворот, файл), дев-режим `--dev`: плоский мир, команды в чате |
 
 ## Потоки и диск
 
@@ -68,6 +69,7 @@
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов, карты оттенков, течение к обрыву) |
+| [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (деревни, значки на карте, жители) |
 
 ## Задача → документы
 
@@ -84,6 +86,7 @@
 | Новый проход рендера или эффект | [renderer.md](renderer.md) → [shaders.md](shaders.md) → [plans/performance.md](plans/performance.md#как-мерить) (замер до/после) |
 | Правка шейдера, `FrameUniform`, раскладки вершин | [shaders.md](shaders.md) → [renderer.md](renderer.md#frameuniform--struct-frame) |
 | Формат сохранений | [storage.md](storage.md) |
+| Постройка, шаблон, команда дев-режима | [structures.md](structures.md) → [world-generation.md](world-generation.md) |
 | Экран или элемент интерфейса | [ui.md](ui.md) → [app.md](app.md) (ввод) |
 | Оптимизация | [plans/performance.md](plans/performance.md) → [testing-and-tools.md](testing-and-tools.md) → документ подсистемы |
 | Выбор следующей задачи | [status.md](status.md) |
@@ -104,6 +107,7 @@
 | `src/world/lighting.rs` | [world-lighting.md](world-lighting.md) |
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
+| `src/world/structure.rs`, `src/server/dev.rs`, `assets/structures/` | [structures.md](structures.md) |
 | `src/renderer/mod.rs`, `camera.rs`, `chunk_pool.rs`, `cull_regions.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [plans/performance.md](plans/performance.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |

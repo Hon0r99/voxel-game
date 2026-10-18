@@ -217,6 +217,7 @@ impl Menu {
                 .map_or_else(|| parse_seed(&world.name), |meta| meta.seed),
             seed_explicit: false,
             creative: false,
+            flat: false,
         })
     }
 
@@ -229,6 +230,7 @@ impl Menu {
             seed: parse_seed(&self.seed),
             seed_explicit: true,
             creative: self.creative,
+            flat: false,
         })
     }
 
@@ -832,6 +834,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         spawn: Vec3::ZERO,
         bed: None,
         weather: None,
+        flat: false,
     };
     let now = SystemTime::now();
     menu.worlds = [
