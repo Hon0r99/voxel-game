@@ -936,6 +936,7 @@ impl State {
             .entities
             .mobs
             .iter()
+            .filter(|mob| mob.death == 0.0)
             .filter_map(|mob| {
                 let (min, max) = mob.aabb();
                 ray_box(origin, direction, min, max)

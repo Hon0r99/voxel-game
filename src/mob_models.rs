@@ -328,6 +328,16 @@ struct Pose {
     /// Ось поворота головы и поворот головы относительно тела по горизонтали.
     neck: Vec3,
     head_yaw: f32,
+    /// Поворот тела на бок вокруг продольной оси (гибель), радианы.
+    fall: f32,
+}
+
+/// За сколько секунд погибший моб падает на бок.
+const FALL_TIME: f32 = 0.5;
+
+/// Угол опрокидывания погибшего: быстро в начале, как в Minecraft (`√t`), до 90°.
+fn death_fall(death: f32) -> f32 {
+    (death / FALL_TIME).clamp(0.0, 1.0).sqrt() * std::f32::consts::FRAC_PI_2
 }
 
 /// Шеи мобов — ось поворота головы, в координатах модели.
@@ -391,8 +401,14 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<Model
         arm_raise: 0.0,
         neck: Vec3::from_array(neck),
         head_yaw,
+        fall: death_fall(mob.death),
     };
-    let hurt = (mob.hurt / 0.5).clamp(0.0, 1.0);
+    // Погибший весь красный, пока не исчезнет.
+    let hurt = if mob.death > 0.0 {
+        1.0
+    } else {
+        (mob.hurt / 0.5).clamp(0.0, 1.0)
+    };
     model_boxes(parts, pose, brightness, hurt, out);
 }
 
@@ -412,6 +428,7 @@ fn player_pose(player: &PlayerView, swing: Option<f32>) -> Pose {
         arm_raise: holding + swing,
         neck: Vec3::from_array(NECK),
         head_yaw: 0.0,
+        fall: 0.0,
     }
 }
 
@@ -461,6 +478,7 @@ fn body_matrix(pose: Pose) -> Mat4 {
     // Поворот: перед модели (−Z) смотрит по направлению `yaw`, как камера.
     Mat4::from_translation(pose.position)
         * Mat4::from_rotation_y(-pose.yaw)
+        * Mat4::from_rotation_z(pose.fall)
         * Mat4::from_scale(Vec3::splat(pose.scale))
 }
 
@@ -518,6 +536,14 @@ fn model_boxes(parts: &[Part], pose: Pose, brightness: f32, hurt: f32, out: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_mob_falls_on_its_side() {
+        assert_eq!(death_fall(0.0), 0.0);
+        assert!(death_fall(FALL_TIME * 0.3) > std::f32::consts::FRAC_PI_4);
+        assert_eq!(death_fall(FALL_TIME), std::f32::consts::FRAC_PI_2);
+        assert_eq!(death_fall(10.0), std::f32::consts::FRAC_PI_2);
+    }
 
     /// На ходу голова прямо; на месте овца иногда опускает голову пастись, зомби — никогда.
     #[test]

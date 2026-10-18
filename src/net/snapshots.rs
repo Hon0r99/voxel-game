@@ -79,6 +79,7 @@ impl Snapshots {
                         position: old.position.lerp(mob.position, t),
                         yaw: lerp_angle(old.yaw, mob.yaw, t),
                         walk_phase: old.walk_phase + (mob.walk_phase - old.walk_phase) * t,
+                        death: old.death + (mob.death - old.death) * t,
                         ..*mob
                     },
                     None => *mob,
@@ -160,6 +161,7 @@ mod tests {
                 yaw: 3.1,
                 hurt: 0.0,
                 walk_phase: 0.0,
+                death: 0.0,
                 baby: false,
                 love: false,
             }],

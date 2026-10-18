@@ -149,10 +149,13 @@ contact }) -> урон`: усталость (покой/ходьба/бег) т�
   мясо 1–3, с овцы шерсть и 1–2 баранины, с коровы ещё 0–2 кожи, с зомби 0–2 гнилой плоти).
   Моб, касавшийся огня (`Contact::fire`: лава, костёр, не кактус) в последние `BURN_TIME` = 3 с,
   роняет мясо жареным (`smelting_result`).
-- `Mobs::update(world, dt, MobContext { players, daylight }) -> MobEvents { hits, drops, births }`:
+- `Mobs::update(world, dt, MobContext { players, daylight }) -> MobEvents { hits, drops, births, vanished }`:
   `players` — центры ступней игроков и можно ли их бить; раз в секунду `try_spawn` около
   каждого игрока; для каждого моба — `think` (ИИ) и физика шагами 1/60 с (`move_body`);
-  касание (`body_contact`: лава, горящий костёр) ранит — `Contact::rate` в секунду; мёртвые роняют добычу; дальше 96 блоков от **всех** игроков или выпавшие из
+  касание (`body_contact`: лава, горящий костёр) ранит — `Contact::rate` в секунду; погибший сразу роняет добычу и
+  ещё `DEATH_TIME` = 1 с лежит телом (`Mob::death` — секунд с гибели, `is_dying`): падает по
+  физике, не думает, его не бьют (`hurt`), не находят по номеру (`index_of`), не сохраняют;
+  потом исчезает — `vanished`, сервер шлёт облачко `Event::Puff`. Дальше 96 блоков от **всех** игроков или выпавшие из
   мира (ниже `WORLD_MIN_Y − 16`) — исчезают. `hits` — `(индекс игрока, урон, направление)`;
   урон снижает броня игрока ([gameplay.md](gameplay.md#броня)).
 - Номер `Mob::id` выдаёт `Mobs::add` (`index_of(id)` — найти); клиент видит мобов как
@@ -192,7 +195,9 @@ contact }) -> урон`: усталость (покой/ходьба/бег) т�
 Моб — набор цветных параллелепипедов (`Part`: центр, размер, цвет, качание `Swing`: ноги,
 вытянутые руки зомби, голова за взглядом).
 `mob_boxes(&MobView, brightness, Idle, &mut Vec<ModelBox>)` — коробки с освещением и вспышкой
-удара. Голова (`Swing::Head`) поворачивается вокруг шеи модели (`PIG_NECK`, `SHEEP_NECK`,
+удара. Погибший (`MobView::death > 0`) весь красный и опрокидывается на бок вокруг продольной
+оси (`Pose::fall`, `death_fall`: `√t` за `FALL_TIME` = 0.5 с до 90°); прицел клиента
+(`aimed_mob`) его не видит. Голова (`Swing::Head`) поворачивается вокруг шеи модели (`PIG_NECK`, `SHEEP_NECK`,
 `COW_NECK`, `ZOMBIE_NECK`): на месте (`Idle::still` — секунд без шага, считает
 `State::entity_effects` по `walk_phase`) моб оглядывается, овца и корова каждые ~10 с на 2–3 с
 опускают голову пастись, свинья роется (`idle_head`, фаза по `id`, только у клиента);
@@ -226,7 +231,7 @@ contact }) -> урон`: усталость (покой/ходьба/бег) т�
   ближайшему обрыву (`water_flows_only_toward_the_nearest_drop`), третий источник, лава и
   застывание, направление течения, смыв факелов и цветов.
 - `mobs.rs`: `zombies_spawn_only_in_darkness`, `zombie_walks_to_player_and_attacks`,
-  `killed_pig_drops_meat_and_disappears`, `fed_animals_pair_up_and_have_a_baby_that_grows`,
+  `killed_pig_drops_meat_falls_over_and_disappears`, `fed_animals_pair_up_and_have_a_baby_that_grows`,
   `tamed_animals_stay_and_are_saved` (тестовый мир освещён — иначе мобы замирают).
 - `pathfinding.rs`: обход стены, ступенька и спуск, путь к ближайшей клетке при недостижимой цели,
   забор — не ступенька (`fence_is_not_a_step`).

@@ -22,6 +22,8 @@ const JUMP_VELOCITY: f32 = 9.0;
 const MAX_STEP: f32 = 1.0 / 60.0;
 /// Сколько секунд моб краснеет после удара и не получает новый урон.
 const HURT_TIME: f32 = 0.5;
+/// Сколько секунд погибший моб лежит на боку, прежде чем исчезнуть облачком.
+pub const DEATH_TIME: f32 = 1.0;
 const ATTACK_COOLDOWN: f32 = 1.0;
 const ZOMBIE_DAMAGE: f32 = 3.0;
 const ZOMBIE_SIGHT: f32 = 24.0;
@@ -150,6 +152,8 @@ pub struct Mob {
     pub hurt: f32,
     /// Фаза шага для анимации ног.
     pub walk_phase: f32,
+    /// Секунд с гибели; ноль — жив. Погибший падает на бок и через `DEATH_TIME` исчезает.
+    pub death: f32,
     on_ground: bool,
     path: Vec<IVec3>,
     repath: f32,
@@ -179,6 +183,7 @@ impl Mob {
             health: kind.max_health(),
             hurt: 0.0,
             walk_phase: 0.0,
+            death: 0.0,
             on_ground: false,
             path: Vec::new(),
             repath: 0.0,
@@ -203,6 +208,11 @@ impl Mob {
 
     pub fn is_baby(&self) -> bool {
         self.age < 0.0
+    }
+
+    /// Погиб и доигрывает падение: его не бьют, не кормят и не сохраняют.
+    pub fn is_dying(&self) -> bool {
+        self.death > 0.0
     }
 
     /// Масштаб модели и тела: детёныш вдвое меньше.
@@ -233,6 +243,7 @@ impl Mob {
             yaw: self.yaw,
             hurt: self.hurt,
             walk_phase: self.walk_phase,
+            death: self.death,
             baby: self.is_baby(),
             love: self.love > 0.0,
         }
@@ -244,7 +255,7 @@ impl Mob {
 
     /// Удар по мобу. Возвращает `false`, если он ещё неуязвим после прошлого удара.
     pub fn hurt(&mut self, damage: f32, from: Vec3) -> bool {
-        if self.hurt > 0.0 {
+        if self.hurt > 0.0 || self.is_dying() {
             return false;
         }
         self.health -= damage;
@@ -360,6 +371,8 @@ pub struct MobEvents {
     /// Удары по игрокам: индекс игрока в `MobContext::players`, урон и направление отбрасывания.
     pub hits: Vec<(usize, f32, Vec3)>,
     pub drops: Vec<(Vec3, ItemStack)>,
+    /// Где исчезли тела погибших (облачко).
+    pub vanished: Vec<Vec3>,
     /// Где появились детёныши.
     pub births: Vec<Vec3>,
 }
@@ -388,9 +401,11 @@ impl Mobs {
         self.list.push(mob);
     }
 
-    /// Индекс моба по номеру.
+    /// Индекс живого моба по номеру.
     pub fn index_of(&self, id: u32) -> Option<usize> {
-        self.list.iter().position(|mob| mob.id == id)
+        self.list
+            .iter()
+            .position(|mob| mob.id == id && !mob.is_dying())
     }
 
     pub fn update(&mut self, world: &World, dt: f32, context: MobContext) -> MobEvents {
@@ -409,6 +424,18 @@ impl Mobs {
         for (mob, partner) in self.list.iter_mut().zip(partners) {
             // Пока мир под мобом не загружен, он замирает, а не падает в пустоту.
             if !light_ready(world, mob.feet_cell()) {
+                continue;
+            }
+            if mob.is_dying() {
+                // Тело падает и катится по инерции, но не думает и не горит.
+                mob.death += dt;
+                mob.hurt = (mob.hurt - dt).max(0.0);
+                let mut remaining = dt;
+                while remaining > 0.0 {
+                    let step = remaining.min(MAX_STEP);
+                    mob.physics(world, Vec2::ZERO, step);
+                    remaining -= step;
+                }
                 continue;
             }
             think(mob, world, dt, context, partner, &mut self.rng, &mut events);
@@ -430,8 +457,19 @@ impl Mobs {
         self.breed(&mut events);
 
         let rng = &mut self.rng;
-        self.list.retain(|mob| {
+        self.list.retain_mut(|mob| {
+            if mob.is_dying() {
+                if mob.death < DEATH_TIME {
+                    return true;
+                }
+                events.vanished.push(mob.position);
+                return false;
+            }
             if mob.health <= 0.0 {
+                // Добыча выпадает сразу, тело ещё `DEATH_TIME` лежит на боку.
+                mob.death = f32::EPSILON;
+                mob.love = 0.0;
+                mob.path.clear();
                 if !mob.is_baby() {
                     for mut stack in mob.kind.drops(rng) {
                         // Мясо погибшего в огне — жареное, шерсть и кожа как есть.
@@ -444,7 +482,7 @@ impl Mobs {
                         events.drops.push((mob.position + Vec3::Y * 0.5, stack));
                     }
                 }
-                return false;
+                return true;
             }
             // Выпавший из мира исчезает; ушедший далеко — если не приручён.
             mob.position.y > (WORLD_MIN_Y - 16) as f32
@@ -526,7 +564,7 @@ impl Mobs {
     pub fn serialize(&self) -> String {
         self.list
             .iter()
-            .filter(|mob| mob.persistent)
+            .filter(|mob| mob.persistent && !mob.is_dying())
             .map(|mob| {
                 let p = mob.position;
                 format!(
@@ -973,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn killed_pig_drops_meat_and_disappears() {
+    fn killed_pig_drops_meat_falls_over_and_disappears() {
         let world = floor_world();
         let mut mobs = Mobs::new(1);
         mobs.spawn_timer = f32::MAX;
@@ -989,8 +1027,22 @@ mod tests {
             daylight: 1.0,
         };
         let events = mobs.update(&world, 1.0 / 60.0, context);
-        assert!(mobs.list.is_empty());
+        // Добыча сразу, тело ещё лежит: его не бьют и не находят по номеру.
         assert_eq!(events.drops[0].1.item, ItemId::RAW_PORKCHOP);
+        let id = mobs.list[0].id;
+        assert!(mobs.list[0].is_dying());
+        assert!(mobs.index_of(id).is_none());
+        assert!(!mobs.list[0].hurt(20.0, origin));
+        assert!(mobs.serialize().is_empty());
+
+        let mut vanished = Vec::new();
+        for _ in 0..(DEATH_TIME * 30.0) as usize {
+            let events = mobs.update(&world, 1.0 / 20.0, context);
+            assert!(events.drops.is_empty());
+            vanished.extend(events.vanished);
+        }
+        assert!(mobs.list.is_empty());
+        assert_eq!(vanished.len(), 1);
     }
 
     #[test]

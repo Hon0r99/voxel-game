@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -237,6 +237,8 @@ pub struct MobView {
     pub yaw: f32,
     pub hurt: f32,
     pub walk_phase: f32,
+    /// Секунд с гибели (ноль — жив): клиент опрокидывает модель на бок.
+    pub death: f32,
     pub baby: bool,
     pub love: bool,
 }

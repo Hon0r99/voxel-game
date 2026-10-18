@@ -1316,18 +1316,16 @@ impl Server {
                 },
             );
         }
-        let mut puffs: Vec<Vec3> = Vec::new();
+        for position in events.vanished {
+            self.event(
+                Target::Near {
+                    position,
+                    except: None,
+                },
+                Event::Puff(position + Vec3::Y * 0.5),
+            );
+        }
         for (position, stack) in events.drops {
-            if !puffs.contains(&position) {
-                puffs.push(position);
-                self.event(
-                    Target::Near {
-                        position,
-                        except: None,
-                    },
-                    Event::Puff(position + Vec3::Y * 0.5),
-                );
-            }
             self.drop_item(position, stack, Vec3::Y * 3.0);
         }
     }
