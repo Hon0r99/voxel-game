@@ -497,56 +497,73 @@ impl TerrainGenerator {
         }
     }
 
-    /// Множитель цвета травы и листвы по климату (как цветовая карта травы): сухо и
-    /// жарко — желтее, влажно и тепло — сочнее, влажно и прохладно — болотный, холодно —
-    /// сизый. Плавный, без границ биомов.
-    pub fn foliage_tint(&self, x: i32, z: i32) -> [f32; 3] {
+    /// Множители цвета травы, листвы и воды по климату (как цветовые карты Minecraft):
+    /// сухо и жарко — трава желтее, влажно и тепло — сочнее, влажно и прохладно — болотный
+    /// цвет и мутная зелёная вода, холодно — сизый и вода синее. Листва темнее и спокойнее
+    /// травы. Плавно, без границ биомов. Порядок — как слои карты (`TINT_LAYERS`).
+    pub fn climate_tints(&self, x: i32, z: i32) -> [[f32; 3]; 3] {
         let (fx, fz) = (x as f32, z as f32);
         let temperature = self.temperature.fbm2(fx / 800.0, fz / 800.0, 3);
         let humidity = self.humidity.fbm2(fx / 600.0, fz / 600.0, 3);
-        let mut tint = [1.0f32; 3];
-        let mut blend = |weight: f32, color: [f32; 3]| {
-            for (channel, target) in tint.iter_mut().zip(color) {
-                *channel *= 1.0 + (target - 1.0) * weight;
-            }
-        };
         // Пороги — как у биомов (`biome`): саванна, джунгли, болото, холодные земли.
-        blend(
-            smoothstep(0.15, 0.25, temperature) * smoothstep(0.2, 0.05, humidity),
-            [1.35, 1.05, 0.5],
-        );
-        blend(
-            smoothstep(0.1, 0.2, temperature) * smoothstep(0.15, 0.25, humidity),
-            [0.82, 1.15, 0.75],
-        );
-        blend(
-            smoothstep(0.15, 0.3, humidity) * (1.0 - smoothstep(0.1, 0.2, temperature)),
-            [0.75, 0.85, 0.6],
-        );
-        blend(smoothstep(-0.1, -0.3, temperature), [0.82, 0.95, 0.98]);
-        tint
+        let savanna = smoothstep(0.15, 0.25, temperature) * smoothstep(0.2, 0.05, humidity);
+        let jungle = smoothstep(0.1, 0.2, temperature) * smoothstep(0.15, 0.25, humidity);
+        let swamp = smoothstep(0.15, 0.3, humidity) * (1.0 - smoothstep(0.1, 0.2, temperature));
+        let cold = smoothstep(-0.1, -0.3, temperature);
+        // Оттенок — произведение множителей климатов, каждый со своим весом.
+        let mix = |colors: [[f32; 3]; 4]| -> [f32; 3] {
+            let mut tint = [1.0f32; 3];
+            for (weight, color) in [savanna, jungle, swamp, cold].into_iter().zip(colors) {
+                for (channel, target) in tint.iter_mut().zip(color) {
+                    *channel *= 1.0 + (target - 1.0) * weight;
+                }
+            }
+            tint
+        };
+        [
+            mix([
+                [1.35, 1.05, 0.5],
+                [0.82, 1.15, 0.75],
+                [0.75, 0.85, 0.6],
+                [0.82, 0.95, 0.98],
+            ]),
+            mix([
+                [1.2, 1.0, 0.55],
+                [0.75, 1.1, 0.65],
+                [0.68, 0.78, 0.55],
+                [0.78, 0.92, 0.95],
+            ]),
+            mix([
+                [1.0, 1.05, 0.95],
+                [0.85, 1.08, 0.95],
+                [0.85, 0.95, 0.5],
+                [0.85, 0.95, 1.1],
+            ]),
+        ]
     }
 
-    /// Карта оттенков `size × size` текселей по `texel` блоков с углом в `origin` —
-    /// RGBA8, множитель хранится делённым на `scale`.
-    pub fn foliage_tint_map(
+    /// Карты оттенков `size × size` текселей по `texel` блоков с углом в `origin` — три слоя
+    /// RGBA8 подряд (трава, листва, вода), множитель хранится делённым на `scale`.
+    pub fn climate_tint_maps(
         &self,
         origin: glam::IVec2,
         size: u32,
         texel: i32,
         scale: f32,
     ) -> Vec<u8> {
-        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+        let texels = (size * size) as usize;
+        let mut layers = [(); 3].map(|_| Vec::with_capacity(texels * 4));
         for row in 0..size as i32 {
             for column in 0..size as i32 {
                 let x = origin.x + column * texel + texel / 2;
                 let z = origin.y + row * texel + texel / 2;
-                let tint = self.foliage_tint(x, z);
-                pixels.extend(tint.map(|c| (c / scale * 255.0).round().clamp(0.0, 255.0) as u8));
-                pixels.push(255);
+                for (pixels, tint) in layers.iter_mut().zip(self.climate_tints(x, z)) {
+                    pixels.extend(tint.map(|c| (c / scale * 255.0).round().clamp(0.0, 255.0) as u8));
+                    pixels.push(255);
+                }
             }
         }
-        pixels
+        layers.concat()
     }
 
     /// Порода в толще: ниже нуля (с разбросом) — глубинный сланец.

@@ -178,13 +178,13 @@ impl WorldPipelines {
                     },
                     count: None,
                 },
-                // Карта оттенков травы и листвы и её сэмплер (`biome_tint`).
+                // Карты оттенков травы, листвы и воды и их сэмплер (`biome_tint`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,

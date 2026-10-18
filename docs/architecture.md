@@ -74,7 +74,7 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
 
 Параллельно: `LodStreamer` → `WorldJob::Lod(tile)` → `lod::build_tile` →
 `Renderer::upload_lod_tile` ([lod.md](lod.md)); `WorldJob::FoliageTint` → карта оттенков
-([renderer-textures.md](renderer-textures.md#карта-оттенков-травы-и-листвы)).
+([renderer-textures.md](renderer-textures.md#карты-оттенков-травы-листвы-и-воды)).
 
 Порядок внутри кадра — `State::update_world` в [`src/app/mod.rs`](../src/app/mod.rs), см.
 [app.md](app.md#update_world--конвейер-мира-за-кадр).

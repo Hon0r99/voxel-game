@@ -277,7 +277,7 @@ fn bench_render() {
     let lod_fog_end = (rings.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
     let side = super::TINT_MAP_SIZE as i32 * super::TINT_TEXEL;
     let tint_origin = IVec2::splat(-side / 2);
-    let pixels = generator.foliage_tint_map(
+    let pixels = generator.climate_tint_maps(
         tint_origin,
         super::TINT_MAP_SIZE,
         super::TINT_TEXEL,

@@ -16,6 +16,10 @@ pub const LAYER_EMISSIVE: u32 = 2;
 pub const LAYER_FLOWING: u32 = 4;
 /// Окраска по климату только там, где маска в альфе (`Tint::Masked`): альфа — не прозрачность.
 pub const LAYER_TINT_MASK: u32 = 8;
+/// Окраска по слою листвы карты оттенков (`Tint::Foliage`).
+pub const LAYER_TINT_FOLIAGE: u32 = 16;
+/// Окраска по слою воды карты оттенков (`Tint::Water`).
+pub const LAYER_TINT_WATER: u32 = 32;
 
 /// Флаги всех слоёв: окраска (`TextureId::tint`), `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
@@ -25,6 +29,8 @@ pub fn layer_flags() -> [u32; MAX_LAYERS] {
             Tint::None => 0,
             Tint::Whole => LAYER_TINTED,
             Tint::Masked => LAYER_TINT_MASK,
+            Tint::Foliage => LAYER_TINT_FOLIAGE,
+            Tint::Water => LAYER_TINT_WATER,
         };
     }
     let lists: [(&[TextureId], u32); 2] = [

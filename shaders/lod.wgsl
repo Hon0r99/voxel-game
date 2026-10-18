@@ -39,7 +39,7 @@ struct Frame {
 var<uniform> frame: Frame;
 
 @group(0) @binding(1)
-var tint_map: texture_2d<f32>;
+var tint_map: texture_2d_array<f32>;
 
 @group(0) @binding(2)
 var tint_sampler: sampler;
@@ -57,6 +57,9 @@ var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 // Окраска только по маске в альфе (бок травы): альфа — не прозрачность.
 const LAYER_TINT_MASK: u32 = 8u;
+// Окраска по слою листвы и по слою воды карты оттенков.
+const LAYER_TINT_FOLIAGE: u32 = 16u;
+const LAYER_TINT_WATER: u32 = 32u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
 
@@ -183,20 +186,40 @@ fn fs_beyond(input: VertexOutput) -> @location(0) vec4<f32> {
     return shade(input);
 }
 
+// Множитель цвета по климату — как в block.wgsl; `alpha` — маска у `LAYER_TINT_MASK`.
+// Слой карты оттенков по флагам слоя текстуры: 0 — трава, 1 — листва, 2 — вода;
+// −1 — текстура не окрашивается.
+fn tint_layer(flags: u32) -> i32 {
+    if (flags & LAYER_TINT_WATER) != 0u {
+        return 2;
+    }
+    if (flags & LAYER_TINT_FOLIAGE) != 0u {
+        return 1;
+    }
+    if (flags & (LAYER_TINTED | LAYER_TINT_MASK)) != 0u {
+        return 0;
+    }
+    return -1;
+}
+
+fn biome_tint(layer: u32, position: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let flags = layer_flags[layer / 4u][layer % 4u];
+    let map_layer = tint_layer(flags);
+    if map_layer < 0 || frame.tint_rect.z <= 0.0 {
+        return vec3<f32>(1.0);
+    }
+    let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
+    let tint = textureSampleLevel(tint_map, tint_sampler, uv, map_layer, 0.0).rgb * 2.0;
+    return select(tint, mix(vec3<f32>(1.0), tint, alpha), (flags & LAYER_TINT_MASK) != 0u);
+}
+
 fn shade(input: VertexOutput) -> vec4<f32> {
     let layer = band_layer(input);
     let flow = select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.06, frame.time * 0.035), layer == WATER_LAYER)
         + select(vec2<f32>(0.0), vec2<f32>(frame.time * 0.011, frame.time * -0.007), layer_has(layer, LAYER_FLOWING));
     let color = sample_crisp(face_uv(input.world_position, input.face) + flow, layer);
-    // Трава и листва вдали окрашены по климату, как вблизи (block.wgsl).
-    var tint = vec3<f32>(1.0);
-    let masked = layer_has(layer, LAYER_TINT_MASK);
-    if (layer_has(layer, LAYER_TINTED) || masked) && frame.tint_rect.z > 0.0 {
-        let uv = (input.world_position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
-        tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
-        // Бок травы — по маске в альфе.
-        tint = select(tint, mix(vec3<f32>(1.0), tint, color.a), masked);
-    }
+    // Трава, листва и вода вдали окрашены по климату, как вблизи (block.wgsl).
+    let tint = biome_tint(layer, input.world_position, color.a);
 
     // Поверхность под открытым небом: рассеянный свет неба и прямой свет светила с тенями,
     // как у блоков вблизи.

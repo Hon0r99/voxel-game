@@ -1,7 +1,8 @@
-//! Цвет травы и листвы по климату: текстура оттенков вокруг игрока (`TINT_MAP_SIZE` текселей
-//! по `TINT_TEXEL` блоков), которую шейдеры мира умножают на цвет «тонируемых» текстур
-//! (трава, листва — `TextureId::tint`). Считает её рабочий поток (`TerrainGenerator::foliage_tint`),
-//! рендерер только загружает готовые пиксели и сообщает шейдерам, где она лежит.
+//! Цвет травы, листвы и воды по климату: массив из `TINT_LAYERS` карт оттенков вокруг игрока
+//! (`TINT_MAP_SIZE` текселей по `TINT_TEXEL` блоков), которыми шейдеры мира умножают цвет
+//! «тонируемых» текстур (`TextureId::tint`; слой карты выбирает флаг слоя текстуры). Считает
+//! её рабочий поток (`TerrainGenerator::climate_tints`), рендерер только загружает готовые
+//! пиксели и сообщает шейдерам, где она лежит.
 
 use glam::IVec2;
 
@@ -11,6 +12,8 @@ pub const TINT_MAP_SIZE: u32 = 256;
 pub const TINT_TEXEL: i32 = 4;
 /// Множитель цвета хранится как `значение / 2` в RGBA8: оттенки до 2.0.
 pub const TINT_SCALE: f32 = 2.0;
+/// Слои карты: трава, листва, вода — по порядку `climate_tints`.
+pub const TINT_LAYERS: u32 = 3;
 
 pub struct BiomeTint {
     texture: wgpu::Texture,
@@ -27,7 +30,7 @@ impl BiomeTint {
             size: wgpu::Extent3d {
                 width: TINT_MAP_SIZE,
                 height: TINT_MAP_SIZE,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: TINT_LAYERS,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -36,7 +39,10 @@ impl BiomeTint {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let view = texture.create_view(&Default::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("biome-tint-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -53,7 +59,7 @@ impl BiomeTint {
         }
     }
 
-    /// Загружает карту с углом в `origin` (RGBA8, `TINT_MAP_SIZE²`).
+    /// Загружает карты с углом в `origin` (RGBA8, `TINT_LAYERS` слоёв по `TINT_MAP_SIZE²`).
     pub fn upload(&mut self, queue: &wgpu::Queue, origin: IVec2, pixels: &[u8]) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -71,7 +77,7 @@ impl BiomeTint {
             wgpu::Extent3d {
                 width: TINT_MAP_SIZE,
                 height: TINT_MAP_SIZE,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: TINT_LAYERS,
             },
         );
         self.origin = Some(origin);

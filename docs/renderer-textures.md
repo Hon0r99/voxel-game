@@ -3,7 +3,7 @@
 Все текстуры блоков и иконки предметов — слои одного `texture_2d_array` 16×16 с мипмапами.
 Источник — PNG текстурного пака (Pixel Perfection), отдельные текстуры — из unused-textures
 (CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки.
-Отдельно — карта оттенков травы и листвы по климату.
+Отдельно — карты оттенков травы, листвы и воды по климату.
 
 **Файлы:** [`src/renderer/texture.rs`](../src/renderer/texture.rs) (`BlockTextures`, `DepthTexture`, `layer_flags`) ·
 [`src/renderer/texture_pack.rs`](../src/renderer/texture_pack.rs) (таблица `TextureId` → файл) ·
@@ -59,26 +59,33 @@
 `shaded_mask`).
 Текстуры кровати ориентированы от изголовья — см. `bed_uv` в [world-meshing.md](world-meshing.md).
 
-## Карта оттенков травы и листвы
+## Карты оттенков травы, листвы и воды
 
 Код — `biome_tint.rs`.
 
-- `TINT_MAP_SIZE` = 256 текселей × `TINT_TEXEL` = 4 блока = 1024×1024 блока вокруг игрока
-  (весь загруженный мир), RGBA8, множитель хранится делённым на `TINT_SCALE` = 2 (оттенки до 2.0).
-- Пиксели считает рабочий поток (`WorldJob::FoliageTint` → `TerrainGenerator::foliage_tint_map`
-  по `foliage_tint(x, z)` — климат, а не биом: без резких границ).
+- Массив из `TINT_LAYERS` = 3 карт (трава, листва, вода) по `TINT_MAP_SIZE` = 256 текселей ×
+  `TINT_TEXEL` = 4 блока = 1024×1024 блока вокруг игрока (весь загруженный мир), RGBA8,
+  множитель хранится делённым на `TINT_SCALE` = 2 (оттенки до 2.0).
+- Пиксели считает рабочий поток (`WorldJob::FoliageTint` → `TerrainGenerator::climate_tint_maps`
+  — три слоя подряд — по `climate_tints(x, z)`: климат, а не биом, без резких границ). Веса
+  саванны, джунглей, болота и холода — общие; у каждой карты свои цвета: листва темнее и
+  спокойнее травы, вода в болоте мутно-зелёная, в холоде — синее.
 - `App::request_foliage_tint` заказывает новую карту, когда камера отходит от центра на
   четверть стороны; угол привязан к сетке 64 блока. Принимается только последний заказ.
-- Окраска задаётся у текстуры (`TextureId::tint` → `Tint`): `Whole` — вся текстура (`GrassTop`,
-  `Clover`, `TallGrass`, `Fern`, `Leaves`, `JungleLeaves`, `DarkOakLeaves`; флаг `LAYER_TINTED`);
-  `Masked` — только пиксели накладки (`GrassSide`: трава поверх земли; флаг `LAYER_TINT_MASK`).
+- Окраска задаётся у текстуры (`TextureId::tint` → `Tint`): `Whole` — вся текстура по карте
+  травы (`GrassTop`, `Clover`, `TallGrass`, `Fern`; флаг `LAYER_TINTED`); `Masked` — только
+  пиксели накладки (`GrassSide`: трава поверх земли; флаг `LAYER_TINT_MASK`); `Foliage` — по
+  карте листвы (`Leaves`, `JungleLeaves`, `DarkOakLeaves`; `LAYER_TINT_FOLIAGE`); `Water` — по
+  карте воды (`Water`; `LAYER_TINT_WATER`): окрашенная текстура входит и в цвет толщи воды
+  `body` (`water_scene`). Слой карты по флагам выбирает `tint_layer` в шейдерах.
   У `Masked` текстура сплошная, а альфа — маска окраски: загрузчик кладёт в неё альфу накладки
   (`masked_over`), заглушка — 255 у травы и 0 у земли; цвет не растекается в «прозрачное»
   (`bleed_colors` пропущен), мипы — среднее всех текселей с альфой (`downsample_average`);
   шейдеры (`block.wgsl`, `lod.wgsl`, `items.wgsl`, `particles.wgsl`) не отбрасывают такие
   пиксели и смешивают оттенок по маске (`biome_tint(layer, position, alpha)`), а `Shaded::alpha`
   у неё — 1. Блок окрашивается, если окрашены его текстуры; новая тонируемая трава — та же
-  маска. Карта — группа 0, binding 1–2 у `block.wgsl` и `lod.wgsl`;
+  маска. Карты — группа 0, binding 1–2 (`texture_2d_array`) у `block.wgsl`, `lod.wgsl`,
+  `items.wgsl`, `particles.wgsl`;
   `tint_rect` — угол и сторона (0 — карты нет, оттенок нейтральный).
 - Вне карты сэмплер `ClampToEdge` повторяет крайние тексели (важно для LOD дальше 512 блоков).
 
@@ -106,4 +113,5 @@
 ## Тесты и превью
 
 `every_listed_texture_file_loads`, `overlay_keeps_opaque_pixels_and_fills_holes`;
+`layer_flags_in_shaders_match_textures` (флаги окраски травы, листвы и воды в четырёх шейдерах);
 `cargo test textures_preview -- --ignored` → `target/textures-preview.png` (все слои).

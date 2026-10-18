@@ -624,6 +624,23 @@ mod tests {
         assert_ne!(a, TerrainGenerator::new(78).fingerprint());
     }
 
+    /// Вода в болоте мутно-зелёная, листва темнее травы; карты — три слоя подряд.
+    #[test]
+    fn swamp_water_is_murky_green() {
+        let generator = TerrainGenerator::new(1);
+        let swamp = (-4000..4000)
+            .step_by(64)
+            .flat_map(|x| (-4000..4000).step_by(64).map(move |z| (x, z)))
+            .find(|&(x, z)| generator.biome_at(x, z) == Biome::Swamp)
+            .expect("болото в квадрате 8000 блоков");
+        let [grass, foliage, water] = generator.climate_tints(swamp.0, swamp.1);
+        assert!(water[2] < 0.85 && water[1] > water[2], "{water:?}");
+        assert!(foliage.iter().zip(grass).all(|(leaf, blade)| *leaf <= blade), "{foliage:?}");
+
+        let maps = generator.climate_tint_maps(glam::IVec2::ZERO, 4, 4, 2.0);
+        assert_eq!(maps.len(), 3 * 4 * 4 * 4);
+    }
+
     fn column_blocks(
         generator: &TerrainGenerator,
         cx: i32,

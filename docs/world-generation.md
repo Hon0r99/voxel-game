@@ -6,7 +6,7 @@
 
 **Файлы:** [`src/world/generation/mod.rs`](../src/world/generation/mod.rs) (`TerrainGenerator`, конвейер столбца) ·
 [`terrain.rs`](../src/world/generation/terrain.rs) (климат, рельеф, реки, озёра, месы, навесы) ·
-[`biomes.rs`](../src/world/generation/biomes.rs) (биомы, поверхность, породы, оттенки травы) ·
+[`biomes.rs`](../src/world/generation/biomes.rs) (биомы, поверхность, породы, оттенки травы, листвы и воды) ·
 [`features.rs`](../src/world/generation/features.rs) (пещеры, руды, трава, декор, деревья, `tree_boxes`) ·
 [`trees.rs`](../src/world/generation/trees.rs) (чертежи пород деревьев) ·
 [`structures.rs`](../src/world/generation/structures.rs) (постройки из шаблонов, [structures.md](structures.md)) ·
@@ -14,7 +14,7 @@
 [`src/world/map.rs`](../src/world/map.rs) (карта мира из генератора)
 
 **Связано:** [lod.md](lod.md) (`surface_sample`, `tree_boxes`) · [streaming.md](streaming.md) ·
-[world-blocks-chunks.md](world-blocks-chunks.md) · [renderer-textures.md](renderer-textures.md#карта-оттенков-травы-и-листвы) ·
+[world-blocks-chunks.md](world-blocks-chunks.md) · [renderer-textures.md](renderer-textures.md#карты-оттенков-травы-листвы-и-воды) ·
 [testing-and-tools.md](testing-and-tools.md)
 
 ## Главный инвариант: чистые функции
@@ -38,7 +38,7 @@
 | `surface_sample(x, z)` | LOD, карта | `SurfaceSample { height, slab, top, below, deep, canopy, water }` — верхний блок, блок под ним и под слоем почвы (ими окрашены обрывы вдали); без пещер и деревьев |
 | `tree_boxes(min, max)` | LOD | Коробки ствола и кроны деревьев с основанием в прямоугольнике |
 | `biome_at(x, z)` | дымка биома (`update_haze`) | `Biome` |
-| `foliage_tint_map(origin, size, texel, scale)` | `WorldJob::FoliageTint` | RGBA8 карта оттенков травы и листвы |
+| `climate_tint_maps(origin, size, texel, scale)` | `WorldJob::FoliageTint` | Три RGBA8 карты оттенков подряд: трава, листва, вода |
 | `spawn_point()` | новый мир | Ближайшая к (0, 0) суша не в горах (кольцами с шагом 16) |
 | `surface_level(x, z)` | телепорт по карте | Верх рельефа или воды |
 | `describe(x, z)` | F3, карта | Строка: биом, высота, вода, климат |
@@ -126,7 +126,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   песчаник в пустыне, полосы терракоты (`BANDS`, волнистые) в бесплодных землях, базальт,
   плотный лёд, ил, гравий, глина пятнами на дне; ниже — `stone(pos)`: глубинный сланец ниже 0
   (с разбросом 8 блоков).
-- `foliage_tint(x, z)` — множитель цвета травы/листвы по климату (плавно, без границ биомов).
+- `climate_tints(x, z)` — множители цвета травы, листвы и воды по климату (плавно, без границ
+  биомов; в болоте вода мутно-зелёная — `swamp_water_is_murky_green`).
 
 ## Пещеры (`features.rs`)
 

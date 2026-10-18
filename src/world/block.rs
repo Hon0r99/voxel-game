@@ -445,10 +445,10 @@ impl TextureId {
     pub const fn tint(self) -> Tint {
         use TextureId::*;
         match self {
-            GrassTop | Clover | TallGrass | Fern | Leaves | JungleLeaves | DarkOakLeaves => {
-                Tint::Whole
-            }
+            GrassTop | Clover | TallGrass | Fern => Tint::Whole,
             GrassSide => Tint::Masked,
+            Leaves | JungleLeaves | DarkOakLeaves => Tint::Foliage,
+            Water => Tint::Water,
             _ => Tint::None,
         }
     }
@@ -509,6 +509,10 @@ pub enum Tint {
     /// Только пиксели накладки — бок травы поверх земли. Текстура непрозрачна, а альфа
     /// хранит маску окраски (`texture_pack::masked_over`).
     Masked,
+    /// Вся текстура по своей карте листвы (темнее и спокойнее травы).
+    Foliage,
+    /// Вся текстура по карте воды: в болоте вода мутно-зелёная.
+    Water,
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.

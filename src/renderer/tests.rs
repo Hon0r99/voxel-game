@@ -95,6 +95,8 @@ fn layer_flags_in_shaders_match_textures() {
         for (name, value) in [
             ("LAYER_TINTED", texture::LAYER_TINTED),
             ("LAYER_TINT_MASK", texture::LAYER_TINT_MASK),
+            ("LAYER_TINT_FOLIAGE", texture::LAYER_TINT_FOLIAGE),
+            ("LAYER_TINT_WATER", texture::LAYER_TINT_WATER),
         ] {
             let line = format!("const {name}: u32 = {value}u;");
             assert!(shader.contains(&line), "{line}");
@@ -112,6 +114,8 @@ fn layer_flags_in_shaders_match_textures() {
     let flags = texture::layer_flags();
     assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
     assert_ne!(flags[TextureId::GrassSide.layer() as usize] & texture::LAYER_TINT_MASK, 0);
+    assert_ne!(flags[TextureId::Leaves.layer() as usize] & texture::LAYER_TINT_FOLIAGE, 0);
+    assert_ne!(flags[TextureId::Water.layer() as usize] & texture::LAYER_TINT_WATER, 0);
     assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_EMISSIVE, 0);
     assert_ne!(flags[TextureId::Lava.layer() as usize] & texture::LAYER_FLOWING, 0);
 }
@@ -638,7 +642,7 @@ fn landscape_preview() {
     renderer.set_fog_range(fog_end * 0.25, fog_end);
     let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
     let tint_origin = target - glam::IVec2::splat(side / 2);
-    let pixels = generator.foliage_tint_map(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
+    let pixels = generator.climate_tint_maps(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
     renderer.set_biome_tint(tint_origin, &pixels);
     // `LANDSCAPE_SUN` — угол солнца (0 — восход, π/2 — полдень).
     let sun_angle = std::env::var("LANDSCAPE_SUN")

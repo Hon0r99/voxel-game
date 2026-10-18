@@ -124,7 +124,7 @@ pub fn spawn_world_tasks_with(
         },
         WorldJob::FoliageTint(origin) => WorldJobResult::FoliageTint {
             origin,
-            pixels: generator.foliage_tint_map(origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE),
+            pixels: generator.climate_tint_maps(origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE),
         },
     })
 }

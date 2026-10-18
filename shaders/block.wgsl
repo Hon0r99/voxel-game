@@ -53,7 +53,7 @@ struct Frame {
 var<uniform> frame: Frame;
 
 @group(0) @binding(1)
-var tint_map: texture_2d<f32>;
+var tint_map: texture_2d_array<f32>;
 
 @group(0) @binding(2)
 var tint_sampler: sampler;
@@ -91,6 +91,9 @@ var<uniform> layer_flags: array<vec4<u32>, 64>;
 const LAYER_TINTED: u32 = 1u;
 // Окраска только по маске в альфе (бок травы): альфа — не прозрачность.
 const LAYER_TINT_MASK: u32 = 8u;
+// Окраска по слою листвы и по слою воды карты оттенков.
+const LAYER_TINT_FOLIAGE: u32 = 16u;
+const LAYER_TINT_WATER: u32 = 32u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
 
@@ -293,16 +296,33 @@ fn block_vertex(input: VertexInput) -> VertexOutput {
     return output;
 }
 
-// Множитель цвета по климату для травы и листвы (`renderer/biome_tint.rs`; оттенок хранится
-// делённым на `TINT_SCALE` = 2). У `LAYER_TINT_MASK` (бок травы) окрашено по маске `alpha`.
+// Множитель цвета по климату для травы, листвы и воды (`renderer/biome_tint.rs`: массив карт,
+// оттенок хранится делённым на `TINT_SCALE` = 2). У `LAYER_TINT_MASK` (бок травы) окрашено по
+// маске `alpha`.
+// Слой карты оттенков по флагам слоя текстуры: 0 — трава, 1 — листва, 2 — вода;
+// −1 — текстура не окрашивается.
+fn tint_layer(flags: u32) -> i32 {
+    if (flags & LAYER_TINT_WATER) != 0u {
+        return 2;
+    }
+    if (flags & LAYER_TINT_FOLIAGE) != 0u {
+        return 1;
+    }
+    if (flags & (LAYER_TINTED | LAYER_TINT_MASK)) != 0u {
+        return 0;
+    }
+    return -1;
+}
+
 fn biome_tint(layer: u32, position: vec3<f32>, alpha: f32) -> vec3<f32> {
-    let masked = layer_has(layer, LAYER_TINT_MASK);
-    if !(layer_has(layer, LAYER_TINTED) || masked) || frame.tint_rect.z <= 0.0 {
+    let flags = layer_flags[layer / 4u][layer % 4u];
+    let map_layer = tint_layer(flags);
+    if map_layer < 0 || frame.tint_rect.z <= 0.0 {
         return vec3<f32>(1.0);
     }
     let uv = (position.xz - frame.tint_rect.xy) / frame.tint_rect.z;
-    let tint = textureSampleLevel(tint_map, tint_sampler, uv, 0.0).rgb * 2.0;
-    return select(tint, mix(vec3<f32>(1.0), tint, alpha), masked);
+    let tint = textureSampleLevel(tint_map, tint_sampler, uv, map_layer, 0.0).rgb * 2.0;
+    return select(tint, mix(vec3<f32>(1.0), tint, alpha), (flags & LAYER_TINT_MASK) != 0u);
 }
 
 // Освещённый цвет грани без воды и тумана — общее для непрозрачного и полупрозрачного

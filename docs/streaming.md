@@ -23,7 +23,7 @@
 | `Light { column, revision, region }` | `Box<LightRegion>` (ссылки `Arc<Chunk>` 3×3 столбцов) | `lighting::compute_column_light` | `Lit { column, revision, light }` |
 | `Mesh { pos, revision, neighborhood, decor }` | `Box<NeighborhoodSnapshot>` (27 `Arc<Chunk>` + свет) | `snapshot.build()` → `build_chunk_mesh`; при `decor` — `build_decor`; `ChunkVisibility::of(center)` | `Meshed { pos, revision, mesh, decor }` |
 | `Lod(tile)` | `LodTile` | `lod::build_tile` | `Lod { tile, mesh }` |
-| `FoliageTint(origin)` | угол карты (x, z) | `generator.foliage_tint_map(origin, 256, 4, 2.0)` | `FoliageTint { origin, pixels }` |
+| `FoliageTint(origin)` | угол карты (x, z) | `generator.climate_tint_maps(origin, 256, 4, 2.0)` (три слоя) | `FoliageTint { origin, pixels }` |
 
 `WorldTasks = TaskPool<WorldJob, WorldJobResult>`. `spawn_world_tasks(generator)` — потоки
 `world-N` по числу ядер минус одно (главному потоку нужно ядро).
