@@ -47,6 +47,8 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
     }
     Some(match item {
         ItemId::COAL => 80.0,
+        // Ведро лавы — как в Minecraft, на 100 предметов; пустое ведро остаётся в слоте.
+        ItemId::LAVA_BUCKET => 1000.0,
         ItemId::OAK_LOG
         | ItemId::BIRCH_LOG
         | ItemId::SPRUCE_LOG
@@ -66,6 +68,14 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
         ItemId::STICK => 5.0,
         _ => return None,
     })
+}
+
+/// Что остаётся в слоте топлива после того, как предмет сгорел (ведро лавы → пустое ведро).
+pub fn fuel_remainder(item: ItemId) -> Option<ItemId> {
+    match item {
+        ItemId::LAVA_BUCKET => Some(ItemId::BUCKET),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -99,10 +109,15 @@ impl Furnace {
             let result = self.pending_result();
             if !self.is_burning() {
                 // Новое топливо поджигается, только если есть что плавить.
-                let fuel = self.slots[FURNACE_FUEL].and_then(|stack| fuel_time(stack.item));
+                let fuel = self.slots[FURNACE_FUEL]
+                    .and_then(|stack| Some((stack.item, fuel_time(stack.item)?)));
                 match (result, fuel) {
-                    (Some(_), Some(time)) => {
+                    (Some(_), Some((item, time))) => {
                         take_one(&mut self.slots[FURNACE_FUEL]);
+                        // Ведро лавы стакается по одному, так что слот после него пуст.
+                        if let Some(rest) = fuel_remainder(item) {
+                            self.slots[FURNACE_FUEL].get_or_insert(ItemStack::new(rest, 1));
+                        }
                         self.burn_left = time;
                         self.burn_total = time;
                     }
@@ -429,6 +444,22 @@ mod tests {
         );
         assert_eq!(fuel_time(ItemId::BARREL), Some(15.0));
         assert_eq!(fuel_time(ItemId::tool(ToolKind::Pickaxe, ToolTier::Stone)), None);
+    }
+
+    #[test]
+    fn lava_bucket_burns_and_leaves_empty_bucket() {
+        let mut furnace = furnace(
+            ItemStack::new(ItemId::IRON_ORE, 64),
+            ItemStack::new(ItemId::LAVA_BUCKET, 1),
+        );
+        furnace.tick(1.0);
+        assert!(furnace.is_burning());
+        assert_eq!(furnace.slots[FURNACE_FUEL], Some(ItemStack::new(ItemId::BUCKET, 1)));
+        // Пустое ведро не горит: после сгорания лавы печь гаснет, ведро остаётся.
+        furnace.tick(2000.0);
+        assert!(!furnace.is_burning());
+        assert_eq!(furnace.slots[FURNACE_FUEL], Some(ItemStack::new(ItemId::BUCKET, 1)));
+        assert_eq!(furnace.slots[FURNACE_OUTPUT], Some(ItemStack::new(ItemId::IRON_INGOT, 64)));
     }
 
     #[test]

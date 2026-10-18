@@ -1,10 +1,13 @@
 //! Растекание жидкостей (как в Minecraft): одна логика на воду и лаву, параметры — в
 //! `LiquidDef` (дальность, период, бесконечный источник). Источник держит течение вокруг
 //! себя; течение уровня `L` поддерживается соседом уровня `L − 1` и без него высыхает.
-//! Жидкость сначала стекает вниз и только над опорой растекается в стороны.
+//! Жидкость сначала стекает вниз и только над опорой растекается в стороны — к ближайшему
+//! обрыву в пределах `slope_search`, а если обрыва нет, во все стороны поровну.
 //!
 //! Обновляется только то, что рядом с изменёнными клетками (`notify`): нетронутый мир с
 //! морями и лавовыми озёрами стоит, пока рядом не копнут.
+
+use std::collections::{HashSet, VecDeque};
 
 use glam::{IVec3, Vec3};
 
@@ -254,7 +257,8 @@ fn step(
         return;
     }
     let wanted = flowing(liquid, next);
-    for side in SIDES {
+    let toward_drop = drop_sides(world, pos, liquid, loaded);
+    for (i, side) in SIDES.into_iter().enumerate() {
         let target = pos + side;
         if !loaded(target) {
             continue;
@@ -263,6 +267,8 @@ fn step(
         if current.is_water() && neighbor.is_lava() {
             world.set_block(target, hardened(neighbor));
             events.push(LiquidEvent::Hardened(target));
+        } else if !toward_drop[i] {
+            continue;
         } else if can_flow_into(neighbor) {
             flow_into(world, target, wanted, events);
         } else if same(neighbor, liquid)
@@ -273,6 +279,59 @@ fn step(
             world.set_block(target, wanted);
         }
     }
+}
+
+/// Может ли течение пройти клетку в поиске обрыва: свободна или уже течение своей жидкости.
+fn passable(block: BlockId, liquid: &LiquidDef) -> bool {
+    can_flow_into(block) || (same(block, liquid) && !block.is_liquid_source())
+}
+
+/// Обрыв: из клетки жидкость стечёт вниз.
+fn is_drop(world: &World, cell: IVec3, liquid: &LiquidDef) -> bool {
+    let under = world.block(cell - IVec3::Y);
+    can_flow_into(under) || same(under, liquid)
+}
+
+/// В какие стороны (по порядку `SIDES`) растекаться из `pos`: как в Minecraft — только к
+/// ближайшему обрыву в пределах `slope_search` клеток по проходимым клеткам; если обрыва
+/// нет — во все стороны.
+fn drop_sides(
+    world: &World,
+    pos: IVec3,
+    liquid: &LiquidDef,
+    loaded: &impl Fn(IVec3) -> bool,
+) -> [bool; 4] {
+    let search = u32::from(liquid.slope_search);
+    let mut distances = [u32::MAX; 4];
+    for (i, side) in SIDES.into_iter().enumerate() {
+        let start = pos + side;
+        if !loaded(start) || !passable(world.block(start), liquid) {
+            continue;
+        }
+        // Поиск в ширину от соседа, не возвращаясь в `pos`; клетки ниже не смотрим.
+        let mut seen = HashSet::from([pos, start]);
+        let mut queue = VecDeque::from([(start, 1)]);
+        while let Some((cell, distance)) = queue.pop_front() {
+            if is_drop(world, cell, liquid) {
+                distances[i] = distance;
+                break;
+            }
+            if distance >= search {
+                continue;
+            }
+            for step in SIDES {
+                let next = cell + step;
+                if loaded(next) && passable(world.block(next), liquid) && seen.insert(next) {
+                    queue.push_back((next, distance + 1));
+                }
+            }
+        }
+    }
+    let nearest = distances.iter().copied().min().unwrap_or(u32::MAX);
+    if nearest == u32::MAX {
+        return [true; 4];
+    }
+    distances.map(|distance| distance == nearest)
 }
 
 #[cfg(test)]
@@ -346,6 +405,29 @@ mod tests {
         assert!(is_falling(world.block(IVec3::new(1, 3, 0))));
         // Внизу растекается заново, начиная с первого уровня.
         assert_eq!(world.block(IVec3::new(2, 1, 0)), flowing(&WATER_LIQUID, 1));
+    }
+
+    #[test]
+    fn water_flows_only_toward_the_nearest_drop() {
+        let mut world = floor();
+        let mut liquids = Liquids::default();
+        // Яма в трёх клетках к +X: вода течёт туда, а не во все стороны.
+        world.set_block(IVec3::new(3, 0, 0), BlockId::AIR);
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        assert_eq!(world.block(IVec3::new(1, 1, 0)), flowing(&WATER_LIQUID, 1));
+        assert_eq!(world.block(IVec3::new(2, 1, 0)), flowing(&WATER_LIQUID, 2));
+        assert!(world.block(IVec3::new(3, 0, 0)).is_water());
+        for side in [IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            assert_eq!(world.block(IVec3::new(0, 1, 0) + side), BlockId::AIR, "{side}");
+        }
+
+        // Обрыв дальше `slope_search` не виден: растекается во все стороны.
+        let mut world = floor();
+        world.set_block(IVec3::new(6, 0, 0), BlockId::AIR);
+        place(&mut world, IVec3::new(0, 1, 0), BlockId::WATER);
+        settle(&mut world, &mut liquids, 200);
+        assert_eq!(world.block(IVec3::new(-1, 1, 0)), flowing(&WATER_LIQUID, 1));
     }
 
     #[test]
