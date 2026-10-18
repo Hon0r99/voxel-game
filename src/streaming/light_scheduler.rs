@@ -1,13 +1,10 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use super::{
     ChunkStreamer, ColumnPos,
     jobs::{WorldJob, WorldTasks, job_priority},
 };
-use crate::world::{World, lighting::LightRegion};
+use crate::world::{CoordMap, World, lighting::LightRegion};
 
 /// Больше столбцов за кадр в бюджет отправки не помещается.
 const DISPATCH_LIMIT: usize = 1024;
@@ -16,7 +13,7 @@ const DISPATCH_LIMIT: usize = 1024;
 #[derive(Default)]
 pub struct LightScheduler {
     /// Последняя отправленная ревизия для каждого столбца, чей свет ещё считается.
-    in_flight: HashMap<ColumnPos, u64>,
+    in_flight: CoordMap<ColumnPos, u64>,
     next_revision: u64,
 }
 

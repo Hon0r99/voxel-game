@@ -229,10 +229,18 @@ impl Renderer {
         if self.occlusion.update(camera_chunk, self.occlusion_enabled) {
             stats.occlusion_time = Some(traverse_started.elapsed());
         }
+        // Регионы чанков — относительно пирамиды камеры и перерисовываемых каскадов.
+        let [camera_regions, cascade_regions @ ..] = &mut self.region_cull;
+        self.cull_regions.classify(&frustum, camera_regions);
+        for (regions, frustum) in cascade_regions.iter_mut().zip(&cascade_frustums) {
+            if let Some(frustum) = frustum {
+                self.cull_regions.classify(frustum, regions);
+            }
+        }
         let in_frustum: Vec<&GpuChunkMesh> = self
             .chunk_meshes
             .iter()
-            .filter(|chunk| chunk.is_visible(&frustum))
+            .filter(|chunk| chunk.is_visible_in(&frustum, camera_regions))
             .collect();
         let visible: Vec<&GpuChunkMesh> = in_frustum
             .iter()
@@ -339,22 +347,27 @@ impl Renderer {
             .into_iter()
             .flat_map(|list| [list.vertices.clone(), list.quads.clone()])
             .chain([translucent_draws.clone()])
-        .flat_map(|range| &draws[range])
-        .map(|args| args.index_count / 3)
-        .sum();
+            .flat_map(|range| &draws[range])
+            .map(|args| args.index_count / 3)
+            .sum();
         let draw_count = draws.len();
         // Тени отбрасывают непрозрачные чанки в коробке света — и те, что вне поля зрения,
         // кроме подземных без небесного света. Сплошные грани — только повёрнутые к светилу
         // (ближайшая к нему поверхность замкнутого тела всегда такая), вырезанное — отдельно.
         let light_sides = sides_toward_light(toward_light);
-        let shadow_draws = cascade_frustums.each_ref().map(|frustum| {
-            let frustum = frustum.as_ref()?;
-            let casters = self
+        let shadow_draws: [_; CASCADE_COUNT] = std::array::from_fn(|cascade| {
+            let frustum = cascade_frustums[cascade].as_ref()?;
+            let regions = &self.region_cull[1 + cascade];
+            let casters: Vec<&GpuChunkMesh> = self
                 .chunk_meshes
                 .iter()
-                .filter(|chunk| chunk.casts_shadow && chunk.is_visible(frustum));
-            let solid: Vec<_> = casters.clone().map(|chunk| (chunk, light_sides)).collect();
-            let cutout: Vec<_> = casters.map(|chunk| (chunk, 1 << CUTOUT_PART)).collect();
+                .filter(|chunk| chunk.casts_shadow && chunk.is_visible_in(frustum, regions))
+                .collect();
+            let solid: Vec<_> = casters.iter().map(|&chunk| (chunk, light_sides)).collect();
+            let cutout: Vec<_> = casters
+                .iter()
+                .map(|&chunk| (chunk, 1 << CUTOUT_PART))
+                .collect();
             Some((
                 ChunkDraws::collect(&mut draws, &solid, &[]),
                 ChunkDraws::collect(&mut draws, &cutout, &[]),

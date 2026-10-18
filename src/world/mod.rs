@@ -15,6 +15,7 @@ pub mod visibility;
 
 use std::{
     collections::{HashMap, HashSet},
+    hash::{BuildHasherDefault, Hasher},
     sync::Arc,
 };
 
@@ -40,6 +41,58 @@ pub const MAX_CHUNK_Y: i32 = WORLD_MAX_Y / CHUNK_SIZE as i32;
 pub const WORLD_HEIGHT_CHUNKS: i32 = MAX_CHUNK_Y - MIN_CHUNK_Y;
 const _: () = assert!(WORLD_MIN_Y % CHUNK_SIZE as i32 == 0 && WORLD_MAX_Y % CHUNK_SIZE as i32 == 0);
 
+/// Хешер для ключей-координат (`ChunkPos`, `IVec2`, `IVec3`): сложение и умножение на
+/// слово, как FxHash, вместо SipHash. Таблицы чанков и столбцов опрашиваются тысячи раз за кадр
+/// (сбор окрестностей для мешинга и света, пометки соседей), и SipHash был заметной долей
+/// главного потока при загрузке. Ключи — координаты мира, защита от подобранных коллизий
+/// таблицам не нужна.
+#[derive(Clone, Copy, Default)]
+pub struct CoordHasher(u64);
+
+impl Hasher for CoordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.add(u64::from(byte));
+        }
+    }
+
+    fn write_i32(&mut self, value: i32) {
+        self.add(u64::from(value as u32));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // Старшие биты произведения перемешаны лучше младших, а корзину таблица берёт по
+        // младшим.
+        self.0.rotate_left(26)
+    }
+}
+
+impl CoordHasher {
+    #[inline]
+    fn add(&mut self, value: u64) {
+        self.0 = self
+            .0
+            .wrapping_add(value)
+            .wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+}
+
+/// Таблица и множество по координатам с `CoordHasher`.
+pub type CoordMap<K, V> = HashMap<K, V, BuildHasherDefault<CoordHasher>>;
+pub type CoordSet<K> = HashSet<K, BuildHasherDefault<CoordHasher>>;
+
 /// Загруженные чанки мира. Данные блоков — источник истины: любое изменение только
 /// помечает производные данные устаревшими — меши чанков и свет столбцов, —
 /// а пересчитываются они отдельно по этим спискам.
@@ -48,13 +101,13 @@ const _: () = assert!(WORLD_MIN_Y % CHUNK_SIZE as i32 == 0 && WORLD_MAX_Y % CHUN
 pub struct World {
     /// `Arc` позволяет отдавать чанки рабочим потокам без копирования;
     /// запись копирует чанк, только если на него ещё ссылается задача.
-    chunks: HashMap<ChunkPos, Arc<Chunk>>,
-    dirty: HashSet<ChunkPos>,
+    chunks: CoordMap<ChunkPos, Arc<Chunk>>,
+    dirty: CoordSet<ChunkPos>,
     /// Чанки, изменённые игроком: их нельзя просто выбросить при выгрузке.
-    modified: HashSet<ChunkPos>,
+    modified: CoordSet<ChunkPos>,
     /// Небесный свет столбцов — производные данные, как меши.
-    light: HashMap<IVec2, Arc<ColumnLight>>,
-    light_dirty: HashSet<IVec2>,
+    light: CoordMap<IVec2, Arc<ColumnLight>>,
+    light_dirty: CoordSet<IVec2>,
     /// Правки блоков, чей свет обновится пошагово (`apply_light_edits`).
     light_edits: Vec<LightEdit>,
     /// Клетки, изменённые `set_block`, — сервер рассылает их клиентам. `None` — не нужно
@@ -358,7 +411,7 @@ impl World {
 /// чанков — десятки тысяч, а за кадр разбирается несколько сотен: полная сортировка
 /// каждый кадр стоила миллисекунды, отбор ближайших — линейный.
 fn nearest_first<T: Copy>(
-    items: &HashSet<T>,
+    items: &CoordSet<T>,
     distance: impl Fn(&T) -> i32,
     limit: usize,
 ) -> Vec<T> {
@@ -398,6 +451,29 @@ mod tests {
         }
         world.dirty.clear();
         world
+    }
+
+    /// Соседние координаты расходятся по разным корзинам: таблица берёт младшие биты хеша.
+    #[test]
+    fn coordinate_hashes_spread_over_buckets() {
+        use std::hash::BuildHasher;
+        let build = BuildHasherDefault::<CoordHasher>::default();
+        let mut buckets = HashSet::new();
+        for z in -16..16 {
+            for y in MIN_CHUNK_Y..MAX_CHUNK_Y {
+                for x in -16..16 {
+                    let hash = build.hash_one(ChunkPos(IVec3::new(x, y, z)));
+                    buckets.insert(hash & ((1 << 15) - 1));
+                }
+            }
+        }
+        let keys = 32 * 32 * WORLD_HEIGHT_CHUNKS as usize;
+        // У случайного хеша — около 70 % (24 576 ключей в 32 768 корзин).
+        assert!(
+            buckets.len() * 10 > keys * 6,
+            "{} корзин на {keys} ключей",
+            buckets.len()
+        );
     }
 
     #[test]

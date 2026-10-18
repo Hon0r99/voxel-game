@@ -46,6 +46,7 @@ fn chunk_sides_face_the_viewer_and_the_light() {
     );
     let chunk = GpuChunkMesh {
         pos: ChunkPos(glam::IVec3::ZERO),
+        region: 0,
         slot: 0,
         origin: Vec3::ZERO,
         opaque: None,

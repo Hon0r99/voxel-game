@@ -91,6 +91,47 @@ impl Frustum {
             normal.dot(farthest) + plane.w >= 0.0
         })
     }
+
+    /// Положение AABB относительно пирамиды по тем же плоскостям, что `intersects_aabb`.
+    /// `Outside` и `Inside` верны и для любой коробки внутри этой: у вложенной коробки
+    /// вершины вдоль нормали не дальше и не ближе, чем у объемлющей.
+    pub fn classify_aabb(&self, min: Vec3, max: Vec3) -> Cull {
+        let mut cull = Cull::Inside;
+        for plane in &self.planes {
+            let normal = plane.truncate();
+            let positive = normal.cmpge(Vec3::ZERO);
+            // Сравнение как в `intersects_aabb` (а не `< 0`): при NaN в плоскостях ответ тот же.
+            let in_front = |point: Vec3| normal.dot(point) + plane.w >= 0.0;
+            if !in_front(Vec3::select(positive, max, min)) {
+                return Cull::Outside;
+            }
+            if !in_front(Vec3::select(positive, min, max)) {
+                cull = Cull::Partial;
+            }
+        }
+        cull
+    }
+}
+
+/// Положение коробки относительно пирамиды (`Frustum::classify_aabb`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cull {
+    Outside,
+    /// Пересекает границу: вложенные коробки нужно проверять самих.
+    Partial,
+    Inside,
+}
+
+impl Cull {
+    /// Видна ли вложенная коробка; `exact` — её собственная проверка, нужна только у `Partial`.
+    #[inline]
+    pub fn admits(self, exact: impl FnOnce() -> bool) -> bool {
+        match self {
+            Cull::Outside => false,
+            Cull::Partial => exact(),
+            Cull::Inside => true,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use glam::{IVec2, IVec3};
 
 use super::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, WORLD_MIN_Y, World,
-    chunk::{CHUNK_SIZE, Chunk, ChunkPos},
+    chunk::{CHUNK_SIZE, CHUNK_VOLUME, Chunk, ChunkPos},
 };
 
 pub const MAX_LIGHT: u8 = 15;
@@ -284,40 +284,50 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
         {
             continue;
         }
-        if let [(uniform_filter, 0)] = props[..] {
-            // Однородная секция без свечения (камень под землёй): строками.
-            for ly in 0..CHUNK_SIZE {
-                for lz in 0..CHUNK_SIZE {
-                    let row = index(base_x, base_y + ly, base_z + lz);
-                    filter[row..row + CHUNK_SIZE].fill(uniform_filter);
-                }
-            }
-            continue;
+        // Фильтры секции распаковываются подряд, затем копируются строками по X: запись
+        // поблочно с пересчётом индекса региона стоила большую часть расчёта.
+        // Секция из блоков с одним фильтром (камень с рудами) — без распаковки.
+        let mut section_filter = [0u8; CHUNK_VOLUME];
+        let filters: Vec<u8> = props.iter().map(|&(filter, _)| filter).collect();
+        if filters.iter().all(|&filter| filter == filters[0]) {
+            section_filter.fill(filters[0]);
+        } else {
+            chunk.map_palette(&filters, &mut section_filter);
         }
-        chunk.for_each_index(|local, palette_index| {
-            let (block_filter, emission) = props[palette_index];
-            if block_filter == 0 && emission == 0 {
-                return;
+        for ly in 0..CHUNK_SIZE {
+            for lz in 0..CHUNK_SIZE {
+                let row = index(base_x, base_y + ly, base_z + lz);
+                let local = (ly * CHUNK_SIZE + lz) * CHUNK_SIZE;
+                filter[row..row + CHUNK_SIZE]
+                    .copy_from_slice(&section_filter[local..local + CHUNK_SIZE]);
             }
-            let (lx, rest) = (local % CHUNK_SIZE, local / CHUNK_SIZE);
-            let (lz, ly) = (rest % CHUNK_SIZE, rest / CHUNK_SIZE);
-            let i = index(base_x + lx, base_y + ly, base_z + lz);
-            filter[i] = block_filter;
-            if emission > 0 {
+        }
+        if props.iter().any(|&(_, emission)| emission > 0) {
+            chunk.for_each_index(|local, palette_index| {
+                let emission = props[palette_index].1;
+                if emission == 0 {
+                    return;
+                }
+                let (lx, rest) = (local % CHUNK_SIZE, local / CHUNK_SIZE);
+                let (lz, ly) = (rest % CHUNK_SIZE, rest / CHUNK_SIZE);
+                let i = index(base_x + lx, base_y + ly, base_z + lz);
                 glow[i] = emission;
                 emitters.push_back(i as u32);
-            }
-        });
+            });
+        }
     }
 
     // Прямой свет неба: сверху вниз, в воздухе без потерь. `top` — нижняя клетка столбца,
-    // до которой небо светит в полную силу: выше неё растекаться нечему.
+    // до которой небо светит в полную силу: выше неё растекаться нечему. `lit` — нижняя
+    // клетка, куда дошёл прямой свет: ниже до растекания всё тёмное.
     let mut light = vec![0u8; volume];
     let mut top = vec![0usize; layer];
+    let mut lit = vec![0usize; layer];
     for z in 0..width {
         for x in 0..width {
             let mut level = MAX_LIGHT;
             let mut full = height;
+            let mut lowest = 0;
             for y in (0..height).rev() {
                 let i = index(x, y, z);
                 level = level.saturating_sub(filter[i]);
@@ -325,11 +335,13 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
                     full = y;
                 } else if level == 0 {
                     // Ниже свет неба уже не пройдёт; массив и так нулевой.
+                    lowest = y + 1;
                     break;
                 }
                 light[i] = level;
             }
             top[z * width + x] = full;
+            lit[z * width + x] = lowest;
         }
     }
 
@@ -350,7 +362,8 @@ pub fn compute_column_light(region: &LightRegion) -> ColumnLight {
                     highest = highest.max(top[nz * width + nx]);
                 }
             }
-            for y in 0..=highest.min(height - 1) {
+            // Источник светлее 1, а ниже `lit` всё тёмное.
+            for y in lit[z * width + x]..=highest.min(height - 1) {
                 let i = index(x, y, z);
                 let level = light[i];
                 if level <= 1 {

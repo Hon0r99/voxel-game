@@ -108,7 +108,7 @@
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
 | `src/world/structure.rs`, `src/server/dev.rs`, `assets/structures/` | [structures.md](structures.md) |
-| `src/renderer/mod.rs`, `frame.rs`, `pipelines.rs`, `tests.rs`, `camera.rs`, `chunk_pool.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |
+| `src/renderer/mod.rs`, `frame.rs`, `pipelines.rs`, `tests.rs`, `camera.rs`, `chunk_pool.rs`, `cull_regions.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [plans/performance.md](plans/performance.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |
 | `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `dynamic_resolution.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |

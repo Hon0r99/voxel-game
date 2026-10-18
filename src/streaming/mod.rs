@@ -15,7 +15,7 @@ pub use lod::tiles_around;
 pub use mesh_scheduler::MeshScheduler;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     io,
     sync::Arc,
     time::{Duration, Instant},
@@ -27,7 +27,7 @@ use crate::{
     storage::WorldStorage,
     tasks::TaskPool,
     world::{
-        MAX_CHUNK_Y, MIN_CHUNK_Y, World,
+        CoordMap, CoordSet, MAX_CHUNK_Y, MIN_CHUNK_Y, World,
         chunk::{Chunk, ChunkPos},
     },
 };
@@ -100,15 +100,15 @@ enum Source {
 pub struct ChunkStreamer {
     /// Радиус загрузки в столбцах.
     view_distance: i32,
-    loaded: HashSet<ColumnPos>,
+    loaded: CoordSet<ColumnPos>,
     /// Столбцы, заказанные, но ещё не встроенные в мир (генерация или чтение изменений).
-    requested: HashSet<ColumnPos>,
+    requested: CoordSet<ColumnPos>,
     /// Вокруг чего загружается мир: камера клиента или все игроки сервера. Первый —
     /// главный (по нему считаются приоритеты света и мешинга).
     centers: Vec<ColumnPos>,
     source: Source,
     /// Сгенерированные столбцы, ждущие изменений игроков с диска или с сервера.
-    awaiting_load: HashMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
+    awaiting_load: CoordMap<ColumnPos, Vec<(ChunkPos, Chunk)>>,
 }
 
 impl ChunkStreamer {
@@ -158,11 +158,11 @@ impl ChunkStreamer {
     fn with_source(view_distance: i32, source: Source) -> Self {
         Self {
             view_distance,
-            loaded: HashSet::new(),
-            requested: HashSet::new(),
+            loaded: CoordSet::default(),
+            requested: CoordSet::default(),
             centers: Vec::new(),
             source,
-            awaiting_load: HashMap::new(),
+            awaiting_load: CoordMap::default(),
         }
     }
 

@@ -241,7 +241,7 @@ impl LodRenderer {
             .map(|tile| (tile, tile.nearest_distance(eye.x, eye.z)))
             .collect();
         // От ближних к дальним: перекрытое дальше отсекается тестом глубины до шейдера.
-        visible.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        visible.sort_unstable_by(|(_, a), (_, b)| a.total_cmp(b));
         let [x, z, edge, _] = lod_clip;
         let (band, beyond): (Vec<_>, Vec<_>) = visible
             .into_iter()

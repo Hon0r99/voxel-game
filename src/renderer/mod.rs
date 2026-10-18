@@ -5,9 +5,10 @@ mod cloud_volume;
 mod clouds;
 mod cracks;
 mod crosshair;
+mod cull_regions;
 mod dynamic_resolution;
-mod frame;
 mod font;
+mod frame;
 mod gpu_timer;
 mod hzb;
 mod items;
@@ -35,12 +36,12 @@ mod weather;
 use biome_tint::BiomeTint;
 pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
-use camera::Frustum;
+use camera::{Cull, Frustum};
 pub use chunk_pool::PoolMemory;
 use chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange, QuadRange};
+use cull_regions::CullRegions;
 
 use std::{
-    collections::HashMap,
     ops::Range,
     sync::Arc,
     time::{Duration, Instant},
@@ -50,7 +51,7 @@ use glam::Vec3;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::world::{
-    WORLD_HEIGHT, WORLD_MIN_Y,
+    CoordMap, WORLD_HEIGHT, WORLD_MIN_Y,
     block::Face,
     block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
@@ -325,6 +326,8 @@ fn direct_light(sun_angle: f32) -> (Vec3, f32, Vec3) {
 
 struct GpuChunkMesh {
     pos: ChunkPos,
+    /// Номер региона отсечения (`CullRegions`).
+    region: u32,
     /// Слот смещения чанка в общем буфере.
     slot: u32,
     origin: Vec3,
@@ -350,6 +353,12 @@ impl GpuChunkMesh {
 
     fn is_visible(&self, frustum: &Frustum) -> bool {
         frustum.intersects_aabb(self.origin, self.origin + Vec3::splat(CHUNK_SIZE as f32))
+    }
+
+    /// `is_visible` с ответом по региону, если он целиком внутри или снаружи пирамиды
+    /// (`regions` — `CullRegions::classify` для неё же).
+    fn is_visible_in(&self, frustum: &Frustum, regions: &[Cull]) -> bool {
+        regions[self.region as usize].admits(|| self.is_visible(frustum))
     }
 
     /// Порции непрозрачного меша, видимые из точки `eye`: стороны, повёрнутые к ней хотя бы
@@ -523,7 +532,11 @@ pub struct Renderer {
     chunk_pool: ChunkPool,
     /// Меши чанков плотным массивом (обход каждый кадр) и индекс в нём по позиции.
     chunk_meshes: Vec<GpuChunkMesh>,
-    chunk_index: HashMap<ChunkPos, usize>,
+    chunk_index: CoordMap<ChunkPos, usize>,
+    /// Регионы чанков для отсечения пирамидой камеры и каскадов (`GpuChunkMesh::region`).
+    cull_regions: CullRegions,
+    /// Положение регионов относительно пирамиды камеры и каждого каскада в этом кадре.
+    region_cull: [Vec<Cull>; 1 + CASCADE_COUNT],
     /// Какие чанки вообще могут быть видны из чанка камеры (пещеры за камнем — нет).
     occlusion: OcclusionCuller,
     /// Отсечение по связности включено (камера не внутри непрозрачного блока).
@@ -533,13 +546,26 @@ pub struct Renderer {
     lod_highlight: bool,
 }
 
+/// Флаги wgpu: по умолчанию, но без проверки аргументов непрямых отрисовок
+/// (`VALIDATION_INDIRECT_CALL`, включена wgpu и в release). Аргументы пишут только `ChunkPool`,
+/// плитки LOD и отсечение по глубине (`hzb.wgsl` лишь обнуляет число экземпляров), и они всегда
+/// в границах буферов, а проверка — это вычислительный проход перед проходами отрисовки и
+/// работа CPU на каждую из тысяч отрисовок кадра. Тесты (`headless_device`) проверяют
+/// аргументы по-прежнему; в игре проверку включает `WGPU_VALIDATION_INDIRECT_CALL=1`.
+pub(super) fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default()
+        .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+        .with_env()
+}
+
 impl Renderer {
     /// `vsync` — ждать обновления экрана (FPS не выше частоты монитора, без разрывов кадра);
     /// без него кадры показываются сразу — режим для замера реального запаса производительности.
     pub async fn new(display: OwnedDisplayHandle, window: Arc<Window>, vsync: bool) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(display),
-        ));
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            flags: instance_flags(),
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
+        });
 
         let surface = instance
             .create_surface(window.clone())
@@ -774,7 +800,9 @@ impl Renderer {
             atmosphere: Atmosphere::default(),
             chunk_pool,
             chunk_meshes: Vec::new(),
-            chunk_index: HashMap::new(),
+            chunk_index: CoordMap::default(),
+            cull_regions: CullRegions::default(),
+            region_cull: Default::default(),
             occlusion: OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1),
             occlusion_enabled: true,
             lod,
@@ -1105,6 +1133,7 @@ impl Renderer {
     }
 
     fn release(&mut self, chunk: GpuChunkMesh) {
+        self.cull_regions.remove(chunk.region);
         if chunk.casts_shadow {
             self.invalidate_shadows_of_chunk(chunk.origin);
         }
@@ -1127,6 +1156,7 @@ impl Renderer {
             self.release(chunk);
         }
         self.chunk_index.clear();
+        self.cull_regions.clear();
         self.occlusion = OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1);
         self.lod.clear();
         self.lod_clip = [0.0; 4];
@@ -1187,8 +1217,10 @@ impl Renderer {
             self.invalidate_shadows_of_chunk(origin);
         }
         self.chunk_index.insert(pos, self.chunk_meshes.len());
+        let region = self.cull_regions.add(pos);
         self.chunk_meshes.push(GpuChunkMesh {
             pos,
+            region,
             slot,
             origin,
             opaque,

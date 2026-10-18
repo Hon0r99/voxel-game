@@ -143,6 +143,33 @@ impl Chunk {
         }
     }
 
+    /// Байт на блок по порядку `iter`: `values[i]` — значение для записи палитры `i`
+    /// (`values.len()` — длина палитры). Слова распаковываются целиком через таблицу.
+    pub fn map_palette(&self, values: &[u8], out: &mut [u8; CHUNK_VOLUME]) {
+        assert_eq!(values.len(), self.palette.len());
+        match self.bits {
+            0 => out.fill(values[0]),
+            1 => self.map_words::<1>(values, out),
+            2 => self.map_words::<2>(values, out),
+            4 => self.map_words::<4>(values, out),
+            8 => self.map_words::<8>(values, out),
+            _ => self.for_each_index(|i, index| out[i] = values[index]),
+        }
+    }
+
+    #[inline]
+    fn map_words<const BITS: u32>(&self, values: &[u8], out: &mut [u8; CHUNK_VOLUME]) {
+        let per_word = 64 / BITS as usize;
+        let mask = (1u64 << BITS) - 1;
+        let mut table = [0u8; 256];
+        table[..values.len()].copy_from_slice(values);
+        for (word, out) in self.words.iter().zip(out.chunks_exact_mut(per_word)) {
+            for (k, value) in out.iter_mut().enumerate() {
+                *value = table[((word >> (k as u32 * BITS)) & mask) as usize];
+            }
+        }
+    }
+
     /// Блок, из которого состоит вся секция, если он один.
     pub fn uniform_block(&self) -> Option<BlockId> {
         (self.bits == 0).then(|| self.palette[0])
