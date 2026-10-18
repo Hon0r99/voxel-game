@@ -70,6 +70,7 @@
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (деревни, значки на карте, жители) |
+| [plans/engagement.md](plans/engagement.md) | Игра на сотни часов: фильтр механик, направления E1–E7 (карта разведки, сценарии находок, живой мир, функциональные постройки), вопросы |
 
 ## Задача → документы
 
@@ -89,7 +90,7 @@
 | Постройка, шаблон, команда дев-режима | [structures.md](structures.md) → [world-generation.md](world-generation.md) |
 | Экран или элемент интерфейса | [ui.md](ui.md) → [app.md](app.md) (ввод) |
 | Оптимизация | [plans/performance.md](plans/performance.md) → [testing-and-tools.md](testing-and-tools.md) → документ подсистемы |
-| Выбор следующей задачи | [status.md](status.md) |
+| Выбор следующей задачи | [status.md](status.md) → [plans/engagement.md](plans/engagement.md) (новые механики) |
 
 ## Файл → документ
 
