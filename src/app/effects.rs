@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Громкость ветра, пока игрок скользит на планере.
+const GLIDE_WIND: f32 = 0.8;
+
 impl State {
     /// Приземление: пыль и звук — сразу; урон считает сервер по высоте из `Move`.
     pub(super) fn land(&mut self) {
@@ -159,7 +162,12 @@ impl State {
             Soundscape::Dry => 0.4,
             _ => 0.0,
         };
-        let wind = outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
+        let mut wind =
+            outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
+        // На планере ветер свистит в ушах.
+        if self.player.gliding() {
+            wind = wind.max(GLIDE_WIND);
+        }
         let lively = matches!(self.soundscape, Soundscape::Forest | Soundscape::Meadow);
         let near_sea = camera.y <= SEA_LEVEL + SHORE_HEIGHT;
         self.audio.set_ambience(Ambience {

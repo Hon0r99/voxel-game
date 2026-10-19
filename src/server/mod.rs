@@ -26,7 +26,7 @@ use glam::{IVec2, IVec3, Vec3};
 use crate::{
     containers::{Container, Containers},
     gameplay::{GameMode, Gameplay},
-    items::{Inventory, ItemStack},
+    items::{ArmorSlot, Inventory, ItemId, ItemStack},
     net::{
         ClientLink, ConnectionId, ServerInput,
         protocol::{
@@ -1189,6 +1189,10 @@ impl Server {
                 sprinting: player.moving && player.sprinting,
                 head_in_water: body.head_in_water(&server.world),
                 contact: body.contact(&server.world),
+                diving: player.gameplay.inventory.armor[ArmorSlot::Head as usize]
+                    .is_some_and(|stack| stack.item == ItemId::DIVING_HELMET),
+                fireproof: player.gameplay.inventory.armor[ArmorSlot::Feet as usize]
+                    .is_some_and(|stack| stack.item == ItemId::OBSIDIAN_BOOTS),
             };
             if player.vitals.tick(dt, exposure) > 0.0 {
                 server.event(

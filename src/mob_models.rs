@@ -79,10 +79,10 @@ const SHOULDER: f32 = 1.33;
 fn armor_parts(player: &PlayerView) -> Vec<Part> {
     let mut parts = Vec::new();
     for (slot, item) in ArmorSlot::ALL.into_iter().zip(player.armor) {
-        let Some(ItemKind::Armor(_, tier)) = item.map(|item| item.def().kind) else {
+        let Some(item) = item.filter(|item| matches!(item.def().kind, ItemKind::Armor(..))) else {
             continue;
         };
-        let c = tier.color();
+        let c = item.armor_color();
         match slot {
             ArmorSlot::Head => parts.extend([
                 part([0.0, 1.735, 0.0], [0.52, 0.17, 0.52], c, Swing::Head),

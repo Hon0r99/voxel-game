@@ -26,6 +26,11 @@ winit (ввод приходит как `MovementInput`).
   всплытие пробелом.
 - `STEP_HEIGHT` = 0.6 — заход на ступеньку (полублок) без прыжка.
 - Полёт (`flying`, `fly_speed` 2–200, с бегом ×4), `noclip` — сквозь блоки.
+- Планер (`Player::glider` — в руке «Планер», выживание; ставит игра перед `update`): в
+  падении с зажатым прыжком (не в воде и не на лестнице) — `gliding`: вперёд по взгляду до
+  `GLIDE_SPEED` = 9 (разгон 8, вбок — стрейфом), снижение не быстрее `GLIDE_SINK` = 2.5 —
+  с 20 блоков высоты ~70 блоков пути; падение под планером не копится (урон — только с конца
+  полёта). Пока скользит — ветер в ушах (`GLIDE_WIND`, `update_ambience`).
 - Интегрирование шагами `MAX_STEP` = 1/120 с — при предельной скорости за шаг меньше блока.
 - `move_body(world, position, velocity, size, ...)` — **общая физика тела игрока и мобов**:
   сдвиг по одной оси и выталкивание из твёрдых параллелепипедов (`shape::solid_boxes` —
@@ -52,10 +57,13 @@ winit (ввод приходит как `MovementInput`).
 ## Здоровье, сытость, воздух (`vitals.rs`)
 
 Единицы — половинки значков, 0–20. `tick(dt, Exposure { moving, sprinting, head_in_water,
-contact }) -> урон`: усталость (покой/ходьба/бег) тратит сытость порциями; регенерация при
+contact, diving, fireproof }) -> урон`: усталость (покой/ходьба/бег) тратит сытость порциями; регенерация при
 сытости ≥ 18; голод бьёт при нуле; воздух 10 с, затем 2 урона/с; касание (`Contact` блока:
 лава — 4 урона за 0.5 с, горящий костёр, и стоя на нём, — 1 в секунду) обжигает сразу, затем
-раз в `interval`; из нескольких действует самое сильное (`Contact::rate`).
+раз в `interval`; из нескольких действует самое сильное (`Contact::rate`). Водолазный шлем
+(`diving`) тратит воздух в `DIVING_AIR_FACTOR` = 4 раза медленнее (40 с), обсидиановые сапоги
+(`fireproof`) оставляют `FIREPROOF_DAMAGE` = 0.2 урона от огня и лавы (`Contact::fire`) —
+сервер ставит оба по надетой броне (`update_players`).
 `land(distance)` — урон 1 за блок падения сверх 3. `eat`, `is_hungry`, `is_dead`.
 В творческом режиме не тикает.
 
@@ -234,7 +242,7 @@ contact }) -> урон`: усталость (покой/ходьба/бег) т�
 
 ## Тесты
 
-- `player.rs`: `falls_and_lands_on_floor`, `walks_onto_slab_without_jumping_but_not_onto_block`,
+- `player.rs`: `glider_carries_far_and_lands_softly`, `falls_and_lands_on_floor`, `walks_onto_slab_without_jumping_but_not_onto_block`,
   `wall_stops_horizontal_movement`, `jump_reaches_about_one_and_a_quarter_blocks`,
   `can_jump_onto_one_block_step`, `ceiling_stops_jump`, `flying_ignores_gravity`,
   `sinks_slowly_in_water`, `reports_fall_height_on_landing`, `player_cell_blocks_placement`,

@@ -325,12 +325,27 @@ impl ItemId {
     pub const COOKED_VENISON: Self = Self(138);
     pub const RESIN: Self = Self(139);
     pub const BEDROLL: Self = Self(140);
+    pub const DIVING_HELMET: Self = Self(141);
+    pub const OBSIDIAN_BOOTS: Self = Self(142);
+    pub const GLIDER: Self = Self(143);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
     const FIRST_HOE: u16 = 93;
     /// Первая из 16 частей брони: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
     const FIRST_ARMOR: u16 = 118;
+
+    /// Цвет части брони на иконке и модели игрока: у особого снаряжения — свой.
+    pub fn armor_color(self) -> [u8; 3] {
+        match self {
+            Self::DIVING_HELMET => [190, 150, 70],
+            Self::OBSIDIAN_BOOTS => [45, 30, 65],
+            _ => match self.def().kind {
+                ItemKind::Armor(_, tier) => tier.color(),
+                _ => [255, 255, 255],
+            },
+        }
+    }
 
     pub const fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
         Self(Self::FIRST_ARMOR + tier as u16 * 4 + slot as u16)
@@ -388,7 +403,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 141] = [
+static ITEMS: [ItemDef; 144] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -710,6 +725,20 @@ static ITEMS: [ItemDef; 141] = [
     ItemDef::food("Жареная оленина", 8, TextureId::CookedVenison),
     ItemDef::material("Смола", TextureId::Resin),
     ItemDef::gear("Спальник", TextureId::Bedroll),
+    // Особое снаряжение: защита и прочность — как у железа и алмаза, свойство — своё.
+    ItemDef::armor(
+        "Водолазный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Iron,
+        TextureId::DivingHelmet,
+    ),
+    ItemDef::armor(
+        "Обсидиановые сапоги",
+        ArmorSlot::Feet,
+        ArmorTier::Diamond,
+        TextureId::ObsidianBoots,
+    ),
+    ItemDef::gear("Планер", TextureId::Glider),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

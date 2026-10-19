@@ -61,6 +61,8 @@ fn recipes() -> &'static [Recipe] {
         use Ingredient::{AnyLog, Item};
         let planks = Item(ItemId::PLANKS);
         let stick = Item(ItemId::STICK);
+        let glass = Item(ItemId::GLASS);
+        let obsidian = Item(ItemId::OBSIDIAN);
 
         let mut recipes = vec![
             shapeless(&[AnyLog], ItemId::PLANKS, 4),
@@ -71,6 +73,26 @@ fn recipes() -> &'static [Recipe] {
                 &[('C', Item(ItemId::COAL)), ('S', stick)],
                 ItemId::TORCH,
                 4,
+            ),
+            // Снаряжение, открывающее новые места: водолазный шлем (железо и стекло),
+            // обсидиановые сапоги, планер (кожаное крыло на палках).
+            shaped(
+                &["III", "IGI"],
+                &[('I', Item(ItemId::IRON_INGOT)), ('G', glass)],
+                ItemId::DIVING_HELMET,
+                1,
+            ),
+            shaped(
+                &["O O", "O O"],
+                &[('O', obsidian)],
+                ItemId::OBSIDIAN_BOOTS,
+                1,
+            ),
+            shaped(
+                &["LLL", "S S"],
+                &[('L', Item(ItemId::LEATHER)), ('S', stick)],
+                ItemId::GLIDER,
+                1,
             ),
             // Спальник для походов: шерсть на коже.
             shaped(
@@ -275,6 +297,30 @@ mod tests {
     const S: Option<ItemId> = Some(ItemId::STICK);
     const C: Option<ItemId> = Some(ItemId::COBBLESTONE);
     const N: Option<ItemId> = None;
+
+    #[test]
+    fn gear_for_new_places_is_craftable() {
+        let i = Some(ItemId::IRON_INGOT);
+        let g = Some(ItemId::GLASS);
+        let o = Some(ItemId::OBSIDIAN);
+        let l = Some(ItemId::LEATHER);
+        assert_eq!(
+            grid3([i, i, i, i, g, i, N, N, N]).map(|s| s.item),
+            Some(ItemId::DIVING_HELMET)
+        );
+        assert_eq!(
+            grid3([o, N, o, o, N, o, N, N, N]).map(|s| s.item),
+            Some(ItemId::OBSIDIAN_BOOTS)
+        );
+        assert_eq!(
+            grid3([l, l, l, S, N, S, N, N, N]).map(|s| s.item),
+            Some(ItemId::GLIDER)
+        );
+        assert_eq!(
+            ItemId::DIVING_HELMET.def().kind,
+            crate::items::ItemKind::Armor(ArmorSlot::Head, ArmorTier::Iron)
+        );
+    }
 
     #[test]
     fn taiga_resin_makes_torches_burns_and_venison_cooks() {

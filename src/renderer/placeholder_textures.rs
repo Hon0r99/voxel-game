@@ -286,6 +286,10 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::Leather => leather(x * 16 / size, y * 16 / size),
         TextureId::Resin => resin(x * 16 / size, y * 16 / size),
         TextureId::Bedroll => bedroll(x * 16 / size, y * 16 / size),
+        TextureId::DivingHelmet | TextureId::ObsidianBoots => {
+            armor_icon(texture, x * 16 / size, y * 16 / size)
+        }
+        TextureId::Glider => glider(x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -428,6 +432,33 @@ fn leather(x: u32, y: u32) -> [u8; 4] {
     shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
 }
 
+/// Планер: кожаное крыло на палках.
+fn glider(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......####......",
+        ".....######.....",
+        "....########....",
+        "...##########...",
+        "..############..",
+        ".##############.",
+        "##############..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    // Палка-перекладина под крылом.
+    if y == 10 && (3..=12).contains(&x) {
+        return opaque([120, 85, 45]);
+    }
+    shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2800)
+}
+
 /// Спальник: скатанный зелёный рулон с ремнями.
 fn bedroll(x: u32, y: u32) -> [u8; 4] {
     const ROWS: [&str; 16] = [
@@ -552,15 +583,26 @@ fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         "................",
         "................",
     ];
-    let index = texture.layer() - TextureId::LeatherHelmet.layer();
+    // Особое снаряжение — свой цвет (`ItemId::armor_color`), силуэт обычной части.
+    let (index, color) = match texture {
+        TextureId::DivingHelmet => (0, crate::items::ItemId::DIVING_HELMET.armor_color()),
+        TextureId::ObsidianBoots => (3, crate::items::ItemId::OBSIDIAN_BOOTS.armor_color()),
+        _ => {
+            let index = texture.layer() - TextureId::LeatherHelmet.layer();
+            (index, ArmorTier::ALL[(index / 4) as usize].color())
+        }
+    };
     let rows = match index % 4 {
         0 => &HELMET,
         1 => &CHESTPLATE,
         2 => &LEGGINGS,
         _ => &BOOTS,
     };
-    let tier = ArmorTier::ALL[(index / 4) as usize];
-    shaded_mask(rows, x, y, tier.color(), 2600)
+    // У водолазного шлема — стеклянное окошко.
+    if texture == TextureId::DivingHelmet && (6..=9).contains(&x) && (6..=8).contains(&y) {
+        return opaque([150, 210, 230]);
+    }
+    shaded_mask(rows, x, y, color, 2600)
 }
 
 /// Силуэт по маске 16×16 (`#` — закрашено): блик у верхнего левого края, тень у нижнего

@@ -1401,6 +1401,9 @@ impl State {
             } else if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
                 let before = self.player.position;
                 let was_on_ground = self.player.on_ground;
+                self.player.glider = !self.gameplay.is_creative()
+                    && self.gameplay.inventory.selected_stack().map(|stack| stack.item)
+                        == Some(ItemId::GLIDER);
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
                 if was_on_ground
