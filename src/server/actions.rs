@@ -1,7 +1,7 @@
 //! Действия игроков на сервере: те же правила, что были у одиночной игры, но для любого
 //! игрока и с проверкой, что действие возможно (дальность, загруженный мир, режим).
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use super::{Server, ServerPlayer, Target};
 use crate::{
@@ -30,6 +30,38 @@ const REACH: f32 = 6.0;
 const REACH_SLACK: f32 = 2.0;
 /// Дальше этого от глаз открытый сундук или печь закрываются.
 pub(super) const CONTAINER_RANGE: f32 = REACH + REACH_SLACK;
+/// Набросок карты из сундука разведывает круг такого радиуса вокруг постройки.
+const LEAD_RADIUS: f32 = 40.0;
+
+/// Сторона света смещения (x, z; север — −Z) в дательном падеже: «к северо-востоку».
+fn direction_name(offset: IVec2) -> &'static str {
+    const NAMES: [&str; 8] = [
+        "востоку",
+        "юго-востоку",
+        "югу",
+        "юго-западу",
+        "западу",
+        "северо-западу",
+        "северу",
+        "северо-востоку",
+    ];
+    // Сектор по 45° без тригонометрии: сравнение с tg 22.5° ≈ 0.4142.
+    let (x, z) = (offset.x as f32, offset.y as f32);
+    let (ax, az) = (x.abs(), z.abs());
+    let sector = if az <= ax * 0.4142 {
+        if x >= 0.0 { 0 } else { 4 }
+    } else if ax <= az * 0.4142 {
+        if z >= 0.0 { 2 } else { 6 }
+    } else {
+        match (x >= 0.0, z >= 0.0) {
+            (true, true) => 1,
+            (false, true) => 3,
+            (false, false) => 5,
+            (true, false) => 7,
+        }
+    };
+    NAMES[sector]
+}
 
 impl Server {
     /// Действие игрока. Возвращает клетки, чьё итоговое состояние нужно клиенту в `Ack`:
@@ -114,11 +146,35 @@ impl Server {
         Vec::new()
     }
 
-    /// Содержимое хранилища; сундук постройки при первом открытии получает добычу.
-    fn open_container(&mut self, pos: IVec3, block: BlockId) {
+    /// Содержимое хранилища; сундук постройки при первом открытии получает добычу, а у
+    /// развалин и башен — ещё набросок карты: область вокруг соседней постройки
+    /// разведана.
+    fn open_container(&mut self, player: &ServerPlayer, pos: IVec3, block: BlockId) {
+        let fresh = !self.containers.is_looted(pos);
         let generator = &self.generator;
         self.containers
             .open_with_loot(pos, block, || generator.structure_loot(pos));
+        if !fresh || !self.containers.is_looted(pos) {
+            return;
+        }
+        let Some(lead) = self.generator.structure_lead(pos) else {
+            return;
+        };
+        let regions = self
+            .exploration
+            .reveal(lead.x as f32 + 0.5, lead.y as f32 + 0.5, LEAD_RADIUS);
+        if !regions.is_empty() {
+            self.send(Target::All, ServerMessage::Explored(regions));
+        }
+        let offset = lead - IVec2::new(pos.x, pos.z);
+        let distance = offset.as_vec2().length().round() as i32;
+        self.notify(
+            player,
+            format!(
+                "В сундуке набросок карты: отмечено место в {distance} блоках к {} (M — карта)",
+                direction_name(offset)
+            ),
+        );
     }
 
     fn notify(&mut self, player: &ServerPlayer, text: impl Into<String>) {
@@ -215,7 +271,7 @@ impl Server {
             }
         }
         // Сундук постройки, который ни разу не открывали, — с добычей.
-        self.open_container(pos, block);
+        self.open_container(player, pos, block);
         for stack in self.containers.remove(pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
@@ -306,7 +362,7 @@ impl Server {
         if let (Some((pos, _)), Some(block)) = (hit, targeted)
             && has_container(block)
         {
-            self.open_container(pos, block);
+            self.open_container(player, pos, block);
             player.open_container = Some(pos);
             return;
         }
@@ -681,5 +737,19 @@ impl Server {
         }
         let weather = Box::new(self.weather.clone());
         self.send(Target::All, ServerMessage::Weather(weather));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lead_directions_name_eight_sectors() {
+        assert_eq!(direction_name(IVec2::new(100, 3)), "востоку");
+        assert_eq!(direction_name(IVec2::new(0, -50)), "северу");
+        assert_eq!(direction_name(IVec2::new(40, -40)), "северо-востоку");
+        assert_eq!(direction_name(IVec2::new(-30, 28)), "юго-западу");
+        assert_eq!(direction_name(IVec2::new(-9, 1)), "западу");
     }
 }

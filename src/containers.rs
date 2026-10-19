@@ -267,6 +267,11 @@ impl Containers {
         }
     }
 
+    /// Добыча постройки в клетке уже выдана.
+    pub fn is_looted(&self, pos: IVec3) -> bool {
+        self.looted.contains(&pos)
+    }
+
     pub fn get(&self, pos: IVec3) -> Option<&Container> {
         self.map.get(&pos)
     }
