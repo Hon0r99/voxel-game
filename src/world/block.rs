@@ -1992,7 +1992,8 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::oak_leaves(),
     BlockDef::uniform("Гравий", TextureId::Gravel)
         .of(Material::Earth, MINE_GRAVEL)
-        .falls(),
+        .falls()
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
     BlockDef::water(0, false),
     BlockDef::uniform("Бедрок", TextureId::Bedrock)
@@ -2031,7 +2032,9 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
     BlockDef::lava(0, false),
-    BlockDef::uniform("Булыжник", TextureId::Cobblestone).of(Material::Stone, MINE_COBBLESTONE),
+    BlockDef::uniform("Булыжник", TextureId::Cobblestone)
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Доски", TextureId::Planks).of(Material::Wood, MINE_WOOD),
     BlockDef::column(
         "Верстак",
@@ -2084,7 +2087,8 @@ static BLOCKS: [BlockDef; 188] = [
         [TextureId::Gravel; 3],
         Material::Earth,
         MINE_GRAVEL,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок снега",
         [TextureId::Snow; 3],
@@ -2103,7 +2107,8 @@ static BLOCKS: [BlockDef; 188] = [
         [TextureId::Cobblestone; 3],
         Material::Stone,
         MINE_COBBLESTONE,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок досок",
         [TextureId::Planks; 3],
@@ -2201,7 +2206,8 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::branch("Ветвь тропического дерева", TextureId::JungleLogSide),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
     BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone)
-        .of(Material::Stone, MINE_COBBLESTONE),
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::grass_plant("Папоротник", TextureId::Fern),
     BlockDef::plant("Сухой куст", TextureId::DeadBush)
         .replaceable()
@@ -2383,6 +2389,8 @@ const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 
 /// Сцепление льда: разгон и торможение в 8 раз слабее — игрок скользит.
 const ICE_FRICTION: f32 = 0.125;
+/// Дорога (гравий, булыжник и их полублоки): ходьба и бег по ней быстрее.
+pub const ROAD_SPEED: f32 = 1.3;
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;

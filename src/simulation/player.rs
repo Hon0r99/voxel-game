@@ -470,7 +470,7 @@ mod tests {
     /// Лёд скользкий: без ввода игрок тормозит дольше; ил — медленнее ходьба; кактус колет
     /// вплотную.
     #[test]
-    fn ice_slides_mud_slows_and_cactus_pricks() {
+    fn ice_slides_mud_slows_roads_speed_up_and_cactus_pricks() {
         let glide = |floor: BlockId| {
             let mut world = world_with_floor();
             for z in -16..16 {
@@ -485,7 +485,18 @@ mod tests {
         };
         assert!(glide(BlockId::ICE) > glide(BlockId::STONE) + 2.0);
 
-        let walk = |floor: BlockId| {
+        let walk = |floor: BlockId| walk_frames(floor, 3);
+        assert!(walk(BlockId::MUD) < walk(BlockId::STONE) * 0.8);
+        // Дорога быстрее — на установившейся скорости.
+        let cruise = |floor: BlockId| walk_frames(floor, 60);
+        assert!(cruise(BlockId::GRAVEL) > cruise(BlockId::STONE) * 1.25);
+        // Полублоки дороги — так же (игрок на них стоит ниже, проверка по свойству).
+        assert_eq!(
+            BlockId::COBBLESTONE_SLAB.def().walk_speed,
+            crate::world::block::ROAD_SPEED
+        );
+
+        fn walk_frames(floor: BlockId, frames: usize) -> f32 {
             let mut world = world_with_floor();
             world.set_block(IVec3::new(0, FLOOR, 0), floor);
             let mut player = standing_player(&world);
@@ -494,13 +505,12 @@ mod tests {
                 ..Default::default()
             };
             player.update(&world, &input, 0.0, 1.0 / 60.0);
-            for _ in 0..3 {
+            for _ in 0..frames {
                 player.position = Vec3::new(0.5, FLOOR as f32 + 1.0, 0.5);
                 player.update(&world, &input, 0.0, 1.0 / 60.0);
             }
             player.velocity.length()
-        };
-        assert!(walk(BlockId::MUD) < walk(BlockId::STONE) * 0.8);
+        }
 
         let mut world = world_with_floor();
         world.set_block(IVec3::new(1, FLOOR + 1, 0), BlockId::CACTUS);

@@ -1005,7 +1005,8 @@ impl Server {
                 .players()
                 .map(|player| player.position.floor().as_ivec3())
                 .collect();
-            self.farming.update(&mut self.world, &centers, dt);
+            self.farming
+                .update(&mut self.world, &self.generator, &centers, dt);
             self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
                 &mut self.world,
@@ -1191,7 +1192,8 @@ impl Server {
                 .players()
                 .filter_map(|player| player.sleep.map(|sleep| sleep.head))
                 .collect();
-            self.farming.catch_up(&mut self.world, &beds, slept_for);
+            self.farming
+                .catch_up(&mut self.world, &self.generator, &beds, slept_for);
             if self.weather.rain() > 0.0 {
                 self.weather.set(Sky::Clear);
             }
