@@ -230,9 +230,12 @@ R — следующая погода — команды серверу (`Action
   `ServerMessage::Explored`, [multiplayer.md](multiplayer.md#разведка-карты)); неразведанное —
   туман, подпись под курсором — «не разведано» (`map_hover`). Пришли новые области при
   открытой карте — `map_stale`, картинка перестраивается, когда готова прежняя.
-- Метки (`map_marks` → `hud::MapMark`): кровать и место последней смерти — из
-  `PlayerState::bed` / `death` (`bed_mark`, `death_mark`); значки построек — в самой
-  картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
+- Метки (`map_marks` → `hud::MapMark`): общие флажки и костры-стоянки (`world_marks`, из
+  `ServerMessage::Marks`), кровать, стоянка спальника и место последней смерти — из
+  `PlayerState::bed` / `camp` / `death` (`bed_mark`, `camp_mark`, `death_mark`); значки
+  построек — в самой картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
+- ПКМ по карте (`toggle_map_flag`): флажок ближе `FLAG_PICK` = 5 пикселей картинки
+  убирается (`Action::RemoveMark`), иначе ставится новый (`Action::AddMark`) — в любом режиме.
 
 ## Настройки (`settings.rs`)
 

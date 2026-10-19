@@ -72,6 +72,13 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::TORCH,
                 4,
             ),
+            // Спальник для походов: шерсть на коже.
+            shaped(
+                &["WW", "LL"],
+                &[('W', Item(ItemId::WOOL)), ('L', Item(ItemId::LEATHER))],
+                ItemId::BEDROLL,
+                1,
+            ),
             // Смола тайги — факелы без угля.
             shaped(
                 &["R", "S"],

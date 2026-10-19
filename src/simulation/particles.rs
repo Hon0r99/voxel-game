@@ -17,6 +17,8 @@ use crate::world::{
 pub const MAX_PARTICLES: usize = 4000;
 /// Источники (факелы, печи, лава) ищутся в стольких чанках от камеры.
 const EMITTER_CHUNK_RADIUS: i32 = 2;
+/// Костры видны дальше: их дымовой столб — метка стоянки издалека.
+const CAMPFIRE_CHUNK_RADIUS: i32 = 6;
 /// Как часто перечитываются источники вокруг камеры.
 const EMITTER_PERIOD: Duration = Duration::from_millis(500);
 /// Пыль видна, только когда небесный свет у камеры ниже этого (пещеры, глубокая тень).
@@ -532,6 +534,39 @@ impl Particles {
                 }
             }
         }
+        // Дальние костры — только ради дымового столба.
+        let far = CAMPFIRE_CHUNK_RADIUS;
+        for dy in -r..=r {
+            let cy = center.0.y + dy;
+            if !(MIN_CHUNK_Y..MAX_CHUNK_Y).contains(&cy) {
+                continue;
+            }
+            for dz in -far..=far {
+                for dx in -far..=far {
+                    if dx.abs() <= r && dz.abs() <= r {
+                        continue;
+                    }
+                    let pos = ChunkPos(IVec3::new(center.0.x + dx, cy, center.0.z + dz));
+                    let Some(chunk) = world.chunk(pos) else {
+                        continue;
+                    };
+                    if !chunk.palette().contains(&BlockId::CAMPFIRE) {
+                        continue;
+                    }
+                    let origin = pos.0 * CHUNK_SIZE as i32;
+                    for y in 0..CHUNK_SIZE {
+                        for z in 0..CHUNK_SIZE {
+                            for x in 0..CHUNK_SIZE {
+                                if chunk.get(x, y, z) == BlockId::CAMPFIRE {
+                                    let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
+                                    self.emitters.push((cell, Emitter::Campfire));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Ближняя лава важнее: дальние искры всё равно почти не видны.
         let camera_block = camera.floor().as_ivec3();
         lava.sort_by_key(|pos| (*pos - camera_block).length_squared());
@@ -581,6 +616,21 @@ impl Particles {
                         self.push(Particle {
                             kind: ParticleKind::Smoke,
                             position: center + Vec3::Y * 0.4 + offset,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size,
+                        });
+                    }
+                    // Дымовой столб: крупные медленные клубы высоко над стоянкой.
+                    if self.unit() < dt * 0.8 {
+                        let offset = self.spread() * Vec3::new(0.2, 0.0, 0.2);
+                        let velocity = Vec3::Y * (1.4 + self.unit() * 0.4) + self.spread() * 0.1;
+                        let life = 8.0 + self.unit() * 2.0;
+                        let size = 0.3 + self.unit() * 0.1;
+                        self.push(Particle {
+                            kind: ParticleKind::Smoke,
+                            position: center + Vec3::Y * 1.2 + offset,
                             velocity,
                             age: 0.0,
                             life,

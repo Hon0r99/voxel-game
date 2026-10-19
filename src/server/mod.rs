@@ -5,6 +5,7 @@
 
 mod actions;
 mod dev;
+mod marks;
 #[cfg(test)]
 mod tests;
 
@@ -218,6 +219,8 @@ struct ServerPlayer {
     vitals: Vitals,
     dead: bool,
     bed: Option<IVec3>,
+    /// Стоянка спальника: возрождение здесь один раз.
+    camp: Option<IVec3>,
     /// Где игрок умер последний раз (метка на карте, не сохраняется).
     death: Option<IVec3>,
     sleep: Option<Sleep>,
@@ -261,6 +264,7 @@ impl ServerPlayer {
             dead: vitals.is_dead(),
             vitals,
             bed: record.bed,
+            camp: record.camp,
             death: None,
             sleep: None,
             open_container: None,
@@ -286,6 +290,7 @@ impl ServerPlayer {
             health: self.vitals.health,
             food: self.vitals.food,
             bed: self.bed,
+            camp: self.camp,
         }
     }
 
@@ -302,6 +307,7 @@ impl ServerPlayer {
             air: self.vitals.air,
             dead: self.dead,
             bed: self.bed,
+            camp: self.camp,
             death: self.death,
         }
     }
@@ -370,6 +376,7 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
         || a.craft_size != b.craft_size
         || a.bed != b.bed
         || a.death != b.death
+        || a.camp != b.camp
         || shown(a) != shown(b)
 }
 
@@ -404,6 +411,8 @@ pub struct Server {
     containers: Containers,
     /// Разведанная игроками часть карты — общая.
     exploration: Exploration,
+    /// Флажки и стоянки на карте — общие.
+    marks: marks::Marks,
     mobs: Mobs,
     entities: Entities,
     falling: Falling,
@@ -461,6 +470,7 @@ impl Server {
                 food: 20.0,
                 spawn,
                 bed: None,
+                camp: None,
                 weather: None,
                 flat,
             }
@@ -472,6 +482,10 @@ impl Server {
             }));
         let exploration = Exploration::parse(&storage.load_exploration().unwrap_or_else(|err| {
             tracing::error!("Не удалось прочитать разведанную карту: {err}");
+            String::new()
+        }));
+        let marks = marks::Marks::parse(&storage.load_marks().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать метки карты: {err}");
             String::new()
         }));
         let mut mobs = Mobs::new(seed);
@@ -508,6 +522,7 @@ impl Server {
             tasks,
             containers,
             exploration,
+            marks,
             mobs,
             entities: Entities::default(),
             falling: Falling::default(),
@@ -741,6 +756,7 @@ impl Server {
         };
         self.queue_to(id, ServerMessage::Welcome(Box::new(welcome)));
         self.queue_to(id, ServerMessage::Explored(self.exploration.regions()));
+        self.queue_to(id, ServerMessage::Marks(self.marks.list().to_vec()));
         self.send(
             Target::All,
             ServerMessage::PlayerJoined {
@@ -778,6 +794,7 @@ impl Server {
             health: 20.0,
             food: 20.0,
             bed: None,
+            camp: None,
         })
     }
 
@@ -1078,6 +1095,12 @@ impl Server {
         }
     }
 
+    /// Все метки карты — всем.
+    fn send_marks(&mut self) {
+        let list = self.marks.list().to_vec();
+        self.send(Target::All, ServerMessage::Marks(list));
+    }
+
     /// Живые игроки в выживании разведывают карту вокруг себя: чем выше над рельефом, тем
     /// дальше (`map::explore_radius`); новые области — всем.
     fn explore(&mut self) {
@@ -1272,6 +1295,9 @@ impl Server {
     /// растекаются, листва без древесины опадает, сыпучие без опоры падают.
     fn update_blocks(&mut self, dt: f32) {
         let changed = std::mem::take(&mut self.block_updates);
+        if self.marks.track_camps(&self.world, &changed) {
+            self.send_marks();
+        }
         self.liquids.notify(&self.world, &changed, self.tick);
         self.leaf_decay.notify(&self.world, &changed, self.tick);
         let streamer = &self.streamer;
@@ -1658,6 +1684,9 @@ impl Server {
         }
         if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
+        if let Err(err) = self.storage.save_marks(&self.marks.serialize()) {
+            tracing::error!("Не удалось сохранить метки карты: {err}");
         }
         if let Err(err) = self.storage.save_exploration(&self.exploration.serialize()) {
             tracing::error!("Не удалось сохранить разведанную карту: {err}");

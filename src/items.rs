@@ -186,6 +186,16 @@ impl ItemDef {
         def
     }
 
+    /// Снаряжение без своего вида: не складывается в стопку (спальник).
+    const fn gear(name: &'static str, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Material,
+            max_stack: 1,
+            icon: Some(icon),
+        }
+    }
+
     const fn material(name: &'static str, icon: TextureId) -> Self {
         Self {
             name,
@@ -314,6 +324,7 @@ impl ItemId {
     pub const RAW_VENISON: Self = Self(137);
     pub const COOKED_VENISON: Self = Self(138);
     pub const RESIN: Self = Self(139);
+    pub const BEDROLL: Self = Self(140);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -377,7 +388,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 140] = [
+static ITEMS: [ItemDef; 141] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -698,6 +709,7 @@ static ITEMS: [ItemDef; 140] = [
     ItemDef::food("Сырая оленина", 3, TextureId::RawVenison),
     ItemDef::food("Жареная оленина", 8, TextureId::CookedVenison),
     ItemDef::material("Смола", TextureId::Resin),
+    ItemDef::gear("Спальник", TextureId::Bedroll),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

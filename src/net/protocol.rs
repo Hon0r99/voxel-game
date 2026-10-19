@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -105,6 +105,26 @@ pub enum Action {
     LeaveBed,
     ToggleMode,
     Creative(CreativeCommand),
+    /// Поставить флажок на карте в столбце (x, z).
+    AddMark(IVec2),
+    /// Убрать флажок в столбце (x, z).
+    RemoveMark(IVec2),
+}
+
+/// Метка на карте мира, общая для всех игроков.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldMark {
+    /// У флажка — столбец (y = 0), у стоянки — клетка костра.
+    pub pos: IVec3,
+    pub kind: MarkKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarkKind {
+    /// Поставил игрок на экране карты.
+    Flag,
+    /// Костёр в мире — стоянка.
+    Camp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,6 +191,8 @@ pub enum ServerMessage {
     Selection(Option<(IVec3, IVec3)>),
     /// Разведанные области карты (целиком): при входе — все, потом — изменившиеся.
     Explored(Vec<ExploredRegion>),
+    /// Все метки карты — при входе и после каждого изменения.
+    Marks(Vec<WorldMark>),
 }
 
 /// Ответ на `Hello`: всё, чтобы начать игру.
@@ -211,6 +233,8 @@ pub struct PlayerState {
     /// Кровать (точка возрождения) и место последней смерти — метки на карте.
     pub bed: Option<IVec3>,
     pub death: Option<IVec3>,
+    /// Стоянка спальника (возрождение здесь один раз).
+    pub camp: Option<IVec3>,
 }
 
 /// Сущности вокруг игрока на момент тика.
@@ -368,7 +392,12 @@ mod tests {
             dead: false,
             bed: Some(IVec3::new(4, 70, -9)),
             death: None,
+            camp: Some(IVec3::new(1, 2, 3)),
         })));
+        round_trip(ServerMessage::Marks(vec![WorldMark {
+            pos: IVec3::new(5, 0, -7),
+            kind: MarkKind::Flag,
+        }]));
         round_trip(ServerMessage::Explored(vec![crate::world::map::ExploredRegion {
             region: IVec2::new(-3, 2),
             bits: [1, 0, u64::MAX, 7],

@@ -89,11 +89,14 @@ impl State {
                 }
             }
             Screen::Map => {
-                if button == MouseButton::Left
-                    && self.gameplay.is_creative()
-                    && let Some(point) = self.ui_cursor()
-                {
-                    self.teleport_on_map(point);
+                if let Some(point) = self.ui_cursor() {
+                    match button {
+                        MouseButton::Left if self.gameplay.is_creative() => {
+                            self.teleport_on_map(point);
+                        }
+                        MouseButton::Right => self.toggle_map_flag(point),
+                        _ => {}
+                    }
                 }
             }
             Screen::Chat => {}

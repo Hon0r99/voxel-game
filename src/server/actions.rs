@@ -124,6 +124,16 @@ impl Server {
             Action::Throw(aim) => self.throw_selected(player, aim),
             Action::Respawn => self.respawn(player),
             Action::LeaveBed => self.wake(player, false),
+            Action::AddMark(column) => {
+                if self.marks.add_flag(column) {
+                    self.send_marks();
+                }
+            }
+            Action::RemoveMark(column) => {
+                if self.marks.remove_flag(column) {
+                    self.send_marks();
+                }
+            }
             Action::ToggleMode => {
                 player.gameplay.mode = match player.gameplay.mode {
                     GameMode::Survival => GameMode::Creative,
@@ -374,6 +384,12 @@ impl Server {
             player.crafting_table = Some(pos);
             return;
         }
+        if held == Some(ItemId::BEDROLL) {
+            if let Some((pos, IVec3::Y)) = hit {
+                self.use_bedroll(player, pos + IVec3::Y, aim.forward);
+            }
+            return;
+        }
         match (held.map(|item| item.def().kind), hit) {
             (Some(ItemKind::Bucket(contents)), _) => {
                 return self.use_bucket(player, hit, aim.forward, contents);
@@ -518,6 +534,44 @@ impl Server {
             Target::Player(player.id),
             ServerMessage::Sleep { head, facing },
         );
+    }
+
+    /// Спальник на земле в клетке `cell`: стоянка — возрождение здесь один раз; ночью или в
+    /// грозу, если рядом нет монстров, — сон, как в кровати. Спальник остаётся в руке.
+    fn use_bedroll(&mut self, player: &mut ServerPlayer, cell: IVec3, forward: Vec3) {
+        let free = self.world.block(cell);
+        let room = (free == BlockId::AIR || free.def().shape.is_ground_cover())
+            && self.world.block(cell + IVec3::Y) == BlockId::AIR
+            && self.world.block(cell - IVec3::Y).def().solid;
+        if !self.loaded(cell) || !room {
+            self.notify(player, "Для спальника нужна ровная свободная земля");
+            return;
+        }
+        let new_camp = player.camp != Some(cell);
+        player.camp = Some(cell);
+        let night = self.clock.is_night() || self.weather.thunder() > 0.0;
+        let monsters = self
+            .mobs
+            .list
+            .iter()
+            .filter(|mob| !mob.kind.is_passive())
+            .map(|mob| mob.position);
+        let calm = player.gameplay.is_creative() || !sleep::monsters_near(cell, monsters);
+        if night && calm {
+            let facing = Facing::from_direction(forward.x, forward.z);
+            player.sleep = Some(Sleep::new(cell, facing));
+            self.send(
+                Target::Player(player.id),
+                ServerMessage::Sleep { head: cell, facing },
+            );
+        }
+        let text = match (new_camp, night, calm) {
+            (_, true, false) => "Стоянка отмечена. Рядом монстры — уснуть не получится",
+            (true, _, _) => "Стоянка: после гибели — возрождение здесь, один раз",
+            (false, false, _) => "Спать можно только ночью или в грозу",
+            (false, true, true) => return,
+        };
+        self.notify(player, text);
     }
 
     fn place_block(&mut self, player: &mut ServerPlayer, hit: (IVec3, IVec3), forward: Vec3) {
@@ -683,7 +737,11 @@ impl Server {
         }
         player.vitals = Vitals::default();
         player.dead = false;
-        let position = self.bed_spawn(player).unwrap_or(self.meta.spawn);
+        // Стоянка спальника — один раз, потом кровать, потом начало мира.
+        let position = match player.camp.take() {
+            Some(camp) => camp.as_vec3() + Vec3::new(0.5, 0.0, 0.5),
+            None => self.bed_spawn(player).unwrap_or(self.meta.spawn),
+        };
         self.teleport(player, position);
     }
 

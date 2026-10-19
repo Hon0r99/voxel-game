@@ -36,6 +36,7 @@ type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 const CONTAINERS_FILE: &str = "containers.txt";
 const MOBS_FILE: &str = "mobs.txt";
 const EXPLORED_FILE: &str = "explored.txt";
+const MARKS_FILE: &str = "marks.txt";
 const META_FILE: &str = "world.meta";
 /// Игроки сетевой игры — по файлу на имя (`<имя>.meta`, ключи как у игрока в `world.meta`).
 const PLAYERS_DIR: &str = "players";
@@ -60,6 +61,8 @@ pub struct WorldMeta {
     pub spawn: Vec3,
     /// Изголовье кровати, у которой игрок возрождается; `None` — у точки мира.
     pub bed: Option<IVec3>,
+    /// Стоянка спальника — возрождение здесь один раз.
+    pub camp: Option<IVec3>,
     /// Погода; `None` — мир сохранён до появления погоды.
     pub weather: Option<Weather>,
     /// Плоский мир (мастерская дев-режима) — ключ `kind=flat`.
@@ -79,6 +82,8 @@ pub struct PlayerRecord {
     pub health: f32,
     pub food: f32,
     pub bed: Option<IVec3>,
+    /// Стоянка спальника — возрождение здесь один раз.
+    pub camp: Option<IVec3>,
 }
 
 impl WorldMeta {
@@ -94,6 +99,7 @@ impl WorldMeta {
             health: self.health,
             food: self.food,
             bed: self.bed,
+            camp: self.camp,
         }
     }
 
@@ -107,6 +113,7 @@ impl WorldMeta {
         self.health = player.health;
         self.food = player.food;
         self.bed = player.bed;
+        self.camp = player.camp;
     }
 }
 
@@ -146,6 +153,9 @@ fn player_text(player: &PlayerRecord) -> String {
     }
     if let Some(bed) = player.bed {
         text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
+    }
+    if let Some(camp) = player.camp {
+        text += &format!("camp={},{},{}\n", camp.x, camp.y, camp.z);
     }
     text
 }
@@ -332,6 +342,18 @@ impl WorldStorage {
         write_atomically(&self.root.join(EXPLORED_FILE), text.as_bytes())
     }
 
+    /// Метки карты (текст, см. `Marks::serialize`); пусто, если файла нет.
+    pub fn load_marks(&self) -> io::Result<String> {
+        match fs::read_to_string(self.root.join(MARKS_FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        }
+    }
+
+    pub fn save_marks(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(MARKS_FILE), text.as_bytes())
+    }
+
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
         let mut text = format!(
             "seed={}\n{}time={}\nspawn={},{},{}\n",
@@ -505,6 +527,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
     let (mut health, mut food) = (20.0, 20.0);
     let mut spawn = None;
     let mut bed = None;
+    let mut camp = None;
     let mut weather = None;
     let mut flat = false;
 
@@ -538,14 +561,19 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
                 [x, y, z] => spawn = Some(Vec3::new(x, y, z)),
                 _ => return Err(invalid(line)),
             },
-            "bed" => {
+            "bed" | "camp" => {
                 let parts: Vec<i32> = value
                     .split(',')
                     .map(|part| part.trim().parse().map_err(|_| invalid(line)))
                     .collect::<io::Result<_>>()?;
-                match parts[..] {
-                    [x, y, z] => bed = Some(IVec3::new(x, y, z)),
+                let cell = match parts[..] {
+                    [x, y, z] => Some(IVec3::new(x, y, z)),
                     _ => return Err(invalid(line)),
+                };
+                if key.trim() == "bed" {
+                    bed = cell;
+                } else {
+                    camp = cell;
                 }
             }
             "weather" => weather = Some(Weather::parse(value).ok_or_else(|| invalid(line))?),
@@ -585,6 +613,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
         food,
         spawn: spawn.unwrap_or(player_position),
         bed,
+        camp,
         weather,
         flat,
     })
@@ -711,6 +740,7 @@ pub(crate) mod tests {
             food: 7.5,
             spawn: Vec3::new(0.5, 70.0, 0.5),
             bed: Some(IVec3::new(-3, 64, 12)),
+            camp: Some(IVec3::new(7, 65, -2)),
             weather: Some({
                 let mut weather = Weather::new(5);
                 weather.set(crate::simulation::weather::Sky::Thunder);
@@ -749,6 +779,7 @@ pub(crate) mod tests {
             food: 20.0,
             spawn: Vec3::ZERO,
             bed: None,
+            camp: None,
             weather: None,
             flat: false,
         };

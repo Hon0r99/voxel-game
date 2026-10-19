@@ -866,6 +866,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         food: 20.0,
         spawn: Vec3::ZERO,
         bed: None,
+        camp: None,
         weather: None,
         flat: false,
     };

@@ -46,7 +46,8 @@ use crate::{
     net::{
         ClientLink,
         protocol::{
-            Action, Aim, ClientMessage, CreativeCommand, EntityId, MobView, PlayerId, Welcome,
+            Action, Aim, ClientMessage, CreativeCommand, EntityId, MarkKind, MobView, PlayerId,
+            Welcome, WorldMark,
         },
         snapshots::{Sampled, Snapshots},
         tcp,
@@ -500,6 +501,9 @@ struct State {
     /// Кровать и место последней смерти — метки на карте (с сервера).
     bed_mark: Option<IVec3>,
     death_mark: Option<IVec3>,
+    /// Стоянка спальника (с сервера) и общие метки карты: флажки и костры.
+    camp_mark: Option<IVec3>,
+    world_marks: Vec<WorldMark>,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -760,6 +764,8 @@ impl State {
             map_stale: false,
             bed_mark: None,
             death_mark: None,
+            camp_mark: None,
+            world_marks: Vec::new(),
             occluded,
             overlay_visible: false,
             interface_hidden: false,

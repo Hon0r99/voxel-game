@@ -285,6 +285,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
         TextureId::Leather => leather(x * 16 / size, y * 16 / size),
         TextureId::Resin => resin(x * 16 / size, y * 16 / size),
+        TextureId::Bedroll => bedroll(x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -425,6 +426,33 @@ fn leather(x: u32, y: u32) -> [u8; 4] {
         "................",
     ];
     shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
+}
+
+/// Спальник: скатанный зелёный рулон с ремнями.
+fn bedroll(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "....########....",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "....########....",
+        "................",
+        "................",
+        "................",
+    ];
+    // Два кожаных ремня поперёк.
+    if (x == 4 || x == 11) && ROWS[y as usize].as_bytes()[x as usize] == b'#' {
+        return shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2700);
+    }
+    shaded_mask(&ROWS, x, y, [70, 115, 60], 2700)
 }
 
 /// Смола: янтарная капля.

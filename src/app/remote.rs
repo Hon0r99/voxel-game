@@ -282,6 +282,7 @@ impl State {
             ServerMessage::Chat { from, text } if from.is_empty() => self.push_chat(text),
             ServerMessage::Chat { from, text } => self.push_chat(format!("<{from}> {text}")),
             ServerMessage::Selection(selection) => self.renderer.set_selection(selection),
+            ServerMessage::Marks(marks) => self.world_marks = marks,
             ServerMessage::Explored(regions) => {
                 self.exploration.merge(&regions);
                 if self.screen == Screen::Map && !self.gameplay.is_creative() {
@@ -302,6 +303,7 @@ impl State {
         self.acked = state.ack;
         self.bed_mark = state.bed;
         self.death_mark = state.death;
+        self.camp_mark = state.camp;
         if state.ack != self.seq {
             return;
         }

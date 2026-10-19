@@ -504,6 +504,87 @@ fn sand_falls_when_support_is_removed() {
 }
 
 #[test]
+fn bedroll_camp_is_a_one_time_respawn_and_flags_are_shared() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::ToggleMode,
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 1, .. } => Some(()),
+        _ => None,
+    });
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 2, feet.z);
+    let camp = ground + IVec3::Y;
+    for height in 0..3 {
+        harness.server.world.set_block(camp + IVec3::Y * height, BlockId::AIR);
+    }
+    // Днём спальник отмечает стоянку и остаётся в руке.
+    harness.server.clock.seconds = 0.0;
+    let player = harness.player();
+    player.gameplay.inventory.selected = 0;
+    player.gameplay.inventory.slots[0] = Some(ItemStack::new(ItemId::BEDROLL, 1));
+    let aim = Aim {
+        eye: player.eye(),
+        forward: glam::Vec3::NEG_Y,
+        block: Some((ground, IVec3::Y)),
+    };
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(aim),
+    });
+    let state = harness.wait(&host, |message| match message {
+        ServerMessage::PlayerState(state) if state.ack >= 2 => Some(state),
+        _ => None,
+    });
+    assert_eq!(state.camp, Some(camp));
+    let player = harness.player();
+    assert!(player.sleep.is_none() || harness.server.clock.is_night());
+    assert_eq!(
+        harness.player().gameplay.inventory.slots[0],
+        Some(ItemStack::new(ItemId::BEDROLL, 1))
+    );
+
+    // Гибель: возрождение у стоянки, и она израсходована.
+    let player = harness.player();
+    player.vitals.health = 0.0;
+    player.dead = true;
+    host.send(ClientMessage::Action {
+        seq: 3,
+        action: Action::Respawn,
+    });
+    let position = harness.wait(&host, |message| match message {
+        ServerMessage::Teleport { position, .. } => Some(position),
+        _ => None,
+    });
+    assert!(position.distance(camp.as_vec3() + glam::Vec3::new(0.5, 0.0, 0.5)) < 1e-4);
+    assert_eq!(harness.player().camp, None);
+
+    // Флажок на карте видят все; второй клик убирает.
+    host.send(ClientMessage::Action {
+        seq: 4,
+        action: Action::AddMark(IVec2::new(40, -12)),
+    });
+    let marks = harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if !marks.is_empty() => Some(marks),
+        _ => None,
+    });
+    assert_eq!(marks[0].pos, IVec3::new(40, 0, -12));
+    host.send(ClientMessage::Action {
+        seq: 5,
+        action: Action::RemoveMark(IVec2::new(40, -12)),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if marks.is_empty() => Some(()),
+        _ => None,
+    });
+}
+
+#[test]
 fn buckets_scoop_and_pour_liquid_sources() {
     let dir = TempDir::new();
     let mut harness = Harness::new(&dir.0, "Хозяин");

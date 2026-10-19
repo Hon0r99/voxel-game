@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Флажок под курсором — ближе стольких пикселей картинки карты.
+const FLAG_PICK: f32 = 5.0;
+
 impl State {
     /// Карта мира вокруг игрока: строится в фоновом потоке, показывается, когда готова.
     pub(super) fn open_map(&mut self) {
@@ -114,22 +117,54 @@ impl State {
         ))
     }
 
-    /// Метки на картинке карты (в её пикселях): кровать и место смерти.
+    /// Метки на картинке карты (в её пикселях): флажки и костры (общие), кровать, стоянка
+    /// спальника и место смерти.
     pub(super) fn map_marks(&self) -> Vec<(f32, f32, hud::MapMark)> {
         let Some((view, _)) = &self.map_shown else {
             return Vec::new();
         };
-        [
-            (self.bed_mark, hud::MapMark::Bed),
-            (self.death_mark, hud::MapMark::Death),
-        ]
-        .into_iter()
-        .filter_map(|(cell, mark)| {
-            let cell = cell?;
-            let (px, py) = view.pixel_of(cell.x as f32 + 0.5, cell.z as f32 + 0.5);
-            Some((px, py, mark))
-        })
-        .collect()
+        let shared = self.world_marks.iter().map(|mark| {
+            let kind = match mark.kind {
+                MarkKind::Flag => hud::MapMark::Flag,
+                MarkKind::Camp => hud::MapMark::Camp,
+            };
+            (Some(mark.pos), kind)
+        });
+        shared
+            .chain([
+                (self.bed_mark, hud::MapMark::Bed),
+                (self.camp_mark, hud::MapMark::Bedroll),
+                (self.death_mark, hud::MapMark::Death),
+            ])
+            .filter_map(|(cell, mark)| {
+                let cell = cell?;
+                let (px, py) = view.pixel_of(cell.x as f32 + 0.5, cell.z as f32 + 0.5);
+                Some((px, py, mark))
+            })
+            .collect()
+    }
+
+    /// ПКМ по карте: флажок рядом с курсором убирается, иначе ставится новый.
+    pub(super) fn toggle_map_flag(&mut self, point: (f32, f32)) {
+        let size = self.renderer.ui_begin().size();
+        let (Some((view, _)), Some((px, py))) =
+            (&self.map_shown, hud::map_pixel(size, point, MAP_SIZE))
+        else {
+            return;
+        };
+        let near = self
+            .world_marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Flag)
+            .find(|mark| {
+                let (fx, fy) = view.pixel_of(mark.pos.x as f32 + 0.5, mark.pos.z as f32 + 0.5);
+                (fx - px).abs() <= FLAG_PICK && (fy - py).abs() <= FLAG_PICK
+            });
+        let action = match near {
+            Some(flag) => Action::RemoveMark(IVec2::new(flag.pos.x, flag.pos.z)),
+            None => Action::AddMark(view.block_at(px, py)),
+        };
+        self.act(action);
     }
 
     /// На верх самого высокого твёрдого блока под (или над) игроком.
