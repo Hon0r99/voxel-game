@@ -45,6 +45,8 @@ use crate::{
         random_ticks::RandomTicks,
         sleep::{self, Sleep},
         snowfall::Snowfall,
+        lightning,
+        rainfall::Rainfall,
         time::WorldClock,
         vitals::{Exposure, Vitals},
         weather::{Sky, Weather},
@@ -79,6 +81,8 @@ const ITEM_RANGE: f32 = 64.0;
 const EVENT_RANGE: f32 = 32.0;
 /// Погода меняется плавно — её снимок реже, чем тик.
 const WEATHER_PERIOD: u64 = 5;
+/// Удар молнии видят и слышат игроки не дальше стольких блоков.
+const STRIKE_RANGE: f32 = 512.0;
 /// Разведка карты вокруг игроков — раз в столько тиков (секунда).
 const EXPLORE_PERIOD: u64 = 20;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -411,6 +415,7 @@ pub struct Server {
     farming: Farming,
     random_ticks: RandomTicks,
     snowfall: Snowfall,
+    rainfall: Rainfall,
     /// Генератор мира — для биома (копится ли снег).
     generator: Arc<TerrainGenerator>,
     rng: SplitMix64,
@@ -512,6 +517,7 @@ impl Server {
             farming: Farming::new(seed),
             random_ticks: RandomTicks::new(seed),
             snowfall: Snowfall::new(seed),
+            rainfall: Rainfall::new(seed),
             generator: generator.clone(),
             rng: SplitMix64(seed ^ 0x7365_7276),
             connections: HashMap::new(),
@@ -992,7 +998,7 @@ impl Server {
                 self.clock.advance(dt);
             }
             if let Some(offset) = self.weather.update(dt) {
-                self.event(Target::All, Event::Strike(offset));
+                self.lightning(offset);
             }
             self.update_containers(dt);
             let centers: Vec<IVec3> = self
@@ -1002,6 +1008,13 @@ impl Server {
             self.farming.update(&mut self.world, &centers, dt);
             self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
+                &mut self.world,
+                &self.generator,
+                self.weather.rain(),
+                &centers,
+                dt,
+            );
+            self.rainfall.update(
                 &mut self.world,
                 &self.generator,
                 self.weather.rain(),
@@ -1021,6 +1034,46 @@ impl Server {
         self.drop_silent();
         if self.last_autosave.elapsed() >= AUTOSAVE_INTERVAL {
             self.save(false);
+        }
+    }
+
+    /// Молния бьёт на смещении `offset` от случайного игрока вне паузы: меняет мир в точке
+    /// (`lightning::strike`, если столбец загружен), ранит и поджигает мобов рядом; видят
+    /// её игроки ближе `STRIKE_RANGE`.
+    fn lightning(&mut self, offset: glam::Vec2) {
+        let centers: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.paused)
+            .map(|player| player.position)
+            .collect();
+        if centers.is_empty() {
+            return;
+        }
+        let center = centers[(self.rng.next() % centers.len() as u64) as usize];
+        let point = glam::Vec2::new(center.x, center.z) + offset;
+        let column = point.floor().as_ivec2();
+        let loaded = self.loaded(IVec3::new(column.x, 0, column.y));
+        if loaded && let Some(top) = self.world.precipitation_height(column.x, column.y) {
+            let hit = IVec3::new(column.x, top - 1, column.y);
+            let effect = lightning::strike(&mut self.world, hit, &mut self.rng);
+            tracing::debug!(?hit, ?effect, "Молния");
+            let ground = hit.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            for mob in &mut self.mobs.list {
+                if mob.position.distance(ground) <= lightning::MOB_RADIUS {
+                    mob.strike(lightning::MOB_DAMAGE, ground);
+                }
+            }
+        }
+        let near: Vec<PlayerId> = self
+            .players()
+            .filter(|player| {
+                glam::Vec2::new(player.position.x, player.position.z).distance(point)
+                    <= STRIKE_RANGE
+            })
+            .map(|player| player.id)
+            .collect();
+        for id in near {
+            self.event(Target::Player(id), Event::Strike(column));
         }
     }
 

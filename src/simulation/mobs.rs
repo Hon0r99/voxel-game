@@ -253,6 +253,12 @@ impl Mob {
         (self.position + Vec3::Y * 0.1).floor().as_ivec3()
     }
 
+    /// Удар молнии рядом: урон и огонь — погибший роняет мясо жареным.
+    pub fn strike(&mut self, damage: f32, from: Vec3) {
+        self.on_fire = BURN_TIME;
+        self.hurt(damage, from);
+    }
+
     /// Удар по мобу. Возвращает `false`, если он ещё неуязвим после прошлого удара.
     pub fn hurt(&mut self, damage: f32, from: Vec3) -> bool {
         if self.hurt > 0.0 || self.is_dying() {

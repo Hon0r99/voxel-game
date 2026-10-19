@@ -450,6 +450,26 @@ fn survival_players_explore_the_map_and_it_survives_restart() {
 }
 
 #[test]
+fn ordered_lightning_reaches_the_player_as_a_world_column() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Creative(crate::net::protocol::CreativeCommand::Weather(
+            crate::hud::WeatherChange::Strike,
+        )),
+    });
+    let column = harness.wait(&host, |message| match message {
+        ServerMessage::Event(Event::Strike(column)) => Some(column),
+        _ => None,
+    });
+    let feet = glam::Vec2::new(welcome.position.x, welcome.position.z);
+    let distance = (column.as_vec2() + 0.5).distance(feet);
+    assert!((20.0..=170.0).contains(&distance), "молния в {distance} блоках");
+}
+
+#[test]
 fn sand_falls_when_support_is_removed() {
     let dir = TempDir::new();
     let mut harness = Harness::new(&dir.0, "Хозяин");

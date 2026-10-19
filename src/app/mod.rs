@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec2, IVec3, Vec2, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 use menu_mode::MenuMode;
 use winit::{
     application::ApplicationHandler,
@@ -413,7 +413,7 @@ struct State {
     /// Погода у игрока: осадки по биому, намокание, молнии, шум дождя.
     weather_view: WeatherView,
     /// Молния из события сервера — для погоды у игрока на ближайшем кадре.
-    strike: Option<Vec2>,
+    strike: Option<IVec2>,
     /// Здоровье, сытость, воздух — с сервера.
     vitals: Vitals,
     particles: Particles,

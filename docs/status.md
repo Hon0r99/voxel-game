@@ -10,7 +10,7 @@
 
 | Что | Где | Значение |
 |-----|-----|----------|
-| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 15 |
+| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 16 |
 | Формат столбца на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 2 |
 | Зависимости-якоря | `Cargo.toml` | `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` |
 
@@ -45,7 +45,8 @@
   цветокоррекция, FXAA, динамическое разрешение 3D — [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
 - Объёмные облака — [clouds.md](clouds.md); SSAO и контактные тени — [ssao.md](ssao.md);
   вода с преломлением и SSR — [water.md](water.md); частицы — [particles.md](particles.md);
-  погода (дождь, снег, гроза, намокание) — [weather.md](weather.md).
+  погода (дождь, снег, гроза, намокание; молния валит деревья, спекает песок, выжигает
+  траву; после дождя в лесу растут грибы) — [weather.md](weather.md).
 - Текстуры Pixel Perfection + процедурные заглушки, оттенки по климату —
   [renderer-textures.md](renderer-textures.md).
 - Интерфейс: HUD, инвентарь, меню, карта, рука и предмет в руке —

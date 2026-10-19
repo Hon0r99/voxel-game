@@ -8,7 +8,9 @@
 [`src/renderer/weather.rs`](../src/renderer/weather.rs) + [`shaders/weather.wgsl`](../shaders/weather.wgsl) (отрисовка) ·
 `World::precipitation_height` ([`world/mod.rs`](../src/world/mod.rs)) ·
 `Biome::precipitation` ([`generation/biomes.rs`](../src/world/generation/biomes.rs)) ·
-`Audio::set_rain` / `play_thunder` ([`audio.rs`](../src/audio.rs))
+`Audio::set_rain` / `play_thunder` ([`audio.rs`](../src/audio.rs)) ·
+[`src/simulation/lightning.rs`](../src/simulation/lightning.rs) (удар молнии меняет мир) ·
+[`src/simulation/rainfall.rs`](../src/simulation/rainfall.rs) (грибы после дождя)
 
 **Связано:** [renderer-atmosphere-post.md](renderer-atmosphere-post.md) (небо, облака, туман) ·
 [renderer.md](renderer.md#порядок-кадра-encode_frame) · [shaders.md](shaders.md) ·
@@ -72,6 +74,36 @@
 куб или крону (растение под ним пропадает). Изменения — обычные `set_block`: уходят
 клиентам `BlockChanges` и сохраняются.
 
+## Молния меняет мир (`simulation/lightning.rs`, сервер)
+
+`Weather::update` даёт смещение удара; `Server::lightning` откладывает его от случайного
+игрока вне паузы и получает столбец мира. Если столбец загружен (`precipitation_height`),
+`lightning::strike(world, hit, rng)` для верхнего блока `hit` возвращает `StrikeEffect`:
+
+- **`Felled`** — в сгенерированную листву (`Persistent(false)`) или древесину: под кроной
+  ищется ствол (`find_trunk`, ±2 по горизонтали, до 24 вниз), его основание должно стоять на
+  земле. Древесина выше пня (`STUMP` = 2 блока), связанная со стволом по 26 соседям (не
+  дальше `TREE_REACH` = 8 от ствола, не больше `MAX_TREE_WOOD`), исчезает; верх ложится
+  бревном того же блока в случайную сторону, пока земля ровная (не длиннее `MAX_FALLEN` = 7).
+  Листва без древесины опадает сама ([simulation.md](simulation.md#опадание-листвы-leavesrs)).
+- **`Fulgurite`** — песок крестом вокруг и до двух блоков вниз становится стеклом.
+- **`Scorched`** — трава, подзол, сухая трава крестом (углы — через раз) выгорают до земли с
+  растениями сверху; трава потом прорастает снова.
+- Мобы ближе `MOB_RADIUS` = 3 получают `MOB_DAMAGE` = 8 и загораются (`Mob::strike`):
+  погибший роняет жареное мясо.
+
+`Event::Strike(column)` — абсолютный столбец; получают игроки ближе `STRIKE_RANGE` = 512.
+У клиента `WeatherView::update` рисует молнию в столбце и считает задержку грома от камеры.
+
+## Грибы после дождя (`simulation/rainfall.rs`, сервер)
+
+`Rainfall::update` (каждый тик сервера, после снега): при силе дождя ≥ 0.3 проверяет
+`SAMPLES_PER_SECOND` = 0.5 × сила случайных столбцов в квадрате ±48 вокруг каждого игрока в
+лесах, джунглях, тайге и болоте. `mushroom_spot`: спуск от верха столбца сквозь
+сгенерированную листву (поставленная игроком не считается) до травы или подзола со свободной
+клеткой сверху; гриб растёт только под пологом и если в квадрате ±`CROWD_RADIUS` (±2 по
+высоте) грибов меньше `MAX_NEARBY`. Бурый — 2 из 3, красный — 1 из 3.
+
 ## Отрисовка
 
 - `WeatherStrip` (48 байт, instance): начало + полуширина, конец + непрозрачность/яркость,
@@ -103,6 +135,10 @@
 
 ## Тесты
 
+`simulation::lightning`: дерево валится с пнём и одним стволом рядом, бревенчатая стена в
+стороне цела; песок — в стекло, трава — в землю, камень без изменений.
+`simulation::rainfall::tests::mushrooms_grow_under_canopy_and_not_in_crowds`.
+`server::tests::ordered_lightning_reaches_the_player_as_a_world_column`.
 `simulation::weather`: смена погоды и плавный переход, молнии только в грозу и на заданном
 расстоянии, строка `world.meta` туда-обратно. `world::tests::precipitation_stops_on_roofs_but_not_on_plants`.
 `weather_view::tests::bolt_reaches_the_ground_from_the_clouds`. `audio`: петли дождя и гром
