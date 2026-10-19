@@ -72,6 +72,13 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::TORCH,
                 4,
             ),
+            // Смола тайги — факелы без угля.
+            shaped(
+                &["R", "S"],
+                &[('R', Item(ItemId::RESIN)), ('S', stick)],
+                ItemId::TORCH,
+                4,
+            ),
             shaped(&["PPP", "P P", "PPP"], &[('P', planks)], ItemId::CHEST, 1),
             shaped(
                 &["WWW", "PPP"],
@@ -261,6 +268,28 @@ mod tests {
     const S: Option<ItemId> = Some(ItemId::STICK);
     const C: Option<ItemId> = Some(ItemId::COBBLESTONE);
     const N: Option<ItemId> = None;
+
+    #[test]
+    fn taiga_resin_makes_torches_burns_and_venison_cooks() {
+        assert_eq!(
+            grid3([N, Some(ItemId::RESIN), N, N, S, N, N, N, N]),
+            Some(ItemStack::new(ItemId::TORCH, 4))
+        );
+        assert!(crate::containers::fuel_time(ItemId::RESIN).is_some());
+        assert_eq!(
+            crate::containers::smelting_result(ItemId::RAW_VENISON),
+            Some(ItemId::COOKED_VENISON)
+        );
+        // Смолу роняет ствол сгенерированной ели, а не бревно игрока.
+        let resin = |block: crate::world::block::BlockId| {
+            (0..64u64).any(|roll| {
+                crate::items::block_loot(block, roll.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                    .any(|(item, _)| item == ItemId::RESIN)
+            })
+        };
+        assert!(resin(crate::world::block::BlockId::SPRUCE_TRUNK));
+        assert!(!resin(crate::world::block::BlockId::SPRUCE_LOG));
+    }
 
     #[test]
     fn log_becomes_planks_anywhere_in_grid() {

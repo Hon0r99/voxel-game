@@ -244,11 +244,14 @@ pub enum TextureId {
     RawMutton,
     CookedMutton,
     RottenFlesh,
+    RawVenison,
+    CookedVenison,
+    Resin,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 169] = [
+    pub const ALL: [TextureId; 172] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -418,6 +421,9 @@ impl TextureId {
         TextureId::RawMutton,
         TextureId::CookedMutton,
         TextureId::RottenFlesh,
+        TextureId::RawVenison,
+        TextureId::CookedVenison,
+        TextureId::Resin,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -2127,7 +2133,10 @@ static BLOCKS: [BlockDef; 188] = [
     ),
     BlockDef::trunk("Ствол дуба", TextureId::LogSide, ItemId::OAK_LOG),
     BlockDef::trunk("Ствол берёзы", TextureId::BirchLogSide, ItemId::BIRCH_LOG),
-    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG),
+    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG).drops_two(
+        Loot::item(ItemId::SPRUCE_LOG),
+        Loot::Rare { item: ItemId::RESIN, one_in: RESIN_ONE_IN },
+    ),
     BlockDef::branch("Ветвь дуба", TextureId::LogSide),
     BlockDef::branch("Ветвь берёзы", TextureId::BirchLogSide),
     BlockDef::branch("Ветвь ели", TextureId::SpruceLogSide),
@@ -2389,6 +2398,9 @@ const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 
 /// Сцепление льда: разгон и торможение в 8 раз слабее — игрок скользит.
 const ICE_FRICTION: f32 = 0.125;
+/// Ствол сгенерированной ели роняет смолу с шансом 1 из стольких (поставленное игроком
+/// бревно — нет: смолу не добыть по кругу).
+const RESIN_ONE_IN: u8 = 4;
 /// Дорога (гравий, булыжник и их полублоки): ходьба и бег по ней быстрее.
 pub const ROAD_SPEED: f32 = 1.3;
 

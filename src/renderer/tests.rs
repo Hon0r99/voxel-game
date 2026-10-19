@@ -984,7 +984,14 @@ fn world_preview() {
     // Мобы перед камерой: проверка моделей.
     use crate::simulation::mobs::{Mob, MobKind};
     let mut boxes = Vec::new();
-    for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+    for (index, kind) in [
+        MobKind::Pig,
+        MobKind::Sheep,
+        MobKind::Cow,
+        MobKind::Zombie,
+        MobKind::Deer,
+        MobKind::Goat,
+    ]
         .into_iter()
         .enumerate()
     {

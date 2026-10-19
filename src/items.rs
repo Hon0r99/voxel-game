@@ -311,6 +311,9 @@ impl ItemId {
     pub const RAW_MUTTON: Self = Self(134);
     pub const COOKED_MUTTON: Self = Self(135);
     pub const ROTTEN_FLESH: Self = Self(136);
+    pub const RAW_VENISON: Self = Self(137);
+    pub const COOKED_VENISON: Self = Self(138);
+    pub const RESIN: Self = Self(139);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -374,7 +377,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 137] = [
+static ITEMS: [ItemDef; 140] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -692,6 +695,9 @@ static ITEMS: [ItemDef; 137] = [
     ItemDef::food("Сырая баранина", 2, TextureId::RawMutton),
     ItemDef::food("Жареная баранина", 6, TextureId::CookedMutton),
     ItemDef::food("Гнилая плоть", 2, TextureId::RottenFlesh),
+    ItemDef::food("Сырая оленина", 3, TextureId::RawVenison),
+    ItemDef::food("Жареная оленина", 8, TextureId::CookedVenison),
+    ItemDef::material("Смола", TextureId::Resin),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

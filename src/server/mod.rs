@@ -1374,9 +1374,12 @@ impl Server {
                 Some((*id, (player.position, player.targetable())))
             })
             .unzip();
+        let generator = self.generator.clone();
+        let biome = move |x: i32, z: i32| generator.biome_at(x, z);
         let context = MobContext {
             players: &players,
             daylight: self.daylight(),
+            biome: &biome,
         };
         let events = self.mobs.update(&self.world, dt, context);
         for (index, damage, direction) in events.hits {

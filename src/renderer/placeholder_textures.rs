@@ -152,7 +152,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => item_icon(texture, x, y),
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -282,6 +284,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::WaterBucket => bucket(x * 16 / size, y * 16 / size, Some([50, 95, 210])),
         TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
         TextureId::Leather => leather(x * 16 / size, y * 16 / size),
+        TextureId::Resin => resin(x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -422,6 +425,29 @@ fn leather(x: u32, y: u32) -> [u8; 4] {
         "................",
     ];
     shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
+}
+
+/// Смола: янтарная капля.
+fn resin(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......###.......",
+        "......####......",
+        ".....######.....",
+        ".....######.....",
+        "....########....",
+        "....########....",
+        "...##########...",
+        "...##########...",
+        "...##########...",
+        "....########....",
+        ".....######.....",
+        "................",
+        "................",
+    ];
+    shaded_mask(&ROWS, x, y, [215, 135, 35], 2600)
 }
 
 /// Иконка части брони: силуэт по виду (шлем, нагрудник, поножи, ботинки) и цвет материала.
@@ -849,7 +875,9 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => {
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison => {
             // Кусок мяса: овал с полосой жира и косточкой; цвет — по виду и прожарке.
             let (meat_color, fat_color) = match texture {
                 TextureId::RawPorkchop => ([230, 120, 125], [250, 220, 215]),
@@ -858,6 +886,8 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
                 TextureId::RawMutton => ([200, 70, 75], [235, 225, 205]),
                 TextureId::CookedMutton => ([125, 70, 40], [215, 175, 125]),
                 TextureId::RottenFlesh => ([120, 95, 55], [95, 120, 60]),
+                TextureId::RawVenison => ([150, 35, 45], [220, 190, 180]),
+                TextureId::CookedVenison => ([90, 45, 30], [180, 130, 90]),
                 _ => ([150, 85, 45], [225, 180, 120]),
             };
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);

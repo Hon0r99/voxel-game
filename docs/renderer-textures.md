@@ -18,7 +18,7 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 149 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 172 слоя).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
   на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`
@@ -55,8 +55,8 @@
 (`TextureId::crack(stage)`, `placeholder_textures::crack`: ветви от центра растут со стадией;
 альфа — сила затемнения), стекло и кровать (`Bed*`: верх, бока и
 торцы изголовья и изножья, иконка `BedItem`; в паке кровать — одна половина в другом стиле),
-кожа и броня (`Leather`, `LeatherHelmet..DiamondBoots`: силуэт по маске 16×16 —
-`shaded_mask`).
+кожа, смола и броня (`Leather`, `Resin`, `LeatherHelmet..DiamondBoots`: силуэт по маске
+16×16 — `shaded_mask`). Оленина — тонированная говядина пака.
 Текстуры кровати ориентированы от изголовья — см. `bed_uv` в [world-meshing.md](world-meshing.md).
 
 ## Карты оттенков травы, листвы и воды

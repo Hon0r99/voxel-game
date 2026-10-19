@@ -254,6 +254,54 @@ const COW_PARTS: [Part; 12] = [
     ),
 ];
 
+const DEER_HIDE: [u8; 3] = [150, 98, 58];
+const DEER_BELLY: [u8; 3] = [225, 205, 175];
+const ANTLER: [u8; 3] = [205, 185, 150];
+const DEER_NOSE: [u8; 3] = [55, 40, 32];
+
+const DEER_PARTS: [Part; 16] = [
+    part([0.0, 1.02, 0.05], [0.5, 0.48, 1.0], DEER_HIDE, Swing::None),
+    // Светлое брюхо и хвост.
+    part([0.0, 0.8, 0.05], [0.44, 0.06, 0.8], DEER_BELLY, Swing::None),
+    part([0.0, 1.14, 0.58], [0.14, 0.18, 0.08], DEER_BELLY, Swing::None),
+    // Шея и голова.
+    part([0.0, 1.3, -0.48], [0.2, 0.4, 0.2], DEER_HIDE, Swing::Head),
+    part([0.0, 1.5, -0.66], [0.3, 0.3, 0.42], DEER_HIDE, Swing::Head),
+    part([0.0, 1.44, -0.89], [0.16, 0.12, 0.06], DEER_NOSE, Swing::Head),
+    part([-0.1, 1.56, -0.875], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([0.1, 1.56, -0.875], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    // Рога: стойки и отростки в стороны.
+    part([-0.11, 1.78, -0.6], [0.06, 0.28, 0.06], ANTLER, Swing::Head),
+    part([0.11, 1.78, -0.6], [0.06, 0.28, 0.06], ANTLER, Swing::Head),
+    part([-0.22, 1.9, -0.6], [0.22, 0.06, 0.06], ANTLER, Swing::Head),
+    part([0.22, 1.9, -0.6], [0.22, 0.06, 0.06], ANTLER, Swing::Head),
+    part([-0.16, 0.39, -0.32], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(1.0)),
+    part([0.16, 0.39, -0.32], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(-1.0)),
+    part([-0.16, 0.39, 0.4], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(-1.0)),
+    part([0.16, 0.39, 0.4], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(1.0)),
+];
+
+const GOAT_FUR: [u8; 3] = [212, 206, 194];
+const GOAT_BEARD: [u8; 3] = [150, 140, 125];
+const GOAT_HORN: [u8; 3] = [120, 105, 90];
+
+const GOAT_PARTS: [Part; 13] = [
+    part([0.0, 0.8, 0.05], [0.52, 0.5, 0.86], GOAT_FUR, Swing::None),
+    part([0.0, 1.08, -0.54], [0.3, 0.34, 0.4], GOAT_FUR, Swing::Head),
+    // Бородка и рога, загнутые назад.
+    part([0.0, 0.86, -0.7], [0.1, 0.16, 0.06], GOAT_BEARD, Swing::Head),
+    part([-0.1, 1.32, -0.48], [0.08, 0.2, 0.08], GOAT_HORN, Swing::Head),
+    part([0.1, 1.32, -0.48], [0.08, 0.2, 0.08], GOAT_HORN, Swing::Head),
+    part([-0.1, 1.4, -0.36], [0.08, 0.08, 0.18], GOAT_HORN, Swing::Head),
+    part([0.1, 1.4, -0.36], [0.08, 0.08, 0.18], GOAT_HORN, Swing::Head),
+    part([-0.09, 1.14, -0.745], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([0.09, 1.14, -0.745], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([-0.16, 0.27, -0.25], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(1.0)),
+    part([0.16, 0.27, -0.25], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(-1.0)),
+    part([-0.16, 0.27, 0.34], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(-1.0)),
+    part([0.16, 0.27, 0.34], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(1.0)),
+];
+
 const ZOMBIE_PARTS: [Part; 8] = [
     part([0.0, 1.66, 0.0], [0.48, 0.48, 0.48], SKIN, Swing::Head),
     part([-0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::Head),
@@ -345,6 +393,8 @@ const PIG_NECK: [f32; 3] = [0.0, 0.62, -0.38];
 const SHEEP_NECK: [f32; 3] = [0.0, 0.92, -0.4];
 const COW_NECK: [f32; 3] = [0.0, 1.0, -0.55];
 const ZOMBIE_NECK: [f32; 3] = [0.0, 1.42, 0.0];
+const DEER_NECK: [f32; 3] = [0.0, 1.12, -0.42];
+const GOAT_NECK: [f32; 3] = [0.0, 0.92, -0.34];
 
 /// Как живёт моб на месте: `time` — часы клиента, `still` — сколько секунд он не идёт.
 #[derive(Clone, Copy, Debug, Default)]
@@ -368,7 +418,7 @@ fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
     let cycle = (t / 10.0).fract();
     let down = smooth_window(cycle, 0.6, 0.9);
     let pitch = match kind {
-        MobKind::Sheep | MobKind::Cow => -0.85 * down,
+        MobKind::Sheep | MobKind::Cow | MobKind::Deer | MobKind::Goat => -0.85 * down,
         // Свинья роется: голова ниже и покачивается.
         MobKind::Pig => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
         MobKind::Zombie => 0.0,
@@ -390,6 +440,8 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<Model
         MobKind::Sheep => (&SHEEP_PARTS, SHEEP_NECK),
         MobKind::Cow => (&COW_PARTS, COW_NECK),
         MobKind::Zombie => (&ZOMBIE_PARTS, ZOMBIE_NECK),
+        MobKind::Deer => (&DEER_PARTS, DEER_NECK),
+        MobKind::Goat => (&GOAT_PARTS, GOAT_NECK),
     };
     let (pitch, head_yaw) = idle_head(mob.kind, mob.id, idle);
     let pose = Pose {
