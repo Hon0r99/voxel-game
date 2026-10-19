@@ -90,6 +90,7 @@ impl State {
             }
             Screen::Map => {
                 if button == MouseButton::Left
+                    && self.gameplay.is_creative()
                     && let Some(point) = self.ui_cursor()
                 {
                     self.teleport_on_map(point);
@@ -259,9 +260,7 @@ impl State {
                 (KeyCode::F8, _) => self.streaming_paused = !self.streaming_paused,
                 (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyP, Screen::Map) => return self.save_map(),
-                (KeyCode::KeyM, Screen::Playing) if self.gameplay.is_creative() => {
-                    return self.open_map();
-                }
+                (KeyCode::KeyM, Screen::Playing) => return self.open_map(),
                 _ => {}
             }
         }

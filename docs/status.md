@@ -10,7 +10,7 @@
 
 | Что | Где | Значение |
 |-----|-----|----------|
-| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 13 |
+| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 14 |
 | Формат столбца на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 2 |
 | Зависимости-якоря | `Cargo.toml` | `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` |
 
@@ -59,6 +59,9 @@
   [simulation.md](simulation.md).
 - Сетевая игра: всегда через сервер (встроенный или выделенный), TCP, предсказание блоков и
   инвентаря, снимки сущностей, чат, модели других игроков — [multiplayer.md](multiplayer.md).
+- Карта мира (M): в выживании — только разведанное (общая разведка, дальше видно с высоты),
+  значки построек, метки кровати и смерти —
+  [app.md](app.md#карта-мира), [world-generation.md](world-generation.md#карта-мира-maprs).
 - Главное меню, список миров, настройки (`settings.cfg`), отладка F3/F5–F8 —
   [app.md](app.md); дев-режим (`--dev`): плоская мастерская, команды строительства и
   шаблоны построек — [structures.md](structures.md); тесты, замеры и превью — [testing-and-tools.md](testing-and-tools.md).

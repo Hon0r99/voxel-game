@@ -126,6 +126,19 @@ pub struct MapHud<'a> {
     pub building: bool,
     /// Описание точки под курсором.
     pub hover: Option<&'a str>,
+    /// Творческий режим: клик — телепорт.
+    pub creative: bool,
+    /// Метки в пикселях картинки карты (`0..MAP_SIZE`).
+    pub marks: &'a [(f32, f32, MapMark)],
+}
+
+/// Метка на карте.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMark {
+    /// Кровать — точка возрождения.
+    Bed,
+    /// Где игрок умер последний раз (вещи лежат там).
+    Death,
 }
 
 /// Квадрат картинки карты: по центру экрана, с местом под заголовок и подсказки.
@@ -171,11 +184,42 @@ fn draw_map(ui: &mut UiBuilder, size: (f32, f32), map: MapHud) {
             YELLOW,
         );
     }
+    // Метки: кровать — синий квадрат, смерть — крест.
+    let picture = crate::renderer::MAP_SIZE as f32;
+    for &(px, py, mark) in map.marks {
+        let mx = (x + px / picture * w).floor();
+        let my = (y + py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        match mark {
+            MapMark::Bed => {
+                ui.rect(mx - 3.0, my - 3.0, 7.0, 7.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx - 2.0, my - 2.0, 5.0, 5.0, [0.3, 0.55, 1.0, 1.0]);
+            }
+            MapMark::Death => {
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d - 1.0, my + d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                    ui.rect(mx + d - 1.0, my - d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                }
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d, my + d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                    ui.rect(mx + d, my - d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                }
+            }
+        }
+    }
     // Игрок — в центре карты.
     let (cx, cy) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
     ui.rect(cx - 2.0, cy - 2.0, 5.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
     ui.rect(cx - 1.0, cy - 1.0, 3.0, 3.0, [1.0, 0.2, 0.2, 1.0]);
-    let hint = "Колесо - масштаб  Клик - телепорт  P - сохранить PNG  M - закрыть";
+    let hint = if map.creative {
+        "Колесо - масштаб  Клик - телепорт  P - сохранить PNG  M - закрыть"
+    } else {
+        "Колесо - масштаб  P - сохранить PNG  M - закрыть"
+    };
     ui.text(x, y + h + 4.0, hint, GRAY);
     if let Some(hover) = map.hover {
         ui.text(x, y + h + 14.0, hover, WHITE);
@@ -1387,6 +1431,8 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         selection_label: 1.0,
         notice: None,
         map: (variant == 5).then_some(MapHud {
+            creative: true,
+            marks: &[(300.0, 200.0, MapMark::Bed), (200.0, 300.0, MapMark::Death)],
             scale: 4,
             building: false,
             hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),

@@ -12,11 +12,14 @@ use crate::{
     hud::{InventoryTarget, WeatherChange},
     items::{ARMOR_SLOTS, ClickButton, Inventory, ItemId, ItemStack},
     simulation::{mobs::MobKind, weather::Weather},
-    world::block::{BlockId, Facing},
+    world::{
+        block::{BlockId, Facing},
+        map::ExploredRegion,
+    },
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -166,6 +169,8 @@ pub enum ServerMessage {
     },
     /// Выделение дев-режима `(min, max)` включительно — клиент рисует рамку.
     Selection(Option<(IVec3, IVec3)>),
+    /// Разведанные области карты (целиком): при входе — все, потом — изменившиеся.
+    Explored(Vec<ExploredRegion>),
 }
 
 /// Ответ на `Hello`: всё, чтобы начать игру.
@@ -203,6 +208,9 @@ pub struct PlayerState {
     pub food: f32,
     pub air: f32,
     pub dead: bool,
+    /// Кровать (точка возрождения) и место последней смерти — метки на карте.
+    pub bed: Option<IVec3>,
+    pub death: Option<IVec3>,
 }
 
 /// Сущности вокруг игрока на момент тика.
@@ -358,7 +366,13 @@ mod tests {
             food: 20.0,
             air: 10.0,
             dead: false,
+            bed: Some(IVec3::new(4, 70, -9)),
+            death: None,
         })));
+        round_trip(ServerMessage::Explored(vec![crate::world::map::ExploredRegion {
+            region: IVec2::new(-3, 2),
+            bits: [1, 0, u64::MAX, 7],
+        }]));
         round_trip(ServerMessage::Weather(Box::new(Weather::new(3))));
         round_trip(ServerMessage::BlockChanges(vec![(
             IVec3::new(-5, 70, 12),

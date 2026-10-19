@@ -58,6 +58,7 @@ use crate::{
         World,
         chunk::ChunkPos,
         generation::{TerrainGenerator, WorldOptions},
+        map::{self, Exploration},
         noise::SplitMix64,
     },
 };
@@ -78,6 +79,8 @@ const ITEM_RANGE: f32 = 64.0;
 const EVENT_RANGE: f32 = 32.0;
 /// Погода меняется плавно — её снимок реже, чем тик.
 const WEATHER_PERIOD: u64 = 5;
+/// Разведка карты вокруг игроков — раз в столько тиков (секунда).
+const EXPLORE_PERIOD: u64 = 20;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 /// Время одного прохода цикла на встраивание результатов и отправку света.
 const RESULTS_BUDGET: Duration = Duration::from_millis(4);
@@ -211,6 +214,8 @@ struct ServerPlayer {
     vitals: Vitals,
     dead: bool,
     bed: Option<IVec3>,
+    /// Где игрок умер последний раз (метка на карте, не сохраняется).
+    death: Option<IVec3>,
     sleep: Option<Sleep>,
     open_container: Option<IVec3>,
     /// Верстак, у которого открыта сетка 3×3.
@@ -252,6 +257,7 @@ impl ServerPlayer {
             dead: vitals.is_dead(),
             vitals,
             bed: record.bed,
+            death: None,
             sleep: None,
             open_container: None,
             crafting_table: None,
@@ -291,6 +297,8 @@ impl ServerPlayer {
             food: self.vitals.food,
             air: self.vitals.air,
             dead: self.dead,
+            bed: self.bed,
+            death: self.death,
         }
     }
 
@@ -356,6 +364,8 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
         || a.cursor_stack != b.cursor_stack
         || a.craft_grid != b.craft_grid
         || a.craft_size != b.craft_size
+        || a.bed != b.bed
+        || a.death != b.death
         || shown(a) != shown(b)
 }
 
@@ -388,6 +398,8 @@ pub struct Server {
     time_frozen: bool,
     weather: Weather,
     containers: Containers,
+    /// Разведанная игроками часть карты — общая.
+    exploration: Exploration,
     mobs: Mobs,
     entities: Entities,
     falling: Falling,
@@ -453,6 +465,10 @@ impl Server {
                 tracing::error!("Не удалось прочитать сундуки и печи: {err}");
                 String::new()
             }));
+        let exploration = Exploration::parse(&storage.load_exploration().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать разведанную карту: {err}");
+            String::new()
+        }));
         let mut mobs = Mobs::new(seed);
         mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
             tracing::error!("Не удалось прочитать прирученных животных: {err}");
@@ -486,6 +502,7 @@ impl Server {
             light_scheduler: LightScheduler::default(),
             tasks,
             containers,
+            exploration,
             mobs,
             entities: Entities::default(),
             falling: Falling::default(),
@@ -717,6 +734,7 @@ impl Server {
             players,
         };
         self.queue_to(id, ServerMessage::Welcome(Box::new(welcome)));
+        self.queue_to(id, ServerMessage::Explored(self.exploration.regions()));
         self.send(
             Target::All,
             ServerMessage::PlayerJoined {
@@ -991,6 +1009,9 @@ impl Server {
                 dt,
             );
             self.update_players(dt);
+            if self.tick.is_multiple_of(EXPLORE_PERIOD) {
+                self.explore();
+            }
             self.close_far_crafting();
             self.update_blocks(dt);
             self.update_entities(dt);
@@ -1000,6 +1021,32 @@ impl Server {
         self.drop_silent();
         if self.last_autosave.elapsed() >= AUTOSAVE_INTERVAL {
             self.save(false);
+        }
+    }
+
+    /// Живые игроки в выживании разведывают карту вокруг себя: чем выше над рельефом, тем
+    /// дальше (`map::explore_radius`); новые области — всем.
+    fn explore(&mut self) {
+        let mut changed: Vec<map::ExploredRegion> = Vec::new();
+        let seen: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.dead && !player.gameplay.is_creative())
+            .map(|player| player.position)
+            .collect();
+        for feet in seen {
+            let ground = self
+                .generator
+                .surface_level(feet.x.floor() as i32, feet.z.floor() as i32);
+            let Some(radius) = map::explore_radius(feet, ground) else {
+                continue;
+            };
+            for region in self.exploration.reveal(feet.x, feet.z, radius) {
+                changed.retain(|old| old.region != region.region);
+                changed.push(region);
+            }
+        }
+        if !changed.is_empty() {
+            self.send(Target::All, ServerMessage::Explored(changed));
         }
     }
 
@@ -1149,6 +1196,7 @@ impl Server {
             return;
         }
         player.dead = true;
+        player.death = Some(player.position.floor().as_ivec3());
         self.wake(player, false);
         player.open_container = None;
         player.crafting_table = None;
@@ -1552,6 +1600,9 @@ impl Server {
         }
         if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
+        }
+        if let Err(err) = self.storage.save_exploration(&self.exploration.serialize()) {
+            tracing::error!("Не удалось сохранить разведанную карту: {err}");
         }
         if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
             tracing::error!("Не удалось сохранить прирученных животных: {err}");

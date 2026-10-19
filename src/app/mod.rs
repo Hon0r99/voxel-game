@@ -77,7 +77,7 @@ use crate::{
         fixtures,
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator, WorldOptions},
         lighting,
-        map::{self, MapView},
+        map::{self, Exploration, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
@@ -493,6 +493,13 @@ struct State {
     map_scale: i32,
     map_shown: Option<(MapView, Vec<u8>)>,
     map_job: Option<(MapView, mpsc::Receiver<Vec<u8>>)>,
+    /// Разведанная часть мира (с сервера) — карта в выживании показывает только её.
+    exploration: Exploration,
+    /// Пришли новые разведанные области, пока строилась карта, — перестроить.
+    map_stale: bool,
+    /// Кровать и место последней смерти — метки на карте (с сервера).
+    bed_mark: Option<IVec3>,
+    death_mark: Option<IVec3>,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -749,6 +756,10 @@ impl State {
             map_scale: 4,
             map_shown: None,
             map_job: None,
+            exploration: Exploration::default(),
+            map_stale: false,
+            bed_mark: None,
+            death_mark: None,
             occluded,
             overlay_visible: false,
             interface_hidden: false,
@@ -1715,6 +1726,7 @@ impl State {
             .then(|| hud::map_rect(self.renderer.ui_begin().size()));
         self.renderer.set_map_rect(map_rect);
         let map_hover = on_map.then(|| self.map_hover()).flatten();
+        let map_marks = if on_map { self.map_marks() } else { Vec::new() };
         let mut ui = self.renderer.ui_begin();
         let debug_lines = self.overlay_visible.then(|| self.overlay_lines());
         // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
@@ -1742,6 +1754,8 @@ impl State {
                 scale: self.map_scale,
                 building: self.map_job.is_some(),
                 hover: map_hover.as_deref(),
+                creative: self.gameplay.is_creative(),
+                marks: &map_marks,
             }),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,

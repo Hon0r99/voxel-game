@@ -35,6 +35,7 @@ type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 /// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
 const CONTAINERS_FILE: &str = "containers.txt";
 const MOBS_FILE: &str = "mobs.txt";
+const EXPLORED_FILE: &str = "explored.txt";
 const META_FILE: &str = "world.meta";
 /// Игроки сетевой игры — по файлу на имя (`<имя>.meta`, ключи как у игрока в `world.meta`).
 const PLAYERS_DIR: &str = "players";
@@ -317,6 +318,18 @@ impl WorldStorage {
 
     pub fn save_mobs(&self, text: &str) -> io::Result<()> {
         write_atomically(&self.root.join(MOBS_FILE), text.as_bytes())
+    }
+
+    /// Разведанная карта (текст, см. `Exploration::serialize`); пусто, если файла нет.
+    pub fn load_exploration(&self) -> io::Result<String> {
+        match fs::read_to_string(self.root.join(EXPLORED_FILE)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
+        }
+    }
+
+    pub fn save_exploration(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(EXPLORED_FILE), text.as_bytes())
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {

@@ -652,6 +652,29 @@ impl TerrainGenerator {
         boxes
     }
 
+    /// Середины построек на поверхности (вид, x, z), чьи клетки сетки задевают
+    /// прямоугольник `[min, max)` — значки на карте.
+    pub fn structure_marks(&self, min: IVec2, max: IVec2) -> Vec<(usize, IVec2)> {
+        let cells = |low: i32, high: i32| {
+            low.div_euclid(STRUCTURE_CELL)..=(high - 1).div_euclid(STRUCTURE_CELL)
+        };
+        let mut marks = Vec::new();
+        for cell_z in cells(min.y, max.y) {
+            for cell_x in cells(min.x, max.x) {
+                let Some(site) = self.structure_site(cell_x, cell_z) else {
+                    continue;
+                };
+                if !matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. }) {
+                    continue;
+                }
+                if self.structure_in_cell(cell_x, cell_z).is_some() {
+                    marks.push((site.kind, site.corner + site.size / 2));
+                }
+            }
+        }
+        marks
+    }
+
     /// Шаблон вида постройки в повороте — для дев-режима.
     pub fn structure_template(&self, kind: usize, rotation: Rotation) -> &Template {
         self.structures.template(kind, rotation)

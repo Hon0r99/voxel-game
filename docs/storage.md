@@ -22,6 +22,7 @@ saves/
     players/<имя>.meta       остальные игроки сервера: те же ключи игрока (PlayerRecord)
     containers.txt           сундуки и печи всего мира, клетки с выданной добычей построек (текст)
     mobs.txt                 прирученные животные: «вид x y z здоровье возраст» (Mobs::serialize)
+    explored.txt             разведанная карта: «rx rz w0 w1 w2 w3», 256 бит на область (Exploration::serialize)
     regions/r.<rx>.<rz>.bin  изменённые чанки столбцов региона 32×32 (формат VXRG, zstd)
     columns/<cx>_<cz>.bin    старый формат версии 1 (VXCL, файл на столбец) — только чтение
     map_<x>_<z>_x<scale>.png карты, сохранённые клавишей P

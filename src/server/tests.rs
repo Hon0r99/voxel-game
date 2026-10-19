@@ -411,6 +411,45 @@ fn survival_players_cannot_teleport() {
 }
 
 #[test]
+fn survival_players_explore_the_map_and_it_survives_restart() {
+    let dir = TempDir::new();
+    let feet;
+    {
+        let mut harness = Harness::new(&dir.0, "Хозяин");
+        let (host, welcome) = harness.join("Хозяин");
+        feet = welcome.position;
+        // В творческом режиме карта не разведывается.
+        for _ in 0..(2 * EXPLORE_PERIOD) {
+            harness.step();
+        }
+        assert!(harness.server.exploration.regions().is_empty());
+        host.send(ClientMessage::Action {
+            seq: 1,
+            action: Action::ToggleMode,
+        });
+        let regions = harness.wait(&host, |message| match message {
+            ServerMessage::Explored(regions) if !regions.is_empty() => Some(regions),
+            _ => None,
+        });
+        let mut seen = crate::world::map::Exploration::default();
+        seen.merge(&regions);
+        assert!(seen.block_explored(feet.x as i32, feet.z as i32));
+        assert!(seen.block_explored(feet.x as i32 + 40, feet.z as i32));
+        assert!(!seen.block_explored(feet.x as i32 + 400, feet.z as i32));
+        harness.server.save(true);
+    }
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, _) = harness.join("Хозяин");
+    let regions = harness.wait(&host, |message| match message {
+        ServerMessage::Explored(regions) => Some(regions),
+        _ => None,
+    });
+    let mut seen = crate::world::map::Exploration::default();
+    seen.merge(&regions);
+    assert!(seen.block_explored(feet.x as i32, feet.z as i32), "при входе — вся разведка");
+}
+
+#[test]
 fn sand_falls_when_support_is_removed() {
     let dir = TempDir::new();
     let mut harness = Harness::new(&dir.0, "Хозяин");

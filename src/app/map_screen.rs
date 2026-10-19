@@ -1,4 +1,5 @@
-//! Экран карты мира: запрос и показ изображения, масштаб, телепорт, сохранение.
+//! Экран карты мира: запрос и показ изображения, масштаб, метки, телепорт (творческий
+//! режим), сохранение. В выживании видно только разведанное.
 
 use super::*;
 
@@ -17,11 +18,13 @@ impl State {
             size: MAP_SIZE,
         };
         let generator = self.generator.clone();
+        let fog = (!self.gameplay.is_creative()).then(|| self.exploration.clone());
         let (sender, receiver) = mpsc::channel();
+        self.map_stale = false;
         std::thread::Builder::new()
             .name("map".into())
             .spawn(move || {
-                let _ = sender.send(map::render(&generator, view));
+                let _ = sender.send(map::render(&generator, view, fog.as_ref()));
             })
             .expect("Не удалось запустить поток карты");
         self.map_job = Some((view, receiver));
@@ -30,6 +33,10 @@ impl State {
     /// Готовая картинка карты — на экран.
     pub(super) fn poll_map(&mut self) {
         let Some((view, receiver)) = &self.map_job else {
+            // Разведали ещё — перестроить, когда прежняя картинка готова.
+            if self.map_stale && self.screen == Screen::Map {
+                self.request_map();
+            }
             return;
         };
         if let Ok(pixels) = receiver.try_recv() {
@@ -96,12 +103,33 @@ impl State {
         let (view, _) = self.map_shown.as_ref()?;
         let (px, py) = hud::map_pixel(size, self.ui_cursor()?, MAP_SIZE)?;
         let block = view.block_at(px, py);
+        if !self.gameplay.is_creative() && !self.exploration.block_explored(block.x, block.y) {
+            return Some(format!("{} {}  не разведано", block.x, block.y));
+        }
         Some(format!(
             "{} {}  {}",
             block.x,
             block.y,
             self.generator.describe(block.x, block.y)
         ))
+    }
+
+    /// Метки на картинке карты (в её пикселях): кровать и место смерти.
+    pub(super) fn map_marks(&self) -> Vec<(f32, f32, hud::MapMark)> {
+        let Some((view, _)) = &self.map_shown else {
+            return Vec::new();
+        };
+        [
+            (self.bed_mark, hud::MapMark::Bed),
+            (self.death_mark, hud::MapMark::Death),
+        ]
+        .into_iter()
+        .filter_map(|(cell, mark)| {
+            let cell = cell?;
+            let (px, py) = view.pixel_of(cell.x as f32 + 0.5, cell.z as f32 + 0.5);
+            Some((px, py, mark))
+        })
+        .collect()
     }
 
     /// На верх самого высокого твёрдого блока под (или над) игроком.
