@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// Косметика кадра: затемнения и вспышки, шаги и всплески, анимации других игроков и мобов.
+pub(super) struct Effects {
+    /// Случайность косметики: сердечки, крошки.
+    pub(super) rng: SplitMix64,
+    /// Затемнение экрана после сна, гаснет со временем.
+    pub(super) wake_fade: f32,
+    /// Непрозрачность красной вспышки после урона, гаснет со временем.
+    pub(super) damage_flash: f32,
+    /// Пройденное по земле расстояние с последнего шага — для звука шагов.
+    pub(super) stride: f32,
+    /// Камера была под водой в прошлом кадре — для всплеска при погружении.
+    pub(super) was_underwater: bool,
+    /// Замахи других игроков: последний счётчик и сколько секунд прошло с начала замаха.
+    pub(super) remote_swings: HashMap<PlayerId, (u16, f32)>,
+    /// Фаза шага других игроков с прошлого кадра — крошки из-под ног бегущих.
+    pub(super) remote_steps: HashMap<PlayerId, f32>,
+    /// Вспышка удара мобов с прошлого кадра — новый удар даёт частицы.
+    pub(super) mob_hurt: HashMap<EntityId, f32>,
+    /// Фаза шага моба в прошлом кадре и сколько секунд он стоит — для анимации на месте.
+    pub(super) mob_still: HashMap<EntityId, (f32, f32)>,
+}
+
+/// Биом под камерой: дымка, звуковой фон, северное сияние — плавно догоняют цель.
+pub(super) struct Surroundings {
+    /// Дымка биома: текущая (плавно догоняет цель), цель и когда брался биом.
+    pub(super) haze: ([f32; 3], f32),
+    pub(super) haze_target: ([f32; 3], f32),
+    /// Звуковой фон биома под камерой; берётся вместе с дымкой.
+    pub(super) soundscape: Soundscape,
+    pub(super) haze_sampled: Instant,
+    /// Северное сияние: плавно к `Biome::aurora` биома под камерой, как дымка.
+    pub(super) aurora: f32,
+    pub(super) aurora_target: f32,
+}
+
 impl State {
     /// Приземление: пыль и звук — сразу; урон считает сервер по высоте из `Move`.
     pub(super) fn land(&mut self) {
@@ -16,7 +51,11 @@ impl State {
         {
             self.audio.play(Sound::Land(material));
         }
-        self.pending_fall = Some(self.pending_fall.map_or(fall, |pending| pending.max(fall)));
+        self.net.pending_fall = Some(
+            self.net
+                .pending_fall
+                .map_or(fall, |pending| pending.max(fall)),
+        );
     }
 
     /// Рука от первого лица и замахи других игроков (по счётчикам из снимков).
@@ -34,10 +73,12 @@ impl State {
         self.hand.update(dt, held, speed, self.mining.is_some());
 
         let players = &self.entities.players;
-        self.remote_swings
+        self.effects
+            .remote_swings
             .retain(|id, _| players.iter().any(|player| player.id == *id));
         for player in players {
             let entry = self
+                .effects
                 .remote_swings
                 .entry(player.id)
                 .or_insert((player.swings, f32::INFINITY));
@@ -51,7 +92,8 @@ impl State {
 
     /// Доля замаха другого игрока.
     pub(super) fn remote_swing(&self, id: PlayerId) -> Option<f32> {
-        self.remote_swings
+        self.effects
+            .remote_swings
             .get(&id)
             .and_then(|&(_, elapsed)| hand::swing_progress(elapsed))
     }
@@ -71,12 +113,14 @@ impl State {
 
     /// Своя рука: не во сне и не после смерти. Факел в руке светит на неё сам.
     pub(super) fn hand_items(&self) -> Vec<ItemDraw> {
-        if self.sleep.is_some() || self.screen == Screen::Dead || self.interface_hidden {
+        if self.sleep.is_some() || self.screen == Screen::Dead || self.debug.interface_hidden {
             return Vec::new();
         }
         let eye = self.camera.position;
         let held = 0.8f32.powi(15 - i32::from(self.held_light()));
-        let brightness = self.brightness_at(eye).max(if self.held_light() > 0 { held } else { 0.0 });
+        let brightness =
+            self.brightness_at(eye)
+                .max(if self.held_light() > 0 { held } else { 0.0 });
         self.hand.draws(eye, self.camera.forward(), brightness)
     }
 
@@ -87,7 +131,11 @@ impl State {
             let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
             let idle = Idle {
                 time: (self.clock.seconds % 3600.0) as f32,
-                still: self.mob_still.get(&mob.id).map_or(0.0, |&(_, still)| still),
+                still: self
+                    .effects
+                    .mob_still
+                    .get(&mob.id)
+                    .map_or(0.0, |&(_, still)| still),
             };
             mob_boxes(mob, brightness, idle, &mut boxes);
         }
@@ -154,22 +202,32 @@ impl State {
         let rain = self.weather_view.rain();
         let calm = outdoors * (1.0 - rain);
         let altitude = ((camera.y - WIND_ALTITUDE_MIN) as f32 / WIND_ALTITUDE_FADE).clamp(0.0, 1.0);
-        let biome_wind = match self.soundscape {
+        let biome_wind = match self.surroundings.soundscape {
             Soundscape::Cold => 0.7,
             Soundscape::Dry => 0.4,
             _ => 0.0,
         };
         let wind = outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
-        let lively = matches!(self.soundscape, Soundscape::Forest | Soundscape::Meadow);
+        let lively = matches!(
+            self.surroundings.soundscape,
+            Soundscape::Forest | Soundscape::Meadow
+        );
         let near_sea = camera.y <= SEA_LEVEL + SHORE_HEIGHT;
         self.audio.set_ambience(Ambience {
             cave,
             underwater: f32::from(u8::from(underwater)),
             wind,
-            forest: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Forest)),
-            meadow: calm * day * f32::from(u8::from(self.soundscape == Soundscape::Meadow)),
+            forest: calm
+                * day
+                * f32::from(u8::from(self.surroundings.soundscape == Soundscape::Forest)),
+            meadow: calm
+                * day
+                * f32::from(u8::from(self.surroundings.soundscape == Soundscape::Meadow)),
             night: calm * (1.0 - day) * f32::from(u8::from(lively)),
-            shore: outdoors * f32::from(u8::from(self.soundscape == Soundscape::Shore && near_sea)),
+            shore: outdoors
+                * f32::from(u8::from(
+                    self.surroundings.soundscape == Soundscape::Shore && near_sea,
+                )),
         });
     }
 
@@ -180,11 +238,11 @@ impl State {
             return;
         }
         let moved = (self.player.position - before) * Vec3::new(1.0, 0.0, 1.0);
-        self.stride += moved.length();
-        if self.stride < STEP_LENGTH {
+        self.effects.stride += moved.length();
+        if self.effects.stride < STEP_LENGTH {
             return;
         }
-        self.stride = 0.0;
+        self.effects.stride = 0.0;
         let below = (self.player.position - Vec3::Y * 0.1).floor().as_ivec3();
         let block = self.world.block(below);
         if let Some(material) = block.def().material {
@@ -199,11 +257,13 @@ impl State {
     /// каждые полпериода фазы ходьбы) и брызги удара по мобу (вспышка удара выросла).
     pub(super) fn entity_effects(&mut self, dt: f32) {
         let players = &self.entities.players;
-        self.remote_steps
+        self.effects
+            .remote_steps
             .retain(|id, _| players.iter().any(|player| player.id == *id));
         for index in 0..self.entities.players.len() {
             let player = self.entities.players[index];
             let before = self
+                .effects
                 .remote_steps
                 .insert(player.id, player.walk_phase)
                 .unwrap_or(player.walk_phase);
@@ -225,12 +285,15 @@ impl State {
         }
 
         let mobs = &self.entities.mobs;
-        self.mob_hurt
+        self.effects
+            .mob_hurt
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
-        self.mob_still
+        self.effects
+            .mob_still
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
         for mob in mobs {
             let entry = self
+                .effects
                 .mob_still
                 .entry(mob.id)
                 .or_insert((mob.walk_phase, 0.0));
@@ -243,7 +306,11 @@ impl State {
         }
         for index in 0..self.entities.mobs.len() {
             let mob = self.entities.mobs[index];
-            let before = self.mob_hurt.insert(mob.id, mob.hurt).unwrap_or(mob.hurt);
+            let before = self
+                .effects
+                .mob_hurt
+                .insert(mob.id, mob.hurt)
+                .unwrap_or(mob.hurt);
             if mob.hurt > before + 0.05 {
                 let height = mob.kind.size().1 * mob.scale();
                 self.particles.hit(mob.position + Vec3::Y * height * 0.6);
@@ -255,7 +322,7 @@ impl State {
     pub(super) fn mob_hearts(&mut self, dt: f32) {
         for index in 0..self.entities.mobs.len() {
             let mob = self.entities.mobs[index];
-            if mob.love && (self.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
+            if mob.love && (self.effects.rng.next() % 1000) as f32 / 1000.0 < dt * 2.0 {
                 let height = mob.kind.size().1 * mob.scale();
                 self.particles.hearts(mob.position + Vec3::Y * height, 1);
             }

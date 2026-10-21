@@ -6,8 +6,8 @@ use crate::{
     containers::has_container,
     crafting,
     items::{
-        ClickButton, Inventory, InventoryTarget, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
-        click_slot,
+        ClickButton, Inventory, InventoryTarget, ItemId, ItemKind, ItemStack, ToolKind, ToolTier,
+        block_loot, click_slot,
     },
     simulation::sleep,
     world::{
@@ -610,7 +610,10 @@ mod tests {
         sleep::place_bed(&mut world, bed_foot, Facing::North);
         assert!(matches!(
             block_use(&world, bed_foot, None, survival),
-            Some(BlockUse::Bed { facing: Facing::North, .. })
+            Some(BlockUse::Bed {
+                facing: Facing::North,
+                ..
+            })
         ));
 
         world.set_block(IVec3::new(6, 1, 0), BlockId::CHEST);

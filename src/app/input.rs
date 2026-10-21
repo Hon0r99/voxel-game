@@ -213,9 +213,9 @@ impl State {
                 self.act(Action::Creative(CreativeCommand::CycleWeather));
             }
             KeyCode::KeyL => {
-                self.lod_highlight = !self.lod_highlight;
-                self.renderer.set_lod_highlight(self.lod_highlight);
-                let text = if self.lod_highlight {
+                self.debug.lod_highlight = !self.debug.lod_highlight;
+                self.renderer.set_lod_highlight(self.debug.lod_highlight);
+                let text = if self.debug.lod_highlight {
                     "Уровни дальнего рельефа: подсветка"
                 } else {
                     "Уровни дальнего рельефа: обычный вид"
@@ -235,28 +235,29 @@ impl State {
                 (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
                 (KeyCode::Enter | KeyCode::NumpadEnter, Screen::Playing) => {
-                    self.chat_input.clear();
+                    self.chat.input.clear();
                     return self.set_screen(Screen::Chat);
                 }
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
                 (KeyCode::F1, _) => {
-                    self.interface_hidden = !self.interface_hidden;
-                    self.renderer.set_crosshair_visible(!self.interface_hidden);
+                    self.debug.interface_hidden = !self.debug.interface_hidden;
+                    self.renderer
+                        .set_crosshair_visible(!self.debug.interface_hidden);
                 }
-                (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
+                (KeyCode::F3, _) => self.debug.overlay_visible = !self.debug.overlay_visible,
                 (KeyCode::F5, _) => {
-                    self.debug_view = self.debug_view.next();
-                    self.renderer.set_debug_view(self.debug_view);
+                    self.debug.view = self.debug.view.next();
+                    self.renderer.set_debug_view(self.debug.view);
                 }
                 (KeyCode::F6, _) => {
-                    self.wireframe = !self.wireframe;
-                    if !self.renderer.set_wireframe(self.wireframe) {
+                    self.debug.wireframe = !self.debug.wireframe;
+                    if !self.renderer.set_wireframe(self.debug.wireframe) {
                         tracing::warn!("Каркас недоступен: GPU не рисует линиями");
-                        self.wireframe = false;
+                        self.debug.wireframe = false;
                     }
                 }
-                (KeyCode::F7, _) => self.chunk_borders = !self.chunk_borders,
-                (KeyCode::F8, _) => self.streaming_paused = !self.streaming_paused,
+                (KeyCode::F7, _) => self.debug.chunk_borders = !self.debug.chunk_borders,
+                (KeyCode::F8, _) => self.debug.streaming_paused = !self.debug.streaming_paused,
                 (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyP, Screen::Map) => return self.save_map(),
                 (KeyCode::KeyM, Screen::Playing) if self.gameplay.is_creative() => {
