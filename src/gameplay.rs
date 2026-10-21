@@ -5,9 +5,8 @@ use glam::{IVec3, Vec3};
 use crate::{
     containers::has_container,
     crafting,
-    hud::InventoryTarget,
     items::{
-        ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
+        ClickButton, Inventory, InventoryTarget, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
         click_slot,
     },
     simulation::sleep,

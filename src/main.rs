@@ -19,6 +19,7 @@ mod renderer;
 mod server;
 mod settings;
 mod simulation;
+mod sound;
 mod storage;
 mod streaming;
 mod tasks;

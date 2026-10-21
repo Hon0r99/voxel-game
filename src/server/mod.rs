@@ -843,7 +843,7 @@ impl Server {
                     Target::Player(player.id),
                     Event::Hurt {
                         knockback: Vec3::ZERO,
-                        sound: Some(crate::audio::Sound::HurtHeavy),
+                        sound: Some(crate::sound::Sound::HurtHeavy),
                     },
                 );
                 self.check_death(player);
@@ -1189,7 +1189,7 @@ impl Server {
                         except: None,
                     };
                     self.event(near, Event::Puff(center));
-                    self.sound_at(crate::audio::Sound::Splash, center, None);
+                    self.sound_at(crate::sound::Sound::Splash, center, None);
                 }
             }
         }
@@ -1215,7 +1215,7 @@ impl Server {
                 Landing::Placed(cell, block) => {
                     if let Some(material) = block.def().material {
                         let center = cell.as_vec3() + Vec3::splat(0.5);
-                        self.sound_at(crate::audio::Sound::Place(material), center, None);
+                        self.sound_at(crate::sound::Sound::Place(material), center, None);
                     }
                 }
                 Landing::Dropped(position, stack) => self.drop_item(position, stack, Vec3::ZERO),
@@ -1255,7 +1255,7 @@ impl Server {
             if leftover < stack.count {
                 self.event(
                     Target::Player(id),
-                    Event::Sound(crate::audio::Sound::Pickup),
+                    Event::Sound(crate::sound::Sound::Pickup),
                 );
             }
         }
@@ -1295,7 +1295,7 @@ impl Server {
                 Target::Player(player.id),
                 Event::Hurt {
                     knockback: direction * 6.0 + Vec3::Y * 4.0,
-                    sound: Some(crate::audio::Sound::Hurt),
+                    sound: Some(crate::sound::Sound::Hurt),
                 },
             );
             self.wake(&mut player, false);

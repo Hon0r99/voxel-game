@@ -275,13 +275,13 @@ fn bench_render() {
         crate::world::lod::MAX_LEVELS,
     );
     let lod_fog_end = (rings.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
-    let side = super::TINT_MAP_SIZE as i32 * super::TINT_TEXEL;
+    let side = crate::world::generation::TINT_MAP_SIZE as i32 * crate::world::generation::TINT_TEXEL;
     let tint_origin = IVec2::splat(-side / 2);
     let pixels = generator.climate_tint_maps(
         tint_origin,
-        super::TINT_MAP_SIZE,
-        super::TINT_TEXEL,
-        super::TINT_SCALE,
+        crate::world::generation::TINT_MAP_SIZE,
+        crate::world::generation::TINT_TEXEL,
+        crate::world::generation::TINT_SCALE,
     );
     renderer.set_biome_tint(tint_origin, &pixels);
     renderer.set_view_distance(settings.view_distance);

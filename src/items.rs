@@ -800,6 +800,26 @@ pub fn parse_slots(text: &str, len: usize) -> Option<Vec<Option<ItemStack>>> {
         .collect()
 }
 
+/// Слот окна инвентаря, по которому кликнули: адрес клика для `Gameplay::inventory_click` и
+/// `Action::InventoryClick`; на что указывает курсор, считает `hud::inventory_target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InventoryTarget {
+    Slot(usize),
+    /// Предмет из палитры творческого режима.
+    Palette(ItemId),
+    /// Клетка сетки крафта.
+    CraftGrid(usize),
+    /// Слот результата крафта.
+    CraftOutput,
+    /// Слот сундука или печи.
+    Container(usize),
+    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
+    Armor(usize),
+    /// Внутри окна, но не на слоте.
+    Panel,
+    Outside,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClickButton {
     Primary,

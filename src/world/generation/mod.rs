@@ -14,7 +14,9 @@ mod trees;
 #[cfg(test)]
 pub use trees::gallery as tree_gallery;
 
-pub use biomes::{Biome, Precipitation, Soundscape};
+pub use biomes::{
+    Biome, Precipitation, Soundscape, TINT_LAYERS, TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL,
+};
 pub use structures::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure};
 use biomes::{BiomeInput, Surface};
 

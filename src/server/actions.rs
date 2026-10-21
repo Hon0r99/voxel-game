@@ -5,16 +5,19 @@ use glam::{IVec3, Vec3};
 
 use super::{Server, ServerPlayer, Target};
 use crate::{
-    audio::Sound,
     gameplay::{self, BlockUse, GameMode, REACH},
-    hud::{InventoryTarget, WeatherChange},
-    items::{ARMOR_SLOTS, HOTBAR_SLOTS, INVENTORY_SLOTS, ItemId, ItemKind, ItemStack, ToolKind},
+    items::{
+        ARMOR_SLOTS, HOTBAR_SLOTS, INVENTORY_SLOTS, InventoryTarget, ItemId, ItemKind, ItemStack,
+        ToolKind,
+    },
     net::protocol::{Action, Aim, CreativeCommand, Event, ServerMessage},
     simulation::{
         farming,
         sleep::{self, Sleep},
         vitals::Vitals,
+        weather::WeatherChange,
     },
+    sound::Sound,
     streaming::column_of,
     world::{
         block::{BlockId, BlockShape, Facing, Material},

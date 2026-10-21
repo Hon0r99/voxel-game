@@ -6,12 +6,14 @@ use glam::{IVec2, IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    audio::Sound,
     containers::Container,
     gameplay::GameMode,
-    hud::{InventoryTarget, WeatherChange},
-    items::{ARMOR_SLOTS, ClickButton, Inventory, ItemId, ItemStack},
-    simulation::{mobs::MobKind, weather::Weather},
+    items::{ARMOR_SLOTS, ClickButton, Inventory, InventoryTarget, ItemId, ItemStack},
+    simulation::{
+        mobs::MobKind,
+        weather::{Weather, WeatherChange},
+    },
+    sound::Sound,
     world::block::{BlockId, Facing},
 };
 

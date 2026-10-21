@@ -7,7 +7,7 @@
 **Файлы:** [`src/gameplay.rs`](../src/gameplay.rs) (`Gameplay`, режим, добыча) ·
 [`src/items.rs`](../src/items.rs) (реестр предметов, стеки, инвентарь, клики) ·
 [`src/crafting.rs`](../src/crafting.rs) (рецепты) · [`src/containers.rs`](../src/containers.rs) (сундуки, печи) ·
-[`src/audio.rs`](../src/audio.rs) (звук) · действия игроков — `Server::act` в
+[`src/audio.rs`](../src/audio.rs) (звук), [`src/sound.rs`](../src/sound.rs) (`Sound`) · действия игроков — `Server::act` в
 [`src/server/actions.rs`](../src/server/actions.rs) · ввод и предсказание — `State::use_item`,
 `break_block`, `update_mining`, `attack_mob` в [`src/app/mod.rs`](../src/app/mod.rs)
 
@@ -253,7 +253,8 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 - `BlockDef::material` (`Material`, [world-blocks-chunks.md](world-blocks-chunks.md#свойства-блока)) — камень, земля, трава (блок травы, подзол), песок, снег, дерево,
   растение, стекло (и лёд), шерсть; полублок — как полный. `Material::step_event` /
   `break_event` / `place_event` — события манифеста.
-- `Sound` → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
+- `Sound` (`sound.rs` — общий для сервера и клиента: что прозвучало; как звучит — в
+  `audio.rs`) → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
   добыче — шаг, у дерева свой), `Jump` / `Land` (шаг по материалу под ногами, приземление
   громче), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения), `Throw`, `Eat`, `Click`,
   `InventoryOpen` / `InventoryClose`, `SlotSwitch`, `ToolBreak` (своего файла нет — треск

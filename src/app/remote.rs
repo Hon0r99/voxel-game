@@ -10,7 +10,7 @@ use glam::{IVec3, Vec3};
 
 use super::{State, crack_stage};
 use crate::{
-    audio::Sound,
+    sound::Sound,
     gameplay::GameMode,
     hud::Screen,
     net::{

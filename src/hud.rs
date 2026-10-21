@@ -5,9 +5,13 @@
 
 use crate::{
     containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
-    items::{ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
+    items::{
+        ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, InventoryTarget, ItemId,
+        ItemStack,
+    },
     renderer::{Color, UiBuilder},
     settings::{SettingChange, Settings},
+    simulation::weather::WeatherChange,
 };
 
 const SLOT: f32 = 20.0;
@@ -191,25 +195,6 @@ pub struct CraftingView {
     pub output: Option<ItemStack>,
 }
 
-/// На что указывает курсор в окне инвентаря.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum InventoryTarget {
-    Slot(usize),
-    /// Предмет из палитры творческого режима.
-    Palette(ItemId),
-    /// Клетка сетки крафта.
-    CraftGrid(usize),
-    /// Слот результата крафта.
-    CraftOutput,
-    /// Слот сундука или печи.
-    Container(usize),
-    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
-    Armor(usize),
-    /// Внутри окна, но не на слоте.
-    Panel,
-    Outside,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PauseAction {
     Resume,
@@ -221,23 +206,6 @@ pub enum PauseAction {
     ToMenu,
     /// Пустить друзей: встроенный сервер начинает принимать подключения по сети.
     OpenToNetwork,
-}
-
-/// Изменение погоды из меню паузы творческого режима.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum WeatherChange {
-    /// Предыдущая (−1) или следующая (+1) погода.
-    Sky(i32),
-    /// Сила дождя на шаг.
-    Strength(i32),
-    /// Время до смены погоды на минуту.
-    Duration(i32),
-    /// Запретить или разрешить смену погоды.
-    ToggleLock,
-    /// Осадки: по биому, дождь, снег, без осадков.
-    Precipitation(i32),
-    /// Молния рядом с игроком.
-    Strike,
 }
 
 /// Погода для меню паузы творческого режима.

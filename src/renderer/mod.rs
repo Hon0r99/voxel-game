@@ -34,7 +34,6 @@ mod water;
 mod weather;
 
 use biome_tint::BiomeTint;
-pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
 use camera::{Cull, Frustum};
 pub use chunk_pool::PoolMemory;

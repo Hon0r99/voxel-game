@@ -122,4 +122,4 @@
 | `src/simulation/weather.rs`, `src/simulation/snowfall.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
 | `src/simulation/*`, `src/mob_models.rs`, `src/renderer/models.rs` | [simulation.md](simulation.md) |
 | `src/hand.rs`, `src/renderer/items.rs`, `shaders/items.wgsl` | [renderer.md](renderer.md#как-сделать), [simulation.md](simulation.md) |
-| `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs` | [gameplay.md](gameplay.md) |
+| `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs`, `src/sound.rs` | [gameplay.md](gameplay.md) |

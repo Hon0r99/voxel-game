@@ -6,6 +6,24 @@ use glam::Vec2;
 
 use crate::world::noise::SplitMix64;
 
+/// Изменение погоды из меню паузы творческого режима (творческая команда серверу;
+/// `Precipitation` меняет только вид у клиента).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WeatherChange {
+    /// Предыдущая (−1) или следующая (+1) погода.
+    Sky(i32),
+    /// Сила дождя на шаг.
+    Strength(i32),
+    /// Время до смены погоды на минуту.
+    Duration(i32),
+    /// Запретить или разрешить смену погоды.
+    ToggleLock,
+    /// Осадки: по биому, дождь, снег, без осадков.
+    Precipitation(i32),
+    /// Молния рядом с игроком.
+    Strike,
+}
+
 /// Выше этой высоты вместо дождя идёт снег (и копится).
 pub const SNOW_HEIGHT: i32 = 190;
 
