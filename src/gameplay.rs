@@ -3,18 +3,25 @@
 use glam::{IVec3, Vec3};
 
 use crate::{
+    containers::has_container,
     crafting,
     hud::InventoryTarget,
     items::{
         ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
         click_slot,
     },
+    simulation::sleep,
     world::{
         World,
-        block::{BlockId, Lit, Mining},
+        block::{BlockId, Facing, Lit, Mining},
+        fixtures::{self, Door},
         noise::hash2,
     },
 };
+
+/// Дальность, на которой игрок ломает и ставит блоки, бьёт и кормит мобов. Сервер добавляет
+/// к ней запас на задержку и округления.
+pub const REACH: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GameMode {
@@ -361,6 +368,54 @@ pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> 
     }
 }
 
+/// Что делает правая кнопка с блоком под прицелом — раньше, чем предмет в руке (ведро,
+/// мотыга, еда, установка блока).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockUse {
+    /// Дверь открывается или закрывается обеими половинами.
+    Door(Door),
+    /// Люк меняется на `BlockId::trapdoor(facing, !open)`.
+    Trapdoor { facing: Facing, open: bool },
+    /// Костёр тушится или зажигается — становится этим блоком (`campfire_toggle`).
+    Campfire(BlockId),
+    /// Кровать изголовьем `head`: точка возрождения и сон.
+    Bed { head: IVec3, facing: Facing },
+    /// Сундук, бочка или печь — открывается окно хранилища.
+    Container,
+    /// Верстак открывает сетку крафта 3×3 (в творческом режиме — нет: на него ставят блоки).
+    CraftingTable,
+}
+
+/// Взаимодействие с блоком `pos` правой кнопкой с предметом `held` в режиме `mode`; `None` —
+/// блок не отвечает, и действует предмет в руке. Одна функция для сервера (выполняет) и
+/// клиента (открывает окна сразу, не ставит блок поверх) — так они не расходятся. Порядок
+/// проверок — приоритет: дверь, люк, костёр, кровать, хранилище, верстак.
+pub fn block_use(
+    world: &World,
+    pos: IVec3,
+    held: Option<ItemId>,
+    mode: GameMode,
+) -> Option<BlockUse> {
+    if let Some(door) = fixtures::door_at(world, pos) {
+        return Some(BlockUse::Door(door));
+    }
+    let block = world.block(pos);
+    if let Some((facing, open)) = block.trapdoor_part() {
+        return Some(BlockUse::Trapdoor { facing, open });
+    }
+    if let Some(toggled) = campfire_toggle(block, held) {
+        return Some(BlockUse::Campfire(toggled));
+    }
+    if let Some((head, _, facing)) = sleep::bed_at(world, pos) {
+        return Some(BlockUse::Bed { head, facing });
+    }
+    if has_container(block) {
+        return Some(BlockUse::Container);
+    }
+    (block == BlockId::CRAFTING_TABLE && mode != GameMode::Creative)
+        .then_some(BlockUse::CraftingTable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +592,51 @@ mod tests {
         creative.inventory.add(sword, 1);
         assert!(!creative.wear_held(1000));
         assert_eq!(creative.inventory.slots[0].map(|stack| stack.wear), Some(0));
+    }
+
+    #[test]
+    fn block_use_follows_priority_and_mode() {
+        let mut world = World::default();
+        let survival = GameMode::Survival;
+        world.set_block(IVec3::ZERO, BlockId::STONE);
+        assert_eq!(block_use(&world, IVec3::ZERO, None, survival), None);
+
+        fixtures::place_door(&mut world, IVec3::new(2, 1, 0), Facing::North);
+        assert!(matches!(
+            block_use(&world, IVec3::new(2, 2, 0), None, survival),
+            Some(BlockUse::Door(door)) if door.lower == IVec3::new(2, 1, 0)
+        ));
+
+        let bed_foot = IVec3::new(4, 1, 0);
+        sleep::place_bed(&mut world, bed_foot, Facing::North);
+        assert!(matches!(
+            block_use(&world, bed_foot, None, survival),
+            Some(BlockUse::Bed { facing: Facing::North, .. })
+        ));
+
+        world.set_block(IVec3::new(6, 1, 0), BlockId::CHEST);
+        assert_eq!(
+            block_use(&world, IVec3::new(6, 1, 0), None, survival),
+            Some(BlockUse::Container)
+        );
+
+        // Костёр отвечает только на лопату или факел, иначе действует предмет в руке.
+        let campfire = IVec3::new(8, 1, 0);
+        world.set_block(campfire, BlockId::CAMPFIRE_OFF);
+        assert_eq!(block_use(&world, campfire, None, survival), None);
+        assert_eq!(
+            block_use(&world, campfire, Some(ItemId::TORCH), survival),
+            Some(BlockUse::Campfire(BlockId::CAMPFIRE))
+        );
+
+        // На верстак в творческом режиме ставят блоки.
+        let table = IVec3::new(10, 1, 0);
+        world.set_block(table, BlockId::CRAFTING_TABLE);
+        assert_eq!(
+            block_use(&world, table, None, survival),
+            Some(BlockUse::CraftingTable)
+        );
+        assert_eq!(block_use(&world, table, None, GameMode::Creative), None);
     }
 
     #[test]

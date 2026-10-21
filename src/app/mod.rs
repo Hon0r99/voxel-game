@@ -31,9 +31,9 @@ use winit::{
 
 use crate::{
     audio::{Ambience, Audio, Sound},
-    containers::{Container, has_container},
+    containers::Container,
     frame_stats::{FrameStats, FrameSummary},
-    gameplay::{self, Gameplay},
+    gameplay::{self, BlockUse, Gameplay, REACH},
     hand::{self, Hand},
     hud::{
         self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
@@ -74,7 +74,6 @@ use crate::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::{BlockId, BlockShape, Material},
         chunk::{CHUNK_SIZE, ChunkPos},
-        fixtures,
         generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator, WorldOptions},
         lighting,
         map::{self, MapView},
@@ -144,9 +143,6 @@ const OCCLUDED_NETWORK_PERIOD: Duration = Duration::from_millis(100);
 
 /// Через сколько повторить кадр, если поверхность недоступна, а winit не сообщил о перекрытии окна.
 const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
-
-/// Дальность, на которой можно ломать и ставить блоки.
-const REACH: f32 = 6.0;
 
 /// Промежуток между ударами по блоку при добыче, секунды.
 const MINING_HIT_INTERVAL: f32 = 0.25;
@@ -1004,30 +1000,27 @@ impl State {
         }
         let aim = self.aim();
         let seq = self.act(Action::Use(aim));
-        if let Some((pos, _)) = aim.block {
-            let block = self.world.block(pos);
-            let held = self
-                .gameplay
-                .inventory
-                .selected_stack()
-                .map(|stack| stack.item);
-            if fixtures::door_at(&self.world, pos).is_some()
-                || sleep::bed_at(&self.world, pos).is_some()
-                || gameplay::campfire_toggle(block, held).is_some()
-                || block.trapdoor_part().is_some()
-            {
-                return;
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        if let Some((pos, _)) = aim.block
+            && let Some(usage) = gameplay::block_use(&self.world, pos, held, self.gameplay.mode)
+        {
+            // Остальное (дверь, люк, костёр, кровать) меняет сервер — блок поверх не ставится.
+            match usage {
+                BlockUse::Container => {
+                    self.set_screen(Screen::Inventory);
+                    self.open_container = Some(pos);
+                }
+                BlockUse::CraftingTable => {
+                    self.set_screen(Screen::Inventory);
+                    self.gameplay.open_crafting(3);
+                }
+                _ => {}
             }
-            if has_container(block) {
-                self.set_screen(Screen::Inventory);
-                self.open_container = Some(pos);
-                return;
-            }
-            if block == BlockId::CRAFTING_TABLE && !self.gameplay.is_creative() {
-                self.set_screen(Screen::Inventory);
-                self.gameplay.open_crafting(3);
-                return;
-            }
+            return;
         }
         // Броня надевается сразу, как и на сервере (`Server::use_item`).
         if self.gameplay.equip_selected() {

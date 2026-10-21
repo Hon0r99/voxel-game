@@ -6,8 +6,7 @@ use glam::{IVec3, Vec3};
 use super::{Server, ServerPlayer, Target};
 use crate::{
     audio::Sound,
-    containers::has_container,
-    gameplay::{self, GameMode},
+    gameplay::{self, BlockUse, GameMode, REACH},
     hud::{InventoryTarget, WeatherChange},
     items::{ARMOR_SLOTS, HOTBAR_SLOTS, INVENTORY_SLOTS, ItemId, ItemKind, ItemStack, ToolKind},
     net::protocol::{Action, Aim, CreativeCommand, Event, ServerMessage},
@@ -25,8 +24,7 @@ use crate::{
     },
 };
 
-/// Дальность действий клиента (`app::REACH`) и запас на задержку и округления.
-const REACH: f32 = 6.0;
+/// Запас к `gameplay::REACH` на задержку и округления.
 const REACH_SLACK: f32 = 2.0;
 /// Дальше этого от глаз открытый сундук или печь закрываются.
 pub(super) const CONTAINER_RANGE: f32 = REACH + REACH_SLACK;
@@ -255,67 +253,15 @@ impl Server {
         let hit = aim
             .block
             .filter(|(block, _)| self.reachable(player, *block));
-        if let Some((pos, _)) = hit
-            && let Some(door) = fixtures::door_at(&self.world, pos)
-        {
-            fixtures::toggle_door(&mut self.world, door);
-            self.sound_at(
-                Sound::Hit(Material::Wood),
-                pos.as_vec3() + Vec3::splat(0.5),
-                None,
-            );
-            return;
-        }
-        let targeted = hit.map(|(pos, _)| self.world.block(pos));
-        if let (Some((pos, _)), Some(block)) = (hit, targeted)
-            && let Some((facing, open)) = block.trapdoor_part()
-        {
-            self.world.set_block(pos, BlockId::trapdoor(facing, !open));
-            self.sound_at(
-                Sound::Hit(Material::Wood),
-                pos.as_vec3() + Vec3::splat(0.5),
-                None,
-            );
-            return;
-        }
         let held = player
             .gameplay
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
-        if let (Some((pos, _)), Some(block)) = (hit, targeted)
-            && let Some(toggled) = gameplay::campfire_toggle(block, held)
-        {
-            self.world.set_block(pos, toggled);
-            self.sound_at(
-                Sound::Hit(Material::Wood),
-                pos.as_vec3() + Vec3::splat(0.5),
-                None,
-            );
-            if toggled == BlockId::CAMPFIRE_OFF {
-                self.wear_held(player, 1);
-            }
-            return;
-        }
         if let Some((pos, _)) = hit
-            && let Some((head, _, facing)) = sleep::bed_at(&self.world, pos)
+            && let Some(usage) = gameplay::block_use(&self.world, pos, held, player.gameplay.mode)
         {
-            self.use_bed(player, head, facing);
-            return;
-        }
-        if let (Some((pos, _)), Some(block)) = (hit, targeted)
-            && has_container(block)
-        {
-            self.open_container(pos, block);
-            player.open_container = Some(pos);
-            return;
-        }
-        if let Some((pos, _)) = hit
-            && targeted == Some(BlockId::CRAFTING_TABLE)
-            && !player.gameplay.is_creative()
-        {
-            player.gameplay.open_crafting(3);
-            player.crafting_table = Some(pos);
+            self.use_block(player, pos, usage);
             return;
         }
         match (held.map(|item| item.def().kind), hit) {
@@ -369,6 +315,38 @@ impl Server {
         }
         if let Some(hit) = hit {
             self.place_block(player, hit, aim.forward);
+        }
+    }
+
+    /// Правая кнопка по блоку, который на неё отвечает (`gameplay::block_use`).
+    fn use_block(&mut self, player: &mut ServerPlayer, pos: IVec3, usage: BlockUse) {
+        let center = pos.as_vec3() + Vec3::splat(0.5);
+        match usage {
+            BlockUse::Door(door) => {
+                fixtures::toggle_door(&mut self.world, door);
+                self.sound_at(Sound::Hit(Material::Wood), center, None);
+            }
+            BlockUse::Trapdoor { facing, open } => {
+                self.world.set_block(pos, BlockId::trapdoor(facing, !open));
+                self.sound_at(Sound::Hit(Material::Wood), center, None);
+            }
+            BlockUse::Campfire(toggled) => {
+                self.world.set_block(pos, toggled);
+                self.sound_at(Sound::Hit(Material::Wood), center, None);
+                if toggled == BlockId::CAMPFIRE_OFF {
+                    self.wear_held(player, 1);
+                }
+            }
+            BlockUse::Bed { head, facing } => self.use_bed(player, head, facing),
+            BlockUse::Container => {
+                let block = self.world.block(pos);
+                self.open_container(pos, block);
+                player.open_container = Some(pos);
+            }
+            BlockUse::CraftingTable => {
+                player.gameplay.open_crafting(3);
+                player.crafting_table = Some(pos);
+            }
         }
     }
 
