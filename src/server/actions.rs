@@ -382,6 +382,13 @@ impl Server {
         {
             player.gameplay.open_crafting(3);
             player.crafting_table = Some(pos);
+            player.gameplay.workshop = gameplay::workshop_at(&self.world, pos);
+            if player.gameplay.workshop {
+                self.notify(
+                    player,
+                    "Мастерская: два одинаковых изношенных предмета в сетке — ремонт",
+                );
+            }
             return;
         }
         if held == Some(ItemId::BEDROLL) {

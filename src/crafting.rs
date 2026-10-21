@@ -207,6 +207,28 @@ fn recipes() -> &'static [Recipe] {
 }
 
 /// Результат крафта для квадратной сетки `side × side` (построчно).
+/// Ремонт в мастерской даёт сверх суммы прочностей такую долю полной прочности.
+pub const REPAIR_BONUS: f32 = 0.1;
+
+/// Ремонт в мастерской: в сетке ровно два одинаковых предмета с прочностью (инструменты,
+/// броня), хотя бы один изношен, — один предмет с их общей прочностью плюс `REPAIR_BONUS`.
+pub fn repair(grid: &[Option<ItemStack>]) -> Option<ItemStack> {
+    let mut filled = grid.iter().flatten();
+    let (a, b) = (filled.next()?, filled.next()?);
+    if filled.next().is_some() || a.item != b.item || a.count != 1 || b.count != 1 {
+        return None;
+    }
+    let max = a.item.def().durability()?;
+    if a.wear == 0 && b.wear == 0 {
+        return None;
+    }
+    let left = u32::from(max - a.wear.min(max)) + u32::from(max - b.wear.min(max))
+        + (f32::from(max) * REPAIR_BONUS) as u32;
+    let mut repaired = ItemStack::new(a.item, 1);
+    repaired.wear = max - left.min(u32::from(max)) as u16;
+    Some(repaired)
+}
+
 pub fn craft(grid: &[Option<ItemId>], side: usize) -> Option<ItemStack> {
     debug_assert_eq!(grid.len(), side * side);
     let filled: Vec<(usize, usize, ItemId)> = (0..side * side)
@@ -297,6 +319,35 @@ mod tests {
     const S: Option<ItemId> = Some(ItemId::STICK);
     const C: Option<ItemId> = Some(ItemId::COBBLESTONE);
     const N: Option<ItemId> = None;
+
+    #[test]
+    fn workshop_repairs_two_worn_tools_with_a_bonus() {
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron);
+        let max = pickaxe.def().durability().unwrap();
+        let worn = |wear: u16| {
+            let mut stack = ItemStack::new(pickaxe, 1);
+            stack.wear = wear;
+            Some(stack)
+        };
+        let mut grid = [None; 9];
+        grid[0] = worn(200);
+        grid[7] = worn(150);
+        let repaired = repair(&grid).unwrap();
+        let expected = (max - 200) + (max - 150) + (f32::from(max) * REPAIR_BONUS) as u16;
+        assert_eq!(repaired.wear, max - expected);
+        // Почти новые — не больше полной прочности.
+        grid[0] = worn(5);
+        grid[7] = worn(0);
+        assert_eq!(repair(&grid).unwrap().wear, 0);
+        // Оба новые, разные предметы, третий предмет — не ремонт.
+        grid[0] = worn(0);
+        assert_eq!(repair(&grid), None);
+        grid[0] = Some(ItemStack::new(ItemId::tool(ToolKind::Axe, ToolTier::Iron), 1));
+        assert_eq!(repair(&grid), None);
+        grid[0] = worn(10);
+        grid[4] = Some(ItemStack::new(ItemId::STICK, 1));
+        assert_eq!(repair(&grid), None);
+    }
 
     #[test]
     fn gear_for_new_places_is_craftable() {

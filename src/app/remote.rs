@@ -323,6 +323,7 @@ impl State {
         self.gameplay.cursor_stack = state.cursor_stack;
         self.gameplay.craft_grid = state.craft_grid;
         self.gameplay.craft_size = usize::from(state.craft_size).clamp(2, 3);
+        self.gameplay.workshop = state.workshop;
         self.vitals.health = state.health;
         self.vitals.food = state.food;
         self.vitals.air = state.air;

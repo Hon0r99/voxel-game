@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -226,6 +226,8 @@ pub struct PlayerState {
     pub cursor_stack: Option<ItemStack>,
     pub craft_grid: [Option<ItemStack>; 9],
     pub craft_size: u8,
+    /// Верстак в мастерской: в сетке можно чинить.
+    pub workshop: bool,
     pub health: f32,
     pub food: f32,
     pub air: f32,
@@ -386,6 +388,7 @@ mod tests {
             cursor_stack: Some(ItemStack::new(ItemId::DIRT, 3)),
             craft_grid: [None; 9],
             craft_size: 2,
+            workshop: false,
             health: 17.5,
             food: 20.0,
             air: 10.0,

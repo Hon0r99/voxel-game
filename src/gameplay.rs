@@ -136,6 +136,58 @@ pub fn placement(
         .then(|| (target, block.placed_variant(normal, forward)))
 }
 
+/// Мастерская — закрытая комната не больше стольких клеток воздуха.
+pub const WORKSHOP_MAX_AIR: usize = 512;
+
+/// Верстак в мастерской: из клеток рядом с ним воздух комнаты (всё не твёрдое, кроме
+/// дверей и люков, — они стены) обходится до стен и не выходит наружу больше чем на
+/// `WORKSHOP_MAX_AIR` клеток, а у стен комнаты есть печь и сундук или бочка.
+pub fn workshop_at(world: &World, table: IVec3) -> bool {
+    const SIDES: [IVec3; 6] = [
+        IVec3::X,
+        IVec3::NEG_X,
+        IVec3::Y,
+        IVec3::NEG_Y,
+        IVec3::Z,
+        IVec3::NEG_Z,
+    ];
+    let open = |block: BlockId| {
+        let def = block.def();
+        !def.solid
+            && !matches!(
+                def.shape,
+                crate::world::block::BlockShape::Door { .. }
+                    | crate::world::block::BlockShape::Trapdoor { .. }
+            )
+    };
+    let mut seen = std::collections::HashSet::from([table]);
+    let mut queue = std::collections::VecDeque::from([table]);
+    let (mut furnace, mut storage) = (false, false);
+    let mut air = 0;
+    while let Some(cell) = queue.pop_front() {
+        for side in SIDES {
+            let next = cell + side;
+            if !seen.insert(next) {
+                continue;
+            }
+            let block = world.block(next);
+            match block.base() {
+                BlockId::FURNACE | BlockId::FURNACE_LIT => furnace = true,
+                BlockId::CHEST | BlockId::BARREL => storage = true,
+                _ => {}
+            }
+            if open(block) {
+                air += 1;
+                if air > WORKSHOP_MAX_AIR {
+                    return false;
+                }
+                queue.push_back(next);
+            }
+        }
+    }
+    furnace && storage
+}
+
 pub struct Gameplay {
     pub mode: GameMode,
     pub inventory: Inventory,
@@ -145,6 +197,8 @@ pub struct Gameplay {
     pub craft_grid: [Option<ItemStack>; 9],
     /// 2 — в инвентаре, 3 — у верстака.
     pub craft_size: usize,
+    /// Верстак стоит в мастерской (`workshop_at`): в сетке можно чинить.
+    pub workshop: bool,
 }
 
 impl Gameplay {
@@ -155,6 +209,7 @@ impl Gameplay {
             cursor_stack: None,
             craft_grid: [None; 9],
             craft_size: 2,
+            workshop: false,
         }
     }
 
@@ -166,6 +221,12 @@ impl Gameplay {
     /// Что получится из текущей сетки.
     pub fn craft_result(&self) -> Option<ItemStack> {
         let side = self.craft_size;
+        if self.workshop
+            && side == 3
+            && let Some(repaired) = crafting::repair(&self.craft_grid)
+        {
+            return Some(repaired);
+        }
         let grid: Vec<Option<ItemId>> = self.craft_grid[..side * side]
             .iter()
             .map(|stack| stack.map(|stack| stack.item))
@@ -320,6 +381,7 @@ impl Gameplay {
     #[must_use]
     pub fn close_inventory(&mut self) -> Vec<ItemStack> {
         self.craft_size = 2;
+        self.workshop = false;
         let returned: Vec<ItemStack> = self
             .cursor_stack
             .take()
@@ -365,6 +427,36 @@ pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> 
 mod tests {
     use super::*;
     use crate::world::block::WHEAT_STAGES;
+
+    #[test]
+    fn workshop_is_a_closed_room_with_furnace_and_chest() {
+        // Каменная коробка 7×5×7 (внутри 5×3×5), дверь в стене.
+        let mut world = World::default();
+        for x in 0..7 {
+            for y in 0..5 {
+                for z in 0..7 {
+                    let wall = x == 0 || x == 6 || y == 0 || y == 4 || z == 0 || z == 6;
+                    if wall {
+                        world.set_block(IVec3::new(x, y, z), BlockId::STONE);
+                    }
+                }
+            }
+        }
+        crate::world::fixtures::place_door(
+            &mut world,
+            IVec3::new(3, 1, 0),
+            crate::world::block::Facing::South,
+        );
+        let table = IVec3::new(1, 1, 1);
+        world.set_block(table, BlockId::CRAFTING_TABLE);
+        world.set_block(IVec3::new(5, 1, 5), BlockId::FURNACE);
+        assert!(!workshop_at(&world, table), "без сундука — нет");
+        world.set_block(IVec3::new(5, 1, 1), BlockId::CHEST);
+        assert!(workshop_at(&world, table));
+        // Дыра в крыше — комната открыта наружу.
+        world.set_block(IVec3::new(3, 4, 3), BlockId::AIR);
+        assert!(!workshop_at(&world, table));
+    }
 
     #[test]
     fn placement_keeps_torches_and_crops_and_replaces_grass() {

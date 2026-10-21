@@ -302,6 +302,7 @@ impl ServerPlayer {
             cursor_stack: self.gameplay.cursor_stack,
             craft_grid: self.gameplay.craft_grid,
             craft_size: self.gameplay.craft_size as u8,
+            workshop: self.gameplay.workshop,
             health: self.vitals.health,
             food: self.vitals.food,
             air: self.vitals.air,
@@ -374,6 +375,7 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
         || a.cursor_stack != b.cursor_stack
         || a.craft_grid != b.craft_grid
         || a.craft_size != b.craft_size
+        || a.workshop != b.workshop
         || a.bed != b.bed
         || a.death != b.death
         || a.camp != b.camp
