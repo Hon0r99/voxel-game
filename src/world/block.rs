@@ -1,5 +1,10 @@
+use std::{collections::HashMap, sync::OnceLock};
+
 use super::shape::Cuboid;
-use crate::items::{ItemId, ToolKind, ToolTier};
+use crate::{
+    items::{ItemId, ToolKind, ToolTier},
+    registry::{Keys, constant_key},
+};
 
 /// Сторона блока. Порядок вариантов задаёт индексы в `BlockDef::textures`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,133 +543,136 @@ impl From<BlockId> for u16 {
     }
 }
 
-impl BlockId {
-    pub const AIR: Self = Self(0);
-    pub const STONE: Self = Self(1);
-    pub const DIRT: Self = Self(2);
-    pub const GRASS: Self = Self(3);
-    pub const SAND: Self = Self(4);
-    pub const OAK_LOG: Self = Self(5);
-    pub const OAK_LEAVES: Self = Self(6);
-    pub const GRAVEL: Self = Self(7);
-    pub const SNOW: Self = Self(8);
-    pub const WATER: Self = Self(9);
-    pub const BEDROCK: Self = Self(10);
-    pub const COAL_ORE: Self = Self(11);
-    pub const IRON_ORE: Self = Self(12);
-    pub const GOLD_ORE: Self = Self(13);
-    pub const DIAMOND_ORE: Self = Self(14);
-    pub const SANDSTONE: Self = Self(15);
-    pub const BIRCH_LOG: Self = Self(16);
-    pub const BIRCH_LEAVES: Self = Self(17);
-    pub const SPRUCE_LOG: Self = Self(18);
-    pub const SPRUCE_LEAVES: Self = Self(19);
-    pub const CACTUS: Self = Self(20);
-    pub const TALL_GRASS: Self = Self(21);
-    pub const YELLOW_FLOWER: Self = Self(22);
-    pub const RED_FLOWER: Self = Self(23);
-    pub const LAVA: Self = Self(24);
-    pub const COBBLESTONE: Self = Self(25);
-    pub const PLANKS: Self = Self(26);
-    pub const CRAFTING_TABLE: Self = Self(27);
-    pub const TORCH: Self = Self(28);
-    pub const CHEST: Self = Self(29);
-    pub const FURNACE: Self = Self(30);
+crate::registry::named_ids!(BlockId, BLOCK_NAMES {
+    AIR = 0,
+    STONE = 1,
+    DIRT = 2,
+    GRASS = 3,
+    SAND = 4,
+    OAK_LOG = 5,
+    OAK_LEAVES = 6,
+    GRAVEL = 7,
+    SNOW = 8,
+    WATER = 9,
+    BEDROCK = 10,
+    COAL_ORE = 11,
+    IRON_ORE = 12,
+    GOLD_ORE = 13,
+    DIAMOND_ORE = 14,
+    SANDSTONE = 15,
+    BIRCH_LOG = 16,
+    BIRCH_LEAVES = 17,
+    SPRUCE_LOG = 18,
+    SPRUCE_LEAVES = 19,
+    CACTUS = 20,
+    TALL_GRASS = 21,
+    YELLOW_FLOWER = 22,
+    RED_FLOWER = 23,
+    LAVA = 24,
+    COBBLESTONE = 25,
+    PLANKS = 26,
+    CRAFTING_TABLE = 27,
+    TORCH = 28,
+    CHEST = 29,
+    FURNACE = 30,
     /// Горящая печь: тот же блок с огнём в топке, светится.
-    pub const FURNACE_LIT: Self = Self(31);
-    pub const GLASS: Self = Self(32);
-    pub const WOOL: Self = Self(33);
+    FURNACE_LIT = 31,
+    GLASS = 32,
+    WOOL = 33,
     /// Изножье кровати изголовьем на север; остальные половины — `BlockId::bed`.
-    pub const BED: Self = Self(34);
-    pub const GRASS_SLAB: Self = Self(35);
-    pub const DIRT_SLAB: Self = Self(36);
-    pub const SAND_SLAB: Self = Self(37);
-    pub const GRAVEL_SLAB: Self = Self(38);
-    pub const SNOW_SLAB: Self = Self(39);
-    pub const STONE_SLAB: Self = Self(40);
-    pub const COBBLESTONE_SLAB: Self = Self(41);
-    pub const PLANKS_SLAB: Self = Self(42);
-    pub const SANDSTONE_SLAB: Self = Self(43);
-    pub const OAK_TRUNK: Self = Self(44);
-    pub const BIRCH_TRUNK: Self = Self(45);
-    pub const SPRUCE_TRUNK: Self = Self(46);
-    pub const OAK_BRANCH: Self = Self(47);
-    pub const BIRCH_BRANCH: Self = Self(48);
-    pub const SPRUCE_BRANCH: Self = Self(49);
-    pub const GRANITE: Self = Self(50);
-    pub const DIORITE: Self = Self(51);
-    pub const ANDESITE: Self = Self(52);
+    BED = 34,
+    GRASS_SLAB = 35,
+    DIRT_SLAB = 36,
+    SAND_SLAB = 37,
+    GRAVEL_SLAB = 38,
+    SNOW_SLAB = 39,
+    STONE_SLAB = 40,
+    COBBLESTONE_SLAB = 41,
+    PLANKS_SLAB = 42,
+    SANDSTONE_SLAB = 43,
+    OAK_TRUNK = 44,
+    BIRCH_TRUNK = 45,
+    SPRUCE_TRUNK = 46,
+    OAK_BRANCH = 47,
+    BIRCH_BRANCH = 48,
+    SPRUCE_BRANCH = 49,
+    GRANITE = 50,
+    DIORITE = 51,
+    ANDESITE = 52,
     /// Глубинный сланец — камень ниже нуля.
-    pub const DEEPSLATE: Self = Self(53);
-    pub const CLAY: Self = Self(54);
-    pub const TERRACOTTA: Self = Self(55);
-    pub const WHITE_TERRACOTTA: Self = Self(56);
-    pub const ORANGE_TERRACOTTA: Self = Self(57);
-    pub const YELLOW_TERRACOTTA: Self = Self(58);
-    pub const RED_TERRACOTTA: Self = Self(59);
-    pub const BROWN_TERRACOTTA: Self = Self(60);
-    pub const RED_SAND: Self = Self(61);
-    pub const BASALT: Self = Self(62);
+    DEEPSLATE = 53,
+    CLAY = 54,
+    TERRACOTTA = 55,
+    WHITE_TERRACOTTA = 56,
+    ORANGE_TERRACOTTA = 57,
+    YELLOW_TERRACOTTA = 58,
+    RED_TERRACOTTA = 59,
+    BROWN_TERRACOTTA = 60,
+    RED_SAND = 61,
+    BASALT = 62,
     /// Лёд на воде: полупрозрачный, твёрдый.
-    pub const ICE: Self = Self(63);
-    pub const PACKED_ICE: Self = Self(64);
-    pub const PODZOL: Self = Self(65);
-    pub const MUD: Self = Self(66);
+    ICE = 63,
+    PACKED_ICE = 64,
+    PODZOL = 65,
+    MUD = 66,
     /// Трава саванны — выгоревшая.
-    pub const DRY_GRASS: Self = Self(67);
-    pub const ACACIA_LOG: Self = Self(68);
-    pub const ACACIA_LEAVES: Self = Self(69);
-    pub const ACACIA_TRUNK: Self = Self(70);
-    pub const ACACIA_BRANCH: Self = Self(71);
-    pub const DARK_OAK_LOG: Self = Self(72);
-    pub const DARK_OAK_LEAVES: Self = Self(73);
-    pub const DARK_OAK_TRUNK: Self = Self(74);
-    pub const DARK_OAK_BRANCH: Self = Self(75);
-    pub const JUNGLE_LOG: Self = Self(76);
-    pub const JUNGLE_LEAVES: Self = Self(77);
-    pub const JUNGLE_TRUNK: Self = Self(78);
-    pub const JUNGLE_BRANCH: Self = Self(79);
-    pub const PALM_LEAVES: Self = Self(80);
-    pub const MOSSY_COBBLESTONE: Self = Self(81);
-    pub const FERN: Self = Self(82);
-    pub const DEAD_BUSH: Self = Self(83);
+    DRY_GRASS = 67,
+    ACACIA_LOG = 68,
+    ACACIA_LEAVES = 69,
+    ACACIA_TRUNK = 70,
+    ACACIA_BRANCH = 71,
+    DARK_OAK_LOG = 72,
+    DARK_OAK_LEAVES = 73,
+    DARK_OAK_TRUNK = 74,
+    DARK_OAK_BRANCH = 75,
+    JUNGLE_LOG = 76,
+    JUNGLE_LEAVES = 77,
+    JUNGLE_TRUNK = 78,
+    JUNGLE_BRANCH = 79,
+    PALM_LEAVES = 80,
+    MOSSY_COBBLESTONE = 81,
+    FERN = 82,
+    DEAD_BUSH = 83,
     /// Вспаханная земля: сухая и влажная (`Wet`, вода в 4 блоках) — на ней растёт пшеница.
-    pub const FARMLAND: Self = Self(91);
-    pub const FARMLAND_WET: Self = Self(92);
+    FARMLAND = 91,
+    FARMLAND_WET = 92,
     /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (`Stage`).
-    pub const WHEAT_SEEDLING: Self = Self(93);
+    WHEAT_SEEDLING = 93,
     /// Деревянный забор: столб с перекладинами к соседним заборам и стенам.
-    pub const FENCE: Self = Self(101);
+    FENCE = 101,
     /// Лестница лицом на север (на стене с юга); остальные стороны — `BlockId::ladder`.
-    pub const LADDER: Self = Self(102);
+    LADDER = 102,
     /// Нижняя половина закрытой двери, поставленной взглядом на север; остальные — `BlockId::door`.
-    pub const DOOR: Self = Self(106);
+    DOOR = 106,
     /// Низкая трава на открытой траве: пучки вблизи, ломается сразу.
-    pub const SHORT_GRASS: Self = Self(122);
-    pub const PEBBLES: Self = Self(123);
-    pub const TWIGS: Self = Self(124);
-    pub const CLOVER: Self = Self(125);
-    pub const BROWN_MUSHROOM: Self = Self(126);
-    pub const RED_MUSHROOM: Self = Self(127);
+    SHORT_GRASS = 122,
+    PEBBLES = 123,
+    TWIGS = 124,
+    CLOVER = 125,
+    BROWN_MUSHROOM = 126,
+    RED_MUSHROOM = 127,
     /// Горящий костёр: светит, дымит, обжигает; лопата тушит, факел зажигает.
-    pub const CAMPFIRE: Self = Self(128);
+    CAMPFIRE = 128,
     /// Потухший костёр — тот же костёр с `Lit(false)`.
-    pub const CAMPFIRE_OFF: Self = Self(129);
+    CAMPFIRE_OFF = 129,
     /// Тонкий слой снега 2/16 (`Layers(1)`); выше — `BlockId::snow_layer` (до 14/16, дальше — `SNOW`).
-    pub const SNOW_LAYER: Self = Self(130);
+    SNOW_LAYER = 130,
+    /// Фонарь на полу; `LANTERN_HANGING` (`Hanging(true)`) — под потолком.
+    LANTERN = 137,
+    LANTERN_HANGING = 138,
+    CHAIN = 139,
+    /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
+    TRAPDOOR = 140,
+    BOOKSHELF = 148,
+    /// Бочка — хранилище, как сундук.
+    BARREL = 149,
+    /// Застывшая лава-источник под водой; добывается только алмазной киркой.
+    OBSIDIAN = 180,
+});
+
+impl BlockId {
     /// Слоёв снега по 2/16: от 1 до `SNOW_LAYERS`, восемь — целый блок снега.
     pub const SNOW_LAYERS: u8 = 7;
-    /// Фонарь на полу; `LANTERN_HANGING` (`Hanging(true)`) — под потолком.
-    pub const LANTERN: Self = Self(137);
-    pub const LANTERN_HANGING: Self = Self(138);
-    pub const CHAIN: Self = Self(139);
-    /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
-    pub const TRAPDOOR: Self = Self(140);
-    pub const BOOKSHELF: Self = Self(148);
-    /// Бочка — хранилище, как сундук.
-    pub const BARREL: Self = Self(149);
-    /// Застывшая лава-источник под водой; добывается только алмазной киркой.
-    pub const OBSIDIAN: Self = Self(180);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -776,6 +784,26 @@ impl BlockId {
     /// ID из сохранённых данных; `None`, если такого блока нет.
     pub fn from_raw(raw: u16) -> Option<Self> {
         ((raw as usize) < BLOCKS.len()).then_some(Self(raw))
+    }
+
+    /// Все блоки по порядку ID.
+    pub fn all() -> impl Iterator<Item = BlockId> {
+        (0..BLOCKS.len() as u16).map(BlockId)
+    }
+
+    /// Устойчивое имя блока в сохранениях и шаблонах (`crate::registry`).
+    pub fn key(self) -> &'static str {
+        block_keys().name(self.0)
+    }
+
+    /// Блок по ключу; `None` — такого больше нет.
+    pub fn from_key(key: &str) -> Option<Self> {
+        block_keys().id(key).map(Self)
+    }
+
+    /// Ключи всех блоков по порядку ID — таблица `registry.json` мира.
+    pub fn keys() -> &'static [String] {
+        block_keys().names()
     }
 
     pub fn def(self) -> &'static BlockDef {
@@ -970,6 +998,39 @@ impl Facing {
             Facing::North
         }
     }
+}
+
+/// Ключи блоков по ID: имя константы, у состояния семейства без своей константы — ключ
+/// основы и значения свойств (`door[facing=2,open=1,upper=0]`).
+fn block_keys() -> &'static Keys {
+    static KEYS: OnceLock<Keys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let named: HashMap<BlockId, &str> = BLOCK_NAMES.iter().copied().collect();
+        let key = |block: BlockId| -> String {
+            if let Some(name) = named.get(&block) {
+                return constant_key(name);
+            }
+            let family = block
+                .family()
+                .unwrap_or_else(|| panic!("у блока {} нет ни константы, ни семейства", block.0));
+            let index = family
+                .index_of(block)
+                .expect("состояние входит в своё семейство");
+            let props: Vec<String> = family
+                .props
+                .iter()
+                .map(|&(prop, _)| {
+                    let value = family.digit(index, prop).unwrap_or_default();
+                    format!("{}={value}", format!("{prop:?}").to_ascii_lowercase())
+                })
+                .collect();
+            let base = named
+                .get(&family.base)
+                .unwrap_or_else(|| panic!("у основы семейства {} нет константы", family.base.0));
+            format!("{}[{}]", constant_key(base), props.join(","))
+        };
+        Keys::new(BlockId::all().map(key).collect())
+    })
 }
 
 /// Свойство состояния: чем различаются варианты одного блока (семейства).

@@ -222,23 +222,9 @@ impl Weather {
         self.strike_requested = true;
     }
 
-    /// Строка для `world.meta`: погода, остаток, силы, пауза до молнии, состояние генератора,
-    /// запрет смены и сила дождя (два последних поля могут отсутствовать в старых мирах).
-    pub fn serialize(&self) -> String {
-        format!(
-            "{},{},{},{},{},{},{},{}",
-            self.sky.key(),
-            self.remaining,
-            self.rain,
-            self.thunder,
-            self.next_strike,
-            self.rng.0,
-            u8::from(self.locked),
-            self.strength
-        )
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
+    /// Строка погоды из старого `world.meta`: погода, остаток, силы, пауза до молнии,
+    /// состояние генератора, запрет смены и сила дождя (двух последних может не быть).
+    pub fn from_legacy_text(text: &str) -> Option<Self> {
         let mut parts = text.split(',');
         let sky = Sky::from_key(parts.next()?)?;
         let mut float = || -> Option<f32> { parts.next()?.trim().parse().ok() };
@@ -366,24 +352,29 @@ mod tests {
         assert!(weather.update(0.01).is_none());
 
         let mut locked = weather.clone();
+        locked.locked = true;
         locked.adjust_strength(2);
-        let parsed = Weather::parse(&locked.serialize()).unwrap();
+        let json = serde_json::to_string(&locked).unwrap();
+        let parsed: Weather = serde_json::from_str(&json).unwrap();
         assert!(parsed.locked);
         assert_eq!(parsed.strength, locked.strength);
     }
 
     #[test]
-    fn weather_round_trips_through_text() {
+    fn weather_round_trips_and_old_text_is_read() {
         let mut weather = Weather::new(3);
         weather.set(Sky::Thunder);
         weather.update(1.5);
-        let parsed = Weather::parse(&weather.serialize()).unwrap();
-        assert_eq!(parsed, weather);
-        assert!(Weather::parse("rain,1,2").is_none());
+        let json = serde_json::to_string(&weather).unwrap();
+        assert_eq!(serde_json::from_str::<Weather>(&json).unwrap(), weather);
+        let full = Weather::from_legacy_text("thunder,100,1,0.5,3,77,1,0.6").unwrap();
+        assert!(full.locked);
+        assert_eq!(full.sky, Sky::Thunder);
+        assert!(Weather::from_legacy_text("rain,1,2").is_none());
         // Строка прежней версии — без запрета смены и силы дождя.
-        let old = Weather::parse("rain,100,1,0,3,77").unwrap();
+        let old = Weather::from_legacy_text("rain,100,1,0,3,77").unwrap();
         assert!(!old.locked);
         assert_eq!(old.strength, 1.0);
-        assert!(Weather::parse("snow,1,1,1,1,1").is_none());
+        assert!(Weather::from_legacy_text("snow,1,1,1,1,1").is_none());
     }
 }

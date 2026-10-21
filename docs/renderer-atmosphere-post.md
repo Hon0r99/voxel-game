@@ -23,7 +23,7 @@
 - `daylight()` — 1 днём, `NIGHT_DAYLIGHT` = 0.2 ночью (smoothstep по высоте солнца).
 - `sky_color()` — линейный цвет неба/тумана, оранжевый на восходе и закате.
 - `is_night()` (`daylight < 0.5`), `sleep_until_morning()` (кровать), `skip_to_next_phase()` (T).
-- Время сохраняется в `world.meta`; в меню стоит на `0.43` суток.
+- Время сохраняется в `world.json` (`WorldMeta::world_time`); в меню стоит на `0.43` суток.
 
 ## `Atmosphere` (задаётся каждый кадр)
 

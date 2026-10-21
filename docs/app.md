@@ -21,7 +21,7 @@
 | Аргумент | Действие |
 |----------|----------|
 | `--world <имя>` | Открыть `saves/<имя>` сразу, без меню (seed по умолчанию `DEFAULT_SEED` = 42) |
-| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.meta` (с предупреждением, если отличается) |
+| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.json` (с предупреждением, если отличается) |
 | `--creative` | Начать/продолжить в творческом режиме |
 | `--connect <адрес>` | Сразу войти на сервер (`хост` или `хост:порт`, порт по умолчанию 24680); не вышло — меню «Сетевая игра» с причиной |
 | `--name <имя>` | Имя игрока вместо `player_name` из настроек |
@@ -288,4 +288,4 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
 - **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`,
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.
-- **Новое поле в сохранении** — мира: `WorldMeta` + `save_meta`/`parse_fields`; игрока: `PlayerRecord` + `player_text` и `ServerPlayer::record` ([storage.md](storage.md), [multiplayer.md](multiplayer.md)).
+- **Новое поле в сохранении** — мира: поле `WorldMeta`; игрока: поле `PlayerRecord` и `ServerPlayer::record`; новое поле — с `#[serde(default)]` ([storage.md](storage.md#файлы-мира-в-json), [multiplayer.md](multiplayer.md)).

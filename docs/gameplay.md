@@ -21,7 +21,7 @@
 - **Творческий**: мгновенное ломание без добычи, бесконечные блоки, полёт, палитра всех
   предметов в инвентаре, СКМ — взять блок, тестовые клавиши (`creative_key`), карта мира.
 
-Переключение — F4 или пауза; `--creative` при запуске. Режим хранится в `world.meta`.
+Переключение — F4 или пауза; `--creative` при запуске. Режим хранится у игрока (`PlayerRecord::creative`).
 
 ## Правая кнопка по блоку (`block_use`)
 
@@ -72,8 +72,9 @@
 
 ## Предметы и инвентарь (`items.rs`)
 
-- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 134]`. **Новые — только в конец** (ID
-  сохраняются в `world.meta` и `containers.txt`).
+- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 137]`; в сохранения идёт ключ
+  (`ItemId::key`, имя константы — [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)),
+  поэтому порядок таблицы можно менять, а константы не переименовываются.
 - `ItemDef { name, kind, max_stack, icon }` (`icon` у блочного — своя иконка вместо боковой
 грани, `block_with_icon`); `ItemKind`: `Block(BlockId)`, `Material`,
   `Tool(ToolKind, ToolTier)`, `Food(nourishment)`, `Seed(BlockId)` (сажается на пашню).
@@ -181,7 +182,8 @@
 ## Сундуки и печи (`containers.rs`)
 
 - Хранятся **вне чанков** (`Containers` по координатам блока) — чанк хранит только ID.
-  Сохраняются одним текстовым файлом `containers.txt` (`serialize`/`deserialize`).
+  Сохраняются одним файлом `containers.json` (`Containers::saved` → `SavedContainers`,
+  `from_saved`).
 - `Container::Chest(27 слотов)` и `Container::Furnace(Furnace)` (вход, топливо, результат,
   `burn_left/burn_total`, `progress`).
 - Плавка: `SMELT_TIME` = 10 с; `smelting_result`: руды → слитки, сырое мясо → жареное,
@@ -202,7 +204,7 @@
 включая ставящего (`free_of_players`; так же для двери и твёрдого блока); иначе подсказка.
 - `bed_at(world, cell)` — обе половины по любой; половина без пары кроватью не считается.
   Сломанная половина убирает вторую (`break_block`), выпадает одна кровать.
-- ПКМ по кровати (`Server::use_bed`) — точка возрождения (`ServerPlayer::bed`, ключ `bed` у игрока в `world.meta` или `players/<имя>.meta`).
+- ПКМ по кровати (`Server::use_bed`) — точка возрождения (`ServerPlayer::bed`, `PlayerRecord::bed` в `world.json` или `players/<имя>.json`).
   Спать можно ночью (`is_night`) или в грозу (`thunder > 0`), если кровать не занята другим
   спящим и в выживании нет монстров ближе 8 блоков по горизонтали и 5 по вертикали (`monsters_near`).
 - Сон (`Sleep`): сервер кладёт игрока (`ServerMessage::Sleep`), камера над подушкой
@@ -285,7 +287,8 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 
 ## Как сделать
 
-- **Новый предмет**: строка в конец `ITEMS` (+ размер), константа `ItemId`, иконка
+- **Новый предмет**: строка в `ITEMS` (+ размер; в конец — не сдвигать остальные константы),
+  константа `ItemId` в `named_ids!` (её имя — ключ в сохранениях), иконка
   (`TextureId`) для неблочных, рецепт в `crafting::recipes`, при нужде — `fuel_time`,
   `smelting_result`, урон/скорость в `gameplay`.
 - **Новый блок, который добывается**: в его строке `BLOCKS` — `.of(материал, добыча)` и при нужде

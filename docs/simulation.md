@@ -182,7 +182,7 @@ contact }) -> урон`: усталость (покой/ходьба/бег) т�
   Детёныш (`age < 0`, `BABY_TIME` = 1200 с) вдвое меньше (`Mob::scale`, `size`, модель),
   добычи не роняет.
 - Прирученные (`persistent`: кормленые и рождённые) не исчезают вдали, не входят в предел
-  `MAX_ANIMALS` и сохраняются в `mobs.txt` (`serialize` / `load`, вызывает `Server::save`).
+  `MAX_ANIMALS` и сохраняются в `mobs.json` (`Mobs::saved` → `SavedMob`, `load`; вызывает `Server::save`).
 
 ## Поиск пути (`pathfinding.rs`)
 

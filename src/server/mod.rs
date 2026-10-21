@@ -25,7 +25,7 @@ use glam::{IVec2, IVec3, Vec3};
 use crate::{
     containers::{Container, Containers},
     gameplay::{GameMode, Gameplay},
-    items::{Inventory, ItemStack},
+    items::ItemStack,
     net::{
         ClientLink, ConnectionId, ServerInput,
         protocol::{
@@ -433,30 +433,21 @@ impl Server {
             let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
             WorldMeta {
                 seed,
-                player_position: spawn,
-                yaw: 0.0,
-                pitch: 0.0,
-                flying: false,
-                creative: config.creative,
-                inventory: Inventory::default(),
-                world_time: WorldClock::default().seconds,
-                health: 20.0,
-                food: 20.0,
-                spawn,
-                bed: None,
-                weather: None,
                 flat,
+                world_time: WorldClock::default().seconds,
+                spawn,
+                weather: None,
+                owner: PlayerRecord::new(spawn, config.creative),
             }
         });
-        let containers =
-            Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
-                tracing::error!("Не удалось прочитать сундуки и печи: {err}");
-                String::new()
-            }));
+        let containers = Containers::from_saved(storage.load_containers().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать сундуки и печи: {err}");
+            Default::default()
+        }));
         let mut mobs = Mobs::new(seed);
-        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
+        mobs.load(storage.load_mobs().unwrap_or_else(|err| {
             tracing::error!("Не удалось прочитать прирученных животных: {err}");
-            String::new()
+            Vec::new()
         }));
         let mut world = World::default();
         world.record_changes();
@@ -730,11 +721,11 @@ impl Server {
         }
     }
 
-    /// Данные игрока: хозяин — из `world.meta`, остальные — из `players/`, новые — у точки
+    /// Данные игрока: хозяин — из `world.json`, остальные — из `players/`, новые — у точки
     /// возрождения.
     fn load_record(&self, name: &str) -> PlayerRecord {
         if self.owner.as_deref() == Some(name) {
-            let mut record = self.meta.player();
+            let mut record = self.meta.owner.clone();
             if self.owner_creative {
                 record.creative = true;
             }
@@ -744,17 +735,7 @@ impl Server {
             tracing::error!(%name, "Данные игрока повреждены, он начнёт заново: {err}");
             None
         });
-        stored.unwrap_or_else(|| PlayerRecord {
-            position: self.meta.spawn,
-            yaw: 0.0,
-            pitch: 0.0,
-            flying: false,
-            creative: self.meta.creative,
-            inventory: Inventory::default(),
-            health: 20.0,
-            food: 20.0,
-            bed: None,
-        })
+        stored.unwrap_or_else(|| PlayerRecord::new(self.meta.spawn, self.meta.owner.creative))
     }
 
     fn players(&self) -> impl Iterator<Item = &ServerPlayer> {
@@ -1520,7 +1501,7 @@ impl Server {
     fn store_player(&mut self, player: &ServerPlayer) {
         let record = player.record();
         if self.owner.as_deref() == Some(player.name.as_str()) {
-            self.meta.set_player(&record);
+            self.meta.owner = record;
             self.write_meta();
         } else if let Err(err) = self.storage.save_player(&player.name, &record) {
             tracing::error!(name = %player.name, "Не удалось сохранить игрока: {err}");
@@ -1545,15 +1526,15 @@ impl Server {
             .collect();
         for (name, record) in records {
             if self.owner.as_deref() == Some(name.as_str()) {
-                self.meta.set_player(&record);
+                self.meta.owner = record;
             } else if let Err(err) = self.storage.save_player(&name, &record) {
                 tracing::error!(%name, "Не удалось сохранить игрока: {err}");
             }
         }
-        if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
+        if let Err(err) = self.storage.save_containers(&self.containers.saved()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
         }
-        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
+        if let Err(err) = self.storage.save_mobs(&self.mobs.saved()) {
             tracing::error!("Не удалось сохранить прирученных животных: {err}");
         }
         self.write_meta();

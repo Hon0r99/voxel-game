@@ -2,7 +2,7 @@
 //! с поворотом. Клетка шаблона — блок или «не трогать» (там остаётся то, что было).
 //! Устройство и формат файла — docs/structures.md.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,10 @@ pub const TEMPLATE_EXTENSION: &str = "vxs";
 /// Больше по любой оси шаблон не бывает: столько помещается в сетку построек генератора
 /// и столько разумно править командами.
 pub const MAX_TEMPLATE_SIDE: i32 = 64;
-/// Версия формата файла шаблона.
-const TEMPLATE_VERSION: u16 = 1;
+/// Версия формата файла шаблона: 2 — блоки палитрой ключей (`BlockId::key`).
+const TEMPLATE_VERSION: u16 = 2;
+/// Версия 1 — сырые `BlockId` (по `storage::legacy::BLOCK_KEYS`).
+const RAW_IDS_VERSION: u16 = 1;
 /// Клетка «не трогать» в файле — не блок.
 const KEEP: u16 = u16::MAX;
 const ZSTD_LEVEL: i32 = 19;
@@ -66,7 +68,19 @@ struct TemplateFile {
     version: u16,
     size: [u16; 3],
     ground: u16,
-    /// Сырые `BlockId`, `KEEP` — не трогать.
+    /// Ключи блоков шаблона; клетка — индекс в палитре.
+    palette: Vec<String>,
+    /// Индекс в `palette`, `KEEP` — не трогать.
+    cells: Vec<u16>,
+}
+
+/// Файл версии 1: клетки — сырые `BlockId`.
+#[derive(Deserialize)]
+struct RawIdsFile {
+    #[allow(dead_code)]
+    version: u16,
+    size: [u16; 3],
+    ground: u16,
     cells: Vec<u16>,
 }
 
@@ -187,17 +201,29 @@ impl Template {
         template
     }
 
-    /// Файл шаблона: postcard, сжатый zstd.
+    /// Файл шаблона: postcard, сжатый zstd. Блоки — ключами: порядок таблицы блоков потом
+    /// можно менять.
     pub fn encode(&self) -> Vec<u8> {
+        let mut palette = Vec::new();
+        let mut index: HashMap<BlockId, u16> = HashMap::new();
+        let cells = self
+            .cells
+            .iter()
+            .map(|cell| {
+                cell.map_or(KEEP, |block| {
+                    *index.entry(block).or_insert_with(|| {
+                        palette.push(block.key().to_string());
+                        (palette.len() - 1) as u16
+                    })
+                })
+            })
+            .collect();
         let file = TemplateFile {
             version: TEMPLATE_VERSION,
             size: self.size.to_array().map(|side| side as u16),
             ground: self.ground as u16,
-            cells: self
-                .cells
-                .iter()
-                .map(|cell| cell.map_or(KEEP, |block| block.0))
-                .collect(),
+            palette,
+            cells,
         };
         let bytes = postcard::to_stdvec(&file).expect("шаблон сериализуется");
         zstd::encode_all(bytes.as_slice(), ZSTD_LEVEL).expect("zstd в памяти не ошибается")
@@ -205,32 +231,49 @@ impl Template {
 
     pub fn decode(data: &[u8]) -> Result<Template, String> {
         let bytes = zstd::decode_all(data).map_err(|err| format!("шаблон не распакован: {err}"))?;
-        let file: TemplateFile =
-            postcard::from_bytes(&bytes).map_err(|err| format!("шаблон повреждён: {err}"))?;
-        if file.version != TEMPLATE_VERSION {
-            return Err(format!("неизвестная версия шаблона {}", file.version));
-        }
-        let size = IVec3::from_array(file.size.map(i32::from));
+        let damaged = |err: postcard::Error| format!("шаблон повреждён: {err}");
+        let (version, _) = postcard::take_from_bytes::<u16>(&bytes).map_err(damaged)?;
+        let (size, ground, cells, palette) = match version {
+            TEMPLATE_VERSION => {
+                let file: TemplateFile = postcard::from_bytes(&bytes).map_err(damaged)?;
+                let palette = file
+                    .palette
+                    .iter()
+                    .map(|key| BlockId::from_key(key).ok_or_else(|| format!("нет блока «{key}»")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                (file.size, file.ground, file.cells, palette)
+            }
+            RAW_IDS_VERSION => {
+                let file: RawIdsFile = postcard::from_bytes(&bytes).map_err(damaged)?;
+                let palette = (0..crate::storage::legacy::BLOCK_KEYS.len() as u16)
+                    .map(|raw| crate::storage::legacy::block(raw).unwrap_or(BlockId::AIR))
+                    .collect();
+                (file.size, file.ground, file.cells, palette)
+            }
+            version => return Err(format!("неизвестная версия шаблона {version}")),
+        };
+        let size = IVec3::from_array(size.map(i32::from));
         if size.cmplt(IVec3::ONE).any() || size.cmpgt(IVec3::splat(MAX_TEMPLATE_SIDE)).any() {
             return Err(format!("размер шаблона {size}"));
         }
-        if file.cells.len() != (size.x * size.y * size.z) as usize {
+        if cells.len() != (size.x * size.y * size.z) as usize {
             return Err("число клеток не совпадает с размером".into());
         }
-        let cells = file
-            .cells
+        let cells = cells
             .into_iter()
-            .map(|raw| match raw {
+            .map(|cell| match cell {
                 KEEP => Ok(None),
-                raw => BlockId::from_raw(raw)
+                cell => palette
+                    .get(usize::from(cell))
+                    .copied()
                     .map(Some)
-                    .ok_or_else(|| format!("нет блока с ID {raw}")),
+                    .ok_or_else(|| format!("нет блока {cell} в палитре")),
             })
             .collect::<Result<_, _>>()?;
         Ok(Template {
             size,
             cells,
-            ground: i32::from(file.ground).min(size.y - 1),
+            ground: i32::from(ground).min(size.y - 1),
         })
     }
 }
@@ -298,6 +341,35 @@ mod tests {
         let decoded = Template::decode(&template.encode()).unwrap();
         assert_eq!(decoded, template);
         assert!(Template::decode(b"not a template").is_err());
+    }
+
+    /// Шаблон версии 1 (сырые ID) читается; вшитые шаблоны уже версии 2 — с ключами.
+    #[test]
+    fn raw_id_templates_are_read_and_assets_use_keys() {
+        #[derive(Serialize)]
+        struct RawIds {
+            version: u16,
+            size: [u16; 3],
+            ground: u16,
+            cells: Vec<u16>,
+        }
+        let file = RawIds {
+            version: RAW_IDS_VERSION,
+            size: [2, 1, 1],
+            ground: 0,
+            cells: vec![BlockId::PLANKS.0, KEEP],
+        };
+        let bytes = zstd::encode_all(postcard::to_stdvec(&file).unwrap().as_slice(), 3).unwrap();
+        let template = Template::decode(&bytes).unwrap();
+        assert_eq!(template.get(IVec3::ZERO), Some(BlockId::PLANKS));
+        assert_eq!(template.get(IVec3::X), None);
+
+        for entry in std::fs::read_dir(STRUCTURES_DIR).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = zstd::decode_all(std::fs::read(&path).unwrap().as_slice()).unwrap();
+            let (version, _) = postcard::take_from_bytes::<u16>(&bytes).unwrap();
+            assert_eq!(version, TEMPLATE_VERSION, "{}", path.display());
+        }
     }
 
     #[test]

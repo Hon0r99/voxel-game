@@ -111,8 +111,11 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
    свете столбца.
 6. **Высота мира** — `WORLD_MIN_Y = -64 … WORLD_MAX_Y = 320` (384 блока, 24 секции).
    Циклы по высоте — через `WORLD_MIN_Y..WORLD_MAX_Y` или `MIN_CHUNK_Y..MAX_CHUNK_Y`.
-7. **ID на диске.** Новые `BlockId`, `TextureId` (слои), `ItemId` — только в конец таблиц.
-   Изменение формата файла столбца — новая `FORMAT_VERSION` и тест совместимости.
+7. **Ключи на диске.** В сохранения и шаблоны идут ключи блоков и предметов (имена
+   констант, `registry.rs`), а не числовые ID: порядок `BLOCKS` и `ITEMS` можно менять,
+   константы `BlockId` / `ItemId` — не переименовывать. Новые `TextureId` (слои) — только в
+   конец. Изменение формата региона — новая `FORMAT_VERSION` и тест совместимости
+   ([storage.md](storage.md)).
 8. **GPU-контракты.** `FrameUniform` ↔ `struct Frame` в шейдерах (только дописывать в конец);
    `BlockVertex` ↔ распаковка в `block.wgsl`; константы, продублированные в WGSL, сверяют
    тесты ([shaders.md](shaders.md)).

@@ -15,6 +15,7 @@ mod items;
 mod menu;
 mod mob_models;
 mod net;
+mod registry;
 mod renderer;
 mod server;
 mod settings;

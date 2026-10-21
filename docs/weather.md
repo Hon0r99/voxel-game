@@ -26,8 +26,8 @@
   `MobContext` — в грозу появляются зомби, под дождём они не горят (порог `daylight > 0.7`).
 - `update(dt)` возвращает смещение (x, z) удара молнии от игрока: только при
   `thunder ≥ 0.5`, пауза 3–14 с, расстояние 24–160 блоков.
-- Свой `SplitMix64`; всё состояние (с генератором) — строка `weather=` в `world.meta`
-  (`serialize`/`parse`). Нет ключа — `Weather::new(seed)` (ясно).
+- Свой `SplitMix64`; всё состояние (с генератором) — `WorldMeta::weather` в `world.json`
+  (`serde`; старая строка `weather=` — `Weather::from_legacy_text`). Нет — `Weather::new(seed)` (ясно).
 - Творческий режим: `R` — `cycle()` (ясно → дождь → гроза), сразу, без перехода.
 - Меню паузы в творческом режиме — колонка «Погода» справа (`hud::weather_rows`,
   `WeatherHud`, `PauseAction::Weather(WeatherChange)` → `State::change_weather`): погода
@@ -104,7 +104,7 @@
 ## Тесты
 
 `simulation::weather`: смена погоды и плавный переход, молнии только в грозу и на заданном
-расстоянии, строка `world.meta` туда-обратно. `world::tests::precipitation_stops_on_roofs_but_not_on_plants`.
+расстоянии, JSON туда-обратно и старая строка (`weather_round_trips_and_old_text_is_read`). `world::tests::precipitation_stops_on_roofs_but_not_on_plants`.
 `weather_view::tests::bolt_reaches_the_ground_from_the_clouds`. `audio`: петли дождя и гром
 слышны, в границах, стык петли без щелчка. `clouds`: в ливень тучи — больше 85 % неба.
 Картинка — `target/world-preview-8.png` (гроза: дождь, молния, мокрая земля).
