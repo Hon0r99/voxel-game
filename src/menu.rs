@@ -801,7 +801,7 @@ fn world_details(world: &WorldSummary, now: SystemTime) -> String {
         .map_or_else(String::new, |elapsed| format!(" | {}", ago(elapsed)));
     match &world.meta {
         Some(meta) => {
-            let mode = if meta.creative {
+            let mode = if meta.owner.creative {
                 "творческий"
             } else {
                 "выживание"
@@ -849,26 +849,17 @@ pub fn parse_seed(text: &str) -> u64 {
 /// Пример меню для PNG-превью в тестах рендерера.
 #[cfg(test)]
 pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
-    use crate::storage::WorldMeta;
+    use crate::storage::{PlayerRecord, WorldMeta};
     use glam::Vec3;
 
     let mut menu = Menu::new(PathBuf::from("/nonexistent-saves"));
     let meta = |seed, creative| WorldMeta {
         seed,
-        player_position: Vec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.0,
-        flying: false,
-        creative,
-        inventory: Default::default(),
-        world_time: 0.0,
-        health: 20.0,
-        food: 20.0,
-        spawn: Vec3::ZERO,
-        bed: None,
-        camp: None,
-        weather: None,
         flat: false,
+        world_time: 0.0,
+        spawn: Vec3::ZERO,
+        weather: None,
+        owner: PlayerRecord::new(Vec3::ZERO, creative),
     };
     let now = SystemTime::now();
     menu.worlds = [

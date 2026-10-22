@@ -98,15 +98,9 @@ impl MobKind {
         }
     }
 
-    fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Pig,
-            Self::Sheep,
-            Self::Cow,
-            Self::Zombie,
-            Self::Deer,
-            Self::Goat,
-        ]
+    /// Вид по имени (`name`) — для старых сохранений.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Pig, Self::Sheep, Self::Cow, Self::Zombie]
             .into_iter()
             .find(|kind| kind.name() == name)
     }
@@ -169,6 +163,18 @@ impl MobKind {
             }
         }
     }
+}
+
+/// Прирученное животное в сохранении (`mobs.json`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedMob {
+    pub kind: MobKind,
+    /// Центр основания.
+    pub position: Vec3,
+    pub health: f32,
+    /// Возраст: меньше нуля — детёныш.
+    #[serde(default)]
+    pub age: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -610,50 +616,28 @@ impl Mobs {
         }
     }
 
-    /// Прирученные животные — по строке: `вид x y z здоровье возраст`.
-    pub fn serialize(&self) -> String {
+    /// Прирученные животные для сохранения.
+    pub fn saved(&self) -> Vec<SavedMob> {
         self.list
             .iter()
             .filter(|mob| mob.persistent && !mob.is_dying())
-            .map(|mob| {
-                let p = mob.position;
-                format!(
-                    "{} {} {} {} {} {}\n",
-                    mob.kind.name(),
-                    p.x,
-                    p.y,
-                    p.z,
-                    mob.health,
-                    mob.age
-                )
+            .map(|mob| SavedMob {
+                kind: mob.kind,
+                position: mob.position,
+                health: mob.health,
+                age: mob.age,
             })
             .collect()
     }
 
-    /// Прирученные животные из `serialize`; повреждённые строки пропускаются.
-    pub fn load(&mut self, text: &str) {
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let [kind, numbers @ ..] = parts.as_slice() else {
-                continue;
-            };
-            let Some(kind) = MobKind::from_name(kind) else {
-                continue;
-            };
-            let Ok(numbers) = numbers
-                .iter()
-                .map(|part| part.parse::<f32>())
-                .collect::<Result<Vec<_>, _>>()
-            else {
-                continue;
-            };
-            if let [x, y, z, health, age] = numbers[..] {
-                let mut mob = Mob::new(kind, Vec3::new(x, y, z));
-                mob.health = health.clamp(1.0, kind.max_health());
-                mob.age = age.min(0.0);
-                mob.persistent = true;
-                self.add(mob);
-            }
+    /// Прирученные животные из сохранения.
+    pub fn load(&mut self, saved: Vec<SavedMob>) {
+        for saved in saved {
+            let mut mob = Mob::new(saved.kind, saved.position);
+            mob.health = saved.health.clamp(1.0, saved.kind.max_health());
+            mob.age = saved.age.min(0.0);
+            mob.persistent = true;
+            self.add(mob);
         }
     }
 
@@ -1027,8 +1011,8 @@ mod tests {
         assert_eq!(mobs.list[0].kind, MobKind::Sheep);
 
         let mut loaded = Mobs::new(2);
-        loaded.load(&mobs.serialize());
-        loaded.load("cow 1 2\nдракон 1 2 3 4 5\n");
+        let json = serde_json::to_string(&mobs.saved()).unwrap();
+        loaded.load(serde_json::from_str(&json).unwrap());
         assert_eq!(loaded.list.len(), 1);
         let sheep = &loaded.list[0];
         assert_eq!(sheep.kind, MobKind::Sheep);
@@ -1136,7 +1120,7 @@ mod tests {
         assert!(mobs.list[0].is_dying());
         assert!(mobs.index_of(id).is_none());
         assert!(!mobs.list[0].hurt(20.0, origin));
-        assert!(mobs.serialize().is_empty());
+        assert!(mobs.saved().is_empty());
 
         let mut vanished = Vec::new();
         for _ in 0..(DEATH_TIME * 30.0) as usize {
@@ -1165,7 +1149,6 @@ mod tests {
             let goat = MobKind::Goat.drops(&mut rng);
             assert_eq!(goat[0].item, ItemId::RAW_MUTTON);
         }
-        assert_eq!(MobKind::from_name("goat"), Some(MobKind::Goat));
     }
 
     #[test]

@@ -11,7 +11,9 @@
 | Что | Где | Значение |
 |-----|-----|----------|
 | Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 20 |
-| Формат столбца на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 2 |
+| Формат региона на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 3 (с таблицей ключей блоков) |
+| Формат шаблона постройки | `TEMPLATE_VERSION`, `src/world/structure.rs` | 2 (палитра ключей) |
+| Файлы мира | `world.json`, `players/`, `containers.json`, `mobs.json` | JSON (`serde`) |
 | Зависимости-якоря | `Cargo.toml` | `wgpu 30.0.1`, `winit 0.30.13`, `glam 0.34.1` |
 
 ## Реализовано

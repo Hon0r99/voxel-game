@@ -23,8 +23,9 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 ## Блоки (`block.rs`)
 
 - `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 188]`. Константы `BlockId::STONE` и т. д.
-  **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
-  границу при чтении.
+  На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
+  свойствами, [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)): порядок таблицы
+  можно менять, константы не переименовываются. `from_raw` проверяет границу (сеть).
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
   `solid` (коллизии), `targetable` (прицел), `light_filter` (ослабление света сверх 1 за шаг;
   ≥ 15 — непроницаем), `light_emission` (0–15), `layer` (`Opaque`/`Translucent`),
@@ -81,7 +82,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
 | листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
 
-Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
+Новое семейство: ID в `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и
 тип `State`. Тест `families_round_trip_and_match_shapes` проверяет число состояний, обратимость
 `with` и совпадение со свойствами формы (`BlockShape::Door { .. }` и т. п.).
@@ -250,10 +251,10 @@ pub struct World {
 
 ## Как сделать
 
-- **Новый блок**: строка в конец `BLOCKS` (размер массива +1) со свойствами
-  (`.of(материал, добыча)`, при нужде `.drops`, `.replaceable`, `.contact`), константа
-  `BlockId::X = Self(N)`, текстуры (возможно новые `TextureId`), предмет в `items.rs` (в конец
-  `ITEMS`). Забытое свойство ловит тест `every_visible_block_has_sound_mining_and_loot`. Светящийся — 
+- **Новый блок**: строка в `BLOCKS` (размер массива +1; в конец — не сдвигать константы) со
+  свойствами (`.of(материал, добыча)`, при нужде `.drops`, `.replaceable`, `.contact`),
+  константа `X = N` в `named_ids!` (имя — ключ в сохранениях), текстуры (возможно новые
+  `TextureId`), предмет в `items.rs`. Забытое свойство ловит тест `every_visible_block_has_sound_mining_and_loot`. Светящийся — 
   `light_emission`; светящаяся текстура — `EMISSIVE_TEXTURES` в renderer/mod.rs.
 - **Новая форма**: вариант `BlockShape`, ветки в `shape::cuboids`/`covers`, мешинг
   (`build_chunk_mesh` — какой цикл её строит), коллизии и прицел работают через `shape`.

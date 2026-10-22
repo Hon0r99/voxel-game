@@ -1,5 +1,8 @@
 use super::*;
-use crate::world::lod;
+use crate::world::{
+    generation::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL},
+    lod,
+};
 
 #[test]
 fn water_layer_in_shader_matches_texture_table() {

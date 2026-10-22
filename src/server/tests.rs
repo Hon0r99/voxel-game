@@ -249,9 +249,10 @@ fn edits_and_players_survive_restart() {
         harness.server.shutdown();
     }
 
-    // Хозяин — в world.meta, гость — в players/.
+    // Хозяин — в world.json, гость — в players/.
     let mut harness = Harness::new(&dir.0, "Хозяин");
-    assert!(dir.0.join("players").join("Гость.meta").exists());
+    assert!(dir.0.join("world.json").exists());
+    assert!(dir.0.join("players").join("Гость.json").exists());
     let (_guest, welcome) = harness.join("Гость");
     assert!(welcome.position.distance(guest_position) < 1e-3);
 
@@ -457,7 +458,7 @@ fn ordered_lightning_reaches_the_player_as_a_world_column() {
     host.send(ClientMessage::Action {
         seq: 1,
         action: Action::Creative(crate::net::protocol::CreativeCommand::Weather(
-            crate::hud::WeatherChange::Strike,
+            crate::simulation::weather::WeatherChange::Strike,
         )),
     });
     let column = harness.wait(&host, |message| match message {

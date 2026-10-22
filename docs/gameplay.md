@@ -7,7 +7,7 @@
 **Файлы:** [`src/gameplay.rs`](../src/gameplay.rs) (`Gameplay`, режим, добыча) ·
 [`src/items.rs`](../src/items.rs) (реестр предметов, стеки, инвентарь, клики) ·
 [`src/crafting.rs`](../src/crafting.rs) (рецепты) · [`src/containers.rs`](../src/containers.rs) (сундуки, печи) ·
-[`src/audio.rs`](../src/audio.rs) (звук) · действия игроков — `Server::act` в
+[`src/audio.rs`](../src/audio.rs) (звук), [`src/sound.rs`](../src/sound.rs) (`Sound`) · действия игроков — `Server::act` в
 [`src/server/actions.rs`](../src/server/actions.rs) · ввод и предсказание — `State::use_item`,
 `break_block`, `update_mining`, `attack_mob` в [`src/app/mod.rs`](../src/app/mod.rs)
 
@@ -22,7 +22,19 @@
   предметов в инвентаре, СКМ — взять блок, тестовые клавиши (`creative_key`), вся карта мира с телепортом (в выживании карта
   показывает только разведанное — [app.md](app.md#карта-мира)).
 
-Переключение — F4 или пауза; `--creative` при запуске. Режим хранится в `world.meta`.
+Переключение — F4 или пауза; `--creative` при запуске. Режим хранится у игрока (`PlayerRecord::creative`).
+
+## Правая кнопка по блоку (`block_use`)
+
+`gameplay::block_use(world, pos, held, mode) -> Option<BlockUse>` — что делает ПКМ с блоком
+под прицелом раньше предмета в руке. Порядок проверок — приоритет: дверь (`Door`), люк
+(`Trapdoor`), костёр (`Campfire`, только лопатой или факелом), кровать (`Bed`), хранилище
+(`Container`), верстак (`CraftingTable`, не в творческом — там на него ставят блоки). `None` —
+действует предмет: ведро, мотыга, семена, броня, еда, установка блока.
+
+Одна функция для обеих сторон: сервер выполняет (`Server::use_block`), клиент
+(`State::use_item`) сразу открывает окно сундука или верстака, а для остального не ставит блок
+поверх и ждёт сервер. Дальность — `gameplay::REACH` (6), у сервера плюс `REACH_SLACK`.
 
 ## Добыча (`gameplay.rs`)
 
@@ -61,8 +73,9 @@
 
 ## Предметы и инвентарь (`items.rs`)
 
-- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 134]`. **Новые — только в конец** (ID
-  сохраняются в `world.meta` и `containers.txt`).
+- `ItemId(u16)` — индекс в `static ITEMS: [ItemDef; 137]`; в сохранения идёт ключ
+  (`ItemId::key`, имя константы — [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)),
+  поэтому порядок таблицы можно менять, а константы не переименовываются.
 - `ItemDef { name, kind, max_stack, icon }` (`icon` у блочного — своя иконка вместо боковой
 грани, `block_with_icon`); `ItemKind`: `Block(BlockId)`, `Material`,
   `Tool(ToolKind, ToolTier)`, `Food(nourishment)`, `Seed(BlockId)` (сажается на пашню).
@@ -196,14 +209,14 @@
 `CAMPFIRE` / `CAMPFIRE_OFF` (форма `Campfire { lit }`: брёвна колодцем — твёрдые, на них
 можно встать, — у горящего пламя «крестиком» `CampfireFlame`, свет 15, дым и искры).
 Рецепт: палка сверху, «палка-уголь-палка», три бревна внизу. Добыча — топором, роняет 1–2
-угля. ПКМ (`gameplay::campfire_toggle`, сервер в `use_item`, клиент не предсказывает
-установку): лопата тушит горящий (износ 1), факел зажигает потухший. Стоящий в горящем
+угля. ПКМ (`BlockUse::Campfire` из `gameplay::campfire_toggle`, клиент не предсказывает): лопата тушит горящий (износ 1), факел зажигает потухший. Стоящий в горящем
 костре теряет 1 здоровья в секунду.
 
 ## Сундуки и печи (`containers.rs`)
 
 - Хранятся **вне чанков** (`Containers` по координатам блока) — чанк хранит только ID.
-  Сохраняются одним текстовым файлом `containers.txt` (`serialize`/`deserialize`).
+  Сохраняются одним файлом `containers.json` (`Containers::saved` → `SavedContainers`,
+  `from_saved`).
 - `Container::Chest(27 слотов)` и `Container::Furnace(Furnace)` (вход, топливо, результат,
   `burn_left/burn_total`, `progress`).
 - Плавка: `SMELT_TIME` = 10 с; `smelting_result`: руды → слитки, сырое мясо → жареное,
@@ -224,7 +237,7 @@
 включая ставящего (`free_of_players`; так же для двери и твёрдого блока); иначе подсказка.
 - `bed_at(world, cell)` — обе половины по любой; половина без пары кроватью не считается.
   Сломанная половина убирает вторую (`break_block`), выпадает одна кровать.
-- ПКМ по кровати (`Server::use_bed`) — точка возрождения (`ServerPlayer::bed`, ключ `bed` у игрока в `world.meta` или `players/<имя>.meta`).
+- ПКМ по кровати (`Server::use_bed`) — точка возрождения (`ServerPlayer::bed`, `PlayerRecord::bed` в `world.json` или `players/<имя>.json`).
   Спать можно ночью (`is_night`) или в грозу (`thunder > 0`), если кровать не занята другим
   спящим и в выживании нет монстров ближе 8 блоков по горизонтали и 5 по вертикали (`monsters_near`).
 - Сон (`Sleep`): сервер кладёт игрока (`ServerMessage::Sleep`), камера над подушкой
@@ -239,8 +252,8 @@
   подсказка, `bed` сбрасывается, возрождение в точке мира (`spawn`).
 - **Спальник** («Спальник», стек 1, рецепт `WW / LL` — шерсть над кожей, умещается в сетку
   инвентаря; иконка `Bedroll` процедурная): ПКМ по верху блока (`Server::use_bedroll`) —
-  в клетке над ним свободно и под ней твёрдо: стоянка `ServerPlayer::camp` (ключ `camp` у
-  игрока в `world.meta` / `players/`, метка на карте); ночью или в грозу, если рядом нет
+  в клетке над ним свободно и под ней твёрдо: стоянка `ServerPlayer::camp` (поле `camp`
+  `PlayerRecord`, метка на карте); ночью или в грозу, если рядом нет
   монстров, — сон прямо на земле, как в кровати. Спальник остаётся в руке.
 
 ## Двери, лестницы, заборы (`world/fixtures.rs`)
@@ -281,7 +294,8 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 - `BlockDef::material` (`Material`, [world-blocks-chunks.md](world-blocks-chunks.md#свойства-блока)) — камень, земля, трава (блок травы, подзол), песок, снег, дерево,
   растение, стекло (и лёд), шерсть; полублок — как полный. `Material::step_event` /
   `break_event` / `place_event` — события манифеста.
-- `Sound` → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
+- `Sound` (`sound.rs` — общий для сервера и клиента: что прозвучало; как звучит — в
+  `audio.rs`) → `Sound::event()` (событие и громкость): `Step`, `Break`, `Place`, `Hit` (удар при
   добыче — шаг, у дерева свой), `Jump` / `Land` (шаг по материалу под ногами, приземление
   громче), `Splash`, `Pickup`, `Hurt`, `HurtHeavy` (урон от падения), `Throw`, `Eat`, `Click`,
   `InventoryOpen` / `InventoryClose`, `SlotSwitch`, `ToolBreak` (своего файла нет — треск
@@ -312,18 +326,22 @@ Vorbis, все CC0, авторы — в [CREDITS.md](../CREDITS.md)). `assets/so
 
 ## Как сделать
 
-- **Новый предмет**: строка в конец `ITEMS` (+ размер), константа `ItemId`, иконка
+- **Новый предмет**: строка в `ITEMS` (+ размер; в конец — не сдвигать остальные константы),
+  константа `ItemId` в `named_ids!` (её имя — ключ в сохранениях), иконка
   (`TextureId`) для неблочных, рецепт в `crafting::recipes`, при нужде — `fuel_time`,
   `smelting_result`, урон/скорость в `gameplay`.
 - **Новый блок, который добывается**: в его строке `BLOCKS` — `.of(материал, добыча)` и при нужде
   `.drops(..)` ([world-blocks-chunks.md](world-blocks-chunks.md#свойства-блока)).
 - **Новый контейнер**: вариант `Container`, `has_container`, `Station`/`StationView` и
   раскладка в `hud.rs`.
+- **Новый блок с действием по ПКМ**: вариант `BlockUse`, проверка на своём месте в
+  `block_use`, выполнение в `Server::use_block`; окно, которое клиент открывает сразу, — в
+  `State::use_item`. Цепочку проверок нигде не повторять.
 
 ## Тесты
 
-`gameplay.rs`: мастерская — закрытая комната с печью и сундуком
-(`workshop_is_a_closed_room_with_furnace_and_chest`); добыча и трата блоков в выживании, установка не затирает факел и пшеницу
+`gameplay.rs`: приоритет и режим ПКМ по блокам (`block_use_follows_priority_and_mode`), мастерская — закрытая комната с печью и сундуком
+(`workshop_is_a_closed_room_with_furnace_and_chest`), добыча и трата блоков в выживании, установка не затирает факел и пшеницу
 (`placement_keeps_torches_and_crops_and_replaces_grass`), бесконечные блоки и палитра в творческом,
 инструменты ускоряют добычу и ограничивают выпадение, крафт тратит по одному, хотбар по кругу,
 полный инвентарь при закрытии возвращает остаток (`closing_full_inventory_returns_what_did_not_fit`);

@@ -1,15 +1,12 @@
 //! Блоки с содержимым: сундуки и печи. Хранятся отдельно от чанков (чанк — только ID блоков)
-//! по координатам блока и сохраняются одним текстовым файлом мира.
+//! по координатам блока и сохраняются одним файлом мира (`SavedContainers`).
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use glam::IVec3;
 
 use crate::{
-    items::{
-        ClickButton, ItemId, ItemKind, ItemStack, ToolTier, click_slot, parse_slots,
-        serialize_slots,
-    },
+    items::{ClickButton, ItemId, ItemKind, ItemStack, ToolTier, click_slot},
     world::block::BlockId,
 };
 
@@ -316,74 +313,35 @@ impl Containers {
         changed
     }
 
-    /// Строка на контейнер: `chest x y z слоты` или `furnace x y z слоты горит всего готово`;
-    /// клетка с выданной добычей — `looted x y z`.
-    pub fn serialize(&self) -> String {
-        let mut text = String::new();
-        for pos in &self.looted {
-            text.push_str(&format!("looted {} {} {}\n", pos.x, pos.y, pos.z));
-        }
-        for (pos, container) in &self.map {
-            let slots = serialize_slots(container.slots());
-            let line = match container {
-                Container::Chest(_) => format!("chest {} {} {} {slots}\n", pos.x, pos.y, pos.z),
-                Container::Furnace(furnace) => format!(
-                    "furnace {} {} {} {slots} {} {} {}\n",
-                    pos.x, pos.y, pos.z, furnace.burn_left, furnace.burn_total, furnace.progress
-                ),
-            };
-            text.push_str(&line);
-        }
-        text
+    /// Для сохранения: по порядку клеток, чтобы файл не менялся без причины.
+    pub fn saved(&self) -> SavedContainers {
+        let order = |pos: &IVec3| (pos.x, pos.y, pos.z);
+        let mut containers: Vec<_> = self
+            .map
+            .iter()
+            .map(|(&pos, container)| (pos, container.clone()))
+            .collect();
+        containers.sort_by_key(|(pos, _)| order(pos));
+        let mut looted: Vec<_> = self.looted.iter().copied().collect();
+        looted.sort_by_key(order);
+        SavedContainers { containers, looted }
     }
 
-    /// Обратное к `serialize`. Повреждённые строки пропускаются с предупреждением.
-    pub fn deserialize(text: &str) -> Self {
-        let mut containers = Self::default();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            if let Some(pos) = parse_looted(line) {
-                containers.looted.insert(pos);
-                continue;
-            }
-            match parse_line(line) {
-                Some((pos, container)) => {
-                    containers.map.insert(pos, container);
-                }
-                None => tracing::warn!("Повреждённая запись контейнера: {line}"),
-            }
+    pub fn from_saved(saved: SavedContainers) -> Self {
+        Self {
+            map: saved.containers.into_iter().collect(),
+            looted: saved.looted.into_iter().collect(),
         }
-        containers
     }
 }
 
-fn parse_looted(line: &str) -> Option<IVec3> {
-    let mut parts = line.split_whitespace();
-    if parts.next()? != "looted" {
-        return None;
-    }
-    let mut coordinate = || parts.next()?.parse::<i32>().ok();
-    Some(IVec3::new(coordinate()?, coordinate()?, coordinate()?))
-}
-
-fn parse_line(line: &str) -> Option<(IVec3, Container)> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    let coordinate = |i: usize| parts.get(i)?.parse::<i32>().ok();
-    let pos = IVec3::new(coordinate(1)?, coordinate(2)?, coordinate(3)?);
-    let number = |i: usize| parts.get(i)?.parse::<f32>().ok();
-    let container = match *parts.first()? {
-        "chest" => {
-            let slots = parse_slots(parts.get(4)?, CHEST_SLOTS)?;
-            Container::Chest(Box::new(slots.try_into().ok()?))
-        }
-        "furnace" => Container::Furnace(Furnace {
-            slots: parse_slots(parts.get(4)?, 3)?.try_into().ok()?,
-            burn_left: number(5)?,
-            burn_total: number(6)?,
-            progress: number(7)?,
-        }),
-        _ => return None,
-    };
-    Some((pos, container))
+/// Сундуки и печи мира в файле сохранения (`containers.json`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedContainers {
+    pub containers: Vec<(IVec3, Container)>,
+    /// Клетки, где добыча постройки уже выдана.
+    #[serde(default)]
+    pub looted: Vec<IVec3>,
 }
 
 #[cfg(test)]
@@ -484,7 +442,8 @@ mod tests {
         let mut cursor = Some(ItemStack::new(ItemId::RAW_PORKCHOP, 2));
         containers.click(oven, FURNACE_INPUT, &mut cursor, ClickButton::Primary);
 
-        let restored = Containers::deserialize(&containers.serialize());
+        let json = serde_json::to_string(&containers.saved()).unwrap();
+        let restored = Containers::from_saved(serde_json::from_str(&json).unwrap());
         assert_eq!(restored.get(chest), containers.get(chest));
         assert_eq!(restored.get(oven), containers.get(oven));
         assert_eq!(restored.get(chest).unwrap().slots()[7].unwrap().count, 5);
@@ -502,7 +461,7 @@ mod tests {
         assert_eq!(slots[LOOT_STRIDE], Some(ItemStack::new(ItemId::COAL, 4)));
         assert_eq!(containers.remove(chest).len(), 2);
 
-        let mut restored = Containers::deserialize(&containers.serialize());
+        let mut restored = Containers::from_saved(containers.saved());
         let again = restored.open_with_loot(chest, BlockId::CHEST, loot).unwrap();
         assert!(again.slots().iter().all(Option::is_none));
     }

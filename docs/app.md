@@ -21,7 +21,7 @@
 | Аргумент | Действие |
 |----------|----------|
 | `--world <имя>` | Открыть `saves/<имя>` сразу, без меню (seed по умолчанию `DEFAULT_SEED` = 42) |
-| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.meta` (с предупреждением, если отличается) |
+| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.json` (с предупреждением, если отличается) |
 | `--creative` | Начать/продолжить в творческом режиме |
 | `--connect <адрес>` | Сразу войти на сервер (`хост` или `хост:порт`, порт по умолчанию 24680); не вышло — меню «Сетевая игра» с причиной |
 | `--name <имя>` | Имя игрока вместо `player_name` из настроек |
@@ -50,12 +50,33 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
   `MenuMode` с `Menu::show_join_error`.
 - `leave_world()`: `State::save` → `State::into_shell` (мир, `TaskPool` закрываются при drop)
   → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD, оттенки, предметы); если сервер
-  отключил игрока (`State::disconnected`) — меню показывает причину.
+  отключил игрока (`NetSession::disconnected`) — меню показывает причину.
 - `exiting` — `State::save` при закрытии окна.
 - `device_event` — движение мыши (`MouseMotion`) в `InputState`, только при захваченном курсоре.
 
 `MenuMode` рисует кадры только по `RedrawRequested`; время суток стоит (`DAY_LENGTH · 0.43`).
 Подробно о меню — [ui.md](ui.md#главное-меню-menurs).
+
+## Поля `State`
+
+Часто нужное всем фазам кадра — прямо в `State`: `window`, `renderer`, `world`, `camera`,
+`player`, `gameplay`, `screen`, `audio`, `settings`, погода, частицы, сущности, добыча.
+Остальное сгруппировано, и группа описана в файле, который ею занимается:
+
+| Поле | Тип (файл) | Что внутри |
+|------|------------|------------|
+| `streaming` | `Streaming` (`mod.rs`) | `ChunkStreamer`, планировщики света и мешей, `LodStreamer`, пул задач, декор, карта оттенков, начальная загрузка |
+| `net` | `NetSession` (`remote.rs`) | `ClientLink`, свой номер и другие игроки, `seq`/`acked`/`predicted`, перенос, падение для сервера, `disconnected` |
+| `chat` | `Chat` (`chat.rs`) | `messages`, набираемое `input` |
+| `map` | `MapScreen` (`map_screen.rs`) | каталог PNG, масштаб, показанная и строящаяся картинка |
+| `effects` | `Effects` (`effects.rs`) | случайность косметики, затемнение после сна, вспышка урона, шаги, всплеск, замахи и шаги других игроков, вспышки и покой мобов |
+| `surroundings` | `Surroundings` (`effects.rs`) | дымка, звуковой фон и северное сияние биома под камерой |
+| `debug` | `DebugToggles` (`overlay.rs`) | F3, F1, F5–F8, подсветка LOD |
+| `stats` | `FrameTiming` (`overlay.rs`) | `FrameStats`, сводка, память мира, фазы кадра, статистика рендера |
+
+Новое состояние клиента кладётся в подходящую группу (или новую группу в своём файле), а не
+отдельным полем в `State`; состояние мира и игрока, которым распоряжается сервер, — в сервер
+и протокол ([multiplayer.md](multiplayer.md)).
 
 ## Вход в мир
 
@@ -104,15 +125,15 @@ CPU/GPU-времени (F3 или `--log-frames`).
 
 ## `State::redraw` — один кадр
 
-| Фаза (`phases`) | Что происходит |
+| Фаза (`FrameTiming::phases`) | Что происходит |
 |-----------------|----------------|
 | симуляция | `apply_mouse_look`; `poll_server` (сообщения сервера, снимок сущностей на кадр); если не пауза: часы идут между снимками сервера (кроме `time_frozen`), `weather_view.update` (молния — из события сервера); в кровати — затемнение, движение просит сервер поднять (`leave_bed`); иначе, если столбец под игроком загружен и не смерть, — `player.update`, шаги, `land` (пыль, звук, высота падения для сервера); вспышка урона гаснет, сердечки над влюблёнными, частицы; `send_move_if_due`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
 | мир | камера = глаза игрока; под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world` |
-| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; трещины, выпавшие предметы и предметы в руках (`set_items`: `dropped_items`, `held_items`, `hand_items`), модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
+| интерфейс | `raycast` (`gameplay::REACH` = 6) → `target`; `update_mining`; трещины, выпавшие предметы и предметы в руках (`set_items`: `dropped_items`, `held_items`, `hand_items`), модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
 | отрисовка | `set_occlusion_enabled` (выключено, если камера внутри непрозрачного блока); `renderer.render(&camera)` без ожидания поверхности |
 
 После кадра — `FrameStats::record` (раз в секунду `FrameSummary`), при `--log-frames` — строка
-лога, обновление `world_memory`.
+лога, обновление `stats.world_memory`.
 
 ## `update_world` — конвейер мира за кадр
 
@@ -187,8 +208,8 @@ R — следующая погода — команды серверу (`Action
 
 Мышь (`on_mouse_button`): в игре ЛКМ — удар моба (`attack_mob`, если моб ближе блока),
 в творческом — мгновенное ломание, в выживании — удержание добычи (`attack_held` →
-`update_mining`); ПКМ — `use_item` (кормление, `Action::Use`; окно сундука или верстака и
-обычный блок — сразу, `predict_place`); СКМ — взять блок. В инвентаре клик идёт в
+`update_mining`); ПКМ — `use_item` (кормление, `Action::Use`; по `gameplay::block_use` окно сундука или
+верстака — сразу, обычный блок — сразу, `predict_place`); СКМ — взять блок. В инвентаре клик идёт в
 `hud::inventory_target`, применяется у себя и уходит серверу. Правила —
 [gameplay.md](gameplay.md), что решает сервер и как работает предсказание —
 [multiplayer.md](multiplayer.md#действия-и-предсказание).
@@ -220,19 +241,19 @@ R — следующая погода — команды серверу (`Action
 ## Карта мира
 
 `open_map` → `request_map`: поток `map` строит `map::render(generator, MapView, fog)`
-(`MAP_SIZE` = 512 пикселей, масштаб `map_scale` 1–32 блока на пиксель, колесо — ×2/÷2).
+(`MAP_SIZE` = 512 пикселей, масштаб `MapScreen::scale` 1–32 блока на пиксель, колесо — ×2/÷2).
 `poll_map` забирает готовую картинку в `renderer.set_map_image`. Раскладка —
 `hud::map_rect`/`map_pixel`.
 
 - Творческий режим: видно всё (`fog = None`), клик — телепорт (`teleport_on_map`, над
   рельефом +3, включается полёт).
-- Выживание: `fog` — копия `State::exploration` (разведанное с сервера,
+- Выживание: `fog` — копия `MapScreen::exploration` (разведанное с сервера,
   `ServerMessage::Explored`, [multiplayer.md](multiplayer.md#разведка-карты)); неразведанное —
   туман, подпись под курсором — «не разведано» (`map_hover`). Пришли новые области при
-  открытой карте — `map_stale`, картинка перестраивается, когда готова прежняя.
-- Метки (`map_marks` → `hud::MapMark`): общие флажки и костры-стоянки (`world_marks`, из
+  открытой карте — `MapScreen::stale`, картинка перестраивается, когда готова прежняя.
+- Метки (`map_marks` → `hud::MapMark`): общие флажки и костры-стоянки (`MapScreen::marks`, из
   `ServerMessage::Marks`), кровать, стоянка спальника и место последней смерти — из
-  `PlayerState::bed` / `camp` / `death` (`bed_mark`, `camp_mark`, `death_mark`); значки
+  `PlayerState::bed` / `camp` / `death` (`MapScreen::bed`, `camp`, `death`); значки
   построек — в самой картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
 - ПКМ по карте (`toggle_map_flag`): флажок ближе `FLAG_PICK` = 5 пикселей картинки
   убирается (`Action::RemoveMark`), иначе ставится новый (`Action::AddMark`) — в любом режиме.
@@ -274,9 +295,10 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 
 ## Как сделать
 
+- **Новое состояние клиента** — поле в группе из таблицы «Поля `State`», не в самом `State`.
 - **Новая клавиша** — `State::on_key` (глобальная или по экрану) или `creative_key`;
   удерживаемая — в `InputState::process_key` + поле `MovementInput`.
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
 - **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`,
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.
-- **Новое поле в сохранении** — мира: `WorldMeta` + `save_meta`/`parse_fields`; игрока: `PlayerRecord` + `player_text` и `ServerPlayer::record` ([storage.md](storage.md), [multiplayer.md](multiplayer.md)).
+- **Новое поле в сохранении** — мира: поле `WorldMeta`; игрока: поле `PlayerRecord` и `ServerPlayer::record`; новое поле — с `#[serde(default)]` ([storage.md](storage.md#файлы-мира-в-json), [multiplayer.md](multiplayer.md)).

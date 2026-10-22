@@ -201,7 +201,7 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
   Детёныш (`age < 0`, `BABY_TIME` = 1200 с) вдвое меньше (`Mob::scale`, `size`, модель),
   добычи не роняет.
 - Прирученные (`persistent`: кормленые и рождённые) не исчезают вдали, не входят в предел
-  `MAX_ANIMALS` и сохраняются в `mobs.txt` (`serialize` / `load`, вызывает `Server::save`).
+  `MAX_ANIMALS` и сохраняются в `mobs.json` (`Mobs::saved` → `SavedMob`, `load`; вызывает `Server::save`).
 
 ## Поиск пути (`pathfinding.rs`)
 
@@ -226,7 +226,7 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
 `player_boxes(&PlayerView, …)` — другой игрок: человечек с рубашкой цвета по номеру игрока
 (`SHIRTS`), голова наклоняется по `pitch` вокруг шеи (`NECK`), руки качаются навстречу ногам;
 правая (`Swing::RightArm`) с предметом чуть вынесена вперёд и машет при замахе (доля замаха —
-по счётчику `PlayerView::swings`, `State::remote_swings`); предмет в ней —
+по счётчику `PlayerView::swings`, `Effects::remote_swings`); предмет в ней —
 `player_item` (объёмная модель, [renderer.md](renderer.md#как-сделать)). Надетая броня
 (`PlayerView::armor`) — коробки цвета материала чуть больше частей тела (`armor_parts`): шлем
 с открытым лицом, нагрудник с наплечниками, поножи с поясом, ботинки; наплечники, поножи и
