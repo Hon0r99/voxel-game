@@ -24,6 +24,8 @@ pub const STRUCTURE_CELL: i32 = 128;
 const CLEARANCE: i32 = MAX_REACH + 1;
 /// Доля клеток, в которых выбирается постройка (дальше её место ещё проверяется).
 const STRUCTURE_CHANCE: f32 = 0.85;
+/// Доля таких клеток с подземной постройкой; в остальных — наземная по биому.
+const UNDERGROUND_SHARE: f32 = 0.2;
 /// Выше пола рельеф в следе постройки срезается на столько блоков, ниже нижнего слоя —
 /// фундамент до земли не глубже стольких.
 const MAX_CUT: i32 = 16;
@@ -102,6 +104,76 @@ const WATCHTOWER_LOOT: &[LootEntry] = &[
     loot(ItemId::LEATHER, 0.4, 1, 3),
     loot(ItemId::armor(ArmorSlot::Head, ArmorTier::Iron), 0.1, 1, 1),
 ];
+const DESERT_TEMPLE_LOOT: &[LootEntry] = &[
+    loot(ItemId::GOLD_INGOT, 0.6, 2, 6),
+    loot(ItemId::IRON_INGOT, 0.5, 1, 4),
+    loot(ItemId::DIAMOND, 0.2, 1, 2),
+    loot(ItemId::ROTTEN_FLESH, 0.5, 2, 6),
+    loot(ItemId::BREAD, 0.3, 1, 3),
+    loot(ItemId::armor(ArmorSlot::Head, ArmorTier::Gold), 0.12, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Gold), 0.08, 1, 1),
+];
+const IGLOO_LOOT: &[LootEntry] = &[
+    loot(ItemId::COOKED_MUTTON, 0.6, 1, 4),
+    loot(ItemId::COAL, 0.6, 2, 8),
+    loot(ItemId::LEATHER, 0.5, 1, 4),
+    loot(ItemId::TORCH, 0.5, 2, 6),
+    loot(ItemId::APPLE, 0.3, 1, 2),
+    loot(
+        ItemId::armor(ArmorSlot::Feet, ArmorTier::Leather),
+        0.15,
+        1,
+        1,
+    ),
+];
+const SWAMP_HUT_LOOT: &[LootEntry] = &[
+    loot(ItemId::BROWN_MUSHROOM, 0.6, 1, 4),
+    loot(ItemId::RED_MUSHROOM, 0.6, 1, 4),
+    loot(ItemId::ROTTEN_FLESH, 0.5, 1, 5),
+    loot(ItemId::GOLD_INGOT, 0.3, 1, 3),
+    loot(ItemId::BUCKET, 0.25, 1, 1),
+    loot(ItemId::SEEDS, 0.4, 2, 6),
+];
+const JUNGLE_TEMPLE_LOOT: &[LootEntry] = &[
+    loot(ItemId::GOLD_INGOT, 0.6, 2, 7),
+    loot(ItemId::IRON_INGOT, 0.4, 1, 4),
+    loot(ItemId::DIAMOND, 0.15, 1, 2),
+    loot(ItemId::JUNGLE_LOG, 0.4, 2, 6),
+    loot(ItemId::ROTTEN_FLESH, 0.4, 1, 4),
+    loot(ItemId::tool(ToolKind::Axe, ToolTier::Iron), 0.1, 1, 1),
+];
+const FARM_LOOT: &[LootEntry] = &[
+    loot(ItemId::WHEAT, 0.8, 3, 9),
+    loot(ItemId::SEEDS, 0.7, 3, 8),
+    loot(ItemId::BREAD, 0.5, 1, 4),
+    loot(ItemId::APPLE, 0.3, 1, 3),
+    loot(ItemId::tool(ToolKind::Hoe, ToolTier::Stone), 0.2, 1, 1),
+];
+const CAMPSITE_LOOT: &[LootEntry] = &[
+    loot(ItemId::COOKED_BEEF, 0.5, 1, 3),
+    loot(ItemId::BREAD, 0.5, 1, 3),
+    loot(ItemId::TORCH, 0.6, 2, 8),
+    loot(ItemId::LEATHER, 0.3, 1, 3),
+    loot(ItemId::STICK, 0.4, 2, 6),
+    loot(ItemId::tool(ToolKind::Axe, ToolTier::Stone), 0.2, 1, 1),
+];
+const MINESHAFT_LOOT: &[LootEntry] = &[
+    loot(ItemId::COAL, 0.7, 3, 10),
+    loot(ItemId::IRON_INGOT, 0.5, 1, 5),
+    loot(ItemId::GOLD_INGOT, 0.3, 1, 3),
+    loot(ItemId::TORCH, 0.5, 4, 12),
+    loot(ItemId::BREAD, 0.4, 1, 3),
+    loot(ItemId::DIAMOND, 0.12, 1, 2),
+    loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.12, 1, 1),
+];
+const RUINED_PORTAL_LOOT: &[LootEntry] = &[
+    loot(ItemId::OBSIDIAN, 0.6, 1, 4),
+    loot(ItemId::GOLD_INGOT, 0.6, 2, 6),
+    loot(ItemId::IRON_INGOT, 0.3, 1, 3),
+    loot(ItemId::COAL, 0.4, 2, 5),
+    loot(ItemId::LAVA_BUCKET, 0.08, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Legs, ArmorTier::Gold), 0.1, 1, 1),
+];
 const DUNGEON_LOOT: &[LootEntry] = &[
     loot(ItemId::IRON_INGOT, 0.6, 1, 4),
     loot(ItemId::GOLD_INGOT, 0.4, 1, 4),
@@ -113,7 +185,8 @@ const DUNGEON_LOOT: &[LootEntry] = &[
     loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
 ];
 
-/// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`.
+/// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`; порядок
+/// строк — часть генерации (выбор по весам), новые — в конец.
 pub const STRUCTURE_KINDS: &[StructureKind] = &[
     StructureKind {
         name: "hut",
@@ -199,6 +272,97 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         foundation: None,
         loot: DUNGEON_LOOT,
     },
+    StructureKind {
+        name: "desert_temple",
+        file: include_bytes!("../../../assets/structures/desert_temple.vxs"),
+        biomes: &[Biome::Desert],
+        siting: Siting::Surface { max_drop: 4 },
+        weight: 3,
+        foundation: Some(BlockId::SANDSTONE),
+        loot: DESERT_TEMPLE_LOOT,
+    },
+    StructureKind {
+        name: "igloo",
+        file: include_bytes!("../../../assets/structures/igloo.vxs"),
+        biomes: &[Biome::SnowyPlains, Biome::SnowyTaiga, Biome::SnowySlopes],
+        siting: Siting::Surface { max_drop: 2 },
+        weight: 3,
+        foundation: Some(BlockId::SNOW),
+        loot: IGLOO_LOOT,
+    },
+    StructureKind {
+        name: "swamp_hut",
+        file: include_bytes!("../../../assets/structures/swamp_hut.vxs"),
+        biomes: &[Biome::Swamp],
+        siting: Siting::Surface { max_drop: 3 },
+        weight: 4,
+        foundation: None,
+        loot: SWAMP_HUT_LOOT,
+    },
+    StructureKind {
+        name: "jungle_temple",
+        file: include_bytes!("../../../assets/structures/jungle_temple.vxs"),
+        biomes: &[Biome::Jungle],
+        siting: Siting::Surface { max_drop: 5 },
+        weight: 4,
+        foundation: Some(BlockId::MOSSY_COBBLESTONE),
+        loot: JUNGLE_TEMPLE_LOOT,
+    },
+    StructureKind {
+        name: "farm",
+        file: include_bytes!("../../../assets/structures/farm.vxs"),
+        biomes: &[
+            Biome::Plains,
+            Biome::FlowerMeadow,
+            Biome::Savanna,
+            Biome::BirchForest,
+        ],
+        siting: Siting::Surface { max_drop: 2 },
+        weight: 3,
+        foundation: Some(BlockId::DIRT),
+        loot: FARM_LOOT,
+    },
+    StructureKind {
+        name: "campsite",
+        file: include_bytes!("../../../assets/structures/campsite.vxs"),
+        biomes: &[
+            Biome::Forest,
+            Biome::BirchForest,
+            Biome::DarkForest,
+            Biome::Taiga,
+            Biome::AlpineMeadow,
+        ],
+        siting: Siting::Surface { max_drop: 2 },
+        weight: 3,
+        foundation: Some(BlockId::DIRT),
+        loot: CAMPSITE_LOOT,
+    },
+    StructureKind {
+        name: "mineshaft",
+        file: include_bytes!("../../../assets/structures/mineshaft.vxs"),
+        biomes: &[],
+        siting: Siting::Underground {
+            min_y: -50,
+            max_y: 10,
+        },
+        weight: 2,
+        foundation: None,
+        loot: MINESHAFT_LOOT,
+    },
+    StructureKind {
+        name: "ruined_portal",
+        file: include_bytes!("../../../assets/structures/ruined_portal.vxs"),
+        biomes: &[
+            Biome::Volcanic,
+            Biome::Crags,
+            Biome::StonyPeaks,
+            Biome::Badlands,
+        ],
+        siting: Siting::Surface { max_drop: 4 },
+        weight: 3,
+        foundation: Some(BlockId::BASALT),
+        loot: RUINED_PORTAL_LOOT,
+    },
 ];
 
 /// Шаблоны видов во всех четырёх поворотах (индексы — как в `STRUCTURE_KINDS`).
@@ -206,6 +370,8 @@ pub(super) struct Structures {
     rotations: Vec<[Template; 4]>,
     /// Коробки для дальнего рельефа в тех же поворотах — в координатах шаблона.
     boxes: Vec<[Vec<StructureBox>; 4]>,
+    /// Наибольшая сторона следа среди всех видов: место в клетке выбирается до вида.
+    max_side: i32,
 }
 
 /// Постройка вдали — коробками по карте высот шаблона над полом (`structure_boxes`).
@@ -298,15 +464,35 @@ impl Structures {
             .iter()
             .map(|turned: &[Template; 4]| turned.each_ref().map(lod_boxes))
             .collect();
-        Self { rotations, boxes }
+        let max_side = rotations
+            .iter()
+            .map(|turned| turned[0].size().x.max(turned[0].size().z))
+            .max()
+            .unwrap_or(1);
+        Self {
+            rotations,
+            boxes,
+            max_side,
+        }
     }
 
     fn template(&self, kind: usize, rotation: Rotation) -> &Template {
         &self.rotations[kind][usize::from(rotation.quarters())]
     }
 
-    /// Хеш всех шаблонов — часть отпечатка генератора.
+    /// Хеш всех шаблонов и правил видов — часть отпечатка генератора.
     pub(super) fn digest(&self, mut mix: impl FnMut(u64)) {
+        for kind in STRUCTURE_KINDS {
+            kind.name.bytes().for_each(|byte| mix(u64::from(byte)));
+            mix(u64::from(kind.weight));
+            kind.biomes.iter().for_each(|&biome| mix(biome as u64));
+            match kind.siting {
+                Siting::Surface { max_drop } => mix(max_drop as u64),
+                Siting::Underground { min_y, max_y } => {
+                    mix((min_y as u64) << 32 | max_y as u32 as u64)
+                }
+            }
+        }
         for rotations in &self.rotations {
             let template = &rotations[0];
             let size = template.size();
@@ -330,11 +516,28 @@ pub struct Placement {
     pub origin: IVec3,
 }
 
-/// Место постройки клетки по одному хешу — до проверки рельефа.
+impl Placement {
+    /// След постройки по X, Z: `[min, max)`.
+    fn footprint(&self, generator: &TerrainGenerator) -> (IVec2, IVec2) {
+        let size = generator
+            .structures
+            .template(self.kind, self.rotation)
+            .size();
+        let min = IVec2::new(self.origin.x, self.origin.z);
+        (min, min + IVec2::new(size.x, size.z))
+    }
+}
+
+/// Место постройки клетки по одному хешу — до проверки рельефа и выбора вида.
 struct Site {
-    kind: usize,
+    /// Подземная ли постройка: вид выбирается среди подземных, иначе — среди наземных
+    /// видов биома в середине места.
+    underground: bool,
     rotation: Rotation,
-    /// Угол следа и его размер по X, Z.
+    /// Число для выбора вида по весам.
+    pick: u32,
+    /// Угол места (он же угол шаблона) и сторона квадрата, в который помещается след
+    /// любого вида.
     corner: IVec2,
     size: IVec2,
 }
@@ -424,8 +627,27 @@ pub fn build_structure(
     }
 }
 
+/// Вид по весам среди `candidates` (индексы `STRUCTURE_KINDS`).
+fn pick_kind(candidates: impl Iterator<Item = usize> + Clone, pick: u32) -> Option<usize> {
+    let total: u32 = candidates
+        .clone()
+        .map(|kind| STRUCTURE_KINDS[kind].weight)
+        .sum();
+    if total == 0 {
+        return None;
+    }
+    let mut pick = pick % total;
+    candidates.into_iter().find(|&kind| {
+        let weight = STRUCTURE_KINDS[kind].weight;
+        let chosen = pick < weight;
+        pick = pick.saturating_sub(weight);
+        chosen
+    })
+}
+
 impl TerrainGenerator {
-    /// Вид, поворот и след постройки клетки — только по хешу, без рельефа (дёшево).
+    /// Подземная ли, поворот и место постройки клетки — только по хешу, без рельефа
+    /// (дёшево). Место — квадрат под наибольший след; шаблон ставится в его угол.
     fn structure_site(&self, cell_x: i32, cell_z: i32) -> Option<Site> {
         if self.options.flat {
             return None;
@@ -434,55 +656,61 @@ impl TerrainGenerator {
         if (hash & 0xffff) as f32 / 65535.0 >= STRUCTURE_CHANCE {
             return None;
         }
-        let total: u32 = STRUCTURE_KINDS.iter().map(|kind| kind.weight).sum();
-        let mut pick = ((hash >> 16) % u64::from(total)) as u32;
-        let kind = STRUCTURE_KINDS.iter().position(|kind| {
-            let chosen = pick < kind.weight;
-            pick = pick.saturating_sub(kind.weight);
-            chosen
-        })?;
-        let rotation = Rotation(((hash >> 32) & 3) as u8);
-        let size = self.structures.template(kind, rotation).size();
-        let size = IVec2::new(size.x, size.z);
+        let underground = ((hash >> 16) & 0xff) as f32 / 255.0 < UNDERGROUND_SHARE;
+        let rotation = Rotation(((hash >> 24) & 3) as u8);
+        let size = IVec2::splat(self.structures.max_side);
         let span = IVec2::splat(STRUCTURE_CELL - 2 * CLEARANCE) - size + IVec2::ONE;
         let offset = IVec2::new(
-            ((hash >> 36) % span.x as u64) as i32,
-            ((hash >> 50) % span.y as u64) as i32,
+            ((hash >> 26) % span.x as u64) as i32,
+            ((hash >> 34) % span.y as u64) as i32,
         );
         Some(Site {
-            kind,
+            underground,
             rotation,
+            pick: (hash >> 42) as u32,
             corner: IVec2::new(cell_x, cell_z) * STRUCTURE_CELL + IVec2::splat(CLEARANCE) + offset,
             size,
         })
     }
 
-    /// Постройка клетки, если место ей подходит: биом в середине, суша и перепад высот
-    /// по углам и середине следа (поверхность) или глубина (подземелье).
+    /// Постройка клетки, если место ей подходит. Подземная — вид по весам среди
+    /// подземных, глубина по хешу. Наземная — вид по весам среди видов биома в середине
+    /// места, затем суша и перепад высот по углам и середине следа.
     pub fn structure_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<Placement> {
         let site = self.structure_site(cell_x, cell_z)?;
-        let kind = &STRUCTURE_KINDS[site.kind];
-        let template = self.structures.template(site.kind, site.rotation);
-        let center = site.corner + site.size / 2;
-        let relief = self.relief(center.x, center.y);
-        let y = match kind.siting {
+        let underground =
+            |index: &usize| matches!(STRUCTURE_KINDS[*index].siting, Siting::Underground { .. });
+        let kind = if site.underground {
+            pick_kind((0..STRUCTURE_KINDS.len()).filter(underground), site.pick)?
+        } else {
+            let center = site.corner + site.size / 2;
+            let relief = self.relief(center.x, center.y);
+            if relief.overhang > 0.0 {
+                return None;
+            }
+            let biome = self.info_from(center.x, center.y, relief, 0.0).biome;
+            pick_kind(
+                (0..STRUCTURE_KINDS.len())
+                    .filter(|index| !underground(index))
+                    .filter(|&index| STRUCTURE_KINDS[index].biomes.contains(&biome)),
+                site.pick,
+            )?
+        };
+        let template = self.structures.template(kind, site.rotation);
+        let size = IVec2::new(template.size().x, template.size().z);
+        let center = site.corner + size / 2;
+        let far = site.corner + size - IVec2::ONE;
+        let probes = [
+            (center.x, center.y),
+            (site.corner.x, site.corner.y),
+            (far.x, site.corner.y),
+            (site.corner.x, far.y),
+            (far.x, far.y),
+        ];
+        let y = match STRUCTURE_KINDS[kind].siting {
             Siting::Surface { max_drop } => {
-                if relief.overhang > 0.0 {
-                    return None;
-                }
-                let biome = self.info_from(center.x, center.y, relief, 0.0).biome;
-                if !kind.biomes.contains(&biome) {
-                    return None;
-                }
-                let far = site.corner + site.size - IVec2::ONE;
-                let mut heights = Vec::with_capacity(5);
-                for (x, z) in [
-                    (center.x, center.y),
-                    (site.corner.x, site.corner.y),
-                    (far.x, site.corner.y),
-                    (site.corner.x, far.y),
-                    (far.x, far.y),
-                ] {
+                let mut heights = Vec::with_capacity(probes.len());
+                for (x, z) in probes {
                     let (height, _, water) = self.terrain(x, z);
                     if height < water || self.relief(x, z).overhang > 0.0 {
                         return None;
@@ -500,15 +728,16 @@ impl TerrainGenerator {
             Siting::Underground { min_y, max_y } => {
                 let hash = hash2(derive_seed(self.seed, 601), cell_x, cell_z);
                 let y = min_y + (hash % (max_y - min_y).max(1) as u64) as i32;
-                let (height, _, _) = self.terrain(center.x, center.y);
-                if y + template.size().y + 4 > height {
+                // Целиком ниже рельефа — и в середине, и по углам (длинные коридоры).
+                let top = y + template.size().y + 4;
+                if probes.iter().any(|&(x, z)| top > self.terrain(x, z).0) {
                     return None;
                 }
                 y
             }
         };
         Some(Placement {
-            kind: site.kind,
+            kind,
             rotation: site.rotation,
             origin: IVec3::new(site.corner.x, y, site.corner.y),
         })
@@ -533,6 +762,11 @@ impl TerrainGenerator {
                     continue;
                 };
                 let kind = &STRUCTURE_KINDS[placement.kind];
+                let footprint = placement.footprint(self);
+                let touches = footprint.0.cmplt(max).all() && footprint.1.cmpgt(min).all();
+                if !touches {
+                    continue;
+                }
                 build_structure(
                     self.structures.template(placement.kind, placement.rotation),
                     kind.siting,
@@ -552,9 +786,15 @@ impl TerrainGenerator {
         let Some(site) = self.structure_site(cell_x, cell_z) else {
             return false;
         };
-        matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. })
-            && site.covers(x, z, CLEARANCE)
-            && self.structure_in_cell(cell_x, cell_z).is_some()
+        if site.underground || !site.covers(x, z, CLEARANCE) {
+            return false;
+        }
+        self.structure_in_cell(cell_x, cell_z)
+            .is_some_and(|placement| {
+                let (min, max) = placement.footprint(self);
+                let (min, max) = (min - IVec2::splat(CLEARANCE), max + IVec2::splat(CLEARANCE));
+                (min.x..max.x).contains(&x) && (min.y..max.y).contains(&z)
+            })
     }
 
     /// Ближайшая к `near` постройка вида `name` не дальше `radius` клеток: угол шаблона.
@@ -631,7 +871,7 @@ impl TerrainGenerator {
                     continue;
                 };
                 let inside = site.corner.cmpge(min).all() && site.corner.cmplt(max).all();
-                if !inside || !matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. }) {
+                if !inside || site.underground {
                     continue;
                 }
                 let Some(placement) = self.structure_in_cell(cell_x, cell_z) else {
@@ -668,10 +908,14 @@ mod tests {
     #[test]
     fn embedded_templates_load_and_fit_cells() {
         let structures = Structures::load(false);
+        assert!(structures.max_side <= STRUCTURE_CELL - 2 * CLEARANCE);
         for (index, kind) in STRUCTURE_KINDS.iter().enumerate() {
             let size = structures.template(index, Rotation(0)).size();
-            assert!(size.x <= STRUCTURE_CELL - 2 * CLEARANCE, "{}", kind.name);
+            assert!(size.x.max(size.z) <= structures.max_side, "{}", kind.name);
             assert!(kind.weight > 0, "{}", kind.name);
+            // Наземный вид без биомов не встретится никогда.
+            let surface = matches!(kind.siting, Siting::Surface { .. });
+            assert_eq!(surface, !kind.biomes.is_empty(), "{}", kind.name);
             assert_eq!(
                 STRUCTURE_KINDS
                     .iter()
@@ -681,6 +925,24 @@ mod tests {
             );
         }
     }
+
+    /// Каждый вид где-то встречается: биомы и правила места не исключают его.
+    #[test]
+    fn every_kind_generates_somewhere() {
+        let generator = TerrainGenerator::new(42);
+        let mut seen = vec![0; STRUCTURE_KINDS.len()];
+        for cell_z in -SEARCH..SEARCH {
+            for cell_x in -SEARCH..SEARCH {
+                if let Some(placement) = generator.structure_in_cell(cell_x, cell_z) {
+                    seen[placement.kind] += 1;
+                }
+            }
+        }
+        for (kind, count) in STRUCTURE_KINDS.iter().zip(seen) {
+            assert!(count > 0, "{} не найдено", kind.name);
+        }
+    }
+    const SEARCH: i32 = 40;
 
     /// Постройки встречаются, их блоки в сгенерированных столбцах — как в шаблоне (воздух
     /// шаблона могут занять только трава и снег сверху), деревья в них не растут, у
