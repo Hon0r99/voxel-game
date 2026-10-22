@@ -24,6 +24,7 @@
 |-------|-----------|
 | `new(display, window, vsync)` | Адаптер HighPerformance, устройство с фичами `TIMESTAMP_QUERY` и `INDIRECT_FIRST_INSTANCE` (если есть) и **лимитами адаптера** (буферы мешей больше лимитов WebGPU по умолчанию) |
 | `resize`, `set_vsync` | Поверхность, глубина, HDR-цели, интерфейс |
+| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, разрешение 3D (`None` — «авто»); собирает `Settings::render_quality` |
 | `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
 | `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
 | `needs_decor(pos)` | Меш есть, но построен без травы |
@@ -37,6 +38,11 @@
 | `render(&camera) -> RenderStats` | Кадр; `outcome` (`Presented`/`Retry`/`Unavailable`), чанки, треугольники, отрисовки теней, ожидание поверхности, время GPU по участкам |
 
 ## Порядок кадра (`encode_frame`)
+
+`encode_frame` — только порядок: `prepare_frame` (данные кадра, `FrameSetup`) →
+`collect_draws` (списки отрисовок, `FrameDraws`) → по методу на проход: `encode_shadows`,
+`encode_depth_prepass` (с SSAO), `encode_world`, `encode_clouds`, `encode_translucent`,
+`encode_hand`, `encode_post`. Метки времени GPU прохода — `marks`.
 
 ```
 подготовка (CPU):
@@ -112,7 +118,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
 | `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
 | `underwater` | x = 1 — камера под водой, y — высота поверхности воды над ней (`Atmosphere::water_surface`, каустика) |
-| `wind` | x — сила ветра в растительности (`set_wind`, «Эффекты: минимум» — 0) |
+| `wind` | x — сила ветра в растительности (`RenderQuality::wind`, «Эффекты: минимум» — 0) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
@@ -310,8 +316,12 @@ Apple отметка конца прохода записывается позж
 
 ## Как сделать
 
-- **Новый проход/эффект** — в `encode_frame` на нужном месте; если нужен кадр — использовать
-  `frame_bind_group`; если новое поле — дописать `FrameUniform` и префиксы шейдеров.
+- **Новый проход/эффект** — метод `encode_*` в `frame.rs` и его вызов в `encode_frame` на
+  нужном месте; данные для него — в `FrameSetup` / `FrameDraws`; если нужен кадр —
+  `frame_bind_group`; если новое поле — дописать `FrameUniform` (заполняется в
+  `prepare_frame`) и префиксы шейдеров.
+- **Новая настройка графики** — поле `RenderQuality` (и `Default`), строка в
+  `Settings::render_quality`; рендер читает `self.quality`.
 - **Новый объект мира** — свой `*Renderer` с `prepare`/`draw` по образцу `ItemRenderer`/
   `ModelRenderer`/`LodRenderer`, вызов в world-pass в правильном месте (непрозрачное до
   облаков, полупрозрачное — после).

@@ -2,7 +2,7 @@
 
 use std::{fs, io, path::Path};
 
-use crate::world::lod::LodRings;
+use crate::{renderer::RenderQuality, world::lod::LodRings};
 
 pub const SETTINGS_FILE: &str = "settings.cfg";
 
@@ -318,9 +318,16 @@ impl Settings {
         self.effects > 0
     }
 
-    /// Доля разрешения экрана для кадра мира (`Renderer::set_render_scale`).
-    pub fn render_scale_fraction(&self) -> f32 {
-        self.render_scale as f32 / 100.0
+    /// Что из настроек касается качества кадра — для `Renderer::set_quality`.
+    pub fn render_quality(&self) -> RenderQuality {
+        RenderQuality {
+            ssao: self.ssao,
+            volumetric_clouds: self.volumetric_clouds,
+            color_grading: self.color_grading,
+            antialiasing: self.antialiasing,
+            wind: self.wind(),
+            render_scale: (!self.auto_render_scale).then(|| self.render_scale as f32 / 100.0),
+        }
     }
 }
 
@@ -356,7 +363,7 @@ mod tests {
         );
         assert_eq!(scaled.render_scale, 50);
         scaled.change(SettingChange::RenderScale(1));
-        assert_eq!(scaled.render_scale_fraction(), 0.6);
+        assert_eq!(scaled.render_quality().render_scale, Some(0.6));
         for _ in 0..4 {
             scaled.change(SettingChange::RenderScale(1));
         }

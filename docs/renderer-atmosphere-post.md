@@ -145,7 +145,7 @@ rgb      = texel · biome_tint · light
      резкости по четырём соседям (`SHARPEN` = 0.6, по образцу RCAS из FSR 1) и ограничением
      результата соседями — без ореолов. 5K, 70 %: 7.4–10.7 мс вместо 9.5–15.8; 50 %: 6.9–8.5.
    - **«Разрешение 3D: авто»** (`Renderer::set_auto_render_scale`, настройки — через
-     `apply_render_scale`): `DynamicResolution` ([`dynamic_resolution.rs`](../src/renderer/dynamic_resolution.rs))
+     `Renderer::set_quality`, `RenderQuality::render_scale` = `None`): `DynamicResolution` ([`dynamic_resolution.rs`](../src/renderer/dynamic_resolution.rs))
      после каждого показанного кадра получает время GPU (`adjust_render_scale`) и бюджет —
      период монитора окна (`frame_budget_ms`, без данных — 60 Гц). Окна по `WINDOW` = 30
      кадров: среднее выше `HIGH` = 0.92 бюджета — сразу вниз на столько ступеней по 10 %,

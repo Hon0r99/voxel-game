@@ -144,20 +144,13 @@ impl State {
                     SettingChange::Sensitivity(_) => {
                         self.input.sensitivity = self.settings.sensitivity;
                     }
-                    SettingChange::ToggleSsao => self.renderer.set_ssao(self.settings.ssao),
-                    SettingChange::ToggleClouds => {
-                        self.renderer
-                            .set_volumetric_clouds(self.settings.volumetric_clouds);
-                    }
-                    SettingChange::ToggleGrading => {
-                        self.renderer.set_color_grading(self.settings.color_grading);
-                    }
-                    SettingChange::Effects(_) => self.renderer.set_wind(self.settings.wind()),
-                    SettingChange::ToggleAntialiasing => {
-                        self.renderer.set_antialiasing(self.settings.antialiasing);
-                    }
-                    SettingChange::RenderScale(_) => {
-                        self.renderer.apply_render_scale(&self.settings);
+                    SettingChange::ToggleSsao
+                    | SettingChange::ToggleClouds
+                    | SettingChange::ToggleGrading
+                    | SettingChange::Effects(_)
+                    | SettingChange::ToggleAntialiasing
+                    | SettingChange::RenderScale(_) => {
+                        self.renderer.set_quality(self.settings.render_quality());
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;

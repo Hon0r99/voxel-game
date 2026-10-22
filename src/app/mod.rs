@@ -363,12 +363,7 @@ impl Shell {
             window.clone(),
             settings.vsync,
         ));
-        renderer.set_ssao(settings.ssao);
-        renderer.set_volumetric_clouds(settings.volumetric_clouds);
-        renderer.set_color_grading(settings.color_grading);
-        renderer.set_antialiasing(settings.antialiasing);
-        renderer.set_wind(settings.wind());
-        renderer.apply_render_scale(&settings);
+        renderer.set_quality(settings.render_quality());
 
         Self {
             window,

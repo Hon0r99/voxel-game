@@ -119,28 +119,14 @@ impl MenuMode {
                     SettingChange::ToggleVsync => {
                         self.shell.renderer.set_vsync(self.shell.settings.vsync);
                     }
-                    SettingChange::ToggleSsao => {
-                        self.shell.renderer.set_ssao(self.shell.settings.ssao);
-                    }
-                    SettingChange::ToggleClouds => {
-                        let volumetric = self.shell.settings.volumetric_clouds;
-                        self.shell.renderer.set_volumetric_clouds(volumetric);
-                    }
-                    SettingChange::ToggleGrading => {
-                        let grading = self.shell.settings.color_grading;
-                        self.shell.renderer.set_color_grading(grading);
-                    }
-                    SettingChange::Effects(_) => {
-                        let wind = self.shell.settings.wind();
-                        self.shell.renderer.set_wind(wind);
-                    }
-                    SettingChange::ToggleAntialiasing => {
-                        let antialiasing = self.shell.settings.antialiasing;
-                        self.shell.renderer.set_antialiasing(antialiasing);
-                    }
-                    SettingChange::RenderScale(_) => {
-                        let settings = &self.shell.settings;
-                        self.shell.renderer.apply_render_scale(settings);
+                    SettingChange::ToggleSsao
+                    | SettingChange::ToggleClouds
+                    | SettingChange::ToggleGrading
+                    | SettingChange::Effects(_)
+                    | SettingChange::ToggleAntialiasing
+                    | SettingChange::RenderScale(_) => {
+                        let quality = self.shell.settings.render_quality();
+                        self.shell.renderer.set_quality(quality);
                     }
                     SettingChange::Fov(_) => {
                         self.camera.fov_y = (self.shell.settings.fov as f32).to_radians();

@@ -322,14 +322,17 @@ fn bench_render() {
             lod_loaded = false;
         }
         assert!(lod == lod_loaded, "«без-lod» должен идти последним");
-        renderer.set_ssao(variant != "без-ssao");
-        renderer.set_volumetric_clouds(variant == "облака");
         // «3d-70» — разрешение 3D 70 %.
         let scale = variant
             .strip_prefix("3d-")
             .and_then(|percent| percent.parse::<f32>().ok())
             .map_or(1.0, |percent| percent / 100.0);
-        renderer.set_render_scale(scale);
+        renderer.set_quality(super::RenderQuality {
+            ssao: variant != "без-ssao",
+            volumetric_clouds: variant == "облака",
+            render_scale: Some(scale),
+            ..super::RenderQuality::default()
+        });
         let (fog_start, fog_end) = if lod {
             (lod_fog_end * 0.25, lod_fog_end)
         } else {

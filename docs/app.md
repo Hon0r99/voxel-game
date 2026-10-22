@@ -257,16 +257,16 @@ R — следующая погода — команды серверу (`Action
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
 | `antialiasing` | false | FXAA (+0.7 мс в 5K) |
-| `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (→ `renderer.apply_render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
+| `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
 | `color_grading` | true | цветокоррекция кадра ([renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess)) |
-| `effects` | 2 | «Эффекты»: 2 — полные, 1 — средние (половина частиц), 0 — минимум (пятая часть частиц, без ветра в растительности): `particle_density` → `Particles::density`, `wind` → `renderer.set_wind` (`FrameUniform::wind`) |
+| `effects` | 2 | «Эффекты»: 2 — полные, 1 — средние (половина частиц), 0 — минимум (пятая часть частиц, без ветра в растительности): `particle_density` → `Particles::density`, `wind` → `RenderQuality::wind` (`FrameUniform::wind`) |
 | `player_name` | `Игрок` | имя на сервере (`server::valid_name`, иначе — по умолчанию); в одиночной игре — хозяин мира |
 | `server_address` | пусто | последний адрес «Сетевой игры» |
 
 Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
 `clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao` (→ `renderer.set_ssao`), `ToggleClouds` (→ `renderer.set_volumetric_clouds`), `ToggleGrading` (→ `renderer.set_color_grading`), `ToggleAntialiasing` (→ `renderer.set_antialiasing`), `Effects` (→ `renderer.set_wind`; густота частиц — каждый кадр), `RenderScale` (→ `renderer.apply_render_scale`),
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
 `apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.
@@ -286,6 +286,8 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 - **Новая клавиша** — `State::on_key` (глобальная или по экрану) или `creative_key`;
   удерживаемая — в `InputState::process_key` + поле `MovementInput`.
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
-- **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`,
+- **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`;
+  графическая — ещё поле `RenderQuality` и строка в `Settings::render_quality` (применяется
+  везде одним `Renderer::set_quality`),
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.
 - **Новое поле в сохранении** — мира: поле `WorldMeta`; игрока: поле `PlayerRecord` и `ServerPlayer::record`; новое поле — с `#[serde(default)]` ([storage.md](storage.md#файлы-мира-в-json), [multiplayer.md](multiplayer.md)).

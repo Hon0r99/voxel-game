@@ -455,6 +455,37 @@ pub struct RenderStats {
     pub mesh_memory: PoolMemory,
 }
 
+/// Качество кадра — всё, что меняют настройки графики. Собирает `Settings::render_quality`,
+/// применяет `Renderer::set_quality`: новая настройка графики — поле здесь и строка там.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderQuality {
+    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
+    pub ssao: bool,
+    /// Объёмные облака с тенями на земле или плоский слой `clouds`.
+    pub volumetric_clouds: bool,
+    /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
+    pub color_grading: bool,
+    /// Сглаживание краёв FXAA после тональной кривой (до интерфейса).
+    pub antialiasing: bool,
+    /// Растительность качается на ветру.
+    pub wind: bool,
+    /// Доля разрешения 3D (0.5–1, `set_render_scale`); `None` — «авто» по времени GPU.
+    pub render_scale: Option<f32>,
+}
+
+impl Default for RenderQuality {
+    fn default() -> Self {
+        Self {
+            ssao: true,
+            volumetric_clouds: true,
+            color_grading: true,
+            antialiasing: false,
+            wind: true,
+            render_scale: Some(1.0),
+        }
+    }
+}
+
 /// Окно и его поверхность. Без них (в тестах) рендерер рисует в текстуру.
 struct Presentation {
     window: Arc<Window>,
@@ -483,18 +514,14 @@ pub struct Renderer {
     ssao: Ssao,
     /// Отсечение перекрытого по глубине прохода глубины.
     hzb: Hzb,
-    ssao_enabled: bool,
+    /// Что включено настройками графики (`set_quality`).
+    quality: RenderQuality,
     /// Доля разрешения экрана для кадра мира (`set_render_scale`).
     render_scale: f32,
     /// «Разрешение 3D: авто» — доля подбирается по времени GPU (`set_auto_render_scale`).
     dynamic_resolution: Option<DynamicResolution>,
     /// Объёмные облака; без них — плоский слой `clouds`.
     cloud_volume: CloudVolume,
-    volumetric_clouds: bool,
-    /// Цветокоррекция в финальном проходе.
-    color_grading: bool,
-    /// Растительность качается на ветру (`set_wind`).
-    wind: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -763,13 +790,10 @@ impl Renderer {
             scene,
             ssao,
             hzb,
-            ssao_enabled: true,
+            quality: RenderQuality::default(),
             render_scale: 1.0,
             dynamic_resolution: None,
             cloud_volume,
-            volumetric_clouds: true,
-            color_grading: true,
-            wind: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -839,11 +863,13 @@ impl Renderer {
         }
     }
 
-    /// «Разрешение 3D» из настроек: ручная доля или «авто».
-    pub fn apply_render_scale(&mut self, settings: &crate::settings::Settings) {
-        self.set_auto_render_scale(settings.auto_render_scale);
-        if !settings.auto_render_scale {
-            self.set_render_scale(settings.render_scale_fraction());
+    /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
+    pub fn set_quality(&mut self, quality: RenderQuality) {
+        self.quality = quality;
+        self.post.antialiasing = quality.antialiasing;
+        self.set_auto_render_scale(quality.render_scale.is_none());
+        if let Some(scale) = quality.render_scale {
+            self.set_render_scale(scale);
         }
     }
 
@@ -1002,31 +1028,6 @@ impl Renderer {
                 &self.cloud_volume,
             );
         }
-    }
-
-    /// Качание растительности на ветру (настройка «Эффекты»).
-    pub fn set_wind(&mut self, enabled: bool) {
-        self.wind = enabled;
-    }
-
-    /// Объёмные облака с тенями на земле или прежний плоский слой.
-    pub fn set_volumetric_clouds(&mut self, enabled: bool) {
-        self.volumetric_clouds = enabled;
-    }
-
-    /// Сглаживание краёв FXAA после тональной кривой (до интерфейса).
-    pub fn set_antialiasing(&mut self, enabled: bool) {
-        self.post.antialiasing = enabled;
-    }
-
-    /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
-    pub fn set_color_grading(&mut self, enabled: bool) {
-        self.color_grading = enabled;
-    }
-
-    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
-    pub fn set_ssao(&mut self, enabled: bool) {
-        self.ssao_enabled = enabled;
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {
