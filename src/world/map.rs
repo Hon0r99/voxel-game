@@ -47,6 +47,8 @@ fn base_color(sample: &SurfaceSample) -> [f32; 3] {
         BlockId::GRAVEL => [130.0, 122.0, 118.0],
         BlockId::PACKED_ICE | BlockId::ICE => [170.0, 200.0, 245.0],
         BlockId::BASALT => [70.0, 70.0, 76.0],
+        BlockId::LAVA => [230.0, 100.0, 20.0],
+        BlockId::OBSIDIAN => [30.0, 22.0, 42.0],
         BlockId::MUD => [80.0, 72.0, 64.0],
         BlockId::CLAY => [160.0, 166.0, 180.0],
         _ => [120.0, 110.0, 90.0],

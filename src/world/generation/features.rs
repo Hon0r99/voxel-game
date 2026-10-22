@@ -736,6 +736,9 @@ impl TerrainGenerator {
         }
         // Доли куста, валуна и ствола; листва куста и древесина ствола — по биому.
         let biome = self.info_from(x, z, relief, 0.0).biome;
+        if biome == Biome::Volcanic {
+            return self.volcanic_decor(IVec3::new(x, 0, z), relief, hash, roll);
+        }
         let (bush, boulder, log, leaves, wood) = match biome {
             Biome::Forest => (0.15, 0.04, 0.08, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
             Biome::BirchForest => (
@@ -856,6 +859,61 @@ impl TerrainGenerator {
             }
         }
         Some(blueprint)
+    }
+
+    /// Декор вулканического нагорья: пучок базальтовых столбов или глыба обсидиана с
+    /// базальтом. Не на лаве и не под водой.
+    fn volcanic_decor(
+        &self,
+        at: IVec3,
+        relief: super::terrain::Relief,
+        hash: u64,
+        roll: f32,
+    ) -> Option<Blueprint> {
+        if roll >= 0.45 {
+            return None;
+        }
+        let info = self.column_info_with(at.x, at.z, relief);
+        if info.height < info.water {
+            return None;
+        }
+        let ground = IVec3::new(at.x, info.height, at.z);
+        let mut rng = SplitMix64(hash);
+        let mut blueprint = Blueprint::default();
+        if roll < 0.35 {
+            // Столбы разной высоты вплотную друг к другу, каждый — от своей земли.
+            let count = 3 + rng.next() % 5;
+            for _ in 0..count {
+                let dx = (rng.next() % 5) as i32 - 2;
+                let dz = (rng.next() % 5) as i32 - 2;
+                let (height, _, water) = self.terrain(at.x + dx, at.z + dz);
+                if height < water {
+                    continue;
+                }
+                let tall = 2 + (rng.next() % 6) as i32;
+                for dy in 1..=tall {
+                    blueprint
+                        .wood
+                        .push((IVec3::new(at.x + dx, height + dy, at.z + dz), BlockId::BASALT));
+                }
+            }
+        } else {
+            let radius = 1.0 + (rng.next() % 100) as f32 / 160.0;
+            push_blob(
+                &mut blueprint.wood,
+                ground,
+                radius,
+                radius,
+                BlockId::OBSIDIAN,
+                hash,
+            );
+            for (_, block) in blueprint.wood.iter_mut() {
+                if rng.next().is_multiple_of(3) {
+                    *block = BlockId::BASALT;
+                }
+            }
+        }
+        (!blueprint.wood.is_empty()).then_some(blueprint)
     }
 
     /// Деревья с основанием в прямоугольнике `[min, max)` (блоки x, z) — упрощённо, для

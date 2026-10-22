@@ -268,6 +268,8 @@ pub(super) struct BiomeInput {
     pub water: i32,
     pub slope: f32,
     pub overhang: f32,
+    /// Озеро залито лавой.
+    pub lava: bool,
     pub climate: Climate,
 }
 
@@ -301,6 +303,10 @@ impl TerrainGenerator {
             } else {
                 Biome::Ocean
             };
+        }
+        // Лавовое озеро и его берег — вулканическое нагорье.
+        if input.lava && height <= water + 2 {
+            return Biome::Volcanic;
         }
         // Берег моря и озёр; у рек трава подходит к самой воде.
         if height <= water + 1 + (detail * 1.5).round() as i32 && !river {
@@ -398,6 +404,7 @@ impl TerrainGenerator {
         if height < water {
             return match biome {
                 Biome::Swamp => Surface::Mud,
+                Biome::Volcanic => Surface::Basalt,
                 Biome::Ocean | Biome::DeepOcean | Biome::FrozenOcean => Surface::Seabed,
                 _ => Surface::Riverbed,
             };
@@ -464,6 +471,19 @@ impl TerrainGenerator {
             }
             Surface::RedSand if depth <= 1 => BlockId::RED_SAND,
             Surface::RedSand | Surface::Terracotta if pos.y > SEA_LEVEL - 10 => self.band(pos),
+            // Пепел (гравий) и застывшие потоки (обсидиан) пятнами по базальту.
+            Surface::Basalt if depth == 0 => {
+                let ash = self
+                    .details
+                    .noise2(x as f32 / 13.0 + 300.0, z as f32 / 13.0);
+                if ash > 0.4 {
+                    BlockId::GRAVEL
+                } else if ash < -0.55 {
+                    BlockId::OBSIDIAN
+                } else {
+                    BlockId::BASALT
+                }
+            }
             Surface::Basalt if depth <= 12 => BlockId::BASALT,
             Surface::PackedIce if depth <= 4 => BlockId::PACKED_ICE,
             Surface::Gravel if depth <= 2 => BlockId::GRAVEL,

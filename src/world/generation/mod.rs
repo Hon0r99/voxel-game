@@ -115,6 +115,8 @@ struct ColumnInfo {
     surface: Surface,
     /// Вода сверху замёрзла (лёд на уровне `water`).
     frozen: bool,
+    /// Вместо воды — лава (лавовое озеро).
+    lava: bool,
     /// Влажность климата — густота леса.
     humidity: f32,
     /// Температура — пальмы на тёплых пляжах.
@@ -280,6 +282,18 @@ impl TerrainGenerator {
             };
         }
         let info = self.column_info(x, z);
+        // Лавовое озеро вдали — лава вместо воды: верх на её уровне.
+        if info.lava && info.height < info.water {
+            return SurfaceSample {
+                height: info.water,
+                slab: false,
+                top: BlockId::LAVA,
+                below: BlockId::BASALT,
+                deep: BlockId::BASALT,
+                canopy: None,
+                water: WORLD_MIN_Y,
+            };
+        }
         let layer = |depth: i32| {
             self.ground_block(IVec3::new(x, info.height - depth, z), depth, info.surface)
         };
@@ -326,6 +340,7 @@ impl TerrainGenerator {
             water,
             slope,
             overhang: relief.overhang,
+            lava: relief.lava,
             climate: relief.climate,
         };
         let biome = self.biome(x, z, &input);
@@ -342,6 +357,7 @@ impl TerrainGenerator {
             biome,
             surface: self.surface(x, z, biome, &input),
             frozen,
+            lava: relief.lava,
             humidity: relief.climate.humidity,
             temperature: relief.climate.temperature,
         }
@@ -490,7 +506,12 @@ impl TerrainGenerator {
                     if y == info.water && info.frozen {
                         column.set_local(lx, y, lz, BlockId::ICE);
                     } else if y <= info.water {
-                        column.set_local(lx, y, lz, BlockId::WATER);
+                        let liquid = if info.lava {
+                            BlockId::LAVA
+                        } else {
+                            BlockId::WATER
+                        };
+                        column.set_local(lx, y, lz, liquid);
                     }
                     continue;
                 }
