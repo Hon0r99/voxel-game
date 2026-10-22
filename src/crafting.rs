@@ -108,6 +108,9 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::TORCH,
                 4,
             ),
+            // Светящиеся метки для шахт: смола или костная мука с углём.
+            shapeless(&[Item(ItemId::RESIN), Item(ItemId::COAL)], ItemId::GLOW_MARK, 4),
+            shapeless(&[Item(ItemId::BONE_MEAL), Item(ItemId::COAL)], ItemId::GLOW_MARK, 2),
             // Глина болот и рек: комки — обратно в блок, обожжённые — кирпичи.
             shaped(&["CC", "CC"], &[('C', Item(ItemId::CLAY_BALL))], ItemId::CLAY, 1),
             shaped(&["BB", "BB"], &[('B', Item(ItemId::BRICK))], ItemId::BRICKS, 1),
@@ -447,6 +450,18 @@ mod tests {
             grid3([Some(ItemId::BONE_BLOCK), N, N, N, N, N, N, N, N]),
             Some(ItemStack::new(ItemId::BONE_MEAL, 9))
         );
+        // Светящиеся метки: смола или мука с углём; метка светит, но слабее факела.
+        let coal = Some(ItemId::COAL);
+        assert_eq!(
+            grid3([Some(ItemId::RESIN), coal, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::GLOW_MARK, 4))
+        );
+        assert_eq!(
+            grid3([N, N, N, coal, Some(ItemId::BONE_MEAL), N, N, N, N]),
+            Some(ItemStack::new(ItemId::GLOW_MARK, 2))
+        );
+        let mark = crate::world::block::BlockId::GLOW_MARK.def();
+        assert!(mark.light_emission > 0 && mark.light_emission < 14);
         // Черника — еда и пирог.
         let berry = Some(ItemId::BLUEBERRIES);
         let wheat = Some(ItemId::WHEAT);

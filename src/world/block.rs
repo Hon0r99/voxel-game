@@ -271,11 +271,12 @@ pub enum TextureId {
     PathTop,
     RawDuck,
     CookedDuck,
+    GlowMark,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 190] = [
+    pub const ALL: [TextureId; 191] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -466,6 +467,7 @@ impl TextureId {
         TextureId::PathTop,
         TextureId::RawDuck,
         TextureId::CookedDuck,
+        TextureId::GlowMark,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -546,6 +548,7 @@ impl TextureId {
                 | DoorUpper
                 | BerryBush
                 | BerryBushRipe
+                | GlowMark
         )
     }
 }
@@ -724,6 +727,8 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     DIRT_PATH = 193,
     /// Лужа после ливня: тонкий слой воды на земле, высыхает без дождя.
     PUDDLE = 194,
+    /// Светящаяся метка: комочек на полу — отметить путь в шахте.
+    GLOW_MARK = 195,
 });
 
 impl BlockId {
@@ -1911,6 +1916,14 @@ impl BlockDef {
         }
     }
 
+    /// Светящаяся метка: комочек на полу светит слабее факела, ломается сразу.
+    const fn glow_mark() -> Self {
+        let mut def = Self::ground_parts("Светящаяся метка", TextureId::GlowMark, &GLOW_MARK_PARTS)
+            .sound(Material::Stone);
+        def.light_emission = GLOW_MARK_LIGHT;
+        def
+    }
+
     /// Лужа: слой воды 1/16 на земле — рисуется с водой, сквозь неё ходят, установка блока
     /// её вытесняет; не жидкость (не течёт).
     const fn puddle() -> Self {
@@ -2124,7 +2137,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 195] = [
+static BLOCKS: [BlockDef; 196] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2531,6 +2544,7 @@ static BLOCKS: [BlockDef; 195] = [
         .drops(Loot::item(ItemId::DIRT))
         .surface(1.0, ROAD_SPEED),
     BlockDef::puddle(),
+    BlockDef::glow_mark(),
 ];
 
 /// Фонарь на полу: корпус и крышка.
@@ -2551,6 +2565,9 @@ const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {
 }
 
 /// Три плоских камешка разного размера.
+/// Светящаяся метка — комочек посреди клетки; светит так.
+const GLOW_MARK_PARTS: [Cuboid; 1] = [part([6, 0, 6], [10, 3, 10])];
+const GLOW_MARK_LIGHT: u8 = 10;
 const PEBBLE_PARTS: [Cuboid; 3] = [
     part([3, 0, 4], [7, 2, 8]),
     part([9, 0, 9], [12, 1, 13]),

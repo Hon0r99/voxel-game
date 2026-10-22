@@ -237,7 +237,7 @@ R — следующая погода — команды серверу (`Action
   его `Biome::haze()` — цель; текущая дымка экспоненциально догоняет цель (несколько секунд).
   Там же — `Biome::precipitation()` для осадков у игрока ([weather.md](weather.md)).
 - `Atmosphere`: цвет неба × цвет дымки, `daylight`, `time`, `sun_angle`, `underwater`,
-  `haze_density`, `held_light` (свечение блока в руке). См.
+  `haze_density`, `held_light` (свечение блока в руке), `held_falloff` (фонарь светит дальше). См.
   [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
 
 ## Карта мира

@@ -319,7 +319,8 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::Bone
         | TextureId::BoneMeal
         | TextureId::Blueberries
-        | TextureId::BerryPie => biome_item(texture, x * 16 / size, y * 16 / size),
+        | TextureId::BerryPie
+        | TextureId::GlowMark => biome_item(texture, x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -774,6 +775,7 @@ fn biome_item(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         TextureId::Bone => (&BONE, [225, 215, 185]),
         TextureId::BoneMeal => (&PILE, [235, 235, 225]),
         TextureId::Blueberries => (&BERRIES, [55, 65, 150]),
+        TextureId::GlowMark => (&LUMP, [250, 200, 80]),
         _ => {
             // Пирог: корка по краю, черничная начинка сверху.
             let crust = shaded_mask(&PIE, x, y, [200, 140, 70], 3200);

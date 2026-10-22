@@ -195,6 +195,8 @@ fn source(texture: TextureId) -> Option<Source> {
         // Утятина светлее свинины.
         RawDuck => tinted("raw_porkchop.png", [1.05, 0.95, 0.85]),
         CookedDuck => tinted("cooked_porkchop.png", [1.1, 1.0, 0.85]),
+        // Метка — комок глины, тонированный в янтарный свет.
+        GlowMark => tinted("clay_ball.png", [1.8, 1.3, 0.35]),
         // Спальника тоже — процедурный скатанный рулон.
         Bedroll => None,
         // Особое снаряжение — процедурные силуэты.

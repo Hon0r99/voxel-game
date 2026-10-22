@@ -116,6 +116,8 @@ const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 const SPRINT_SPEED: f32 = 5.0;
 /// Половина длины следа ноги на снегу и песке.
 const PRINT_SIZE: f32 = 0.13;
+/// Фонарь в руке слабеет на столько уровней за блок — светит на ~25 блоков, факел — на 14.
+const LANTERN_FALLOFF: f32 = 0.6;
 
 /// Какая нога ступила при этой фазе ходьбы: левая (−1) на чётном полупериоде, правая (1).
 fn foot_side(walk_phase: f32) -> f32 {
@@ -1247,6 +1249,16 @@ impl State {
             .map_or(0, |block| block.def().light_emission)
     }
 
+    /// Ослабление света в руке за блок: фонарь в руке светит дальше факела.
+    fn held_falloff(&self) -> f32 {
+        let lantern = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .is_some_and(|stack| stack.item == ItemId::LANTERN);
+        if lantern { LANTERN_FALLOFF } else { 1.0 }
+    }
+
     /// Дымка биома под камерой: раз в полсекунды берётся биом, к его дымке текущая плавно
     /// подтягивается за несколько секунд — на границе биомов без скачка.
     fn update_haze(&mut self, dt: f32) {
@@ -1478,6 +1490,7 @@ impl State {
             // В дождь туман ближе; в туманное утро — ещё ближе в низинах.
             haze_density: haze_density * (1.0 - 0.4 * overcast) * (1.0 - 0.8 * self.mist()),
             held_light: self.held_light(),
+            held_falloff: self.held_falloff(),
             overcast,
             wetness: self.weather_view.wetness(),
             rain: self.weather_view.rain(),

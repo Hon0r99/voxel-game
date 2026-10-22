@@ -213,7 +213,7 @@ impl Renderer {
             tint_rect: self.biome_tint.rect(),
             shadow_cascades: cascade_matrices.map(|matrix| matrix.to_cols_array_2d()),
             shadow_radii: CASCADE_RADII,
-            held_light: [atmosphere.held_light as f32, 0.0, 0.0, 0.0],
+            held_light: [atmosphere.held_light as f32, atmosphere.held_falloff, 0.0, 0.0],
             lod_view: [f32::from(u8::from(self.lod_highlight)), 0.0, 0.0, 0.0],
             weather: [
                 atmosphere.wetness,

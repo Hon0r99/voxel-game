@@ -126,6 +126,9 @@ pub struct Atmosphere {
     /// Свет предмета в руке игрока (уровень 0–15, как у блока): факел освещает пещеру
     /// вокруг камеры.
     pub held_light: u8,
+    /// На сколько уровней свет в руке слабеет за блок: 1 — как у блоков, у фонаря меньше —
+    /// он светит дальше факела.
+    pub held_falloff: f32,
     /// Облачность непогоды (0 — ясно, 1 — ливень): гасит прямой свет, солнце и звёзды,
     /// сгущает облака.
     pub overcast: f32,
@@ -148,6 +151,7 @@ impl Default for Atmosphere {
             water_surface: 0.0,
             haze_density: 1.0,
             held_light: 0,
+            held_falloff: 1.0,
             overcast: 0.0,
             wetness: 0.0,
             rain: 0.0,
@@ -262,12 +266,13 @@ impl DebugView {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
-const EMISSIVE_TEXTURES: [TextureId; 5] = [
+const EMISSIVE_TEXTURES: [TextureId; 6] = [
     TextureId::Lava,
     TextureId::Torch,
     TextureId::FurnaceFrontLit,
     TextureId::CampfireFlame,
     TextureId::Lantern,
+    TextureId::GlowMark,
 ];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
