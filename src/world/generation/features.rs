@@ -783,6 +783,9 @@ impl TerrainGenerator {
             Biome::AlpineMeadow | Biome::Crags | Biome::StonyShore => {
                 (0.0, 0.15, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
             }
+            Biome::StonyPeaks | Biome::SnowySlopes | Biome::FrozenPeaks => {
+                (0.0, 0.1, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
             Biome::SnowyPlains => (0.0, 0.05, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
             _ => return None,
         };
@@ -822,6 +825,8 @@ impl TerrainGenerator {
                 Biome::Taiga | Biome::SnowyTaiga | Biome::DarkForest | Biome::Forest
             );
             let block = match rng.next() % 3 {
+                // На ледяных пиках — глыбы плотного льда.
+                _ if biome == Biome::FrozenPeaks => BlockId::PACKED_ICE,
                 0 if mossy => BlockId::MOSSY_COBBLESTONE,
                 0 => BlockId::COBBLESTONE,
                 1 => BlockId::ANDESITE,

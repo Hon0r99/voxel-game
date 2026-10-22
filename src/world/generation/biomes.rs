@@ -239,6 +239,10 @@ pub(super) const SOIL_DEPTH: i32 = 3;
 const SANDSTONE_DEPTH: i32 = 4;
 /// Ниже этой высоты (с разбросом в 8 блоков) камень — глубинный сланец.
 const DEEPSLATE_LEVEL: i32 = 0;
+/// Толщина слоя пород на голой скале.
+const STRATUM: f32 = 4.0;
+/// Сколько блоков от воздуха голая скала сложена слоями пород.
+const STRATA_DEPTH: i32 = 3;
 
 /// Полосы терракоты бесплодных земель снизу вверх; повторяются по высоте.
 const BANDS: [BlockId; 18] = [
@@ -447,6 +451,13 @@ impl TerrainGenerator {
         if slope >= CLIFF_GRADIENT + wobble || height >= STONE_LEVEL + jitter {
             return Surface::Rock;
         }
+        // Осыпи: на крутых горных склонах под скалами — гравий пятнами.
+        if height >= MOUNTAIN_LEVEL - 25 + jitter
+            && slope >= CLIFF_GRADIENT - 0.45 + wobble
+            && self.details.noise2(x as f32 / 17.0 + 40.0, z as f32 / 17.0) > 0.1
+        {
+            return Surface::Gravel;
+        }
         match biome {
             Biome::Savanna => Surface::DryGrass,
             Biome::Taiga => Surface::Podzol,
@@ -487,6 +498,7 @@ impl TerrainGenerator {
             Surface::Basalt if depth <= 12 => BlockId::BASALT,
             Surface::PackedIce if depth <= 4 => BlockId::PACKED_ICE,
             Surface::Gravel if depth <= 2 => BlockId::GRAVEL,
+            Surface::Rock if depth <= STRATA_DEPTH => self.stratum(pos),
             Surface::Mud if depth <= 2 => BlockId::MUD,
             Surface::Mud if depth <= SOIL_DEPTH + 1 => BlockId::DIRT,
             _ if depth > SOIL_DEPTH => self.stone(pos),
@@ -601,6 +613,22 @@ impl TerrainGenerator {
             BlockId::DEEPSLATE
         } else {
             BlockId::STONE
+        }
+    }
+
+    /// Порода слоя голой скалы на высоте `y`: слои по `STRATUM` блоков, одни и те же по
+    /// всему миру, слегка волнистые, — на обрывах видны полосы андезита, гранита, диорита.
+    fn stratum(&self, pos: IVec3) -> BlockId {
+        let wave = 3.0
+            * self
+                .details
+                .noise2(pos.x as f32 / 60.0 + 17.0, pos.z as f32 / 60.0);
+        let layer = ((pos.y as f32 + wave) / STRATUM).floor() as i32;
+        match hash2(self.seed ^ 0x57a7, layer, 0) % 10 {
+            0..=4 => self.stone(pos),
+            5..=7 => BlockId::ANDESITE,
+            8 => BlockId::GRANITE,
+            _ => BlockId::DIORITE,
         }
     }
 

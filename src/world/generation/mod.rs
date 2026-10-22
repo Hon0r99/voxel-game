@@ -761,6 +761,30 @@ mod tests {
         assert!((10..columns / 20).contains(&clutter), "{counts:?}");
     }
 
+    /// На голой скале гор — слои пород, на крутых горных склонах — осыпи гравия.
+    #[test]
+    fn mountains_have_rock_strata_and_scree() {
+        let generator = TerrainGenerator::new(42);
+        let mut tops: HashMap<BlockId, usize> = HashMap::new();
+        for z in (-6000..6000).step_by(41) {
+            for x in (-6000..6000).step_by(41) {
+                let sample = generator.surface_sample(x, z);
+                if sample.height >= MOUNTAIN_LEVEL {
+                    *tops.entry(sample.top).or_default() += 1;
+                }
+            }
+        }
+        for block in [
+            BlockId::STONE,
+            BlockId::ANDESITE,
+            BlockId::GRANITE,
+            BlockId::DIORITE,
+            BlockId::GRAVEL,
+        ] {
+            assert!(tops.get(&block).copied().unwrap_or(0) > 10, "{block:?}: {tops:?}");
+        }
+    }
+
     #[test]
     fn different_seeds_generate_different_terrain() {
         let a = TerrainGenerator::new(1);
