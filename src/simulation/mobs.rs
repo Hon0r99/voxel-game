@@ -25,14 +25,12 @@ const HURT_TIME: f32 = 0.5;
 /// Сколько секунд погибший моб лежит на боку, прежде чем исчезнуть облачком.
 pub const DEATH_TIME: f32 = 1.0;
 const ATTACK_COOLDOWN: f32 = 1.0;
-const ZOMBIE_DAMAGE: f32 = 3.0;
-const ZOMBIE_SIGHT: f32 = 24.0;
-const ZOMBIE_REACH: f32 = 1.3;
 /// Дальше этого расстояния от игрока мобы исчезают.
 const DESPAWN_DISTANCE: f32 = 96.0;
 /// Мирных животных всех видов вместе.
 const MAX_ANIMALS: usize = 12;
-const MAX_ZOMBIES: usize = 12;
+/// Враждебных всех видов вместе.
+const MAX_MONSTERS: usize = 12;
 /// Мобы появляются на кольце вокруг игрока: не на глазах и не за пределами загруженного мира.
 const SPAWN_MIN_DISTANCE: i32 = 24;
 const SPAWN_MAX_DISTANCE: i32 = 56;
@@ -53,6 +51,8 @@ const BREED_DISTANCE: f32 = 1.4;
 /// Сколько секунд моб горит после касания огня.
 const BURN_TIME: f32 = 3.0;
 
+/// Вид моба: индекс в `MOBS`. В сохранениях и сети — имя варианта (`serde`), поэтому новые
+/// виды можно добавлять в любое место, а варианты не переименовываются.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
     Pig,
@@ -61,81 +61,154 @@ pub enum MobKind {
     Zombie,
 }
 
+/// Как вид себя ведёт: ИИ, кормление, предел и правило появления.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Behavior {
+    /// Мирное животное: появляется на траве днём, бродит, убегает от удара, ест пшеницу,
+    /// размножается.
+    Animal,
+    /// Враждебный: появляется в темноте, идёт к ближайшему игроку по пути и бьёт.
+    Hostile {
+        /// Урон за удар.
+        damage: f32,
+        /// Дальше этого игрока не замечает.
+        sight: f32,
+        /// С какого расстояния по горизонтали достаёт ударом.
+        reach: f32,
+        /// Горит под открытым небом днём.
+        burns_in_daylight: bool,
+    },
+}
+
+/// Добыча с убитого: от `min` до `max` штук (ноль — ничего).
+#[derive(Clone, Copy, Debug)]
+pub struct Drop {
+    pub item: ItemId,
+    pub min: u8,
+    pub max: u8,
+}
+
+const fn drop(item: ItemId, min: u8, max: u8) -> Drop {
+    Drop { item, min, max }
+}
+
+/// Свойства вида моба.
+#[derive(Debug)]
+pub struct MobDef {
+    /// Имя в старых сохранениях (`mobs.txt`).
+    pub name: &'static str,
+    /// Полуширина и высота тела.
+    pub size: (f32, f32),
+    pub max_health: f32,
+    /// Скорость ходьбы, блоков в секунду (в панике — вдвое больше).
+    pub speed: f32,
+    pub behavior: Behavior,
+    /// Добыча по порядку: каждая строка — независимо.
+    pub drops: &'static [Drop],
+}
+
+/// Свойства видов по порядку `MobKind`.
+static MOBS: [MobDef; MobKind::ALL.len()] = [
+    MobDef {
+        name: "pig",
+        size: (0.45, 0.9),
+        max_health: 10.0,
+        speed: 2.0,
+        behavior: Behavior::Animal,
+        drops: &[drop(ItemId::RAW_PORKCHOP, 1, 3)],
+    },
+    MobDef {
+        name: "sheep",
+        size: (0.45, 1.3),
+        max_health: 8.0,
+        speed: 2.0,
+        behavior: Behavior::Animal,
+        drops: &[drop(ItemId::WOOL, 1, 1), drop(ItemId::RAW_MUTTON, 1, 2)],
+    },
+    MobDef {
+        name: "cow",
+        size: (0.45, 1.4),
+        max_health: 10.0,
+        speed: 2.0,
+        behavior: Behavior::Animal,
+        drops: &[drop(ItemId::RAW_BEEF, 1, 3), drop(ItemId::LEATHER, 0, 2)],
+    },
+    MobDef {
+        name: "zombie",
+        size: (0.3, 1.9),
+        max_health: 20.0,
+        speed: 3.0,
+        behavior: Behavior::Hostile {
+            damage: 3.0,
+            sight: 24.0,
+            reach: 1.3,
+            burns_in_daylight: true,
+        },
+        drops: &[drop(ItemId::ROTTEN_FLESH, 0, 2)],
+    },
+];
+
 impl MobKind {
+    /// Все виды по порядку `MOBS`.
+    pub const ALL: [MobKind; 4] = [Self::Pig, Self::Sheep, Self::Cow, Self::Zombie];
+
+    pub fn def(self) -> &'static MobDef {
+        &MOBS[self as usize]
+    }
+
     /// Мирные животные: бродят по траве и убегают от удара.
     pub fn is_passive(self) -> bool {
-        self != Self::Zombie
+        self.def().behavior == Behavior::Animal
     }
 
     /// Полуширина и высота тела.
     pub fn size(self) -> (f32, f32) {
-        match self {
-            Self::Pig => (0.45, 0.9),
-            Self::Sheep => (0.45, 1.3),
-            Self::Cow => (0.45, 1.4),
-            Self::Zombie => (0.3, 1.9),
-        }
+        self.def().size
     }
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Pig => "pig",
-            Self::Sheep => "sheep",
-            Self::Cow => "cow",
-            Self::Zombie => "zombie",
-        }
-    }
-
-    /// Вид по имени (`name`) — для старых сохранений.
+    /// Вид по имени из старых сохранений.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Pig, Self::Sheep, Self::Cow, Self::Zombie]
-            .into_iter()
-            .find(|kind| kind.name() == name)
+        Self::ALL.into_iter().find(|kind| kind.def().name == name)
     }
 
     fn max_health(self) -> f32 {
-        match self {
-            Self::Pig | Self::Cow => 10.0,
-            Self::Sheep => 8.0,
-            Self::Zombie => 20.0,
-        }
+        self.def().max_health
     }
 
-    fn speed(self) -> f32 {
-        match self {
-            Self::Pig | Self::Sheep | Self::Cow => 2.0,
-            Self::Zombie => 3.0,
-        }
-    }
-
-    /// Добыча с убитого: мясо 1–3 (баранины 1–2) и шерсть; с коровы ещё 0–2 кожи, с зомби —
-    /// 0–2 гнилой плоти.
+    /// Добыча с убитого по `MobDef::drops`: случайное число для каждой строки, кроме
+    /// постоянных (`min == max`).
     fn drops(self, rng: &mut SplitMix64) -> Vec<ItemStack> {
-        match self {
-            Self::Pig => vec![ItemStack::new(
-                ItemId::RAW_PORKCHOP,
-                1 + (rng.next() % 3) as u8,
-            )],
-            Self::Sheep => vec![
-                ItemStack::new(ItemId::WOOL, 1),
-                ItemStack::new(ItemId::RAW_MUTTON, 1 + (rng.next() % 2) as u8),
-            ],
-            Self::Cow => {
-                let beef = ItemStack::new(ItemId::RAW_BEEF, 1 + (rng.next() % 3) as u8);
-                let leather = (rng.next() % 3) as u8;
-                std::iter::once(beef)
-                    .chain((leather > 0).then(|| ItemStack::new(ItemId::LEATHER, leather)))
-                    .collect()
-            }
-            Self::Zombie => {
-                let flesh = (rng.next() % 3) as u8;
-                (flesh > 0)
-                    .then(|| ItemStack::new(ItemId::ROTTEN_FLESH, flesh))
-                    .into_iter()
-                    .collect()
-            }
-        }
+        self.def()
+            .drops
+            .iter()
+            .filter_map(|drop| {
+                let span = u64::from(drop.max - drop.min) + 1;
+                let count = if span == 1 {
+                    drop.min
+                } else {
+                    drop.min + (rng.next() % span) as u8
+                };
+                (count > 0).then(|| ItemStack::new(drop.item, count))
+            })
+            .collect()
     }
+}
+
+/// Случайный вид из `kinds` (один — без броска: последовательность случайностей не меняется).
+fn pick(kinds: &[MobKind], rng: &mut SplitMix64) -> Option<MobKind> {
+    match kinds {
+        [] => None,
+        [only] => Some(*only),
+        _ => Some(kinds[(rng.next() % kinds.len() as u64) as usize]),
+    }
+}
+
+/// Виды с поведением, подходящим под `filter`.
+fn kinds_where(filter: impl Fn(Behavior) -> bool) -> Vec<MobKind> {
+    MobKind::ALL
+        .into_iter()
+        .filter(|kind| filter(kind.def().behavior))
+        .collect()
 }
 
 /// Прирученное животное в сохранении (`mobs.json`).
@@ -619,10 +692,6 @@ impl Mobs {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    fn count(&self, kind: MobKind) -> usize {
-        self.list.iter().filter(|mob| mob.kind == kind).count()
-    }
-
     /// Попытка появления моба около игрока `player`; пределы растут с числом игроков.
     fn try_spawn(&mut self, world: &World, player: Vec3, context: MobContext) {
         let around = player.floor().as_ivec3();
@@ -650,7 +719,9 @@ impl Mobs {
             .filter(|mob| mob.kind.is_passive() && !mob.persistent)
             .count();
         if animals < MAX_ANIMALS * players && self.rng.next().is_multiple_of(4) {
-            let kind = [MobKind::Pig, MobKind::Sheep, MobKind::Cow][(self.rng.next() % 3) as usize];
+            let Some(kind) = pick(&kinds_where(|b| b == Behavior::Animal), &mut self.rng) else {
+                return;
+            };
             if let Some(feet) = surface(world, column)
                 && world.block(feet - IVec3::Y) == BlockId::GRASS
                 && light_ready(world, feet)
@@ -664,8 +735,13 @@ impl Mobs {
             return;
         }
 
-        // Зомби — в любой тёмной клетке столбца: ночью на поверхности, днём в пещерах.
-        if self.count(MobKind::Zombie) >= MAX_ZOMBIES * players {
+        // Враждебные — в любой тёмной клетке столбца: ночью на поверхности, днём в пещерах.
+        let monsters = self
+            .list
+            .iter()
+            .filter(|mob| !mob.kind.is_passive())
+            .count();
+        if monsters >= MAX_MONSTERS * players {
             return;
         }
         let y = around.y - 24 + (self.rng.next() % 48) as i32;
@@ -680,8 +756,9 @@ impl Mobs {
         if let Some(feet) = feet
             && light_ready(world, feet)
             && can_spawn_zombie(world.light_at(feet), context.daylight)
+            && let Some(kind) = pick(&kinds_where(|b| b != Behavior::Animal), &mut self.rng)
         {
-            self.add(Mob::new(MobKind::Zombie, center_of(feet)));
+            self.add(Mob::new(kind, center_of(feet)));
         }
     }
 }
@@ -705,26 +782,34 @@ fn think(
     mob.repath -= dt;
     mob.idle -= dt;
 
-    match mob.kind {
-        MobKind::Zombie => {
+    match mob.kind.def().behavior {
+        Behavior::Hostile {
+            damage,
+            sight,
+            reach,
+            burns_in_daylight,
+        } => {
             // На солнце горит: урон без отбрасывания.
             let light = world.light_at((mob.position + Vec3::Y * 1.6).floor().as_ivec3());
-            if lighting::sky_of(light) == lighting::MAX_LIGHT && context.daylight > 0.7 {
+            if burns_in_daylight
+                && lighting::sky_of(light) == lighting::MAX_LIGHT
+                && context.daylight > 0.7
+            {
                 mob.health -= 2.0 * dt;
             }
 
             let target = context
                 .target_near(mob.position)
-                .filter(|(_, target)| target.distance(mob.position) < ZOMBIE_SIGHT);
+                .filter(|(_, target)| target.distance(mob.position) < sight);
             if let Some((player, target)) = target {
-                let reach = target.with_y(0.0).distance(mob.position.with_y(0.0));
-                if reach < ZOMBIE_REACH
+                let distance = target.with_y(0.0).distance(mob.position.with_y(0.0));
+                if distance < reach
                     && (target.y - mob.position.y).abs() < 1.5
                     && mob.attack_cooldown == 0.0
                 {
                     mob.attack_cooldown = ATTACK_COOLDOWN;
                     let direction = (target - mob.position).with_y(0.0).normalize_or_zero();
-                    events.hits.push((player, ZOMBIE_DAMAGE, direction));
+                    events.hits.push((player, damage, direction));
                 }
                 if mob.repath <= 0.0 {
                     mob.repath = 0.5 + (rng.next() % 500) as f32 / 1000.0;
@@ -735,7 +820,7 @@ fn think(
                 wander(mob, world, rng);
             }
         }
-        MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
+        Behavior::Animal => {
             if mob.panic > 0.0 && mob.repath <= 0.0 {
                 mob.repath = 1.0;
                 let goal = random_nearby(mob.feet_cell(), 8, rng);
@@ -769,13 +854,13 @@ fn wander(mob: &mut Mob, world: &World, rng: &mut SplitMix64) {
 }
 
 fn desired_velocity(mob: &mut Mob, context: MobContext) -> Vec2 {
-    let mut speed = mob.kind.speed();
+    let mut speed = mob.kind.def().speed;
     if mob.panic > 0.0 {
         speed *= 2.0;
     }
     let wish = mob.follow_path(speed);
-    // Вплотную к игроку зомби идёт прямо на него: путь кончается в клетке рядом.
-    if mob.kind == MobKind::Zombie
+    // Вплотную к игроку враждебный идёт прямо на него: путь кончается в клетке рядом.
+    if !mob.kind.is_passive()
         && wish == Vec2::ZERO
         && let Some((_, target)) = context.target_near(mob.position)
     {
@@ -1084,6 +1169,21 @@ mod tests {
             assert!(mobs.list.is_empty(), "{block:?}");
             assert_eq!(drops[0].1.item, meat);
         }
+    }
+
+    /// Таблица видов — по порядку `MobKind`, имена различаются.
+    #[test]
+    fn mob_table_follows_kind_order() {
+        for kind in MobKind::ALL {
+            assert_eq!(kind.def().name, format!("{kind:?}").to_lowercase());
+            assert_eq!(MobKind::from_name(kind.def().name), Some(kind));
+            let def = kind.def();
+            assert!(
+                def.drops.iter().all(|drop| drop.min <= drop.max),
+                "{kind:?}"
+            );
+        }
+        assert!(MobKind::Zombie.def().behavior != Behavior::Animal);
     }
 
     #[test]

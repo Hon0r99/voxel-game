@@ -353,6 +353,52 @@ pub struct Idle {
     pub still: f32,
 }
 
+/// Что делает голова моба на месте, когда опущена.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Graze {
+    /// Пасётся: голова к траве.
+    Grass,
+    /// Роется: голова ниже и покачивается.
+    Root,
+    /// Не опускает голову.
+    Never,
+}
+
+/// Модель вида: части, шея (центр поворота головы), как пасётся.
+struct MobModel {
+    parts: &'static [Part],
+    neck: [f32; 3],
+    graze: Graze,
+}
+
+/// Модели видов по порядку `MobKind` (как `MOBS` в `simulation::mobs`).
+static MODELS: [MobModel; MobKind::ALL.len()] = [
+    MobModel {
+        parts: &PIG_PARTS,
+        neck: PIG_NECK,
+        graze: Graze::Root,
+    },
+    MobModel {
+        parts: &SHEEP_PARTS,
+        neck: SHEEP_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &COW_PARTS,
+        neck: COW_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &ZOMBIE_PARTS,
+        neck: ZOMBIE_NECK,
+        graze: Graze::Never,
+    },
+];
+
+fn model(kind: MobKind) -> &'static MobModel {
+    &MODELS[kind as usize]
+}
+
 /// Голова моба на месте (наклон, поворот): оглядывается; овца и корова пасутся, свинья
 /// роется — каждые ~10 с на 2–3 с, со своей фазой по `id`. На ходу — смотрит вперёд.
 fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
@@ -367,11 +413,10 @@ fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
     // Доля цикла 10 с, в которой голова опущена (с плавными краями).
     let cycle = (t / 10.0).fract();
     let down = smooth_window(cycle, 0.6, 0.9);
-    let pitch = match kind {
-        MobKind::Sheep | MobKind::Cow => -0.85 * down,
-        // Свинья роется: голова ниже и покачивается.
-        MobKind::Pig => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
-        MobKind::Zombie => 0.0,
+    let pitch = match model(kind).graze {
+        Graze::Grass => -0.85 * down,
+        Graze::Root => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
+        Graze::Never => 0.0,
     };
     (pitch * calm, look * (1.0 - down) * calm)
 }
@@ -385,12 +430,7 @@ fn smooth_window(x: f32, start: f32, end: f32) -> f32 {
 
 /// Параллелепипеды моба в мире с освещением `brightness`; `idle` — анимация на месте.
 pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<ModelBox>) {
-    let (parts, neck): (&[Part], [f32; 3]) = match mob.kind {
-        MobKind::Pig => (&PIG_PARTS, PIG_NECK),
-        MobKind::Sheep => (&SHEEP_PARTS, SHEEP_NECK),
-        MobKind::Cow => (&COW_PARTS, COW_NECK),
-        MobKind::Zombie => (&ZOMBIE_PARTS, ZOMBIE_NECK),
-    };
+    let MobModel { parts, neck, .. } = model(mob.kind);
     let (pitch, head_yaw) = idle_head(mob.kind, mob.id, idle);
     let pose = Pose {
         position: mob.position,
@@ -399,7 +439,7 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<Model
         scale: mob.scale(),
         walk_phase: mob.walk_phase,
         arm_raise: 0.0,
-        neck: Vec3::from_array(neck),
+        neck: Vec3::from_array(*neck),
         head_yaw,
         fall: death_fall(mob.death),
     };
