@@ -259,6 +259,8 @@ R — следующая погода — команды серверу (`Action
   построек — в самой картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
 - ПКМ по карте (`toggle_map_flag`): флажок ближе `FLAG_PICK` = 5 пикселей картинки
   убирается (`Action::RemoveMark`), иначе ставится новый (`Action::AddMark`) — в любом режиме.
+  Флажок виден и в мире — метка-столб из огоньков над его столбцом
+  ([particles.md](particles.md#симуляция-particles)).
 - Подпись флажка: новый флажок сразу открывает набор (`MapScreen::editing`), Enter над
   флажком (`edit_hovered_flag`) — правка прежней подписи. Пока идёт набор, клавиши идут в
   `map_label_key` (как в чате: буквы с глифом, до `MAX_MARK_LABEL` = 24 символов); Enter —

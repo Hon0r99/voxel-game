@@ -179,6 +179,11 @@ impl ParticleInstance {
                 0.25,
                 light,
             ),
+            // Огонёк метки-столба: золотистый, светится сам, проявляется и тает на концах.
+            ParticleKind::Beacon => {
+                let alpha = (t * 8.0).min(1.0) * (fade * 3.0).min(1.0);
+                Self::dot(position, particle.size, [2.6, 2.0, 0.7, alpha])
+            }
             // Светлячок светится сам и мигает: вспышка раз в ~2 с со своей фазой.
             ParticleKind::Firefly => {
                 let phase = particle.age * 3.1 + position.x * 7.0 + position.z * 3.0;

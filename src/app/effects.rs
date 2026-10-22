@@ -173,6 +173,14 @@ impl State {
                 self.particles.puff(impact + Vec3::Y + offset);
             }
         }
+        let flags: Vec<glam::IVec2> = self
+            .map
+            .marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Flag)
+            .map(|mark| glam::IVec2::new(mark.pos.x, mark.pos.z))
+            .collect();
+        self.particles.emit_beacons(&self.world, camera, &flags, dt);
         self.particles.update(&self.world, camera, dt);
     }
 

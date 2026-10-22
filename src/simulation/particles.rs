@@ -36,6 +36,13 @@ const MAX_FIREFLIES: usize = 40;
 /// В ночь светлячков их во столько раз больше.
 const SWARM_FIREFLIES: f32 = 5.0;
 
+/// Метки-столбы видны над флажками не дальше стольких блоков; огоньков в секунду на столб,
+/// их скорость и жизнь (высота столба — скорость × жизнь).
+const BEACON_RANGE: f32 = 384.0;
+const BEACON_RATE: f32 = 6.0;
+const BEACON_SPEED: f32 = 4.0;
+const BEACON_LIFE: f32 = 10.0;
+
 /// Вид частицы — от него зависят физика и отрисовка.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParticleKind {
@@ -61,6 +68,8 @@ pub enum ParticleKind {
     Hit,
     /// Пузырёк воздуха: всплывает, покачиваясь, и лопается у поверхности воды.
     Bubble,
+    /// Огонёк метки-столба над флажком карты: ровно поднимается и светится сам.
+    Beacon,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +103,7 @@ impl Particle {
             ParticleKind::Heart => (-1.0, 3.0),
             ParticleKind::Hit => (16.0, 0.5),
             ParticleKind::Bubble => (-6.0, 3.0),
+            ParticleKind::Beacon => (0.0, 0.0),
         }
     }
 }
@@ -402,6 +412,38 @@ impl Particles {
         }
     }
 
+    /// Метки-столбы: над поверхностью столбцов `flags` (флажки карты) поднимаются огоньки
+    /// столбом в 40 блоков — флажок видно в мире издалека. Вдали огоньки крупнее, чтобы не
+    /// пропадать меньше пикселя. Столбец без света (не загружен) пропускается.
+    pub fn emit_beacons(&mut self, world: &World, camera: Vec3, flags: &[glam::IVec2], dt: f32) {
+        for flag in flags {
+            let center = glam::Vec2::new(flag.x as f32 + 0.5, flag.y as f32 + 0.5);
+            let distance = center.distance(glam::Vec2::new(camera.x, camera.z));
+            if distance > BEACON_RANGE {
+                continue;
+            }
+            let Some(ground) = world.precipitation_height(flag.x, flag.y) else {
+                continue;
+            };
+            let mut debt = BEACON_RATE * dt;
+            while debt > 0.0 {
+                if self.unit() < debt {
+                    let offset = self.spread() * Vec3::new(0.12, 0.0, 0.12);
+                    let life = BEACON_LIFE * (0.8 + 0.2 * self.unit());
+                    self.push(Particle {
+                        kind: ParticleKind::Beacon,
+                        position: Vec3::new(center.x, ground as f32 + 0.2, center.y) + offset,
+                        velocity: Vec3::Y * BEACON_SPEED,
+                        age: 0.0,
+                        life,
+                        size: 0.08 * (distance / 48.0).max(1.0),
+                    });
+                }
+                debt -= 1.0;
+            }
+        }
+    }
+
     /// Частицы на кадр: источники вокруг камеры, пыль, физика и угасание.
     pub fn update(&mut self, world: &World, camera: Vec3, dt: f32) {
         self.read_emitters(world, camera);
@@ -441,7 +483,8 @@ impl Particles {
                 | ParticleKind::Firefly
                 | ParticleKind::Heart
                 | ParticleKind::Hit
-                | ParticleKind::Bubble => {
+                | ParticleKind::Bubble
+                | ParticleKind::Beacon => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.
@@ -825,6 +868,31 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn flags_rise_as_beacon_columns_above_the_ground() {
+        use crate::world::lighting;
+        let mut world = floor_world();
+        let column = glam::IVec2::ZERO;
+        let light = lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+        world.set_column_light(column, light);
+        let mut particles = Particles::new(2);
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        let flags = [glam::IVec2::new(1, 1), glam::IVec2::new(2000, 0)];
+        for _ in 0..120 {
+            particles.emit_beacons(&world, camera, &flags, 1.0 / 60.0);
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        let beacons: Vec<_> = particles
+            .list
+            .iter()
+            .filter(|p| p.kind == ParticleKind::Beacon)
+            .collect();
+        assert!(beacons.len() > 4, "{}", beacons.len());
+        // Только над ближним флажком, выше земли и поднимаются.
+        assert!(beacons.iter().all(|p| (p.position.x - 1.5).abs() < 0.2 && p.position.y > 61.0));
+        assert!(beacons.iter().any(|p| p.position.y > 66.0));
     }
 
     #[test]
