@@ -256,11 +256,24 @@ pub enum TextureId {
     DivingHelmet,
     ObsidianBoots,
     Glider,
+    // Ресурсы биомов: глина и кирпич, кости, черника, тропа.
+    Bricks,
+    BrickItem,
+    ClayBall,
+    Bone,
+    BoneMeal,
+    BoneBlockSide,
+    BoneBlockTop,
+    BerryBush,
+    BerryBushRipe,
+    Blueberries,
+    BerryPie,
+    PathTop,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 176] = [
+    pub const ALL: [TextureId; 188] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -437,6 +450,18 @@ impl TextureId {
         TextureId::DivingHelmet,
         TextureId::ObsidianBoots,
         TextureId::Glider,
+        TextureId::Bricks,
+        TextureId::BrickItem,
+        TextureId::ClayBall,
+        TextureId::Bone,
+        TextureId::BoneMeal,
+        TextureId::BoneBlockSide,
+        TextureId::BoneBlockTop,
+        TextureId::BerryBush,
+        TextureId::BerryBushRipe,
+        TextureId::Blueberries,
+        TextureId::BerryPie,
+        TextureId::PathTop,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -515,6 +540,8 @@ impl TextureId {
                 | WheatStage7
                 | Ladder
                 | DoorUpper
+                | BerryBush
+                | BerryBushRipe
         )
     }
 }
@@ -682,6 +709,15 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     BARREL = 149,
     /// Застывшая лава-источник под водой; добывается только алмазной киркой.
     OBSIDIAN = 180,
+    BRICKS = 188,
+    BRICK_SLAB = 189,
+    /// Костяной блок — окаменелости в пустынях и бесплодных землях.
+    BONE_BLOCK = 190,
+    /// Черничный куст без ягод (`Stage(0)`); `BERRY_BUSH_RIPE` (`Stage(1)`) — с ягодами.
+    BERRY_BUSH = 191,
+    BERRY_BUSH_RIPE = 192,
+    /// Утоптанная лопатой тропа: по ней ходят быстрее, как по дороге.
+    DIRT_PATH = 193,
 });
 
 impl BlockId {
@@ -879,6 +915,7 @@ impl BlockId {
             BlockId::COBBLESTONE_SLAB => BlockId::COBBLESTONE,
             BlockId::PLANKS_SLAB => BlockId::PLANKS,
             BlockId::SANDSTONE_SLAB => BlockId::SANDSTONE,
+            BlockId::BRICK_SLAB => BlockId::BRICKS,
             _ => return None,
         })
     }
@@ -1382,6 +1419,12 @@ leaves_families!(
     PALM_LEAVES_FAMILY: PALM_LEAVES = 187,
 );
 
+const BERRY_BUSH_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::BERRY_BUSH,
+    props: &[(Prop::Stage, 2)],
+    states: &[BlockId::BERRY_BUSH, BlockId::BERRY_BUSH_RIPE],
+};
+
 const FARMLAND_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::FARMLAND,
     props: &[(Prop::Wet, 2)],
@@ -1485,6 +1528,7 @@ const MINE_WOOD: Mining = axe(2.0);
 const MINE_BRANCH: Mining = axe(0.8);
 const MINE_TERRACOTTA: Mining = pickaxe(1.25, ToolTier::Wood);
 const MINE_LEAVES: Mining = by_hand(0.2);
+const MINE_BRICK: Mining = pickaxe(2.0, ToolTier::Wood);
 
 /// Что выпадает из сломанного блока (в выживании и подходящим инструментом).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1845,6 +1889,22 @@ impl BlockDef {
             .family(&OAK_LEAVES_FAMILY)
     }
 
+    /// Черничный куст: как листва (твёрдый, с просветами, качается), роняет сам себя;
+    /// спелый — ещё и ягоды.
+    const fn berry_bush(ripe: bool) -> Self {
+        let (name, texture) = if ripe {
+            ("Черничный куст с ягодами", TextureId::BerryBushRipe)
+        } else {
+            ("Черничный куст", TextureId::BerryBush)
+        };
+        let def = Self::foliage(name, texture).family(&BERRY_BUSH_FAMILY);
+        if ripe {
+            def.drops_two(Loot::Itself, Loot::items(ItemId::BLUEBERRIES, 1, 2))
+        } else {
+            def.drops(Loot::Itself)
+        }
+    }
+
     /// Растение-«крестик»: не мешает ходить и не задерживает свет, ломается сразу.
     const fn plant(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::base(name).of(Material::Plant, INSTANT);
@@ -2045,7 +2105,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 188] = [
+static BLOCKS: [BlockDef; 194] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2214,7 +2274,9 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::uniform("Андезит", TextureId::Andesite).of(Material::Stone, MINE_STONE),
     BlockDef::uniform("Глубинный сланец", TextureId::Deepslate)
         .of(Material::Stone, pickaxe(3.0, ToolTier::Wood)),
-    BlockDef::uniform("Глина", TextureId::Clay).of(Material::Earth, shovel(0.6)),
+    BlockDef::uniform("Глина", TextureId::Clay)
+        .of(Material::Earth, shovel(0.6))
+        .drops(Loot::items(ItemId::CLAY_BALL, 4, 4)),
     BlockDef::uniform("Терракота", TextureId::Terracotta).of(Material::Stone, MINE_TERRACOTTA),
     BlockDef::uniform("Белая терракота", TextureId::WhiteTerracotta)
         .of(Material::Stone, MINE_TERRACOTTA),
@@ -2429,6 +2491,26 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
         .family(&JUNGLE_LEAVES_FAMILY),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
+    BlockDef::uniform("Кирпичи", TextureId::Bricks).of(Material::Stone, MINE_BRICK),
+    BlockDef::slab(
+        "Полублок кирпича",
+        [TextureId::Bricks; 3],
+        Material::Stone,
+        MINE_BRICK,
+    ),
+    BlockDef::column(
+        "Костяной блок",
+        TextureId::BoneBlockTop,
+        TextureId::BoneBlockSide,
+        TextureId::BoneBlockTop,
+    )
+    .of(Material::Stone, MINE_BRICK),
+    BlockDef::berry_bush(false),
+    BlockDef::berry_bush(true),
+    BlockDef::column("Тропа", TextureId::PathTop, TextureId::Dirt, TextureId::Dirt)
+        .of(Material::Earth, MINE_DIRT)
+        .drops(Loot::item(ItemId::DIRT))
+        .surface(1.0, ROAD_SPEED),
 ];
 
 /// Фонарь на полу: корпус и крышка.

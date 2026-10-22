@@ -343,6 +343,36 @@ impl Server {
             (Some(ItemKind::Bucket(contents)), _) => {
                 return self.use_bucket(player, hit, aim.forward, contents);
             }
+            // Лопата утаптывает тропу из земли и травы (не снизу).
+            (Some(ItemKind::Tool(ToolKind::Shovel, _)), Some((pos, normal))) => {
+                if normal != IVec3::NEG_Y
+                    && let Some(path) = farming::tread_path(&mut self.world, pos)
+                {
+                    if let Some(grass) = path.cut {
+                        self.drop_block_loot(path.soil + IVec3::Y, grass);
+                    }
+                    self.sound_at(
+                        Sound::Place(Material::Earth),
+                        path.soil.as_vec3() + Vec3::splat(0.5),
+                        None,
+                    );
+                    self.wear_held(player, 1);
+                }
+                return;
+            }
+            // Костная мука: пшеница и черника растут, на траве — цветы.
+            (Some(ItemKind::Material), Some((pos, _))) if held == Some(ItemId::BONE_MEAL) => {
+                let roll = self.rng.next();
+                if farming::fertilize(&mut self.world, pos, roll) {
+                    player.gameplay.consume_placed();
+                    self.sound_at(
+                        Sound::Place(Material::Plant),
+                        pos.as_vec3() + Vec3::splat(0.5),
+                        None,
+                    );
+                }
+                return;
+            }
             // Мотыга вспахивает землю (не снизу), семена сажаются на верх пашни.
             (Some(ItemKind::Tool(ToolKind::Hoe, _)), Some((pos, normal))) => {
                 if normal != IVec3::NEG_Y
@@ -417,6 +447,12 @@ impl Server {
                 let block = self.world.block(pos);
                 self.open_container(player, pos, block);
                 player.open_container = Some(pos);
+            }
+            BlockUse::PickBerries => {
+                self.world.set_block(pos, BlockId::BERRY_BUSH);
+                let count = 1 + (self.rng.next() % 2) as u8;
+                self.drop_item(center, ItemStack::new(ItemId::BLUEBERRIES, count), Vec3::Y * 2.0);
+                self.sound_at(Sound::Hit(Material::Plant), center, None);
             }
             BlockUse::CraftingTable => {
                 player.gameplay.open_crafting(3);

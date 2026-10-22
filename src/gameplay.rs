@@ -445,12 +445,14 @@ pub enum BlockUse {
     Container,
     /// Верстак открывает сетку крафта 3×3 (в творческом режиме — нет: на него ставят блоки).
     CraftingTable,
+    /// С черничного куста собираются ягоды; он снова зеленеет (`BERRY_BUSH`).
+    PickBerries,
 }
 
 /// Взаимодействие с блоком `pos` правой кнопкой с предметом `held` в режиме `mode`; `None` —
 /// блок не отвечает, и действует предмет в руке. Одна функция для сервера (выполняет) и
 /// клиента (открывает окна сразу, не ставит блок поверх) — так они не расходятся. Порядок
-/// проверок — приоритет: дверь, люк, костёр, кровать, хранилище, верстак.
+/// проверок — приоритет: дверь, люк, костёр, кровать, хранилище, спелый куст, верстак.
 pub fn block_use(
     world: &World,
     pos: IVec3,
@@ -472,6 +474,9 @@ pub fn block_use(
     }
     if has_container(block) {
         return Some(BlockUse::Container);
+    }
+    if block == BlockId::BERRY_BUSH_RIPE {
+        return Some(BlockUse::PickBerries);
     }
     (block == BlockId::CRAFTING_TABLE && mode != GameMode::Creative)
         .then_some(BlockUse::CraftingTable)
@@ -731,6 +736,13 @@ mod tests {
             Some(BlockUse::CraftingTable)
         );
         assert_eq!(block_use(&world, table, None, GameMode::Creative), None);
+
+        // Со спелого куста собирают ягоды; зелёный не отвечает (на него сыплют муку).
+        let bush = IVec3::new(12, 1, 0);
+        world.set_block(bush, BlockId::BERRY_BUSH_RIPE);
+        assert_eq!(block_use(&world, bush, None, survival), Some(BlockUse::PickBerries));
+        world.set_block(bush, BlockId::BERRY_BUSH);
+        assert_eq!(block_use(&world, bush, Some(ItemId::BONE_MEAL), survival), None);
     }
 
     #[test]

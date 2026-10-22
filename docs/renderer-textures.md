@@ -18,7 +18,7 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 176 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 188 слоёв).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
   на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`
@@ -57,7 +57,9 @@
 торцы изголовья и изножья, иконка `BedItem`; в паке кровать — одна половина в другом стиле),
 кожа, смола, спальник, планер и броня (`Leather`, `Resin`, `Bedroll`, `Glider`,
 `LeatherHelmet..DiamondBoots`, `DivingHelmet`, `ObsidianBoots`: силуэт по маске 16×16 —
-`shaded_mask`). Оленина — тонированная говядина пака.
+`shaded_mask`). Оленина — тонированная говядина пака. Кирпич, глина, кости, костная мука,
+черника и куст — файлы пака (спелый куст — накладка ягод `berry_overlay.png`); тропа —
+тонированная земля; черничного пирога в паке нет — процедурный (`biome_item`).
 Текстуры кровати ориентированы от изголовья — см. `bed_uv` в [world-meshing.md](world-meshing.md).
 
 ## Карты оттенков травы, листвы и воды

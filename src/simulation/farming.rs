@@ -103,6 +103,22 @@ fn clear_above(block: BlockId) -> bool {
 /// Вспахать землю в `pos` или под травой в `pos`, если над землёй пусто или трава —
 /// она срезается. `None` — пахать нельзя.
 pub fn till(world: &mut World, pos: IVec3) -> Option<Tilled> {
+    dig(world, pos, farmland_for)
+}
+
+/// Утоптать лопатой тропу из земли в `pos` (или под травой в `pos`) — как вспашка, но
+/// получается `DIRT_PATH`: по ней ходят быстрее.
+pub fn tread_path(world: &mut World, pos: IVec3) -> Option<Tilled> {
+    dig(world, pos, |_, _| BlockId::DIRT_PATH)
+}
+
+/// Земля в `pos` или под травой в `pos` становится блоком `make(world, soil)`, трава над
+/// ней срезается.
+fn dig(
+    world: &mut World,
+    pos: IVec3,
+    make: impl Fn(&World, IVec3) -> BlockId,
+) -> Option<Tilled> {
     let soil = if tillable(world.block(pos)) {
         pos
     } else {
@@ -116,9 +132,60 @@ pub fn till(world: &mut World, pos: IVec3) -> Option<Tilled> {
     if cut.is_some() {
         world.set_block(soil + IVec3::Y, BlockId::AIR);
     }
-    let farmland = farmland_for(world, soil);
-    world.set_block(soil, farmland);
+    let block = make(world, soil);
+    world.set_block(soil, block);
     Some(Tilled { soil, cut })
+}
+
+/// Сколько стадий пшеницы добавляет костная мука.
+const MEAL_STAGES: u8 = 2;
+/// Костная мука по траве — растения на свободной траве рядом: радиус и сколько попыток.
+const MEAL_REACH: i32 = 2;
+const MEAL_SPROUTS: u32 = 6;
+
+/// Костная мука по блоку `pos`: пшеница подрастает на `MEAL_STAGES` стадии, черничный куст
+/// поспевает, на траве вокруг прорастают трава и цветы. `roll` — случайное число. `true` —
+/// что-то выросло (мука тратится).
+pub fn fertilize(world: &mut World, pos: IVec3, roll: u64) -> bool {
+    let block = world.block(pos);
+    if let Some(stage) = block.wheat_stage() {
+        if stage + 1 >= WHEAT_STAGES {
+            return false;
+        }
+        world.set_block(pos, BlockId::wheat(stage + MEAL_STAGES));
+        return true;
+    }
+    if block == BlockId::BERRY_BUSH {
+        world.set_block(pos, BlockId::BERRY_BUSH_RIPE);
+        return true;
+    }
+    if block != BlockId::GRASS || world.block(pos + IVec3::Y) != BlockId::AIR {
+        return false;
+    }
+    let mut rng = SplitMix64(roll);
+    let side = (2 * MEAL_REACH + 1) as u64;
+    let mut grown = false;
+    for _ in 0..MEAL_SPROUTS {
+        let roll = rng.next();
+        let ground = pos
+            + IVec3::new(
+                (roll % side) as i32 - MEAL_REACH,
+                0,
+                (roll / side % side) as i32 - MEAL_REACH,
+            );
+        if world.block(ground) != BlockId::GRASS || world.block(ground + IVec3::Y) != BlockId::AIR
+        {
+            continue;
+        }
+        let plant = match roll / (side * side) % 8 {
+            0 => BlockId::YELLOW_FLOWER,
+            1 => BlockId::RED_FLOWER,
+            _ => BlockId::TALL_GRASS,
+        };
+        world.set_block(ground + IVec3::Y, plant);
+        grown = true;
+    }
+    grown
 }
 
 /// Посадить `crop` на пашню в `farmland`. `true` — получилось.
@@ -350,6 +417,38 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn shovel_treads_a_path_and_bone_meal_grows_plants() {
+        let mut world = field();
+        let soil = IVec3::new(-5, 0, -5);
+        world.set_block(soil + IVec3::Y, BlockId::TALL_GRASS);
+        let path = tread_path(&mut world, soil + IVec3::Y).expect("тропа");
+        assert_eq!(path.cut, Some(BlockId::TALL_GRASS));
+        assert_eq!(world.block(soil), BlockId::DIRT_PATH);
+        assert!(BlockId::DIRT_PATH.def().walk_speed > 1.0);
+        assert_eq!(tread_path(&mut world, soil), None, "по тропе тропу не утоптать");
+
+        // Пшеница подрастает, спелая — нет; куст поспевает; на траве — растения.
+        let crop = IVec3::new(0, 1, 0);
+        world.set_block(crop, BlockId::wheat(0));
+        assert!(fertilize(&mut world, crop, 1));
+        assert_eq!(world.block(crop).wheat_stage(), Some(2));
+        world.set_block(crop, BlockId::wheat(WHEAT_STAGES - 1));
+        assert!(!fertilize(&mut world, crop, 1));
+        world.set_block(crop, BlockId::BERRY_BUSH);
+        assert!(fertilize(&mut world, crop, 1));
+        assert_eq!(world.block(crop), BlockId::BERRY_BUSH_RIPE);
+        assert!(!fertilize(&mut world, crop, 1));
+        let meadow = IVec3::new(4, 0, 4);
+        assert!(fertilize(&mut world, meadow, 7));
+        let sprouted = (-2..=2)
+            .flat_map(|dx| (-2..=2).map(move |dz| meadow + IVec3::new(dx, 1, dz)))
+            .filter(|pos| world.block(*pos) != BlockId::AIR)
+            .count();
+        assert!(sprouted > 0);
+        assert!(!fertilize(&mut world, IVec3::new(4, 5, 4), 7), "по воздуху");
     }
 
     #[test]

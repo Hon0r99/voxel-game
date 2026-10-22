@@ -321,6 +321,7 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     COBBLESTONE_SLAB = 62,
     PLANKS_SLAB = 63,
     SANDSTONE_SLAB = 64,
+    CLAY = 69,
     ACACIA_LOG = 83,
     DARK_OAK_LOG = 84,
     JUNGLE_LOG = 85,
@@ -355,6 +356,18 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     DIVING_HELMET = 141,
     OBSIDIAN_BOOTS = 142,
     GLIDER = 143,
+    CLAY_BALL = 144,
+    BRICK = 145,
+    BRICKS = 146,
+    BRICK_SLAB = 147,
+    BONE = 148,
+    /// Костная мука: ускоряет рост пшеницы, черники, травы и цветов.
+    BONE_MEAL = 149,
+    BONE_BLOCK = 150,
+    BERRY_BUSH = 151,
+    BLUEBERRIES = 152,
+    BERRY_PIE = 153,
+    DIRT_PATH = 154,
 });
 
 impl ItemId {
@@ -443,7 +456,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 144] = [
+static ITEMS: [ItemDef; 155] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -779,6 +792,17 @@ static ITEMS: [ItemDef; 144] = [
         TextureId::ObsidianBoots,
     ),
     ItemDef::gear("Планер", TextureId::Glider),
+    ItemDef::material("Комок глины", TextureId::ClayBall),
+    ItemDef::material("Кирпич", TextureId::BrickItem),
+    ItemDef::block("Кирпичи", BlockId::BRICKS),
+    ItemDef::block("Полублок кирпича", BlockId::BRICK_SLAB),
+    ItemDef::material("Кость", TextureId::Bone),
+    ItemDef::material("Костная мука", TextureId::BoneMeal),
+    ItemDef::block("Костяной блок", BlockId::BONE_BLOCK),
+    ItemDef::block("Черничный куст", BlockId::BERRY_BUSH),
+    ItemDef::food("Черника", 2, TextureId::Blueberries),
+    ItemDef::food("Черничный пирог", 8, TextureId::BerryPie),
+    ItemDef::block("Тропа", BlockId::DIRT_PATH),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

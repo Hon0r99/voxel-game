@@ -179,6 +179,19 @@ fn source(texture: TextureId) -> Option<Source> {
         CookedVenison => tinted("cooked_beef.png", [0.8, 0.72, 0.68]),
         // Смолы в пакете нет — процедурная капля.
         Resin => None,
+        // Ресурсы биомов — файлы пака; пирог — тонированный хлеб, тропа — светлая земля.
+        Bricks => file("bricks.png"),
+        BrickItem => file("brick.png"),
+        ClayBall => file("clay_ball.png"),
+        Bone => file("bone.png"),
+        BoneMeal => file("bone_meal.png"),
+        BoneBlockSide => file("bone_block_side.png"),
+        BoneBlockTop => file("bone_block_top.png"),
+        BerryBush => file("berry_bush.png"),
+        BerryBushRipe => over("berry_overlay.png", "berry_bush.png"),
+        Blueberries => file("blueberries.png"),
+        PathTop => tinted("dirt.png", [1.2, 1.08, 0.8]),
+        BerryPie => None,
         // Спальника тоже — процедурный скатанный рулон.
         Bedroll => None,
         // Особое снаряжение — процедурные силуэты.

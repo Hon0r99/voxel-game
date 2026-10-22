@@ -108,6 +108,25 @@ fn recipes() -> &'static [Recipe] {
                 ItemId::TORCH,
                 4,
             ),
+            // Глина болот и рек: комки — обратно в блок, обожжённые — кирпичи.
+            shaped(&["CC", "CC"], &[('C', Item(ItemId::CLAY_BALL))], ItemId::CLAY, 1),
+            shaped(&["BB", "BB"], &[('B', Item(ItemId::BRICK))], ItemId::BRICKS, 1),
+            // Кости: мука для роста, блок из муки и обратно.
+            shapeless(&[Item(ItemId::BONE)], ItemId::BONE_MEAL, 3),
+            shaped(
+                &["MMM", "MMM", "MMM"],
+                &[('M', Item(ItemId::BONE_MEAL))],
+                ItemId::BONE_BLOCK,
+                1,
+            ),
+            shapeless(&[Item(ItemId::BONE_BLOCK)], ItemId::BONE_MEAL, 9),
+            // Черника тайги: пирог сытнее хлеба.
+            shaped(
+                &["BBB", "WWW"],
+                &[('B', Item(ItemId::BLUEBERRIES)), ('W', Item(ItemId::WHEAT))],
+                ItemId::BERRY_PIE,
+                1,
+            ),
             shaped(&["PPP", "P P", "PPP"], &[('P', planks)], ItemId::CHEST, 1),
             shaped(
                 &["WWW", "PPP"],
@@ -167,6 +186,7 @@ fn recipes() -> &'static [Recipe] {
             (ItemId::PLANKS, ItemId::PLANKS_SLAB),
             (ItemId::SANDSTONE, ItemId::SANDSTONE_SLAB),
             (ItemId::SNOW, ItemId::SNOW_SLAB),
+            (ItemId::BRICKS, ItemId::BRICK_SLAB),
         ] {
             recipes.push(shaped(&["MMM"], &[('M', Item(block))], slab, 6));
         }
@@ -393,6 +413,47 @@ mod tests {
         };
         assert!(resin(crate::world::block::BlockId::SPRUCE_TRUNK));
         assert!(!resin(crate::world::block::BlockId::SPRUCE_LOG));
+    }
+
+    #[test]
+    fn clay_bones_and_berries_have_several_uses() {
+        use crate::containers::smelting_result;
+        let clay = Some(ItemId::CLAY_BALL);
+        // Глина роняет комки; комок обжигается в кирпич, четыре кирпича — блок.
+        let loot: Vec<_> = crate::items::block_loot(crate::world::block::BlockId::CLAY, 0).collect();
+        assert_eq!(loot, vec![(ItemId::CLAY_BALL, 4)]);
+        assert_eq!(grid3([clay, clay, N, clay, clay, N, N, N, N]), Some(ItemStack::new(ItemId::CLAY, 1)));
+        assert_eq!(smelting_result(ItemId::CLAY_BALL), Some(ItemId::BRICK));
+        let brick = Some(ItemId::BRICK);
+        assert_eq!(
+            grid3([brick, brick, N, brick, brick, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BRICKS, 1))
+        );
+        let bricks = Some(ItemId::BRICKS);
+        assert_eq!(
+            grid3([bricks, bricks, bricks, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BRICK_SLAB, 6))
+        );
+        // Кость — мука, мука — блок и обратно.
+        assert_eq!(
+            grid3([Some(ItemId::BONE), N, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BONE_MEAL, 3))
+        );
+        assert_eq!(
+            grid3([Some(ItemId::BONE_MEAL); 9]),
+            Some(ItemStack::new(ItemId::BONE_BLOCK, 1))
+        );
+        assert_eq!(
+            grid3([Some(ItemId::BONE_BLOCK), N, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BONE_MEAL, 9))
+        );
+        // Черника — еда и пирог.
+        let berry = Some(ItemId::BLUEBERRIES);
+        let wheat = Some(ItemId::WHEAT);
+        assert_eq!(
+            grid3([berry, berry, berry, wheat, wheat, wheat, N, N, N]),
+            Some(ItemStack::new(ItemId::BERRY_PIE, 1))
+        );
     }
 
     #[test]

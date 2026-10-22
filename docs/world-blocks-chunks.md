@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 188]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 194]`. Константы `BlockId::STONE` и т. д.
   На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
   свойствами, [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)): порядок таблицы
   можно менять, константы не переименовываются. `from_raw` проверяет границу (сеть).
@@ -80,6 +80,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
+| черничный куст | `BERRY_BUSH` | `Stage` (0 — зелёный, 1 — с ягодами, `BERRY_BUSH_RIPE`) | 191, 192 |
 | листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
 
 Новое семейство: ID в `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
@@ -101,7 +102,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
 | `contact: Option<Contact>` | `.contact(damage, interval, fire)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с (огонь — жарит добычу мобов), кактус 1 за 0.5 с (вплотную) | `body_contact` → `Vitals`, мобы |
 | `spread: Option<Spread>` | `.spreads_on_dirt()` | Покров: разрастается на `onto` при свете, гибнет в `decays_to` под непрозрачным или водой (трава, сухая трава) | `simulation::random_ticks` |
-| `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6; дорога — гравий, булыжник, замшелый булыжник, полублоки гравия и булыжника — `ROAD_SPEED` = 1.3) | физика игрока |
+| `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6; дорога — гравий, булыжник, замшелый булыжник, полублоки гравия и булыжника, тропа `DIRT_PATH` — `ROAD_SPEED` = 1.3) | физика игрока |
 | `falls: bool` | `.falls()` | Сыпучий: без опоры падает (песок, красный песок, гравий) | `simulation::falling` |
 | `liquid: Option<&LiquidDef>` | шаблоны `water`, `lava` | Жидкость: в ней плавают, она растекается | `is_water`, `is_lava`, `World::liquid_at`, физика |
 

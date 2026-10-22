@@ -2,7 +2,8 @@
 //! выбираются случайные клетки, и блок в клетке делает свой медленный шаг. Секции, в палитре
 //! которых нет таких блоков, пропускаются. Так живёт трава (`BlockDef::spread`): разрастается
 //! на землю при свете и гибнет под непрозрачным блоком или водой; цветы изредка
-//! рассеиваются на траву рядом; у старых деревьев изредка прорастают молодые.
+//! рассеиваются на траву рядом; у старых деревьев изредка прорастают молодые; черника
+//! поспевает на свету.
 
 use std::collections::HashSet;
 
@@ -43,6 +44,10 @@ const YOUNG_TREE_REACH: (i32, i32) = (3, 6);
 /// Вокруг места нет древесины ближе (по горизонтали) и постройки ближе.
 const YOUNG_TREE_ROOM: i32 = 3;
 const WILD_RADIUS: i32 = 4;
+
+/// Черничный куст при тике поспевает с такой вероятностью (1 из N) при свете не слабее
+/// `SPREAD_LIGHT` — в среднем за ~6 минут.
+const BERRY_CHANCE: u64 = 4;
 
 /// Цветы, которые рассеиваются.
 fn is_flower(block: BlockId) -> bool {
@@ -99,7 +104,12 @@ impl RandomTicks {
         if !chunk
             .palette()
             .iter()
-            .any(|block| block.def().spread.is_some() || is_flower(*block) || wild_leaves(*block))
+            .any(|block| {
+                block.def().spread.is_some()
+                    || is_flower(*block)
+                    || wild_leaves(*block)
+                    || *block == BlockId::BERRY_BUSH
+            })
         {
             return;
         }
@@ -118,6 +128,12 @@ impl RandomTicks {
                 self.grass_tick(world, cell, block, changes);
             } else if is_flower(block) {
                 self.flower_tick(world, cell, block, changes);
+            } else if block == BlockId::BERRY_BUSH {
+                if self.rng.next().is_multiple_of(BERRY_CHANCE)
+                    && light_above(world, cell - IVec3::Y) >= SPREAD_LIGHT
+                {
+                    changes.push((cell, BlockId::BERRY_BUSH_RIPE));
+                }
             } else if wild_leaves(block) && self.rng.next().is_multiple_of(YOUNG_TREE_CHANCE) {
                 self.young_tree(world, cell, block, changes);
             }

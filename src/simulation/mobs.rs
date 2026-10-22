@@ -162,7 +162,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
             burns_in_daylight: true,
         },
         skittish: false,
-        drops: &[drop(ItemId::ROTTEN_FLESH, 0, 2)],
+        drops: &[drop(ItemId::ROTTEN_FLESH, 0, 2), drop(ItemId::BONE, 0, 1)],
     },
     MobDef {
         name: "deer",
@@ -1416,8 +1416,9 @@ mod tests {
             zombies
                 .iter()
                 .flatten()
-                .all(|stack| stack.item == ItemId::ROTTEN_FLESH)
+                .all(|stack| matches!(stack.item, ItemId::ROTTEN_FLESH | ItemId::BONE))
         );
+        assert!(zombies.iter().flatten().any(|stack| stack.item == ItemId::BONE));
         assert!(zombies.iter().any(Vec::is_empty) && zombies.iter().any(|drop| !drop.is_empty()));
     }
 

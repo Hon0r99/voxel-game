@@ -111,6 +111,7 @@ const DUNGEON_LOOT: &[LootEntry] = &[
     loot(ItemId::DIAMOND, 0.15, 1, 2),
     loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.15, 1, 1),
     loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
+    loot(ItemId::BONE, 0.5, 1, 4),
 ];
 /// Подвал под развалинами: за ним ныряют (в болоте он затоплен).
 const CELLAR_LOOT: &[LootEntry] = &[
@@ -128,6 +129,7 @@ const CAMP_LOOT: &[LootEntry] = &[
     loot(ItemId::LEATHER, 0.3, 1, 2),
     loot(ItemId::RESIN, 0.3, 1, 3),
     loot(ItemId::BEDROLL, 0.08, 1, 1),
+    loot(ItemId::BLUEBERRIES, 0.3, 2, 5),
 ];
 
 /// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`.
