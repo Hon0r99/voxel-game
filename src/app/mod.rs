@@ -502,6 +502,8 @@ struct State {
     occluded: bool,
     /// Отладочный оверлей со статистикой (переключается клавишей F3).
     overlay_visible: bool,
+    /// Открытая страница меню паузы.
+    pause_page: hud::PausePage,
     /// F1: интерфейс, прицел и рука спрятаны (для снимков экрана).
     interface_hidden: bool,
     /// Отладка: режим отображения (F5), каркас (F6), границы чанков (F7), пауза загрузки
@@ -751,6 +753,7 @@ impl State {
             map_job: None,
             occluded,
             overlay_visible: false,
+            pause_page: hud::PausePage::Main,
             interface_hidden: false,
             debug_view: DebugView::Normal,
             wireframe: false,
@@ -879,6 +882,9 @@ impl State {
         }
         if screen == Screen::Inventory && self.screen != Screen::Inventory {
             self.audio.play(Sound::InventoryOpen);
+        }
+        if screen == Screen::Paused && self.screen != Screen::Paused {
+            self.pause_page = hud::PausePage::Main;
         }
         self.screen = screen;
         self.sync_pause();
@@ -1753,6 +1759,7 @@ impl State {
             station: self.station_view(),
             weather: self.weather_hud(),
             network: self.network_hud(),
+            pause_page: self.pause_page,
             chat: self.chat_lines(),
             chat_input: (self.screen == Screen::Chat).then_some(self.chat_input.as_str()),
             name_tags: self.name_tags(ui.size()),

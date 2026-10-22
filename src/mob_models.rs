@@ -458,10 +458,12 @@ pub fn player_item(player: &PlayerView, swing: Option<f32>, brightness: f32) -> 
         ItemShape::Block { .. } => {
             Mat4::from_translation(Vec3::new(0.0, -0.08, -0.1)) * Mat4::from_scale(Vec3::splat(0.25))
         }
+        // Хват — у рукояти (`hand::icon_grip`): навершие смотрит вперёд и вверх.
         _ => {
-            Mat4::from_translation(Vec3::new(0.0, 0.08, -0.22))
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -0.06))
                 * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
                 * Mat4::from_scale(Vec3::splat(0.55))
+                * Mat4::from_translation(-hand::icon_grip(item))
         }
     };
     Some(ItemDraw {
