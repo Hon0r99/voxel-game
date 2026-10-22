@@ -62,7 +62,7 @@ pub fn strike(world: &mut World, hit: IVec3, rng: &mut SplitMix64) -> StrikeEffe
 }
 
 /// Ствол под точкой удара: ближайшая древесина в колонне под кроной.
-fn find_trunk(world: &World, hit: IVec3) -> Option<IVec3> {
+pub(crate) fn find_trunk(world: &World, hit: IVec3) -> Option<IVec3> {
     let side = TRUNK_SEARCH_SIDE;
     let mut offsets: Vec<IVec3> = (-side..=side)
         .flat_map(|dx| (-side..=side).map(move |dz| IVec3::new(dx, 0, dz)))

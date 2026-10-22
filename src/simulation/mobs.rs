@@ -12,8 +12,12 @@ use crate::{
     items::{ItemId, ItemKind, ItemStack},
     net::protocol::MobView,
     world::{
-        WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, generation::Biome,
-        lighting, noise::SplitMix64,
+        WORLD_MAX_Y, WORLD_MIN_Y, World,
+        block::BlockId,
+        chunk::ChunkPos,
+        generation::{Biome, Precipitation},
+        lighting,
+        noise::SplitMix64,
     },
 };
 
@@ -476,6 +480,8 @@ pub struct MobContext<'a> {
     pub daylight: f32,
     /// Биом столбца (x, z) — какие животные здесь появляются.
     pub biome: &'a dyn Fn(i32, i32) -> Biome,
+    /// Сила дождя (0..1): животные под открытым небом уходят под деревья и крыши.
+    pub rain: f32,
 }
 
 impl MobContext<'_> {
@@ -901,10 +907,75 @@ fn think(
                     mob.path = find_path(world, mob.feet_cell(), goal, 200).unwrap_or_default();
                 }
             } else if mob.panic == 0.0 {
-                wander(mob, world, rng);
+                let feet = mob.feet_cell();
+                let wet = context.rain > SHELTER_RAIN
+                    && (context.biome)(feet.x, feet.z).precipitation() != Precipitation::None;
+                animal_wander(mob, world, rng, wet);
             }
         }
     }
+}
+
+/// Животное бродит: в дождь — под деревья и крыши, иногда — к воде, иначе — как все.
+fn animal_wander(mob: &mut Mob, world: &World, rng: &mut SplitMix64, rain: bool) {
+    if mob.idle > 0.0 || !mob.path.is_empty() {
+        return;
+    }
+    let feet = mob.feet_cell();
+    if rain {
+        mob.idle = 3.0 + (rng.next() % 5000) as f32 / 1000.0;
+        // Под крышей стоят или переходят только под крышей; на открытом — ищут укрытие.
+        let covered = sheltered(world, feet);
+        if covered && !rng.next().is_multiple_of(3) {
+            return;
+        }
+        let radius = if covered { 4 } else { SHELTER_RADIUS };
+        if let Some(goal) = find_spot(world, feet, radius, rng, sheltered) {
+            mob.path = find_path(world, feet, goal, 300).unwrap_or_default();
+        }
+        return;
+    }
+    if rng.next().is_multiple_of(THIRST_ROLL)
+        && !near_water(world, feet)
+        && let Some(goal) = find_spot(world, feet, WATER_RADIUS, rng, near_water)
+    {
+        mob.idle = 6.0 + (rng.next() % 6000) as f32 / 1000.0;
+        mob.path = find_path(world, feet, goal, 400).unwrap_or_default();
+        return;
+    }
+    wander(mob, world, rng);
+}
+
+/// Над клеткой есть крыша (крона, навес): осадки задерживаются выше головы.
+fn sheltered(world: &World, cell: IVec3) -> bool {
+    world
+        .precipitation_height(cell.x, cell.z)
+        .is_some_and(|height| height > cell.y + 1)
+}
+
+/// Рядом с клеткой (сбоку на её уровне или под соседней) — вода.
+fn near_water(world: &World, cell: IVec3) -> bool {
+    [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
+        .iter()
+        .any(|side| (0..=1).any(|down| world.block(cell + *side - IVec3::Y * down).is_water()))
+}
+
+/// Случайная проходимая клетка у земли не дальше `radius` по горизонтали (по высоте — рядом
+/// с `from`), подходящая под `wanted`; `SPOT_TRIES` попыток.
+fn find_spot(
+    world: &World,
+    from: IVec3,
+    radius: i32,
+    rng: &mut SplitMix64,
+    wanted: fn(&World, IVec3) -> bool,
+) -> Option<IVec3> {
+    (0..SPOT_TRIES).find_map(|_| {
+        let column = random_nearby(from, radius, rng);
+        (-SPOT_HEIGHT..=SPOT_HEIGHT)
+            .map(|dy| column + IVec3::Y * dy)
+            .find(|cell| pathable(world, *cell))
+            .filter(|cell| wanted(world, *cell))
+    })
 }
 
 /// Какие животные появляются в биоме (вид выбирается случайно, повтор — чаще).
@@ -937,6 +1008,17 @@ fn grazes_on(kind: MobKind, ground: BlockId) -> bool {
         _ => ground == BlockId::GRASS,
     }
 }
+
+/// Сильнее этого дождь гонит животных в укрытие.
+const SHELTER_RAIN: f32 = 0.3;
+/// Укрытие и воду животное ищет не дальше стольких блоков.
+const SHELTER_RADIUS: i32 = 10;
+const WATER_RADIUS: i32 = 14;
+/// Сухой погодой животное идёт на водопой при одном из стольких решений побродить.
+const THIRST_ROLL: u64 = 8;
+/// Сколько случайных клеток пробуется в поисках места и как далеко по высоте.
+const SPOT_TRIES: usize = 16;
+const SPOT_HEIGHT: i32 = 3;
 
 /// Иногда отходить в случайную соседнюю точку.
 fn wander(mob: &mut Mob, world: &World, rng: &mut SplitMix64) {
@@ -1047,7 +1129,45 @@ mod tests {
             players,
             daylight: 1.0,
             biome: &plains,
+            rain: 0.0,
         }
+    }
+
+    #[test]
+    fn animals_hide_from_rain_under_a_roof() {
+        let mut world = floor_world();
+        // Навес над восточной частью площадки.
+        for z in -8..8 {
+            for x in 2..8 {
+                world.set_block(IVec3::new(x, 13, z), BlockId::PLANKS);
+            }
+        }
+        for cz in -1..=0 {
+            for cx in -1..=0 {
+                let column = IVec2::new(cx, cz);
+                let light =
+                    lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        let mut mobs = Mobs::new(3);
+        mobs.spawn_timer = f32::MAX;
+        mobs.list
+            .push(Mob::new(MobKind::Sheep, Vec3::new(-5.5, 11.0, 0.5)));
+        assert!(!sheltered(&world, mobs.list[0].feet_cell()));
+        let players = [(Vec3::new(-7.5, 11.0, -7.5), false)];
+        let rain = MobContext {
+            rain: 1.0,
+            ..day(&players)
+        };
+        for _ in 0..(60 * 60) {
+            mobs.update(&world, 1.0 / 60.0, rain);
+        }
+        assert!(
+            sheltered(&world, mobs.list[0].feet_cell()),
+            "овца под навесом: {}",
+            mobs.list[0].position
+        );
     }
 
     #[test]
@@ -1140,6 +1260,7 @@ mod tests {
             players: &players,
             daylight: 0.2,
             biome: &plains,
+            rain: 0.0,
         };
 
         let mut hits = Vec::new();
@@ -1178,6 +1299,7 @@ mod tests {
             players: &players,
             daylight: 0.0,
             biome: &plains,
+            rain: 0.0,
         };
         for _ in 0..400 {
             mobs.try_spawn(&world, players[0].0, context);
@@ -1207,6 +1329,7 @@ mod tests {
             players: &players,
             daylight: 1.0,
             biome: &plains,
+            rain: 0.0,
         };
         let events = mobs.update(&world, 1.0 / 60.0, context);
         // Добыча сразу, тело ещё лежит: его не бьют и не находят по номеру.
@@ -1262,6 +1385,7 @@ mod tests {
                 players: &players,
                 daylight: 1.0,
                 biome: &plains,
+                rain: 0.0,
             };
             for _ in 0..(2 * 60) {
                 mobs.update(&world, 1.0 / 60.0, context);

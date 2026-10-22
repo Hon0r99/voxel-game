@@ -80,6 +80,10 @@ pub struct WorldMeta {
     /// Погода; `None` — мир сохранён до появления погоды.
     #[serde(default)]
     pub weather: Option<Weather>,
+    /// Столбцы с грядками, оставленные без игроков, и когда (секунды часов мира): по
+    /// возвращении рост наверстывается (`Farming::away`).
+    #[serde(default)]
+    pub farms_away: Vec<(IVec2, f64)>,
     /// Хозяин мира — тот, кто играет в одиночную игру (его имя не важно).
     pub owner: PlayerRecord,
 }
@@ -677,6 +681,7 @@ pub(crate) mod tests {
                 weather.set(crate::simulation::weather::Sky::Thunder);
                 weather
             }),
+            farms_away: vec![(IVec2::new(3, -4), 600.0)],
             owner: PlayerRecord {
                 position: Vec3::new(-12.5, 70.25, 3.0),
                 yaw: 1.5,

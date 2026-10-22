@@ -85,7 +85,8 @@ saves/
 `write_world_file` пишет JSON (`serde_json`, с отступами) и удаляет старый файл.
 
 - `WorldMeta` (`world.json`): `seed`, `flat` (мастерская дев-режима), `world_time`, `spawn`,
-  `weather` (`Weather` целиком), `owner` — игрок-хозяин (тот, кто играет в одиночную игру;
+  `weather` (`Weather` целиком, с редкими явлениями), `farms_away` (поля без игроков —
+  [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)), `owner` — игрок-хозяин (тот, кто играет в одиночную игру;
   его имя не важно).
 - `PlayerRecord` (`world.json` → `owner`, `players/<имя>.json`): положение, взгляд, полёт,
   режим, `Inventory` (слоты, выбранный, броня), здоровье, сытость, кровать, стоянка

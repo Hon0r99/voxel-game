@@ -524,6 +524,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
         world_time: world_time.unwrap_or_default(),
         spawn: spawn.unwrap_or(position),
         weather,
+        farms_away: Vec::new(),
         owner: PlayerRecord {
             position,
             yaw,

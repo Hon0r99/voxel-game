@@ -470,6 +470,7 @@ impl Server {
                 world_time: WorldClock::default().seconds,
                 spawn,
                 weather: None,
+                farms_away: Vec::new(),
                 owner: PlayerRecord::new(spawn, config.creative),
             }
         });
@@ -499,6 +500,8 @@ impl Server {
             restored = saved.is_some(),
             "Сервер открыл мир"
         );
+        let mut farming = Farming::new(seed);
+        farming.away = meta.farms_away.iter().copied().collect();
         let server = Self {
             world,
             world_name,
@@ -526,7 +529,7 @@ impl Server {
             liquids: Liquids::default(),
             leaf_decay: LeafDecay::new(seed),
             block_updates: Vec::new(),
-            farming: Farming::new(seed),
+            farming,
             random_ticks: RandomTicks::new(seed),
             snowfall: Snowfall::new(seed),
             rainfall: Rainfall::new(seed),
@@ -1015,7 +1018,7 @@ impl Server {
                 .map(|player| player.position.floor().as_ivec3())
                 .collect();
             self.farming
-                .update(&mut self.world, &self.generator, &centers, dt);
+                .update(&mut self.world, &self.generator, &centers, dt, self.clock.seconds);
             self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
                 &mut self.world,
@@ -1466,6 +1469,7 @@ impl Server {
             players: &players,
             daylight: self.daylight(),
             biome: &biome,
+            rain: self.weather.rain(),
         };
         let events = self.mobs.update(&self.world, dt, context);
         for (index, damage, direction) in events.hits {
@@ -1731,6 +1735,12 @@ impl Server {
         let started = Instant::now();
         self.meta.world_time = self.clock.seconds;
         self.meta.weather = Some(self.weather.clone());
+        self.meta.farms_away = self
+            .farming
+            .away
+            .iter()
+            .map(|(column, left)| (*column, *left))
+            .collect();
         let records: Vec<(String, PlayerRecord)> = self
             .players()
             .map(|player| (player.name.clone(), player.record()))

@@ -2,7 +2,7 @@
 //! выбираются случайные клетки, и блок в клетке делает свой медленный шаг. Секции, в палитре
 //! которых нет таких блоков, пропускаются. Так живёт трава (`BlockDef::spread`): разрастается
 //! на землю при свете и гибнет под непрозрачным блоком или водой; цветы изредка
-//! рассеиваются на траву рядом.
+//! рассеиваются на траву рядом; у старых деревьев изредка прорастают молодые.
 
 use std::collections::HashSet;
 
@@ -10,7 +10,7 @@ use glam::{IVec2, IVec3};
 
 use crate::world::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, World,
-    block::BlockId,
+    block::{BlockId, BlockShape, Material, Persistent},
     chunk::{CHUNK_SIZE, ChunkPos},
     lighting,
     noise::SplitMix64,
@@ -34,6 +34,15 @@ const SPREAD_ATTEMPTS: usize = 4;
 const FLOWER_CHANCE: u64 = 4;
 const FLOWER_REACH: i32 = 3;
 const FLOWER_CROWD: usize = 3;
+
+/// Молодое дерево пробует прорасти при одном из стольких тиков сгенерированной листвы — в
+/// лесу вокруг игрока примерно раз в минуту, приживается не каждое.
+const YOUNG_TREE_CHANCE: u64 = 50_000;
+/// Молодое дерево — не ближе и не дальше стольких блоков от ствола старого.
+const YOUNG_TREE_REACH: (i32, i32) = (3, 6);
+/// Вокруг места нет древесины ближе (по горизонтали) и постройки ближе.
+const YOUNG_TREE_ROOM: i32 = 3;
+const WILD_RADIUS: i32 = 4;
 
 /// Цветы, которые рассеиваются.
 fn is_flower(block: BlockId) -> bool {
@@ -90,7 +99,7 @@ impl RandomTicks {
         if !chunk
             .palette()
             .iter()
-            .any(|block| block.def().spread.is_some() || is_flower(*block))
+            .any(|block| block.def().spread.is_some() || is_flower(*block) || wild_leaves(*block))
         {
             return;
         }
@@ -109,6 +118,8 @@ impl RandomTicks {
                 self.grass_tick(world, cell, block, changes);
             } else if is_flower(block) {
                 self.flower_tick(world, cell, block, changes);
+            } else if wild_leaves(block) && self.rng.next().is_multiple_of(YOUNG_TREE_CHANCE) {
+                self.young_tree(world, cell, block, changes);
             }
         }
     }
@@ -188,6 +199,110 @@ impl RandomTicks {
     }
 }
 
+impl RandomTicks {
+    /// Молодое дерево у старого, крона которого — `leaves` в `cell`: ствол того же дерева
+    /// в 2–3 блока и шапка той же листвы на свободной освещённой траве в 3–6 блоках от
+    /// ствола, где рядом нет других стволов и построек.
+    fn young_tree(
+        &mut self,
+        world: &World,
+        cell: IVec3,
+        leaves: BlockId,
+        changes: &mut Vec<(IVec3, BlockId)>,
+    ) {
+        let Some(wood) = crate::simulation::lightning::find_trunk(world, cell) else {
+            return;
+        };
+        let log = world.block(wood).base();
+        if log.def().shape != BlockShape::Cube {
+            return;
+        }
+        let mut base = wood;
+        while world.block(base - IVec3::Y).base() == log {
+            base -= IVec3::Y;
+        }
+        let (near, far) = YOUNG_TREE_REACH;
+        let side = (2 * far + 1) as u64;
+        let roll = self.rng.next();
+        let offset = IVec2::new((roll % side) as i32 - far, (roll / side % side) as i32 - far);
+        if offset.abs().max_element() < near {
+            return;
+        }
+        let Some(ground) = (-3..=2)
+            .rev()
+            .map(|dy| base + IVec3::new(offset.x, dy - 1, offset.y))
+            .find(|pos| {
+                matches!(world.block(*pos), BlockId::GRASS | BlockId::PODZOL | BlockId::DIRT)
+                    && clear(world.block(*pos + IVec3::Y))
+            })
+        else {
+            return;
+        };
+        if light_above(world, ground) < SPREAD_LIGHT {
+            return;
+        }
+        let height = 2 + (roll / (side * side) % 2) as i32;
+        let top = ground + IVec3::Y * height;
+        let mut crown: Vec<IVec3> = Vec::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    crown.push(top + IVec3::new(dx, 0, dz));
+                }
+                if dx == 0 || dz == 0 {
+                    crown.push(top + IVec3::new(dx, 1, dz));
+                }
+            }
+        }
+        let trunk = (1..=height).map(|dy| ground + IVec3::Y * dy);
+        if !trunk.clone().chain(crown.iter().copied()).all(|pos| clear(world.block(pos))) {
+            return;
+        }
+        // Тесно (другой ствол рядом) или рядом постройка — не прорастает.
+        let room = YOUNG_TREE_ROOM;
+        for dy in 0..=height + 2 {
+            for dz in -WILD_RADIUS..=WILD_RADIUS {
+                for dx in -WILD_RADIUS..=WILD_RADIUS {
+                    let block = world.block(ground + IVec3::new(dx, dy - 1, dz));
+                    let close = dx.abs() <= room && dz.abs() <= room;
+                    if (close && dy > 0 && block.def().wood) || !wild(block) {
+                        return;
+                    }
+                }
+            }
+        }
+        changes.push((ground, BlockId::DIRT));
+        changes.extend(trunk.map(|pos| (pos, log)));
+        changes.extend(crown.into_iter().map(|pos| (pos, leaves)));
+    }
+}
+
+/// Сгенерированная листва (поставленная игроком деревьев не рождает).
+fn wild_leaves(block: BlockId) -> bool {
+    block.get::<Persistent>() == Some(Persistent(false))
+}
+
+/// Клетку может занять молодое дерево: воздух или трава и мелочь.
+fn clear(block: BlockId) -> bool {
+    block == BlockId::AIR || (block.def().replaceable && block.liquid().is_none())
+}
+
+/// Блок дикой природы — не постройка: земля, камень, песок, снег, древесина, своя листва,
+/// растения, вода.
+fn wild(block: BlockId) -> bool {
+    let def = block.def();
+    block == BlockId::AIR
+        || block == BlockId::STONE
+        || def.replaceable
+        || def.liquid.is_some()
+        || def.wood
+        || wild_leaves(block)
+        || matches!(
+            def.material,
+            Some(Material::Earth | Material::Grass | Material::Sand | Material::Snow | Material::Plant)
+        ) && !block.is_farmland()
+}
+
 /// Покров задавлен: над ним непрозрачный блок или жидкость.
 fn smothered(world: &World, cell: IVec3) -> bool {
     let above = world.block(cell + IVec3::Y);
@@ -241,6 +356,76 @@ mod tests {
         world.set_block(IVec3::new(-1, 1, 0), BlockId::PLANKS);
         run(&mut world, 1200.0);
         assert_eq!(world.block(IVec3::new(-1, 0, 0)), BlockId::DIRT);
+    }
+
+    /// Трава 24×24 на высоте 0 и дуб: ствол до 5, крона 5×5 на 5–6.
+    fn grove() -> World {
+        let mut world = World::default();
+        for x in -12..12 {
+            for z in -12..12 {
+                world.set_block(IVec3::new(x, -1, z), BlockId::DIRT);
+                world.set_block(IVec3::new(x, 0, z), BlockId::GRASS);
+            }
+        }
+        for y in 1..=5 {
+            world.set_block(IVec3::new(0, y, 0), BlockId::OAK_LOG);
+        }
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                for y in 5..=6 {
+                    let pos = IVec3::new(dx, y, dz);
+                    if world.block(pos) == BlockId::AIR {
+                        world.set_block(pos, BlockId::OAK_LEAVES);
+                    }
+                }
+            }
+        }
+        world
+    }
+
+    /// Пробует прорастить молодое дерево у кроны, пока не выйдет (или 500 раз).
+    fn sprout(world: &World) -> Vec<(IVec3, BlockId)> {
+        let mut ticks = RandomTicks::new(5);
+        let mut changes = Vec::new();
+        for _ in 0..500 {
+            ticks.young_tree(world, IVec3::new(1, 6, 1), BlockId::OAK_LEAVES, &mut changes);
+            if !changes.is_empty() {
+                break;
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn young_trees_sprout_near_old_ones_but_not_by_buildings() {
+        let mut world = grove();
+        let changes = sprout(&world);
+        assert!(!changes.is_empty(), "молодое дерево проросло");
+        for (pos, block) in &changes {
+            world.set_block(*pos, *block);
+        }
+        let trunk: Vec<IVec3> = changes
+            .iter()
+            .filter(|(_, block)| *block == BlockId::OAK_LOG)
+            .map(|(pos, _)| *pos)
+            .collect();
+        assert!((2..=3).contains(&trunk.len()));
+        let foot = trunk[0];
+        let reach = foot.x.abs().max(foot.z.abs());
+        assert!((YOUNG_TREE_REACH.0..=YOUNG_TREE_REACH.1).contains(&reach));
+        assert_eq!(world.block(foot - IVec3::Y), BlockId::DIRT);
+        assert!(changes.iter().any(|(_, block)| wild_leaves(*block)));
+
+        // Рядом с постройкой (доски по кругу) — не прорастает.
+        let mut built = grove();
+        for x in -12..12 {
+            for z in -12..12 {
+                if (x + z) % 3 == 0 && IVec2::new(x, z).abs().max_element() > 2 {
+                    built.set_block(IVec3::new(x, 1, z), BlockId::PLANKS);
+                }
+            }
+        }
+        assert!(sprout(&built).is_empty());
     }
 
     #[test]

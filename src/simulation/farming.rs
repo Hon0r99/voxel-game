@@ -4,7 +4,9 @@
 //!
 //! Рост — не по таймеру на каждое растение: раз в `TICK` секунд обходятся чанки рядом
 //! с игроком, в палитре которых есть пашня или пшеница, и каждая стадия растёт со своей
-//! вероятностью. Состояние — только блоки (стадия пшеницы — её ID), сохранять нечего.
+//! вероятностью. Стадия пшеницы — её ID. Столбцы с грядками, из которых ушли игроки,
+//! запоминаются со временем ухода (`away`, в `world.json`): когда игрок вернётся, рост за
+//! время отсутствия наверстывается — вдали симуляции нет, но поле успевает созреть.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +32,8 @@ const STAGE_SECONDS_WET: f32 = 60.0;
 const STAGE_SECONDS_DRY: f32 = 150.0;
 /// Сколько обходов наверстать за сон (ночь — около 8 минут).
 const MAX_CATCH_UP_TICKS: usize = 600;
+/// Сколько обходов наверстать по возвращении к полю: хватает и сухой пашне в холоде.
+const MAX_AWAY_TICKS: usize = 3600;
 /// Наименьший свет (небо или факелы), при котором пшеница растёт.
 const MIN_LIGHT: u8 = 9;
 /// Вода увлажняет пашню на столько блоков по горизонтали (на её уровне и на блок выше).
@@ -164,6 +168,10 @@ pub fn crop_step(
 pub struct Farming {
     timer: f32,
     rng: SplitMix64,
+    /// Столбцы с грядками в прошлом обходе.
+    farms: HashSet<IVec2>,
+    /// Столбцы с грядками, ушедшие из обхода, и когда (секунды часов мира).
+    pub away: HashMap<IVec2, f64>,
 }
 
 impl Farming {
@@ -171,17 +179,21 @@ impl Farming {
         Self {
             timer: 0.0,
             rng: SplitMix64(seed ^ 0x6661_726d),
+            farms: HashSet::new(),
+            away: HashMap::new(),
         }
     }
 
     /// Раз в `TICK`: влажность пашни и рост пшеницы в чанках вокруг игроков `centers`
-    /// (каждый столбец — один раз, даже если рядом несколько игроков).
+    /// (каждый столбец — один раз, даже если рядом несколько игроков). `now` — часы мира:
+    /// поле, ушедшее из обхода, запоминается, вернувшееся — наверстывает рост.
     pub fn update(
         &mut self,
         world: &mut World,
         generator: &TerrainGenerator,
         centers: &[IVec3],
         dt: f32,
+        now: f64,
     ) {
         self.timer += dt;
         if self.timer < TICK {
@@ -190,29 +202,55 @@ impl Farming {
         // Без догоняющих обходов после паузы: рост — вероятностный, пропуск незаметен.
         self.timer = 0.0;
 
-        let mut columns = HashSet::new();
-        for center in centers {
-            let column = ChunkPos::split(*center).0.column();
-            for dx in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
-                for dz in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
-                    columns.insert(column + IVec2::new(dx, dz));
+        let columns = columns_around(centers);
+        let mut climate = HashMap::new();
+        // Вернувшиеся поля (столбец уже со светом) наверстывают время отсутствия.
+        for &column in &columns {
+            let Some(&left) = self.away.get(&column) else {
+                continue;
+            };
+            if world.column_light(column).is_none() {
+                continue;
+            }
+            self.away.remove(&column);
+            let ticks = (((now - left) / f64::from(TICK)).max(0.0) as usize).min(MAX_AWAY_TICKS);
+            for _ in 0..ticks {
+                if !self.tick_column(world, generator, &mut climate, column) {
+                    break;
                 }
             }
         }
-        // Порядок обхода задаёт случайность роста — один и тот же при тех же столбцах.
-        let mut columns: Vec<IVec2> = columns.into_iter().collect();
-        columns.sort_unstable_by_key(|column| (column.x, column.y));
-        let mut changes = Vec::new();
-        let mut climate = HashMap::new();
-        for column in columns {
-            for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
-                let chunk_pos = ChunkPos(IVec3::new(column.x, cy, column.y));
-                self.tick_chunk(world, generator, &mut climate, chunk_pos, &mut changes);
+        let mut farms = HashSet::new();
+        for &column in &columns {
+            if self.tick_column(world, generator, &mut climate, column) {
+                farms.insert(column);
             }
+        }
+        // Поля, из которых ушли игроки (без грядок их не запоминаем).
+        for column in self.farms.difference(&columns.iter().copied().collect()) {
+            self.away.entry(*column).or_insert(now);
+        }
+        self.farms = farms;
+    }
+
+    /// Один обход столбца; `false` — грядок в нём нет.
+    fn tick_column(
+        &mut self,
+        world: &mut World,
+        generator: &TerrainGenerator,
+        climate: &mut HashMap<IVec2, f32>,
+        column: IVec2,
+    ) -> bool {
+        let mut changes = Vec::new();
+        let mut farm = false;
+        for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
+            let chunk_pos = ChunkPos(IVec3::new(column.x, cy, column.y));
+            farm |= self.tick_chunk(world, generator, climate, chunk_pos, &mut changes);
         }
         for (pos, block) in changes {
             world.set_block(pos, block);
         }
+        farm
     }
 
     /// Наверстать рост за `seconds` пропущенного времени (сон до утра).
@@ -224,12 +262,17 @@ impl Farming {
         seconds: f32,
     ) {
         let ticks = ((seconds / TICK) as usize).min(MAX_CATCH_UP_TICKS);
+        let columns = columns_around(centers);
+        let mut climate = HashMap::new();
         for _ in 0..ticks {
-            self.update(world, generator, centers, TICK);
+            for &column in &columns {
+                self.tick_column(world, generator, &mut climate, column);
+            }
         }
     }
 
     /// `climate` — множители роста по столбцам за обход (биом считается один раз).
+    /// `false` — грядок в чанке нет.
     fn tick_chunk(
         &mut self,
         world: &World,
@@ -237,13 +280,13 @@ impl Farming {
         climate: &mut HashMap<IVec2, f32>,
         chunk_pos: ChunkPos,
         changes: &mut Vec<(IVec3, BlockId)>,
-    ) {
+    ) -> bool {
         let Some(chunk) = world.chunk(chunk_pos) else {
-            return;
+            return false;
         };
         let farm = |block: &BlockId| block.is_farmland() || block.wheat_stage().is_some();
         if !chunk.palette().iter().any(farm) {
-            return;
+            return false;
         }
         let origin = chunk_pos.origin();
         for y in 0..CHUNK_SIZE {
@@ -271,7 +314,25 @@ impl Farming {
                 }
             }
         }
+        true
     }
+}
+
+/// Столбцы обхода вокруг игроков (каждый — один раз). Порядок задаёт случайность роста —
+/// один и тот же при тех же столбцах.
+fn columns_around(centers: &[IVec3]) -> Vec<IVec2> {
+    let mut columns = HashSet::new();
+    for center in centers {
+        let column = ChunkPos::split(*center).0.column();
+        for dx in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
+            for dz in -RADIUS_CHUNKS..=RADIUS_CHUNKS {
+                columns.insert(column + IVec2::new(dx, dz));
+            }
+        }
+    }
+    let mut columns: Vec<IVec2> = columns.into_iter().collect();
+    columns.sort_unstable_by_key(|column| (column.x, column.y));
+    columns
 }
 
 #[cfg(test)]
@@ -396,7 +457,40 @@ mod tests {
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND_WET);
         world.set_block(IVec3::new(2, 0, 0), BlockId::DIRT);
         let mut farming = Farming::new(1);
-        farming.update(&mut world, &TerrainGenerator::new(1), &[IVec3::ZERO], TICK);
+        farming.update(&mut world, &TerrainGenerator::new(1), &[IVec3::ZERO], TICK, 0.0);
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND);
+    }
+
+    #[test]
+    fn left_field_catches_up_when_the_player_returns() {
+        let mut world = field();
+        world.set_block(IVec3::new(2, 0, 0), BlockId::WATER);
+        till(&mut world, IVec3::ZERO).unwrap();
+        plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING);
+        for cz in -1..=0 {
+            for cx in -1..=0 {
+                let column = IVec2::new(cx, cz);
+                let light = lighting::compute_column_light(&lighting::LightRegion::gather(
+                    &world, column,
+                ));
+                world.set_column_light(column, light);
+            }
+        }
+        let generator = TerrainGenerator::new(1);
+        let mut farming = Farming::new(1);
+        farming.update(&mut world, &generator, &[IVec3::ZERO], TICK, 0.0);
+        // Игрок ушёл далеко: поле не растёт, но запомнено.
+        let far = IVec3::new(100_000, 0, 0);
+        farming.update(&mut world, &generator, &[far], TICK, 1.0);
+        assert_eq!(farming.away.get(&IVec2::ZERO), Some(&1.0));
+        assert!(world.block(IVec3::Y).wheat_stage().unwrap() < 2);
+        // Вернулся через час — пшеница спелая.
+        farming.update(&mut world, &generator, &[IVec3::ZERO], TICK, 3601.0);
+        assert!(farming.away.is_empty());
+        assert_eq!(
+            world.block(IVec3::Y).wheat_stage(),
+            Some(WHEAT_STAGES - 1),
+            "поле созрело"
+        );
     }
 }

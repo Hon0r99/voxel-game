@@ -859,6 +859,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         world_time: 0.0,
         spawn: Vec3::ZERO,
         weather: None,
+        farms_away: Vec::new(),
         owner: PlayerRecord::new(Vec3::ZERO, creative),
     };
     let now = SystemTime::now();
