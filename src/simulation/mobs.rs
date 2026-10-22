@@ -12,8 +12,8 @@ use crate::{
     items::{ItemId, ItemKind, ItemStack},
     net::protocol::MobView,
     world::{
-        WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, lighting,
-        noise::SplitMix64,
+        WORLD_MAX_Y, WORLD_MIN_Y, World, block::BlockId, chunk::ChunkPos, generation::Biome,
+        lighting, noise::SplitMix64,
     },
 };
 
@@ -34,6 +34,10 @@ const MAX_MONSTERS: usize = 12;
 /// Мобы появляются на кольце вокруг игрока: не на глазах и не за пределами загруженного мира.
 const SPAWN_MIN_DISTANCE: i32 = 24;
 const SPAWN_MAX_DISTANCE: i32 = 56;
+/// Пугливый дикий зверь (`MobDef::skittish`) замечает игрока ближе стольких блоков и убегает.
+const SKITTISH_ALERT: f32 = 8.0;
+/// Убегая, пугливый зверь отходит на столько блоков.
+const SKITTISH_FLEE: f32 = 10.0;
 const SPAWN_INTERVAL: f32 = 1.0;
 /// Зомби появляются, где эффективный свет ниже этого.
 const DARKNESS: f32 = 7.0;
@@ -59,6 +63,10 @@ pub enum MobKind {
     Sheep,
     Cow,
     Zombie,
+    /// Тайга и леса: пугливый, убегает от игрока.
+    Deer,
+    /// Горы: ходит по камню и снегу.
+    Goat,
 }
 
 /// Как вид себя ведёт: ИИ, кормление, предел и правило появления.
@@ -103,6 +111,8 @@ pub struct MobDef {
     /// Скорость ходьбы, блоков в секунду (в панике — вдвое больше).
     pub speed: f32,
     pub behavior: Behavior,
+    /// Дикий убегает от подошедшего игрока (олень); прирученный — нет.
+    pub skittish: bool,
     /// Добыча по порядку: каждая строка — независимо.
     pub drops: &'static [Drop],
 }
@@ -115,6 +125,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         max_health: 10.0,
         speed: 2.0,
         behavior: Behavior::Animal,
+        skittish: false,
         drops: &[drop(ItemId::RAW_PORKCHOP, 1, 3)],
     },
     MobDef {
@@ -123,6 +134,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         max_health: 8.0,
         speed: 2.0,
         behavior: Behavior::Animal,
+        skittish: false,
         drops: &[drop(ItemId::WOOL, 1, 1), drop(ItemId::RAW_MUTTON, 1, 2)],
     },
     MobDef {
@@ -131,6 +143,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         max_health: 10.0,
         speed: 2.0,
         behavior: Behavior::Animal,
+        skittish: false,
         drops: &[drop(ItemId::RAW_BEEF, 1, 3), drop(ItemId::LEATHER, 0, 2)],
     },
     MobDef {
@@ -144,13 +157,39 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
             reach: 1.3,
             burns_in_daylight: true,
         },
+        skittish: false,
         drops: &[drop(ItemId::ROTTEN_FLESH, 0, 2)],
+    },
+    MobDef {
+        name: "deer",
+        size: (0.4, 1.5),
+        max_health: 10.0,
+        speed: 2.6,
+        behavior: Behavior::Animal,
+        skittish: true,
+        drops: &[drop(ItemId::RAW_VENISON, 1, 3), drop(ItemId::LEATHER, 0, 2)],
+    },
+    MobDef {
+        name: "goat",
+        size: (0.4, 1.2),
+        max_health: 8.0,
+        speed: 2.0,
+        behavior: Behavior::Animal,
+        skittish: false,
+        drops: &[drop(ItemId::RAW_MUTTON, 1, 2), drop(ItemId::LEATHER, 0, 1)],
     },
 ];
 
 impl MobKind {
     /// Все виды по порядку `MOBS`.
-    pub const ALL: [MobKind; 4] = [Self::Pig, Self::Sheep, Self::Cow, Self::Zombie];
+    pub const ALL: [MobKind; 6] = [
+        Self::Pig,
+        Self::Sheep,
+        Self::Cow,
+        Self::Zombie,
+        Self::Deer,
+        Self::Goat,
+    ];
 
     pub fn def(self) -> &'static MobDef {
         &MOBS[self as usize]
@@ -339,6 +378,12 @@ impl Mob {
         (self.position + Vec3::Y * 0.1).floor().as_ivec3()
     }
 
+    /// Удар молнии рядом: урон и огонь — погибший роняет мясо жареным.
+    pub fn strike(&mut self, damage: f32, from: Vec3) {
+        self.on_fire = BURN_TIME;
+        self.hurt(damage, from);
+    }
+
     /// Удар по мобу. Возвращает `false`, если он ещё неуязвим после прошлого удара.
     pub fn hurt(&mut self, damage: f32, from: Vec3) -> bool {
         if self.hurt > 0.0 || self.is_dying() {
@@ -423,12 +468,14 @@ impl Mob {
 }
 
 /// Что видят мобы о мире вокруг на этом кадре.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct MobContext<'a> {
     /// Центры ступней игроков и можно ли их бить (`false` — мёртв или в творческом режиме:
     /// зомби его не видят). Вокруг игроков мобы появляются и вдали от всех исчезают.
     pub players: &'a [(Vec3, bool)],
     pub daylight: f32,
+    /// Биом столбца (x, z) — какие животные здесь появляются.
+    pub biome: &'a dyn Fn(i32, i32) -> Biome,
 }
 
 impl MobContext<'_> {
@@ -440,6 +487,14 @@ impl MobContext<'_> {
             .filter(|(_, (_, targetable))| *targetable)
             .map(|(index, (player, _))| (index, *player))
             .min_by(|a, b| a.1.distance(position).total_cmp(&b.1.distance(position)))
+    }
+
+    /// Ближайший живой игрок (любой режим) — от него убегает олень.
+    fn nearest(&self, position: Vec3) -> Option<Vec3> {
+        self.players
+            .iter()
+            .map(|(player, _)| *player)
+            .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)))
     }
 
     /// Расстояние до ближайшего игрока; без игроков — бесконечность.
@@ -719,11 +774,10 @@ impl Mobs {
             .filter(|mob| mob.kind.is_passive() && !mob.persistent)
             .count();
         if animals < MAX_ANIMALS * players && self.rng.next().is_multiple_of(4) {
-            let Some(kind) = pick(&kinds_where(|b| b == Behavior::Animal), &mut self.rng) else {
-                return;
-            };
+            let kinds = animals_of((context.biome)(column.x, column.y));
+            let kind = kinds[(self.rng.next() % kinds.len() as u64) as usize];
             if let Some(feet) = surface(world, column)
-                && world.block(feet - IVec3::Y) == BlockId::GRASS
+                && grazes_on(kind, world.block(feet - IVec3::Y))
                 && light_ready(world, feet)
             {
                 for offset in [IVec3::ZERO, IVec3::X, IVec3::Z] {
@@ -821,7 +875,19 @@ fn think(
             }
         }
         Behavior::Animal => {
-            if mob.panic > 0.0 && mob.repath <= 0.0 {
+            // Пугливый дикий зверь (олень) убегает от подошедшего игрока — прочь от него.
+            if mob.kind.def().skittish
+                && !mob.persistent
+                && let Some(player) = context.nearest(mob.position)
+                && player.distance(mob.position) < SKITTISH_ALERT
+                && mob.panic == 0.0
+            {
+                mob.panic = 3.0;
+                let away = (mob.position - player).with_y(0.0).normalize_or_zero();
+                let goal = (mob.position + away * SKITTISH_FLEE).floor().as_ivec3();
+                mob.repath = 1.0;
+                mob.path = find_path(world, mob.feet_cell(), goal, 300).unwrap_or_default();
+            } else if mob.panic > 0.0 && mob.repath <= 0.0 {
                 mob.repath = 1.0;
                 let goal = random_nearby(mob.feet_cell(), 8, rng);
                 mob.path = find_path(world, mob.feet_cell(), goal, 300).unwrap_or_default();
@@ -838,6 +904,37 @@ fn think(
                 wander(mob, world, rng);
             }
         }
+    }
+}
+
+/// Какие животные появляются в биоме (вид выбирается случайно, повтор — чаще).
+fn animals_of(biome: Biome) -> &'static [MobKind] {
+    use MobKind::{Cow, Deer, Goat, Pig, Sheep};
+    match biome {
+        Biome::Taiga | Biome::SnowyTaiga => &[Deer, Deer, Sheep],
+        Biome::Forest | Biome::BirchForest | Biome::DarkForest => &[Pig, Cow, Deer, Deer],
+        Biome::AlpineMeadow
+        | Biome::StonyPeaks
+        | Biome::SnowySlopes
+        | Biome::FrozenPeaks
+        | Biome::Crags => &[Goat, Goat, Sheep],
+        _ => &[Pig, Sheep, Cow],
+    }
+}
+
+/// Может ли животное появиться на этой поверхности: козлы — и на камне, и на снегу,
+/// олени — и на подзоле и снегу, остальные — на траве.
+fn grazes_on(kind: MobKind, ground: BlockId) -> bool {
+    let snow = ground == BlockId::SNOW || ground.snow_layer_eighths().is_some();
+    match kind {
+        MobKind::Goat => {
+            snow || matches!(
+                ground,
+                BlockId::GRASS | BlockId::STONE | BlockId::GRAVEL | BlockId::ANDESITE
+            )
+        }
+        MobKind::Deer => snow || matches!(ground, BlockId::GRASS | BlockId::PODZOL),
+        _ => ground == BlockId::GRASS,
     }
 }
 
@@ -921,6 +1018,11 @@ fn center_of(cell: IVec3) -> Vec3 {
 mod tests {
     use super::*;
 
+    /// Биом тестового мира — везде равнина.
+    fn plains(_: i32, _: i32) -> Biome {
+        Biome::Plains
+    }
+
     /// Каменный пол с посчитанным светом: без света мобы считают столбец незагруженным.
     fn floor_world() -> World {
         let mut world = World::default();
@@ -944,6 +1046,7 @@ mod tests {
         MobContext {
             players,
             daylight: 1.0,
+            biome: &plains,
         }
     }
 
@@ -1036,6 +1139,7 @@ mod tests {
         let context = MobContext {
             players: &players,
             daylight: 0.2,
+            biome: &plains,
         };
 
         let mut hits = Vec::new();
@@ -1073,6 +1177,7 @@ mod tests {
         let context = MobContext {
             players: &players,
             daylight: 0.0,
+            biome: &plains,
         };
         for _ in 0..400 {
             mobs.try_spawn(&world, players[0].0, context);
@@ -1101,6 +1206,7 @@ mod tests {
         let context = MobContext {
             players: &players,
             daylight: 1.0,
+            biome: &plains,
         };
         let events = mobs.update(&world, 1.0 / 60.0, context);
         // Добыча сразу, тело ещё лежит: его не бьют и не находят по номеру.
@@ -1119,6 +1225,51 @@ mod tests {
         }
         assert!(mobs.list.is_empty());
         assert_eq!(vanished.len(), 1);
+    }
+
+    #[test]
+    fn biomes_have_their_own_animals_and_ground() {
+        assert!(animals_of(Biome::Taiga).contains(&MobKind::Deer));
+        assert!(!animals_of(Biome::Taiga).contains(&MobKind::Pig));
+        assert!(animals_of(Biome::StonyPeaks).contains(&MobKind::Goat));
+        assert!(!animals_of(Biome::Plains).contains(&MobKind::Deer));
+        assert!(grazes_on(MobKind::Goat, BlockId::STONE));
+        assert!(grazes_on(MobKind::Goat, BlockId::SNOW_LAYER));
+        assert!(!grazes_on(MobKind::Sheep, BlockId::STONE));
+        assert!(grazes_on(MobKind::Deer, BlockId::PODZOL));
+        let mut rng = SplitMix64(3);
+        for _ in 0..20 {
+            let deer = MobKind::Deer.drops(&mut rng);
+            assert_eq!(deer[0].item, ItemId::RAW_VENISON);
+            let goat = MobKind::Goat.drops(&mut rng);
+            assert_eq!(goat[0].item, ItemId::RAW_MUTTON);
+        }
+    }
+
+    #[test]
+    fn wild_deer_runs_from_a_player_but_a_tame_one_does_not() {
+        let world = floor_world();
+        let start = Vec3::new(0.5, 11.0, 0.5);
+        let player = Vec3::new(-3.5, 11.0, 0.5);
+        let run = |persistent: bool| {
+            let mut mobs = Mobs::new(1);
+            mobs.spawn_timer = f32::MAX;
+            let mut deer = Mob::new(MobKind::Deer, start);
+            deer.persistent = persistent;
+            mobs.list.push(deer);
+            let players = [(player, false)];
+            let context = MobContext {
+                players: &players,
+                daylight: 1.0,
+                biome: &plains,
+            };
+            for _ in 0..(2 * 60) {
+                mobs.update(&world, 1.0 / 60.0, context);
+            }
+            mobs.list[0].position.distance(player)
+        };
+        assert!(run(false) > 6.0, "дикий олень отбежал: {}", run(false));
+        assert!(run(true) < 6.0, "прирученный остался: {}", run(true));
     }
 
     #[test]

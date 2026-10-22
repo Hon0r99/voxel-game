@@ -186,9 +186,25 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 
 ## Карта мира (`map.rs`)
 
-`MapView { center, scale, size }`, `block_at(px, py)`; `render(generator, view)` — RGBA8 по
-`surface_sample` (цвет поверхности/полога, глубина воды, светотень с северо-запада),
-строки параллельно на всех ядрах; `save_png`. Экран карты — [ui.md](ui.md#прицел-контур-карта).
+`MapView { center, scale, size }`, `block_at(px, py)` и обратное `pixel_of(x, z)`;
+`render(generator, view, fog)` — RGBA8 по `surface_sample` (цвет поверхности/полога, глубина
+воды, светотень с северо-запада), строки параллельно на всех ядрах; `save_png`. Экран карты —
+[ui.md](ui.md#прицел-контур-карта), [app.md](app.md#карта-мира).
+
+- `fog: Some(&Exploration)` — пиксели неразведанных клеток генератор не считает (отсчёт
+  `HIDDEN`), они закрашены тёмной «бумагой» с зерном по клеткам (`fog_color`); у соседа в
+  тумане нет светотени.
+- Значки построек (`draw_structure_marks`): `TerrainGenerator::structure_marks(min, max)` —
+  середины построек на поверхности в клетках сетки; разведанные получают домик 5×5 (`MARK`)
+  с тёмной обводкой, цвет по виду (`mark_color`). Подземелья не видны.
+- `Exploration` — разведанные клетки `EXPLORE_CELL` = 16 блоков, битами по областям
+  16×16 клеток (`ExploredRegion`, 256 бит); `reveal(x, z, radius)` отмечает клетки, чья
+  середина в круге (клетка под ногами — всегда), и возвращает изменившиеся области;
+  `merge`, `regions`, текст `serialize`/`parse`. Владеет сервер
+  ([multiplayer.md](multiplayer.md#разведка-карты)).
+- `explore_radius(feet, ground)` — радиус разведки: `EXPLORE_RADIUS` = 56 на земле, плюс
+  `EXPLORE_HEIGHT_GAIN` = 2 блока за блок высоты над рельефом генератора (гора, своя башня), не
+  больше `EXPLORE_MAX_RADIUS` = 224; глубже `EXPLORE_UNDERGROUND` = 6 под рельефом — `None`.
 
 ## Как сделать
 
@@ -209,6 +225,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 сплошной бедрок, `piecewise_linear`, вода озёр и рек не висит
 (`lake_and_river_water_does_not_hang`), спавн на суше, `is_cave` = `carve`, вода подземных
 озёр замкнута (`cave_lake_water_is_enclosed`), кроны через границу столбцов совпадают,
-деревья не выходят за `MAX_REACH` и древесина связна. Инструменты — `relief_map`,
+деревья не выходят за `MAX_REACH` и древесина связна; карта: туман скрывает неразведанное
+(`fogged_map_hides_unexplored_and_shows_explored`), разведка по радиусу и высоте, текст
+разведки. Инструменты — `relief_map`,
 `terrain_histogram`, `terrain_zones` (`BIOME_SPOTS=1`), `world_map`, `trees_preview`,
 `bench_generation`.

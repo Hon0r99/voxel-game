@@ -21,6 +21,10 @@ const REGEN_COST: f32 = 3.0;
 const STARVE_INTERVAL: f32 = 4.0;
 const DROWN_INTERVAL: f32 = 1.0;
 const DROWN_DAMAGE: f32 = 2.0;
+/// В водолазном шлеме воздух тратится во столько раз медленнее.
+pub const DIVING_AIR_FACTOR: f32 = 4.0;
+/// Обсидиановые сапоги оставляют такую долю урона от огня и лавы.
+pub const FIREPROOF_DAMAGE: f32 = 0.2;
 
 /// Что происходит с игроком в этом кадре.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +34,10 @@ pub struct Exposure {
     pub head_in_water: bool,
     /// Самое сильное обжигающее касание: лава, огонь костра (`BlockDef::contact`).
     pub contact: Option<Contact>,
+    /// Надет водолазный шлем: воздух тратится медленнее.
+    pub diving: bool,
+    /// Надеты обсидиановые сапоги: огонь и лава обжигают слабее.
+    pub fireproof: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,7 +116,12 @@ impl Vitals {
         }
 
         if exposure.head_in_water {
-            self.air = (self.air - dt).max(0.0);
+            let drain = if exposure.diving {
+                dt / DIVING_AIR_FACTOR
+            } else {
+                dt
+            };
+            self.air = (self.air - drain).max(0.0);
             if self.air <= 0.0 {
                 self.drown_timer += dt;
                 if self.drown_timer >= DROWN_INTERVAL {
@@ -125,7 +138,12 @@ impl Vitals {
             self.contact_timer += dt;
             if self.contact_timer >= contact.interval {
                 self.contact_timer = 0.0;
-                self.health -= contact.damage;
+                let guard = if contact.fire && exposure.fireproof {
+                    FIREPROOF_DAMAGE
+                } else {
+                    1.0
+                };
+                self.health -= contact.damage * guard;
             }
         } else {
             // Первое же касание обжигает.
@@ -164,6 +182,43 @@ mod tests {
             damage += vitals.tick(0.05, exposure);
         }
         damage
+    }
+
+    #[test]
+    fn diving_helmet_saves_air_and_obsidian_boots_resist_lava() {
+        let water = Exposure {
+            head_in_water: true,
+            ..Default::default()
+        };
+        let mut plain = Vitals::default();
+        assert!(
+            run(&mut plain, 15.0, water) > 0.0,
+            "без шлема тонет за 15 с"
+        );
+        let mut diver = Vitals::default();
+        let diving = Exposure {
+            diving: true,
+            ..water
+        };
+        assert_eq!(run(&mut diver, 15.0, diving), 0.0);
+        assert!(diver.air > 0.0);
+
+        let lava = Exposure {
+            contact: BlockId::LAVA.def().contact,
+            ..Default::default()
+        };
+        let mut bare = Vitals::default();
+        let mut booted = Vitals::default();
+        let burned = run(&mut bare, 1.0, lava);
+        let guarded = run(
+            &mut booted,
+            1.0,
+            Exposure {
+                fireproof: true,
+                ..lava
+            },
+        );
+        assert!(guarded > 0.0 && guarded <= burned * FIREPROOF_DAMAGE + 1e-3);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec2, IVec3, Vec2, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 use menu_mode::MenuMode;
 use winit::{
     application::ApplicationHandler,
@@ -49,7 +49,8 @@ use crate::{
     net::{
         ClientLink,
         protocol::{
-            Action, Aim, ClientMessage, CreativeCommand, EntityId, MobView, PlayerId, Welcome,
+            Action, Aim, ClientMessage, CreativeCommand, EntityId, MarkKind, MobView, PlayerId,
+            Welcome, WorldMark,
         },
         snapshots::{Sampled, Snapshots},
         tcp,
@@ -83,7 +84,7 @@ use crate::{
             WorldOptions,
         },
         lighting,
-        map::{self, MapView},
+        map::{self, Exploration, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
@@ -405,7 +406,7 @@ struct State {
     /// Погода у игрока: осадки по биому, намокание, молнии, шум дождя.
     weather_view: WeatherView,
     /// Молния из события сервера — для погоды у игрока на ближайшем кадре.
-    strike: Option<Vec2>,
+    strike: Option<IVec2>,
     /// Здоровье, сытость, воздух — с сервера.
     vitals: Vitals,
     particles: Particles,
@@ -691,6 +692,12 @@ impl State {
                 scale: 4,
                 shown: None,
                 job: None,
+                exploration: Exploration::default(),
+                stale: false,
+                bed: None,
+                camp: None,
+                death: None,
+                marks: Vec::new(),
             },
             effects: Effects {
                 rng: SplitMix64(seed),
@@ -1353,6 +1360,9 @@ impl State {
             {
                 let before = self.player.position;
                 let was_on_ground = self.player.on_ground;
+                self.player.glider = !self.gameplay.is_creative()
+                    && self.gameplay.inventory.selected_stack().map(|stack| stack.item)
+                        == Some(ItemId::GLIDER);
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
                 if was_on_ground
@@ -1695,6 +1705,7 @@ impl State {
             .then(|| hud::map_rect(self.renderer.ui_begin().size()));
         self.renderer.set_map_rect(map_rect);
         let map_hover = on_map.then(|| self.map_hover()).flatten();
+        let map_marks = if on_map { self.map_marks() } else { Vec::new() };
         let mut ui = self.renderer.ui_begin();
         let debug_lines = self.debug.overlay_visible.then(|| self.overlay_lines());
         // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
@@ -1722,6 +1733,8 @@ impl State {
                 scale: self.map.scale,
                 building: self.map.job.is_some(),
                 hover: map_hover.as_deref(),
+                creative: self.gameplay.is_creative(),
+                marks: &map_marks,
             }),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,

@@ -1,10 +1,12 @@
-//! Фермерство: вспашка земли, посадка семян, влажность пашни и рост пшеницы.
+//! Фермерство: вспашка земли, посадка семян, влажность пашни и рост пшеницы. В холоде и
+//! засухе пшеница растёт медленно; под стеклянной крышей (теплица) — быстрее и в любом
+//! климате.
 //!
 //! Рост — не по таймеру на каждое растение: раз в `TICK` секунд обходятся чанки рядом
 //! с игроком, в палитре которых есть пашня или пшеница, и каждая стадия растёт со своей
 //! вероятностью. Состояние — только блоки (стадия пшеницы — её ID), сохранять нечего.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::{IVec2, IVec3};
 
@@ -12,6 +14,7 @@ use crate::world::{
     MAX_CHUNK_Y, MIN_CHUNK_Y, World,
     block::{BlockId, WHEAT_STAGES, Wet},
     chunk::{CHUNK_SIZE, ChunkPos},
+    generation::{Biome, TerrainGenerator},
     lighting,
     noise::SplitMix64,
 };
@@ -31,6 +34,32 @@ const MAX_CATCH_UP_TICKS: usize = 600;
 const MIN_LIGHT: u8 = 9;
 /// Вода увлажняет пашню на столько блоков по горизонтали (на её уровне и на блок выше).
 const WATER_REACH: i32 = 4;
+/// Множители роста: в морозных биомах, в засушливых и под стеклом (теплица).
+const COLD_GROWTH: f32 = 0.25;
+const DRY_GROWTH: f32 = 0.3;
+const GREENHOUSE_GROWTH: f32 = 1.5;
+/// Стеклянная крыша теплицы — не выше стольких блоков над растением.
+const GREENHOUSE_HEIGHT: i32 = 6;
+
+/// Множитель роста по климату биома: холод и засуха замедляют.
+pub fn climate_growth(biome: Biome) -> f32 {
+    if biome.freezes() {
+        COLD_GROWTH
+    } else if matches!(biome, Biome::Desert | Biome::Badlands | Biome::Volcanic) {
+        DRY_GROWTH
+    } else {
+        1.0
+    }
+}
+
+/// Над растением в `pos` — стеклянная крыша: первый непрозрачный для неба блок не выше
+/// `GREENHOUSE_HEIGHT` — стекло.
+pub fn under_glass(world: &World, pos: IVec3) -> bool {
+    (1..=GREENHOUSE_HEIGHT)
+        .map(|dy| world.block(pos + IVec3::Y * dy))
+        .find(|block| *block != BlockId::AIR)
+        == Some(BlockId::GLASS)
+}
 
 /// Землю можно вспахать мотыгой.
 pub fn tillable(block: BlockId) -> bool {
@@ -99,8 +128,15 @@ pub fn plant(world: &mut World, farmland: IVec3, crop: BlockId) -> bool {
 }
 
 /// Следующая стадия пшеницы в `pos`, если она выросла: `roll` — случайное число 0–1 на этот
-/// обход, `light` — упакованный свет клетки. `None` — не растёт (спелая, не на пашне, темно).
-pub fn crop_step(world: &World, pos: IVec3, light: u8, roll: f32) -> Option<BlockId> {
+/// обход, `light` — упакованный свет клетки, `climate` — `climate_growth` биома (под стеклом
+/// не важен). `None` — не растёт (спелая, не на пашне, темно).
+pub fn crop_step(
+    world: &World,
+    pos: IVec3,
+    light: u8,
+    climate: f32,
+    roll: f32,
+) -> Option<BlockId> {
     let stage = world.block(pos).wheat_stage()?;
     if stage + 1 >= WHEAT_STAGES {
         return None;
@@ -117,7 +153,12 @@ pub fn crop_step(world: &World, pos: IVec3, light: u8, roll: f32) -> Option<Bloc
     } else {
         STAGE_SECONDS_DRY
     };
-    (roll < TICK / stage_seconds).then(|| BlockId::wheat(stage + 1))
+    let growth = if under_glass(world, pos) {
+        GREENHOUSE_GROWTH
+    } else {
+        climate
+    };
+    (roll < growth * TICK / stage_seconds).then(|| BlockId::wheat(stage + 1))
 }
 
 pub struct Farming {
@@ -135,7 +176,13 @@ impl Farming {
 
     /// Раз в `TICK`: влажность пашни и рост пшеницы в чанках вокруг игроков `centers`
     /// (каждый столбец — один раз, даже если рядом несколько игроков).
-    pub fn update(&mut self, world: &mut World, centers: &[IVec3], dt: f32) {
+    pub fn update(
+        &mut self,
+        world: &mut World,
+        generator: &TerrainGenerator,
+        centers: &[IVec3],
+        dt: f32,
+    ) {
         self.timer += dt;
         if self.timer < TICK {
             return;
@@ -156,10 +203,11 @@ impl Farming {
         let mut columns: Vec<IVec2> = columns.into_iter().collect();
         columns.sort_unstable_by_key(|column| (column.x, column.y));
         let mut changes = Vec::new();
+        let mut climate = HashMap::new();
         for column in columns {
             for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
                 let chunk_pos = ChunkPos(IVec3::new(column.x, cy, column.y));
-                self.tick_chunk(world, chunk_pos, &mut changes);
+                self.tick_chunk(world, generator, &mut climate, chunk_pos, &mut changes);
             }
         }
         for (pos, block) in changes {
@@ -168,16 +216,25 @@ impl Farming {
     }
 
     /// Наверстать рост за `seconds` пропущенного времени (сон до утра).
-    pub fn catch_up(&mut self, world: &mut World, centers: &[IVec3], seconds: f32) {
+    pub fn catch_up(
+        &mut self,
+        world: &mut World,
+        generator: &TerrainGenerator,
+        centers: &[IVec3],
+        seconds: f32,
+    ) {
         let ticks = ((seconds / TICK) as usize).min(MAX_CATCH_UP_TICKS);
         for _ in 0..ticks {
-            self.update(world, centers, TICK);
+            self.update(world, generator, centers, TICK);
         }
     }
 
+    /// `climate` — множители роста по столбцам за обход (биом считается один раз).
     fn tick_chunk(
         &mut self,
         world: &World,
+        generator: &TerrainGenerator,
+        climate: &mut HashMap<IVec2, f32>,
         chunk_pos: ChunkPos,
         changes: &mut Vec<(IVec3, BlockId)>,
     ) {
@@ -205,7 +262,10 @@ impl Farming {
                         continue;
                     }
                     let roll = (self.rng.next() >> 40) as f32 / (1u64 << 24) as f32;
-                    if let Some(next) = crop_step(world, pos, world.light_at(pos), roll) {
+                    let growth = *climate
+                        .entry(IVec2::new(pos.x, pos.z))
+                        .or_insert_with(|| climate_growth(generator.biome_at(pos.x, pos.z)));
+                    if let Some(next) = crop_step(world, pos, world.light_at(pos), growth, roll) {
                         changes.push((pos, next));
                     }
                 }
@@ -287,22 +347,45 @@ mod tests {
         let wet_chance = TICK / STAGE_SECONDS_WET;
 
         assert_eq!(
-            crop_step(&world, crop, DAYLIGHT, dry_chance * 0.9),
+            crop_step(&world, crop, DAYLIGHT, 1.0, dry_chance * 0.9),
             Some(BlockId::wheat(1))
         );
-        assert_eq!(crop_step(&world, crop, DAYLIGHT, dry_chance * 1.1), None);
+        assert_eq!(crop_step(&world, crop, DAYLIGHT, 1.0, dry_chance * 1.1), None);
         // В темноте не растёт.
-        assert_eq!(crop_step(&world, crop, 4, 0.0), None);
+        assert_eq!(crop_step(&world, crop, 4, 1.0, 0.0), None);
 
         world.set_block(IVec3::ZERO, BlockId::FARMLAND_WET);
-        assert!(crop_step(&world, crop, DAYLIGHT, wet_chance * 0.9).is_some());
+        assert!(crop_step(&world, crop, DAYLIGHT, 1.0, wet_chance * 0.9).is_some());
 
         world.set_block(crop, BlockId::wheat(WHEAT_STAGES - 1));
-        assert_eq!(crop_step(&world, crop, DAYLIGHT, 0.0), None);
+        assert_eq!(crop_step(&world, crop, DAYLIGHT, 1.0, 0.0), None);
         // Не на пашне — не растёт.
         world.set_block(IVec3::ZERO, BlockId::DIRT);
         world.set_block(crop, BlockId::WHEAT_SEEDLING);
-        assert_eq!(crop_step(&world, crop, DAYLIGHT, 0.0), None);
+        assert_eq!(crop_step(&world, crop, DAYLIGHT, 1.0, 0.0), None);
+    }
+
+    #[test]
+    fn cold_slows_wheat_and_a_glass_roof_speeds_it_up() {
+        let mut world = field();
+        till(&mut world, IVec3::ZERO).unwrap();
+        plant(&mut world, IVec3::ZERO, BlockId::WHEAT_SEEDLING);
+        let crop = IVec3::Y;
+        let chance = TICK / STAGE_SECONDS_DRY;
+        let cold = climate_growth(Biome::SnowyPlains);
+        assert_eq!(cold, COLD_GROWTH);
+        assert_eq!(climate_growth(Biome::Desert), DRY_GROWTH);
+        assert_eq!(climate_growth(Biome::Plains), 1.0);
+        // В холоде обычный шанс не срабатывает.
+        assert_eq!(crop_step(&world, crop, DAYLIGHT, cold, chance * 0.9), None);
+        // Стекло над растением — теплица: быстрее обычного и без поправки на холод.
+        world.set_block(crop + IVec3::Y * 3, BlockId::GLASS);
+        assert!(under_glass(&world, crop));
+        let boosted = chance * GREENHOUSE_GROWTH * 0.9;
+        assert!(crop_step(&world, crop, DAYLIGHT, cold, boosted).is_some());
+        // Крыша не из стекла (или стекло выше доски) — не теплица.
+        world.set_block(crop + IVec3::Y * 2, BlockId::PLANKS);
+        assert!(!under_glass(&world, crop));
     }
 
     #[test]
@@ -313,7 +396,7 @@ mod tests {
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND_WET);
         world.set_block(IVec3::new(2, 0, 0), BlockId::DIRT);
         let mut farming = Farming::new(1);
-        farming.update(&mut world, &[IVec3::ZERO], TICK);
+        farming.update(&mut world, &TerrainGenerator::new(1), &[IVec3::ZERO], TICK);
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND);
     }
 }

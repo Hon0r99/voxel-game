@@ -152,7 +152,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => item_icon(texture, x, y),
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -282,6 +284,12 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::WaterBucket => bucket(x * 16 / size, y * 16 / size, Some([50, 95, 210])),
         TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
         TextureId::Leather => leather(x * 16 / size, y * 16 / size),
+        TextureId::Resin => resin(x * 16 / size, y * 16 / size),
+        TextureId::Bedroll => bedroll(x * 16 / size, y * 16 / size),
+        TextureId::DivingHelmet | TextureId::ObsidianBoots => {
+            armor_icon(texture, x * 16 / size, y * 16 / size)
+        }
+        TextureId::Glider => glider(x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -424,6 +432,83 @@ fn leather(x: u32, y: u32) -> [u8; 4] {
     shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
 }
 
+/// Планер: кожаное крыло на палках.
+fn glider(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......####......",
+        ".....######.....",
+        "....########....",
+        "...##########...",
+        "..############..",
+        ".##############.",
+        "##############..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    // Палка-перекладина под крылом.
+    if y == 10 && (3..=12).contains(&x) {
+        return opaque([120, 85, 45]);
+    }
+    shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2800)
+}
+
+/// Спальник: скатанный зелёный рулон с ремнями.
+fn bedroll(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "....########....",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "....########....",
+        "................",
+        "................",
+        "................",
+    ];
+    // Два кожаных ремня поперёк.
+    if (x == 4 || x == 11) && ROWS[y as usize].as_bytes()[x as usize] == b'#' {
+        return shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2700);
+    }
+    shaded_mask(&ROWS, x, y, [70, 115, 60], 2700)
+}
+
+/// Смола: янтарная капля.
+fn resin(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......###.......",
+        "......####......",
+        ".....######.....",
+        ".....######.....",
+        "....########....",
+        "....########....",
+        "...##########...",
+        "...##########...",
+        "...##########...",
+        "....########....",
+        ".....######.....",
+        "................",
+        "................",
+    ];
+    shaded_mask(&ROWS, x, y, [215, 135, 35], 2600)
+}
+
 /// Иконка части брони: силуэт по виду (шлем, нагрудник, поножи, ботинки) и цвет материала.
 fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
     const HELMET: [&str; 16] = [
@@ -498,15 +583,26 @@ fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         "................",
         "................",
     ];
-    let index = texture.layer() - TextureId::LeatherHelmet.layer();
+    // Особое снаряжение — свой цвет (`ItemId::armor_color`), силуэт обычной части.
+    let (index, color) = match texture {
+        TextureId::DivingHelmet => (0, crate::items::ItemId::DIVING_HELMET.armor_color()),
+        TextureId::ObsidianBoots => (3, crate::items::ItemId::OBSIDIAN_BOOTS.armor_color()),
+        _ => {
+            let index = texture.layer() - TextureId::LeatherHelmet.layer();
+            (index, ArmorTier::ALL[(index / 4) as usize].color())
+        }
+    };
     let rows = match index % 4 {
         0 => &HELMET,
         1 => &CHESTPLATE,
         2 => &LEGGINGS,
         _ => &BOOTS,
     };
-    let tier = ArmorTier::ALL[(index / 4) as usize];
-    shaded_mask(rows, x, y, tier.color(), 2600)
+    // У водолазного шлема — стеклянное окошко.
+    if texture == TextureId::DivingHelmet && (6..=9).contains(&x) && (6..=8).contains(&y) {
+        return opaque([150, 210, 230]);
+    }
+    shaded_mask(rows, x, y, color, 2600)
 }
 
 /// Силуэт по маске 16×16 (`#` — закрашено): блик у верхнего левого края, тень у нижнего
@@ -849,7 +945,9 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => {
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison => {
             // Кусок мяса: овал с полосой жира и косточкой; цвет — по виду и прожарке.
             let (meat_color, fat_color) = match texture {
                 TextureId::RawPorkchop => ([230, 120, 125], [250, 220, 215]),
@@ -858,6 +956,8 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
                 TextureId::RawMutton => ([200, 70, 75], [235, 225, 205]),
                 TextureId::CookedMutton => ([125, 70, 40], [215, 175, 125]),
                 TextureId::RottenFlesh => ([120, 95, 55], [95, 120, 60]),
+                TextureId::RawVenison => ([150, 35, 45], [220, 190, 180]),
+                TextureId::CookedVenison => ([90, 45, 30], [180, 130, 90]),
                 _ => ([150, 85, 45], [225, 180, 120]),
             };
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);

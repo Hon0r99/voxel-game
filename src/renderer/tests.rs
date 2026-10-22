@@ -987,7 +987,14 @@ fn world_preview() {
     // Мобы перед камерой: проверка моделей.
     use crate::simulation::mobs::{Mob, MobKind};
     let mut boxes = Vec::new();
-    for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+    for (index, kind) in [
+        MobKind::Pig,
+        MobKind::Sheep,
+        MobKind::Cow,
+        MobKind::Zombie,
+        MobKind::Deer,
+        MobKind::Goat,
+    ]
         .into_iter()
         .enumerate()
     {
@@ -1173,13 +1180,17 @@ fn world_preview() {
     renderer.set_items(Vec::new(), Vec::new());
     renderer.set_models(Vec::new());
 
-    // Пятый кадр: открытый экран карты мира поверх игры.
+    // Пятый кадр: открытый экран карты мира поверх игры; разведана полоса пути.
     let view = crate::world::map::MapView {
         center: glam::IVec2::new(8, 8),
         scale: 4,
         size: MAP_SIZE,
     };
-    renderer.set_map_image(&crate::world::map::render(&generator, view));
+    let mut fog = crate::world::map::Exploration::default();
+    for step in 0..12 {
+        fog.reveal(step as f32 * 60.0 - 300.0, step as f32 * 25.0 - 150.0, 150.0);
+    }
+    renderer.set_map_image(&crate::world::map::render(&generator, view, Some(&fog)));
     let mut ui = renderer.ui_begin();
     renderer.set_map_rect(Some(crate::hud::map_rect(ui.size())));
     crate::hud::draw_preview(&mut ui, 5);

@@ -314,6 +314,13 @@ impl State {
             ServerMessage::Chat { from, text } if from.is_empty() => self.push_chat(text),
             ServerMessage::Chat { from, text } => self.push_chat(format!("<{from}> {text}")),
             ServerMessage::Selection(selection) => self.renderer.set_selection(selection),
+            ServerMessage::Marks(marks) => self.map.marks = marks,
+            ServerMessage::Explored(regions) => {
+                self.map.exploration.merge(&regions);
+                if self.screen == Screen::Map && !self.gameplay.is_creative() {
+                    self.map.stale = true;
+                }
+            }
         }
     }
 
@@ -326,6 +333,9 @@ impl State {
     /// старее предсказанного — тогда ждём следующего.
     fn apply_state(&mut self, state: PlayerState) {
         self.net.acked = state.ack;
+        self.map.bed = state.bed;
+        self.map.death = state.death;
+        self.map.camp = state.camp;
         if state.ack != self.net.seq {
             return;
         }
@@ -345,6 +355,7 @@ impl State {
         self.gameplay.cursor_stack = state.cursor_stack;
         self.gameplay.craft_grid = state.craft_grid;
         self.gameplay.craft_size = usize::from(state.craft_size).clamp(2, 3);
+        self.gameplay.workshop = state.workshop;
         self.vitals.health = state.health;
         self.vitals.food = state.food;
         self.vitals.air = state.air;

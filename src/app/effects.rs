@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Громкость ветра, пока игрок скользит на планере.
+const GLIDE_WIND: f32 = 0.8;
+
 /// Косметика кадра: затемнения и вспышки, шаги и всплески, анимации других игроков и мобов.
 pub(super) struct Effects {
     /// Случайность косметики: сердечки, крошки.
@@ -207,7 +210,12 @@ impl State {
             Soundscape::Dry => 0.4,
             _ => 0.0,
         };
-        let wind = outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
+        let mut wind =
+            outdoors * self.weather_view.open_sky * altitude.max(biome_wind).max(rain * 0.5);
+        // На планере ветер свистит в ушах.
+        if self.player.gliding() {
+            wind = wind.max(GLIDE_WIND);
+        }
         let lively = matches!(
             self.surroundings.soundscape,
             Soundscape::Forest | Soundscape::Meadow

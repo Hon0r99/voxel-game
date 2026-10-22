@@ -1,7 +1,7 @@
 //! Действия игроков на сервере: те же правила, что были у одиночной игры, но для любого
 //! игрока и с проверкой, что действие возможно (дальность, загруженный мир, режим).
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use super::{Server, ServerPlayer, Target};
 use crate::{
@@ -31,6 +31,38 @@ use crate::{
 const REACH_SLACK: f32 = 2.0;
 /// Дальше этого от глаз открытый сундук или печь закрываются.
 pub(super) const CONTAINER_RANGE: f32 = REACH + REACH_SLACK;
+/// Набросок карты из сундука разведывает круг такого радиуса вокруг постройки.
+const LEAD_RADIUS: f32 = 40.0;
+
+/// Сторона света смещения (x, z; север — −Z) в дательном падеже: «к северо-востоку».
+fn direction_name(offset: IVec2) -> &'static str {
+    const NAMES: [&str; 8] = [
+        "востоку",
+        "юго-востоку",
+        "югу",
+        "юго-западу",
+        "западу",
+        "северо-западу",
+        "северу",
+        "северо-востоку",
+    ];
+    // Сектор по 45° без тригонометрии: сравнение с tg 22.5° ≈ 0.4142.
+    let (x, z) = (offset.x as f32, offset.y as f32);
+    let (ax, az) = (x.abs(), z.abs());
+    let sector = if az <= ax * 0.4142 {
+        if x >= 0.0 { 0 } else { 4 }
+    } else if ax <= az * 0.4142 {
+        if z >= 0.0 { 2 } else { 6 }
+    } else {
+        match (x >= 0.0, z >= 0.0) {
+            (true, true) => 1,
+            (false, true) => 3,
+            (false, false) => 5,
+            (true, false) => 7,
+        }
+    };
+    NAMES[sector]
+}
 
 impl Server {
     /// Действие игрока. Возвращает клетки, чьё итоговое состояние нужно клиенту в `Ack`:
@@ -93,6 +125,16 @@ impl Server {
             Action::Throw(aim) => self.throw_selected(player, aim),
             Action::Respawn => self.respawn(player),
             Action::LeaveBed => self.wake(player, false),
+            Action::AddMark(column) => {
+                if self.marks.add_flag(column) {
+                    self.send_marks();
+                }
+            }
+            Action::RemoveMark(column) => {
+                if self.marks.remove_flag(column) {
+                    self.send_marks();
+                }
+            }
             Action::ToggleMode => {
                 player.gameplay.mode = match player.gameplay.mode {
                     GameMode::Survival => GameMode::Creative,
@@ -115,11 +157,35 @@ impl Server {
         Vec::new()
     }
 
-    /// Содержимое хранилища; сундук постройки при первом открытии получает добычу.
-    fn open_container(&mut self, pos: IVec3, block: BlockId) {
+    /// Содержимое хранилища; сундук постройки при первом открытии получает добычу, а у
+    /// развалин и башен — ещё набросок карты: область вокруг соседней постройки
+    /// разведана.
+    fn open_container(&mut self, player: &ServerPlayer, pos: IVec3, block: BlockId) {
+        let fresh = !self.containers.is_looted(pos);
         let generator = &self.generator;
         self.containers
             .open_with_loot(pos, block, || generator.structure_loot(pos));
+        if !fresh || !self.containers.is_looted(pos) {
+            return;
+        }
+        let Some(lead) = self.generator.structure_lead(pos) else {
+            return;
+        };
+        let regions = self
+            .exploration
+            .reveal(lead.x as f32 + 0.5, lead.y as f32 + 0.5, LEAD_RADIUS);
+        if !regions.is_empty() {
+            self.send(Target::All, ServerMessage::Explored(regions));
+        }
+        let offset = lead - IVec2::new(pos.x, pos.z);
+        let distance = offset.as_vec2().length().round() as i32;
+        self.notify(
+            player,
+            format!(
+                "В сундуке набросок карты: отмечено место в {distance} блоках к {} (M — карта)",
+                direction_name(offset)
+            ),
+        );
     }
 
     fn notify(&mut self, player: &ServerPlayer, text: impl Into<String>) {
@@ -216,7 +282,7 @@ impl Server {
             }
         }
         // Сундук постройки, который ни разу не открывали, — с добычей.
-        self.open_container(pos, block);
+        self.open_container(player, pos, block);
         for stack in self.containers.remove(pos) {
             self.drop_item(pos.as_vec3() + Vec3::splat(0.5), stack, Vec3::Y * 3.0);
         }
@@ -265,6 +331,12 @@ impl Server {
             && let Some(usage) = gameplay::block_use(&self.world, pos, held, player.gameplay.mode)
         {
             self.use_block(player, pos, usage);
+            return;
+        }
+        if held == Some(ItemId::BEDROLL) {
+            if let Some((pos, IVec3::Y)) = hit {
+                self.use_bedroll(player, pos + IVec3::Y, aim.forward);
+            }
             return;
         }
         match (held.map(|item| item.def().kind), hit) {
@@ -343,12 +415,19 @@ impl Server {
             BlockUse::Bed { head, facing } => self.use_bed(player, head, facing),
             BlockUse::Container => {
                 let block = self.world.block(pos);
-                self.open_container(pos, block);
+                self.open_container(player, pos, block);
                 player.open_container = Some(pos);
             }
             BlockUse::CraftingTable => {
                 player.gameplay.open_crafting(3);
                 player.crafting_table = Some(pos);
+                player.gameplay.workshop = gameplay::workshop_at(&self.world, pos);
+                if player.gameplay.workshop {
+                    self.notify(
+                        player,
+                        "Мастерская: два одинаковых изношенных предмета в сетке — ремонт",
+                    );
+                }
             }
         }
     }
@@ -443,6 +522,44 @@ impl Server {
             Target::Player(player.id),
             ServerMessage::Sleep { head, facing },
         );
+    }
+
+    /// Спальник на земле в клетке `cell`: стоянка — возрождение здесь один раз; ночью или в
+    /// грозу, если рядом нет монстров, — сон, как в кровати. Спальник остаётся в руке.
+    fn use_bedroll(&mut self, player: &mut ServerPlayer, cell: IVec3, forward: Vec3) {
+        let free = self.world.block(cell);
+        let room = (free == BlockId::AIR || free.def().shape.is_ground_cover())
+            && self.world.block(cell + IVec3::Y) == BlockId::AIR
+            && self.world.block(cell - IVec3::Y).def().solid;
+        if !self.loaded(cell) || !room {
+            self.notify(player, "Для спальника нужна ровная свободная земля");
+            return;
+        }
+        let new_camp = player.camp != Some(cell);
+        player.camp = Some(cell);
+        let night = self.clock.is_night() || self.weather.thunder() > 0.0;
+        let monsters = self
+            .mobs
+            .list
+            .iter()
+            .filter(|mob| !mob.kind.is_passive())
+            .map(|mob| mob.position);
+        let calm = player.gameplay.is_creative() || !sleep::monsters_near(cell, monsters);
+        if night && calm {
+            let facing = Facing::from_direction(forward.x, forward.z);
+            player.sleep = Some(Sleep::new(cell, facing));
+            self.send(
+                Target::Player(player.id),
+                ServerMessage::Sleep { head: cell, facing },
+            );
+        }
+        let text = match (new_camp, night, calm) {
+            (_, true, false) => "Стоянка отмечена. Рядом монстры — уснуть не получится",
+            (true, _, _) => "Стоянка: после гибели — возрождение здесь, один раз",
+            (false, false, _) => "Спать можно только ночью или в грозу",
+            (false, true, true) => return,
+        };
+        self.notify(player, text);
     }
 
     fn place_block(&mut self, player: &mut ServerPlayer, hit: (IVec3, IVec3), forward: Vec3) {
@@ -608,7 +725,11 @@ impl Server {
         }
         player.vitals = Vitals::default();
         player.dead = false;
-        let position = self.bed_spawn(player).unwrap_or(self.meta.spawn);
+        // Стоянка спальника — один раз, потом кровать, потом начало мира.
+        let position = match player.camp.take() {
+            Some(camp) => camp.as_vec3() + Vec3::new(0.5, 0.0, 0.5),
+            None => self.bed_spawn(player).unwrap_or(self.meta.spawn),
+        };
         self.teleport(player, position);
     }
 
@@ -662,5 +783,19 @@ impl Server {
         }
         let weather = Box::new(self.weather.clone());
         self.send(Target::All, ServerMessage::Weather(weather));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lead_directions_name_eight_sectors() {
+        assert_eq!(direction_name(IVec2::new(100, 3)), "востоку");
+        assert_eq!(direction_name(IVec2::new(0, -50)), "северу");
+        assert_eq!(direction_name(IVec2::new(40, -40)), "северо-востоку");
+        assert_eq!(direction_name(IVec2::new(-30, 28)), "юго-западу");
+        assert_eq!(direction_name(IVec2::new(-9, 1)), "западу");
     }
 }

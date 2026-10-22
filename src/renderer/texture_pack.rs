@@ -174,6 +174,15 @@ fn source(texture: TextureId) -> Option<Source> {
         RawMutton => tinted("raw_beef.png", [1.05, 1.25, 1.2]),
         CookedMutton => tinted("cooked_beef.png", [1.12, 1.05, 0.95]),
         RottenFlesh => tinted("raw_beef.png", [0.75, 1.35, 0.55]),
+        // Оленина темнее говядины.
+        RawVenison => tinted("raw_beef.png", [0.82, 0.72, 0.75]),
+        CookedVenison => tinted("cooked_beef.png", [0.8, 0.72, 0.68]),
+        // Смолы в пакете нет — процедурная капля.
+        Resin => None,
+        // Спальника тоже — процедурный скатанный рулон.
+        Bedroll => None,
+        // Особое снаряжение — процедурные силуэты.
+        DivingHelmet | ObsidianBoots | Glider => None,
         // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
         Glass => None,
         // Пород и поверхностей биомов в паке нет — они взяты из других CC-наборов

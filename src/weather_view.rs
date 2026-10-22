@@ -156,12 +156,12 @@ impl WeatherView {
         )
     }
 
-    /// Продвигает видимую погоду на кадр. `strike` — смещение удара молнии от камеры.
+    /// Продвигает видимую погоду на кадр. `strike` — столбец удара молнии.
     pub fn update(
         &mut self,
         dt: f32,
         weather: &Weather,
-        strike: Option<Vec2>,
+        strike: Option<IVec2>,
         world: &World,
         camera: Vec3,
         audio: &mut Audio,
@@ -185,9 +185,9 @@ impl WeatherView {
         };
         self.wetness += (self.rain - self.wetness).clamp(-wet_rate * dt, wet_rate * dt);
 
-        if let Some(offset) = strike {
-            let x = (camera.x + offset.x).floor() as i32;
-            let z = (camera.z + offset.y).floor() as i32;
+        if let Some(column) = strike {
+            let (x, z) = (column.x, column.y);
+            let offset = column.as_vec2() + 0.5 - Vec2::new(camera.x, camera.z);
             // Над незагруженной землёй — только вспышка в тучах.
             if let Some(ground) = world.precipitation_height(x, z) {
                 let ground = Vec3::new(x as f32 + 0.5, ground as f32, z as f32 + 0.5);

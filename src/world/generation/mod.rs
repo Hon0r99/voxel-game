@@ -7,6 +7,7 @@
 
 mod biomes;
 mod features;
+mod scenarios;
 mod structures;
 mod terrain;
 mod trees;

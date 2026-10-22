@@ -1,8 +1,12 @@
-//! Экран карты мира: запрос и показ изображения, масштаб, телепорт, сохранение.
+//! Экран карты мира: запрос и показ изображения, масштаб, метки, телепорт (творческий
+//! режим), сохранение. В выживании видно только разведанное.
 
 use super::*;
 
-/// Карта мира: масштаб, готовая и строящаяся картинка, каталог для PNG.
+/// Флажок под курсором — ближе стольких пикселей картинки карты.
+const FLAG_PICK: f32 = 5.0;
+
+/// Карта мира: масштаб, готовая и строящаяся картинка, каталог для PNG, разведанное и метки.
 pub(super) struct MapScreen {
     /// Куда сохранять картинки карты.
     pub(super) dir: PathBuf,
@@ -12,6 +16,16 @@ pub(super) struct MapScreen {
     pub(super) shown: Option<(MapView, Vec<u8>)>,
     /// Строящаяся картинка.
     pub(super) job: Option<(MapView, mpsc::Receiver<Vec<u8>>)>,
+    /// Разведанная часть мира (с сервера) — карта в выживании показывает только её.
+    pub(super) exploration: Exploration,
+    /// Пришли новые разведанные области, пока строилась карта, — перестроить.
+    pub(super) stale: bool,
+    /// Кровать, стоянка спальника и место последней смерти (с сервера).
+    pub(super) bed: Option<IVec3>,
+    pub(super) camp: Option<IVec3>,
+    pub(super) death: Option<IVec3>,
+    /// Общие метки карты: флажки и костры.
+    pub(super) marks: Vec<WorldMark>,
 }
 
 impl State {
@@ -29,11 +43,13 @@ impl State {
             size: MAP_SIZE,
         };
         let generator = self.generator.clone();
+        let fog = (!self.gameplay.is_creative()).then(|| self.map.exploration.clone());
         let (sender, receiver) = mpsc::channel();
+        self.map.stale = false;
         std::thread::Builder::new()
             .name("map".into())
             .spawn(move || {
-                let _ = sender.send(map::render(&generator, view));
+                let _ = sender.send(map::render(&generator, view, fog.as_ref()));
             })
             .expect("Не удалось запустить поток карты");
         self.map.job = Some((view, receiver));
@@ -42,6 +58,10 @@ impl State {
     /// Готовая картинка карты — на экран.
     pub(super) fn poll_map(&mut self) {
         let Some((view, receiver)) = &self.map.job else {
+            // Разведали ещё — перестроить, когда прежняя картинка готова.
+            if self.map.stale && self.screen == Screen::Map {
+                self.request_map();
+            }
             return;
         };
         if let Ok(pixels) = receiver.try_recv() {
@@ -108,12 +128,66 @@ impl State {
         let (view, _) = self.map.shown.as_ref()?;
         let (px, py) = hud::map_pixel(size, self.ui_cursor()?, MAP_SIZE)?;
         let block = view.block_at(px, py);
+        if !self.gameplay.is_creative() && !self.map.exploration.block_explored(block.x, block.y) {
+            return Some(format!("{} {}  не разведано", block.x, block.y));
+        }
         Some(format!(
             "{} {}  {}",
             block.x,
             block.y,
             self.generator.describe(block.x, block.y)
         ))
+    }
+
+    /// Метки на картинке карты (в её пикселях): флажки и костры (общие), кровать, стоянка
+    /// спальника и место смерти.
+    pub(super) fn map_marks(&self) -> Vec<(f32, f32, hud::MapMark)> {
+        let Some((view, _)) = &self.map.shown else {
+            return Vec::new();
+        };
+        let shared = self.map.marks.iter().map(|mark| {
+            let kind = match mark.kind {
+                MarkKind::Flag => hud::MapMark::Flag,
+                MarkKind::Camp => hud::MapMark::Camp,
+            };
+            (Some(mark.pos), kind)
+        });
+        shared
+            .chain([
+                (self.map.bed, hud::MapMark::Bed),
+                (self.map.camp, hud::MapMark::Bedroll),
+                (self.map.death, hud::MapMark::Death),
+            ])
+            .filter_map(|(cell, mark)| {
+                let cell = cell?;
+                let (px, py) = view.pixel_of(cell.x as f32 + 0.5, cell.z as f32 + 0.5);
+                Some((px, py, mark))
+            })
+            .collect()
+    }
+
+    /// ПКМ по карте: флажок рядом с курсором убирается, иначе ставится новый.
+    pub(super) fn toggle_map_flag(&mut self, point: (f32, f32)) {
+        let size = self.renderer.ui_begin().size();
+        let (Some((view, _)), Some((px, py))) =
+            (&self.map.shown, hud::map_pixel(size, point, MAP_SIZE))
+        else {
+            return;
+        };
+        let near = self
+            .map
+            .marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Flag)
+            .find(|mark| {
+                let (fx, fy) = view.pixel_of(mark.pos.x as f32 + 0.5, mark.pos.z as f32 + 0.5);
+                (fx - px).abs() <= FLAG_PICK && (fy - py).abs() <= FLAG_PICK
+            });
+        let action = match near {
+            Some(flag) => Action::RemoveMark(IVec2::new(flag.pos.x, flag.pos.z)),
+            None => Action::AddMark(view.block_at(px, py)),
+        };
+        self.act(action);
     }
 
     /// На верх самого высокого твёрдого блока под (или над) игроком.

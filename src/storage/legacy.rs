@@ -534,6 +534,7 @@ fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
             health,
             food,
             bed,
+            camp: None,
         },
     })
 }

@@ -214,6 +214,16 @@ impl ItemDef {
         def
     }
 
+    /// Снаряжение без своего вида: не складывается в стопку (спальник).
+    const fn gear(name: &'static str, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Material,
+            max_stack: 1,
+            icon: Some(icon),
+        }
+    }
+
     const fn material(name: &'static str, icon: TextureId) -> Self {
         Self {
             name,
@@ -338,6 +348,13 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     RAW_MUTTON = 134,
     COOKED_MUTTON = 135,
     ROTTEN_FLESH = 136,
+    RAW_VENISON = 137,
+    COOKED_VENISON = 138,
+    RESIN = 139,
+    BEDROLL = 140,
+    DIVING_HELMET = 141,
+    OBSIDIAN_BOOTS = 142,
+    GLIDER = 143,
 });
 
 impl ItemId {
@@ -347,6 +364,18 @@ impl ItemId {
     const FIRST_HOE: u16 = 93;
     /// Первая из 16 частей брони: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
     const FIRST_ARMOR: u16 = 118;
+
+    /// Цвет части брони на иконке и модели игрока: у особого снаряжения — свой.
+    pub fn armor_color(self) -> [u8; 3] {
+        match self {
+            Self::DIVING_HELMET => [190, 150, 70],
+            Self::OBSIDIAN_BOOTS => [45, 30, 65],
+            _ => match self.def().kind {
+                ItemKind::Armor(_, tier) => tier.color(),
+                _ => [255, 255, 255],
+            },
+        }
+    }
 
     pub const fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
         Self(Self::FIRST_ARMOR + tier as u16 * 4 + slot as u16)
@@ -414,7 +443,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 137] = [
+static ITEMS: [ItemDef; 144] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -732,6 +761,24 @@ static ITEMS: [ItemDef; 137] = [
     ItemDef::food("Сырая баранина", 2, TextureId::RawMutton),
     ItemDef::food("Жареная баранина", 6, TextureId::CookedMutton),
     ItemDef::food("Гнилая плоть", 2, TextureId::RottenFlesh),
+    ItemDef::food("Сырая оленина", 3, TextureId::RawVenison),
+    ItemDef::food("Жареная оленина", 8, TextureId::CookedVenison),
+    ItemDef::material("Смола", TextureId::Resin),
+    ItemDef::gear("Спальник", TextureId::Bedroll),
+    // Особое снаряжение: защита и прочность — как у железа и алмаза, свойство — своё.
+    ItemDef::armor(
+        "Водолазный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Iron,
+        TextureId::DivingHelmet,
+    ),
+    ItemDef::armor(
+        "Обсидиановые сапоги",
+        ArmorSlot::Feet,
+        ArmorTier::Diamond,
+        TextureId::ObsidianBoots,
+    ),
+    ItemDef::gear("Планер", TextureId::Glider),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

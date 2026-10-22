@@ -249,11 +249,18 @@ pub enum TextureId {
     RawMutton,
     CookedMutton,
     RottenFlesh,
+    RawVenison,
+    CookedVenison,
+    Resin,
+    Bedroll,
+    DivingHelmet,
+    ObsidianBoots,
+    Glider,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 169] = [
+    pub const ALL: [TextureId; 176] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -423,6 +430,13 @@ impl TextureId {
         TextureId::RawMutton,
         TextureId::CookedMutton,
         TextureId::RottenFlesh,
+        TextureId::RawVenison,
+        TextureId::CookedVenison,
+        TextureId::Resin,
+        TextureId::Bedroll,
+        TextureId::DivingHelmet,
+        TextureId::ObsidianBoots,
+        TextureId::Glider,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -2053,7 +2067,8 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::oak_leaves(),
     BlockDef::uniform("Гравий", TextureId::Gravel)
         .of(Material::Earth, MINE_GRAVEL)
-        .falls(),
+        .falls()
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
     BlockDef::water(0, false),
     BlockDef::uniform("Бедрок", TextureId::Bedrock)
@@ -2092,7 +2107,9 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
     BlockDef::lava(0, false),
-    BlockDef::uniform("Булыжник", TextureId::Cobblestone).of(Material::Stone, MINE_COBBLESTONE),
+    BlockDef::uniform("Булыжник", TextureId::Cobblestone)
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Доски", TextureId::Planks).of(Material::Wood, MINE_WOOD),
     BlockDef::column(
         "Верстак",
@@ -2145,7 +2162,8 @@ static BLOCKS: [BlockDef; 188] = [
         [TextureId::Gravel; 3],
         Material::Earth,
         MINE_GRAVEL,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок снега",
         [TextureId::Snow; 3],
@@ -2164,7 +2182,8 @@ static BLOCKS: [BlockDef; 188] = [
         [TextureId::Cobblestone; 3],
         Material::Stone,
         MINE_COBBLESTONE,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок досок",
         [TextureId::Planks; 3],
@@ -2183,7 +2202,10 @@ static BLOCKS: [BlockDef; 188] = [
     ),
     BlockDef::trunk("Ствол дуба", TextureId::LogSide, ItemId::OAK_LOG),
     BlockDef::trunk("Ствол берёзы", TextureId::BirchLogSide, ItemId::BIRCH_LOG),
-    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG),
+    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG).drops_two(
+        Loot::item(ItemId::SPRUCE_LOG),
+        Loot::Rare { item: ItemId::RESIN, one_in: RESIN_ONE_IN },
+    ),
     BlockDef::branch("Ветвь дуба", TextureId::LogSide),
     BlockDef::branch("Ветвь берёзы", TextureId::BirchLogSide),
     BlockDef::branch("Ветвь ели", TextureId::SpruceLogSide),
@@ -2262,7 +2284,8 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::branch("Ветвь тропического дерева", TextureId::JungleLogSide),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
     BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone)
-        .of(Material::Stone, MINE_COBBLESTONE),
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::grass_plant("Папоротник", TextureId::Fern),
     BlockDef::plant("Сухой куст", TextureId::DeadBush)
         .replaceable()
@@ -2444,6 +2467,11 @@ const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 
 /// Сцепление льда: разгон и торможение в 8 раз слабее — игрок скользит.
 const ICE_FRICTION: f32 = 0.125;
+/// Ствол сгенерированной ели роняет смолу с шансом 1 из стольких (поставленное игроком
+/// бревно — нет: смолу не добыть по кругу).
+const RESIN_ONE_IN: u8 = 4;
+/// Дорога (гравий, булыжник и их полублоки): ходьба и бег по ней быстрее.
+pub const ROAD_SPEED: f32 = 1.3;
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;

@@ -190,7 +190,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | Enter | Playing → Chat (на экране чата: Enter — отправить, Backspace, Esc — отмена; ввод — `chat_key`) |
 | F1 | любой | спрятать интерфейс, прицел и руку (в игре; паузу, инвентарь и чат — нет) |
 | F3 | любой | отладочный оверлей |
-| M | Playing (творческий) / Map | открыть / закрыть карту мира |
+| M | Playing / Map | открыть / закрыть карту мира (в выживании — только разведанное) |
 | P | Map | сохранить карту в PNG в папку мира |
 | 1–9, колесо | Playing | слот хотбара (Control + колесо в полёте — скорость полёта 2–200) |
 | F | Playing, творческий | полёт |
@@ -238,12 +238,25 @@ R — следующая погода — команды серверу (`Action
   `haze_density`, `held_light` (свечение блока в руке). См.
   [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
 
-## Карта мира (творческий режим)
+## Карта мира
 
-`open_map` → `request_map`: поток `map` строит `map::render(generator, MapView)`
+`open_map` → `request_map`: поток `map` строит `map::render(generator, MapView, fog)`
 (`MAP_SIZE` = 512 пикселей, масштаб `MapScreen::scale` 1–32 блока на пиксель, колесо — ×2/÷2).
-`poll_map` забирает готовую картинку в `renderer.set_map_image`. Клик — телепорт
-(`teleport_on_map`, над рельефом +3, включается полёт). Раскладка — `hud::map_rect`/`map_pixel`.
+`poll_map` забирает готовую картинку в `renderer.set_map_image`. Раскладка —
+`hud::map_rect`/`map_pixel`.
+
+- Творческий режим: видно всё (`fog = None`), клик — телепорт (`teleport_on_map`, над
+  рельефом +3, включается полёт).
+- Выживание: `fog` — копия `MapScreen::exploration` (разведанное с сервера,
+  `ServerMessage::Explored`, [multiplayer.md](multiplayer.md#разведка-карты)); неразведанное —
+  туман, подпись под курсором — «не разведано» (`map_hover`). Пришли новые области при
+  открытой карте — `MapScreen::stale`, картинка перестраивается, когда готова прежняя.
+- Метки (`map_marks` → `hud::MapMark`): общие флажки и костры-стоянки (`MapScreen::marks`, из
+  `ServerMessage::Marks`), кровать, стоянка спальника и место последней смерти — из
+  `PlayerState::bed` / `camp` / `death` (`MapScreen::bed`, `camp`, `death`); значки
+  построек — в самой картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
+- ПКМ по карте (`toggle_map_flag`): флажок ближе `FLAG_PICK` = 5 пикселей картинки
+  убирается (`Action::RemoveMark`), иначе ставится новый (`Action::AddMark`) — в любом режиме.
 
 ## Настройки (`settings.rs`)
 

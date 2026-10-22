@@ -56,6 +56,10 @@ const MOBS_FILE: WorldFile = WorldFile {
     json: "mobs.json",
     legacy: "mobs.txt",
 };
+/// Разведанная карта и метки карты — свои текстовые форматы (`Exploration::serialize`,
+/// `Marks::serialize`).
+const EXPLORED_FILE: &str = "explored.txt";
+const MARKS_FILE: &str = "marks.txt";
 /// Игроки сетевой игры — по файлу на имя: `<имя>.json` (старые — `<имя>.meta`).
 const PLAYERS_DIR: &str = "players";
 const COLUMNS_DIR: &str = "columns";
@@ -102,6 +106,9 @@ pub struct PlayerRecord {
     /// Изголовье кровати, у которой игрок возрождается; `None` — у точки мира.
     #[serde(default)]
     pub bed: Option<IVec3>,
+    /// Стоянка спальника — возрождение здесь один раз.
+    #[serde(default)]
+    pub camp: Option<IVec3>,
 }
 
 /// Полные здоровье и сытость.
@@ -122,6 +129,7 @@ impl PlayerRecord {
             health: full_bar(),
             food: full_bar(),
             bed: None,
+            camp: None,
         }
     }
 }
@@ -330,6 +338,24 @@ impl WorldStorage {
 
     pub fn save_mobs(&self, mobs: &[SavedMob]) -> io::Result<()> {
         write_world_file(&self.root, &MOBS_FILE, &mobs)
+    }
+
+    /// Разведанная карта (текст); пусто, если файла нет.
+    pub fn load_exploration(&self) -> io::Result<String> {
+        Ok(read_text(&self.root.join(EXPLORED_FILE))?.unwrap_or_default())
+    }
+
+    pub fn save_exploration(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(EXPLORED_FILE), text.as_bytes())
+    }
+
+    /// Метки карты (текст); пусто, если файла нет.
+    pub fn load_marks(&self) -> io::Result<String> {
+        Ok(read_text(&self.root.join(MARKS_FILE))?.unwrap_or_default())
+    }
+
+    pub fn save_marks(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(MARKS_FILE), text.as_bytes())
     }
 
     /// Игрок сервера по имени; `None` — ещё не заходил. Имя проверяет сервер
@@ -675,6 +701,7 @@ pub(crate) mod tests {
                 health: 13.0,
                 food: 7.5,
                 bed: Some(IVec3::new(-3, 64, 12)),
+                camp: Some(IVec3::new(7, 65, -2)),
             },
         }
     }

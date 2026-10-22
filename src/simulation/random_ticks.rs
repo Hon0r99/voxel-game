@@ -1,7 +1,8 @@
 //! Случайные тики (как в Minecraft): несколько раз в секунду в каждой секции вокруг игроков
 //! выбираются случайные клетки, и блок в клетке делает свой медленный шаг. Секции, в палитре
-//! которых нет таких блоков, пропускаются. Сейчас так живёт трава (`BlockDef::spread`):
-//! разрастается на землю при свете и гибнет под непрозрачным блоком или водой.
+//! которых нет таких блоков, пропускаются. Так живёт трава (`BlockDef::spread`): разрастается
+//! на землю при свете и гибнет под непрозрачным блоком или водой; цветы изредка
+//! рассеиваются на траву рядом.
 
 use std::collections::HashSet;
 
@@ -27,6 +28,17 @@ const SPREAD_LIGHT: u8 = 9;
 const SPREAD_SURVIVE_LIGHT: u8 = 4;
 /// Попыток разрастись за тик травы.
 const SPREAD_ATTEMPTS: usize = 4;
+/// Цветок при тике рассеивается с такой вероятностью (1 из N) — не дальше
+/// `FLOWER_REACH`, и только если в кубе с ребром `2·FLOWER_REACH + 1` (по высоте ±1) цветов
+/// меньше `FLOWER_CROWD`.
+const FLOWER_CHANCE: u64 = 4;
+const FLOWER_REACH: i32 = 3;
+const FLOWER_CROWD: usize = 3;
+
+/// Цветы, которые рассеиваются.
+fn is_flower(block: BlockId) -> bool {
+    matches!(block, BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER)
+}
 
 pub struct RandomTicks {
     timer: f32,
@@ -75,7 +87,11 @@ impl RandomTicks {
         let Some(chunk) = world.chunk(pos) else {
             return;
         };
-        if !chunk.palette().iter().any(|block| block.def().spread.is_some()) {
+        if !chunk
+            .palette()
+            .iter()
+            .any(|block| block.def().spread.is_some() || is_flower(*block))
+        {
             return;
         }
         let origin = pos.origin();
@@ -91,6 +107,8 @@ impl RandomTicks {
             let block = chunk.get(local.x as usize, local.y as usize, local.z as usize);
             if block.def().spread.is_some() {
                 self.grass_tick(world, cell, block, changes);
+            } else if is_flower(block) {
+                self.flower_tick(world, cell, block, changes);
             }
         }
     }
@@ -128,6 +146,44 @@ impl RandomTicks {
             {
                 changes.push((target, block));
             }
+        }
+    }
+}
+
+impl RandomTicks {
+    /// Цветок: изредка — такой же на свободную освещённую траву рядом, пока вокруг их мало.
+    fn flower_tick(
+        &mut self,
+        world: &World,
+        cell: IVec3,
+        block: BlockId,
+        changes: &mut Vec<(IVec3, BlockId)>,
+    ) {
+        let roll = self.rng.next();
+        if !roll.is_multiple_of(FLOWER_CHANCE) {
+            return;
+        }
+        let side = (2 * FLOWER_REACH + 1) as u64;
+        let roll = roll / FLOWER_CHANCE;
+        let target = cell
+            + IVec3::new(
+                (roll % side) as i32 - FLOWER_REACH,
+                (roll / side % 3) as i32 - 1,
+                (roll / (side * 3) % side) as i32 - FLOWER_REACH,
+            );
+        if world.block(target) != BlockId::AIR
+            || world.block(target - IVec3::Y) != BlockId::GRASS
+            || light_above(world, target - IVec3::Y) < SPREAD_LIGHT
+        {
+            return;
+        }
+        let crowd = (-FLOWER_REACH..=FLOWER_REACH)
+            .flat_map(|dx| (-FLOWER_REACH..=FLOWER_REACH).map(move |dz| (dx, dz)))
+            .flat_map(|(dx, dz)| (-1..=1).map(move |dy| target + IVec3::new(dx, dy, dz)))
+            .filter(|near| is_flower(world.block(*near)))
+            .count();
+        if crowd < FLOWER_CROWD {
+            changes.push((target, block));
         }
     }
 }
@@ -185,5 +241,24 @@ mod tests {
         world.set_block(IVec3::new(-1, 1, 0), BlockId::PLANKS);
         run(&mut world, 1200.0);
         assert_eq!(world.block(IVec3::new(-1, 0, 0)), BlockId::DIRT);
+    }
+
+    #[test]
+    fn flowers_spread_over_grass_but_not_into_crowds() {
+        let mut world = World::default();
+        for x in -12..12 {
+            for z in -12..12 {
+                world.set_block(IVec3::new(x, 0, z), BlockId::GRASS);
+            }
+        }
+        world.set_block(IVec3::Y, BlockId::RED_FLOWER);
+        run(&mut world, 3.0 * 3600.0);
+        let flowers: Vec<IVec3> = (-12..12)
+            .flat_map(|x| (-12..12).map(move |z| IVec3::new(x, 1, z)))
+            .filter(|pos| world.block(*pos) == BlockId::RED_FLOWER)
+            .collect();
+        assert!(flowers.len() > 1, "цветы рассеялись: {}", flowers.len());
+        // Густота ограничена: поляна не зарастает цветами сплошь.
+        assert!(flowers.len() < 24 * 24 / 8, "слишком густо: {}", flowers.len());
     }
 }

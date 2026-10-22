@@ -30,6 +30,7 @@ pub fn smelting_result(item: ItemId) -> Option<ItemId> {
         ItemId::RAW_PORKCHOP => ItemId::COOKED_PORKCHOP,
         ItemId::RAW_BEEF => ItemId::COOKED_BEEF,
         ItemId::RAW_MUTTON => ItemId::COOKED_MUTTON,
+        ItemId::RAW_VENISON => ItemId::COOKED_VENISON,
         ItemId::SAND => ItemId::GLASS,
         ItemId::COBBLESTONE => ItemId::STONE,
         _ => return None,
@@ -45,6 +46,8 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
     Some(match item {
         ItemId::LAVA_BUCKET => 1000.0,
         ItemId::COAL => 80.0,
+        // Смола горит жарко, но меньше угля.
+        ItemId::RESIN => 40.0,
         ItemId::OAK_LOG
         | ItemId::BIRCH_LOG
         | ItemId::SPRUCE_LOG
@@ -262,6 +265,11 @@ impl Containers {
                 Some(entry.insert(container))
             }
         }
+    }
+
+    /// Добыча постройки в клетке уже выдана.
+    pub fn is_looted(&self, pos: IVec3) -> bool {
+        self.looted.contains(&pos)
     }
 
     pub fn get(&self, pos: IVec3) -> Option<&Container> {

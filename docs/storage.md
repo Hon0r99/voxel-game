@@ -24,6 +24,8 @@ saves/
     containers.json          сундуки и печи всего мира, клетки с выданной добычей построек
     mobs.json                прирученные животные (SavedMob)
     regions/r.<rx>.<rz>.bin  изменённые чанки столбцов региона 32×32 (VXRG, zstd, ключи блоков)
+    marks.txt                метки карты: «flag x 0 z» / «camp x y z» (Marks::serialize)
+    explored.txt             разведанная карта: «rx rz w0 w1 w2 w3», 256 бит на область (Exploration::serialize)
     map_<x>_<z>_x<scale>.png карты, сохранённые клавишей P
     старые форматы (только чтение, при записи переезжают): world.meta, players/<имя>.meta,
     containers.txt, mobs.txt (текст), columns/<cx>_<cz>.bin (VXCL), регионы версии 2
@@ -86,7 +88,8 @@ saves/
   `weather` (`Weather` целиком), `owner` — игрок-хозяин (тот, кто играет в одиночную игру;
   его имя не важно).
 - `PlayerRecord` (`world.json` → `owner`, `players/<имя>.json`): положение, взгляд, полёт,
-  режим, `Inventory` (слоты, выбранный, броня), здоровье, сытость, кровать.
+  режим, `Inventory` (слоты, выбранный, броня), здоровье, сытость, кровать, стоянка
+  спальника `camp`.
   `PlayerRecord::new(position, creative)` — новый игрок.
 - `SavedContainers` (`containers.json`): `containers` — `(клетка, Container)` по порядку
   клеток, `looted`.
