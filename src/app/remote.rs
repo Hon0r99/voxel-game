@@ -359,6 +359,8 @@ impl State {
         self.vitals.health = state.health;
         self.vitals.food = state.food;
         self.vitals.air = state.air;
+        self.vitals.warmth = state.warmth;
+        self.vitals.water = state.water;
         if table_closed {
             self.set_screen(Screen::Playing);
         }

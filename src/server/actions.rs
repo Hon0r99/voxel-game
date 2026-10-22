@@ -459,6 +459,17 @@ impl Server {
                 (found.block, filled)
             }
             Some(liquid) => {
+                // Ведро воды в воздух — выпить, если хочется пить.
+                if hit.is_none() && liquid.is_water() {
+                    if !player.gameplay.is_creative() && player.vitals.is_thirsty() {
+                        player.vitals.drink();
+                        if let Some(rest) = player.gameplay.exchange_selected(ItemId::BUCKET) {
+                            self.drop_item(player.eye(), rest, forward * 2.0);
+                        }
+                        self.sound_at(Sound::Eat, player.eye(), None);
+                    }
+                    return;
+                }
                 let Some((pos, normal)) = hit else {
                     return;
                 };

@@ -69,6 +69,9 @@ pub struct HudView<'a> {
     pub vitals: Option<(u8, u8)>,
     /// Пузырьки воздуха (0–10) под водой; `None` — над водой.
     pub air: Option<u8>,
+    /// Тепло и вода, если не полные (холод и жажда в походе).
+    pub warmth: Option<u8>,
+    pub water: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
     /// Затемнение экрана во сне и после пробуждения (0–1).
@@ -353,8 +356,18 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     if let Some(vitals) = view.vitals {
         draw_vitals(ui, size, vitals);
         draw_defense(ui, size, view.inventory.defense());
-        if let Some(air) = view.air {
-            draw_air(ui, size, air);
+        // Над сытостью — неполные запасы снизу вверх: воздух, вода, тепло.
+        let needs = [
+            (view.air, [0.55, 0.75, 1.0, 0.9], [0.1, 0.2, 0.5, 0.9]),
+            (view.water, [0.2, 0.45, 0.95, 0.9], [0.05, 0.1, 0.35, 0.9]),
+            (view.warmth, [0.95, 0.65, 0.3, 0.9], [0.4, 0.2, 0.05, 0.9]),
+        ];
+        let mut row = 0;
+        for (value, fill, edge) in needs {
+            if let Some(value) = value {
+                draw_need(ui, size, row, value, fill, edge);
+                row += 1;
+            }
         }
     }
     // На экране карты хотбар не нужен и мешал бы подписям.
@@ -530,14 +543,19 @@ fn draw_defense(ui: &mut UiBuilder, size: (f32, f32), defense: u8) {
     }
 }
 
-/// Пузырьки воздуха над полосой сытости.
-fn draw_air(ui: &mut UiBuilder, size: (f32, f32), air: u8) {
+/// Запас над полосой сытости (`row` — ряд снизу): по значку на единицу, пустые — тусклые
+/// рамки, чтобы было видно, сколько осталось.
+fn draw_need(ui: &mut UiBuilder, size: (f32, f32), row: usize, value: u8, fill: [f32; 4], edge: [f32; 4]) {
     let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
-    let y = last.y - 18.0;
-    for index in 0..air.min(10) {
+    let y = last.y - 18.0 - row as f32 * 9.0;
+    for index in 0..10u8 {
         let x = last.x + last.w - 7.0 - index as f32 * 8.0;
-        ui.rect(x + 1.0, y + 1.0, 5.0, 5.0, [0.55, 0.75, 1.0, 0.9]);
-        ui.frame(x, y, 7.0, 7.0, 1.0, [0.1, 0.2, 0.5, 0.9]);
+        if index < value {
+            ui.rect(x + 1.0, y + 1.0, 5.0, 5.0, fill);
+            ui.frame(x, y, 7.0, 7.0, 1.0, edge);
+        } else {
+            ui.frame(x, y, 7.0, 7.0, 1.0, [edge[0], edge[1], edge[2], 0.35]);
+        }
     }
 }
 
@@ -1485,6 +1503,8 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         }),
         vitals: (!creative).then_some((17, 12)),
         air: (variant == 3).then_some(6),
+        warmth: (variant == 3).then_some(3),
+        water: (variant == 3).then_some(7),
         damage_flash: 0.0,
         sleep_fade: 0.0,
         weather: (variant == 6).then_some(WeatherHud {

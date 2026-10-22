@@ -54,7 +54,7 @@ winit (ввод приходит как `MovementInput`).
 `WorldClock { seconds }` — сутки 20 мин; см.
 [renderer-atmosphere-post.md](renderer-atmosphere-post.md#время-суток-worldclock).
 
-## Здоровье, сытость, воздух (`vitals.rs`)
+## Здоровье, сытость, воздух, тепло, вода (`vitals.rs`)
 
 Единицы — половинки значков, 0–20. `tick(dt, Exposure { moving, sprinting, head_in_water,
 contact, diving, fireproof }) -> урон`: усталость (покой/ходьба/бег) тратит сытость порциями; регенерация при
@@ -66,6 +66,26 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
 сервер ставит оба по надетой броне (`update_players`).
 `land(distance)` — урон 1 за блок падения сверх 3. `eat`, `is_hungry`, `is_dead`.
 В творческом режиме не тикает.
+
+**Холод и жажда** — мягкие, для походов (решение пользователя: «очень мягко, без постоянных
+проблем»). Тепло `warmth` и вода `water` — по `MAX_WARMTH` = `MAX_WATER` = 10; на сервере
+`climate(Climate { world, biome, feet, eye, night, daylight, rain, armor })` даёт
+`Exposure::cold`, `heat`, `parch`, `wet`:
+
+- холод 1 — в морозном биоме (`Biome::freezes`) или выше `SNOW_HEIGHT` ночью или в
+  снегопад (дождь > `WET_RAIN` = 0.3); днём холодно только на вершинах (`PEAK_DAY_COLD` =
+  0.5); крыша над головой (осадки задерживаются выше) — ×`ROOF_COLD` = 0.5; каждая часть
+  кожаной брони убирает `LEATHER_WARMTH` = 0.2, другой — `ARMOR_WARMTH` = 0.1;
+  тепло уходит за `COOL_SECONDS` = 240 с полного холода; рядом огонь или факел (свет блоков у
+  головы ≥ `HEAT_LIGHT` = 11) или без холода — возвращается за `WARM_SECONDS` = 30 с;
+- сушит (`parch` = 1) только солнце: день, открытое небо, пустыня, бесплодные земли,
+  вулканы; вода уходит за `THIRST_SECONDS` = 300 с, сама возвращается за `QUENCH_SECONDS` =
+  60 с, в воде или под дождём (`wet`) — за `SOAK_SECONDS` = 5 с; ведро воды в воздух —
+  выпить (`drink`, [gameplay.md](gameplay.md#вёдра)).
+
+На нуле (`is_freezing`, `is_parched`) урона нет: здоровье не восстанавливается и на каждую
+нужду усталость +`NEED_EXHAUSTION` = 0.05/с. Тепло и вода не сохраняются (после входа —
+полные); у клиента — `PlayerState::warmth` / `water`, значки над сытостью, только если не полные.
 
 ## Выпавшие предметы (`entities.rs`)
 
@@ -292,6 +312,9 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
   (`flowers_spread_over_grass_but_not_into_crowds`), молодое дерево прорастает у старого, но не
   у постройки (`young_trees_sprout_near_old_ones_but_not_by_buildings`).
 - `mobs.rs`: в дождь овца уходит под навес (`animals_hide_from_rain_under_a_roof`).
+- `vitals.rs`: холод и жажда не ранят и проходят у огня и в воде
+  (`cold_and_thirst_are_soft_and_pass`), снежная ночь холодна, кожа и факел помогают, пустыня
+  сушит только днём (`snowy_nights_are_cold_and_leather_and_fire_help`).
 - `farming.rs`: вспашка и влажность, посадка только на пашню, рост от света и влаги до спелой,
   высыхание без воды, холод замедляет, стеклянная крыша ускоряет
   (`cold_slows_wheat_and_a_glass_roof_speeds_it_up`), оставленное поле созревает к возвращению

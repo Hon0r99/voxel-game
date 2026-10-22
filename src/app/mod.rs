@@ -67,7 +67,7 @@ use crate::{
         player::Player,
         sleep::{self, Sleep},
         time::WorldClock,
-        vitals::{MAX_AIR, Vitals},
+        vitals::{MAX_AIR, MAX_WARMTH, MAX_WATER, Vitals},
         weather::{Weather, WeatherChange},
     },
     sound::Sound,
@@ -1773,6 +1773,8 @@ impl State {
                 self.vitals.food.ceil() as u8,
             )),
             air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
+            warmth: (self.vitals.warmth < MAX_WARMTH).then(|| self.vitals.warmth.ceil() as u8),
+            water: (self.vitals.water < MAX_WATER).then(|| self.vitals.water.ceil() as u8),
             damage_flash: self.effects.damage_flash,
             sleep_fade: self
                 .sleep

@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -240,6 +240,9 @@ pub struct PlayerState {
     pub health: f32,
     pub food: f32,
     pub air: f32,
+    /// Тепло и вода (холод и жажда в походе).
+    pub warmth: f32,
+    pub water: f32,
     pub dead: bool,
     /// Кровать (точка возрождения) и место последней смерти — метки на карте.
     pub bed: Option<IVec3>,
@@ -403,6 +406,8 @@ mod tests {
             health: 17.5,
             food: 20.0,
             air: 10.0,
+            warmth: 4.0,
+            water: 10.0,
             dead: false,
             bed: Some(IVec3::new(4, 70, -9)),
             death: None,

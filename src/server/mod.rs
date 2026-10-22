@@ -50,7 +50,7 @@ use crate::{
         phenomena,
         rainfall::Rainfall,
         time::WorldClock,
-        vitals::{Exposure, Vitals},
+        vitals::{self, Exposure, Vitals},
         weather::{Sky, Weather},
     },
     storage::{PlayerRecord, WorldMeta, WorldStorage, encode_column},
@@ -309,6 +309,8 @@ impl ServerPlayer {
             health: self.vitals.health,
             food: self.vitals.food,
             air: self.vitals.air,
+            warmth: self.vitals.warmth,
+            water: self.vitals.water,
             dead: self.dead,
             bed: self.bed,
             camp: self.camp,
@@ -369,6 +371,8 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
             state.health.ceil() as i32,
             state.food.ceil() as i32,
             state.air.ceil() as i32,
+            state.warmth.ceil() as i32,
+            state.water.ceil() as i32,
         )
     };
     a.ack != b.ack
@@ -1248,6 +1252,19 @@ impl Server {
                 return;
             }
             let body = player.body();
+            let feet = player.position;
+            let (cold, heat, parch, wet) = vitals::climate(vitals::Climate {
+                world: &server.world,
+                biome: server
+                    .generator
+                    .biome_at(feet.x.floor() as i32, feet.z.floor() as i32),
+                feet,
+                eye: player.eye(),
+                night: server.clock.is_night(),
+                daylight: server.clock.daylight(),
+                rain: server.weather.rain(),
+                armor: &player.gameplay.inventory.armor,
+            });
             let exposure = Exposure {
                 moving: player.moving,
                 sprinting: player.moving && player.sprinting,
@@ -1257,6 +1274,10 @@ impl Server {
                     .is_some_and(|stack| stack.item == ItemId::DIVING_HELMET),
                 fireproof: player.gameplay.inventory.armor[ArmorSlot::Feet as usize]
                     .is_some_and(|stack| stack.item == ItemId::OBSIDIAN_BOOTS),
+                cold,
+                heat,
+                parch,
+                wet,
             };
             if player.vitals.tick(dt, exposure) > 0.0 {
                 server.event(
