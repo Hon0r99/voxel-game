@@ -70,7 +70,8 @@ pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
 }
 
 /// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках,
-/// дверь и фонарь, стоящие на нём, подвесной фонарь и цепь под ним.
+/// дверь, фонарь и капельник, стоящие на нём, подвесной фонарь, цепь, капельник и
+/// сосулька под ним.
 pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
@@ -84,11 +85,21 @@ pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
         cells.push(above);
     }
     // Фонарь стоит на блоке; подвесной фонарь и цепь висят под ним.
-    if world.block(above) == BlockId::LANTERN {
+    if matches!(
+        world.block(above),
+        BlockId::LANTERN | BlockId::STALAGMITE | BlockId::DRIPSTONE_COLUMN
+    ) {
         cells.push(above);
     }
     let below = pos - IVec3::Y;
-    if matches!(world.block(below), BlockId::LANTERN_HANGING | BlockId::CHAIN) {
+    if matches!(
+        world.block(below),
+        BlockId::LANTERN_HANGING
+            | BlockId::CHAIN
+            | BlockId::STALACTITE
+            | BlockId::DRIPSTONE_COLUMN_HANGING
+            | BlockId::ICICLE
+    ) {
         cells.push(below);
     }
     cells

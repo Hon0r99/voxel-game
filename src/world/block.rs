@@ -244,11 +244,18 @@ pub enum TextureId {
     RawMutton,
     CookedMutton,
     RottenFlesh,
+    // Убранство пещер.
+    DripstoneBlock,
+    DripstoneTip,
+    DripstoneTipHanging,
+    DripstoneMiddle,
+    Icicle,
+    GlowMushroom,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 169] = [
+    pub const ALL: [TextureId; 175] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -418,6 +425,12 @@ impl TextureId {
         TextureId::RawMutton,
         TextureId::CookedMutton,
         TextureId::RottenFlesh,
+        TextureId::DripstoneBlock,
+        TextureId::DripstoneTip,
+        TextureId::DripstoneTipHanging,
+        TextureId::DripstoneMiddle,
+        TextureId::Icicle,
+        TextureId::GlowMushroom,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -496,6 +509,11 @@ impl TextureId {
                 | WheatStage7
                 | Ladder
                 | DoorUpper
+                | DripstoneTip
+                | DripstoneTipHanging
+                | DripstoneMiddle
+                | Icicle
+                | GlowMushroom
         )
     }
 }
@@ -665,6 +683,18 @@ impl BlockId {
     pub const BARREL: Self = Self(149);
     /// Застывшая лава-источник под водой; добывается только алмазной киркой.
     pub const OBSIDIAN: Self = Self(180);
+    /// Капельниковый камень — пол и свод капельниковых пещер.
+    pub const DRIPSTONE_BLOCK: Self = Self(188);
+    /// Сталагмит — острие капельника вверх; `STALACTITE` (`Hanging(true)`) свисает с потолка.
+    pub const STALAGMITE: Self = Self(189);
+    pub const STALACTITE: Self = Self(190);
+    /// Середина длинного капельника: стоящая и висящая (`Hanging(true)`).
+    pub const DRIPSTONE_COLUMN: Self = Self(191);
+    pub const DRIPSTONE_COLUMN_HANGING: Self = Self(192);
+    /// Сосулька под сводом ледяной пещеры.
+    pub const ICICLE: Self = Self(193);
+    /// Светящийся гриб сырых пещер.
+    pub const GLOW_MUSHROOM: Self = Self(194);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -803,7 +833,9 @@ impl BlockId {
             return self.with(Persistent(true));
         }
         match self {
-            BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
+            BlockId::LANTERN | BlockId::STALAGMITE if normal == glam::IVec3::NEG_Y => {
+                self.with(Hanging(true))
+            }
             BlockId::TRAPDOOR => {
                 BlockId::trapdoor(Facing::from_direction(forward.x, forward.z), false)
             }
@@ -1210,6 +1242,16 @@ const LANTERN_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::LANTERN,
     props: &[(Prop::Hanging, 2)],
     states: &[BlockId::LANTERN, BlockId::LANTERN_HANGING],
+};
+const DRIPSTONE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::STALAGMITE,
+    props: &[(Prop::Hanging, 2)],
+    states: &[BlockId::STALAGMITE, BlockId::STALACTITE],
+};
+const DRIPSTONE_COLUMN_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::DRIPSTONE_COLUMN,
+    props: &[(Prop::Hanging, 2)],
+    states: &[BlockId::DRIPSTONE_COLUMN, BlockId::DRIPSTONE_COLUMN_HANGING],
 };
 /// Уровней в семействе жидкости — у всех одинаково; лава доходит только до `LiquidDef::reach`.
 pub const LIQUID_LEVELS: u8 = 8;
@@ -1912,6 +1954,22 @@ impl BlockDef {
         def
     }
 
+    /// Капельник: каменный «крестик» острием вверх или вниз (`Hanging`); ходить не мешает.
+    /// Середина длинного капельника роняет то же, что острие.
+    const fn dripstone(texture: TextureId, family: &'static BlockFamily) -> Self {
+        Self::mushroom("Капельник", texture)
+            .of(Material::Stone, pickaxe_optional(0.5))
+            .drops(Loot::item(ItemId::POINTED_DRIPSTONE))
+            .family(family)
+    }
+
+    /// Светящийся гриб: «крестик» с мягким голубым светом.
+    const fn glow_mushroom() -> Self {
+        let mut def = Self::mushroom("Светящийся гриб", TextureId::GlowMushroom);
+        def.light_emission = 10;
+        def
+    }
+
     /// Факел: «крестик», который светится.
     const fn torch(name: &'static str) -> Self {
         let mut def = Self::plant(name, TextureId::Torch).sound(Material::Wood);
@@ -1970,7 +2028,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 188] = [
+static BLOCKS: [BlockDef; 195] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2345,6 +2403,16 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
         .family(&JUNGLE_LEAVES_FAMILY),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
+    BlockDef::uniform("Капельниковый камень", TextureId::DripstoneBlock)
+        .of(Material::Stone, MINE_STONE),
+    BlockDef::dripstone(TextureId::DripstoneTip, &DRIPSTONE_FAMILY),
+    BlockDef::dripstone(TextureId::DripstoneTipHanging, &DRIPSTONE_FAMILY),
+    BlockDef::dripstone(TextureId::DripstoneMiddle, &DRIPSTONE_COLUMN_FAMILY),
+    BlockDef::dripstone(TextureId::DripstoneMiddle, &DRIPSTONE_COLUMN_FAMILY),
+    BlockDef::mushroom("Сосулька", TextureId::Icicle)
+        .of(Material::Glass, by_hand(0.1))
+        .drops(Loot::Nothing),
+    BlockDef::glow_mushroom(),
 ];
 
 /// Фонарь на полу: корпус и крышка.

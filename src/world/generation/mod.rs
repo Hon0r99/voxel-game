@@ -6,6 +6,7 @@
 //! а всё, от чего они зависят (высота, биом, пещеры), — чистые функции координат.
 
 mod biomes;
+mod cave_decor;
 mod features;
 mod structures;
 mod terrain;
@@ -80,6 +81,7 @@ pub struct TerrainGenerator {
     cave_cheese: Perlin,
     cave_tunnel_a: Perlin,
     cave_tunnel_b: Perlin,
+    cave_zones: Perlin,
 }
 
 /// Поверхность столбца, см. `TerrainGenerator::surface_sample`.
@@ -155,6 +157,7 @@ impl TerrainGenerator {
             cave_cheese: layer(9),
             cave_tunnel_a: layer(10),
             cave_tunnel_b: layer(11),
+            cave_zones: layer(25),
         }
     }
 
@@ -458,6 +461,8 @@ impl TerrainGenerator {
         let max = IVec3::new(origin.x + 15, top, origin.z + 15);
         let field = features::CaveField::new(self, origin, max, overhangs);
         let lakes = self.cave_lakes_near(origin, max);
+        // Вырезанные пещерой высоты вертикали (сверху вниз) — по ним её украшают.
+        let mut carved = Vec::new();
 
         for (i, &info) in infos.iter().enumerate() {
             let (lx, lz) = (i as i32 % 16, i as i32 / 16);
@@ -467,6 +472,7 @@ impl TerrainGenerator {
             let band = band(&info);
             // Сколько твёрдых блоков подряд над текущим (−1 — над ним воздух или вода).
             let mut depth = -1;
+            carved.clear();
             for y in (WORLD_MIN_Y..=(info.height + band).max(info.water)).rev() {
                 let pos = IVec3::new(x, y, z);
                 if y <= self.bedrock_top(x, z, y) {
@@ -489,11 +495,14 @@ impl TerrainGenerator {
                     continue;
                 }
                 depth += 1;
-                let block = self
-                    .carve(&site, y, info)
-                    .unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
+                let cave = self.carve(&site, y, info);
+                if cave.is_some() {
+                    carved.push(y);
+                }
+                let block = cave.unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
                 column.set_local(lx, y, lz, block);
             }
+            self.decorate_caves(column, x, z, info, &carved);
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
     }

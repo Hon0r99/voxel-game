@@ -18,7 +18,7 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 149 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 175 слоёв).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
   на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`

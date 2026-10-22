@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 188]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 195]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -48,7 +48,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 149]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 175]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -76,6 +76,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | печь | `FURNACE` | `Lit` | 30, 31 |
 | костёр | `CAMPFIRE` | `Lit` | 129, 128 |
 | фонарь | `LANTERN` | `Hanging` | 137, 138 |
+| капельник (острие) | `STALAGMITE` | `Hanging` (`STALACTITE`) | 189, 190 |
+| капельник (середина) | `DRIPSTONE_COLUMN` | `Hanging` | 191, 192 |
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
@@ -147,6 +149,12 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `BlockId::trapdoor(facing, open)` — 8 люков (`base()` — `TRAPDOOR`); `BOOKSHELF`; `BARREL` —
 хранилище, как сундук (`Container::for_block`, заголовок окна — название блока).
 
+Убранство пещер (ID 188–194, ставит генератор — [world-generation.md](world-generation.md#убранство-пещер-cave_decorrs)):
+`DRIPSTONE_BLOCK` (капельниковый камень); капельник — «крестики» без коллизии: острие
+`STALAGMITE`/`STALACTITE` и середина `DRIPSTONE_COLUMN`/`DRIPSTONE_COLUMN_HANGING`, роняют
+предмет «Капельник» (ставится острием, под потолок — висящим, `placed_variant`); `ICICLE`
+(сосулька, ничего не роняет); `GLOW_MUSHROOM` — гриб со светом 10 и светящейся текстурой.
+
 Слои снега — ID 130–136 (`BlockId::snow_layer(eighths)`: 1–7 восьмых, 8 — целый `SNOW`;
 `snow_layer_eighths`). Твёрдые (игрок заходит, как на ступеньку), свет не задерживают; тонкий
 `SNOW_LAYER` вытесняется при установке блока. `BlockId::stack_onto` — слой на слой (и
@@ -175,7 +183,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
 (обе половины). `ladder_for(world, wall, cell)` — какая лестница встанет в `cell` у бока
 `wall` (стена — непрозрачный куб, сверху/снизу нельзя). `supported_by(world, pos)` —
-лестницы на боках `pos`, дверь и фонарь на нём, подвесной фонарь и цепь под ним: ломаются
+лестницы на боках `pos`, дверь, фонарь и капельник на нём, подвесной фонарь, цепь,
+капельник и сосулька под ним: ломаются
 вместе с ним (`Server::break_unsupported`, рекурсивно — цепь из звеньев падает целиком).
 
 ## Чанк (`chunk.rs`)

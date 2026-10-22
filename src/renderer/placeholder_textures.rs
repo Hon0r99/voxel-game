@@ -300,6 +300,22 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DiamondBoots => armor_icon(texture, x * 16 / size, y * 16 / size),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
+        TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
+        TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.08, 0.86, 0.66])),
+        TextureId::DripstoneTip | TextureId::DripstoneTipHanging | TextureId::DripstoneMiddle => {
+            let (px, py) = (x * 16 / size, y * 16 / size);
+            // Острие вверх: у основания (низ текстуры) шире; висящее — зеркально.
+            let from_tip = match texture {
+                TextureId::DripstoneTip => py,
+                TextureId::DripstoneTipHanging => 15 - py,
+                _ => 15,
+            };
+            spike(px, py, from_tip, [140, 108, 84], 3.5)
+        }
+        TextureId::Icicle => {
+            let (px, py) = (x * 16 / size, y * 16 / size);
+            spike(px, py, 15 - py, [185, 215, 245], 2.5)
+        }
         TextureId::Crack0
         | TextureId::Crack1
         | TextureId::Crack2
@@ -1044,6 +1060,19 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Конус острием к краю текстуры: `from_tip` — сколько пикселей до острия (0–15),
+/// `half` — полуширина у основания. Чуть неровный край, светлая грань слева.
+fn spike(x: u32, y: u32, from_tip: u32, color: [u8; 3], half: f32) -> [u8; 4] {
+    let width = 0.5 + half * from_tip as f32 / 15.0;
+    let wobble = (noise(0, y / 2, 6100) - 0.5) * 0.8;
+    let offset = x as f32 - 7.5 - wobble;
+    if offset.abs() > width {
+        return CLEAR;
+    }
+    let light = if offset < -width * 0.3 { 1.15 } else { 0.95 };
+    opaque(tint(color, light * (0.85 + 0.2 * noise(x, y, 6200))))
 }
 
 /// Язык пламени во весь рост текстуры: широкий у основания, острый вверху; жёлтая

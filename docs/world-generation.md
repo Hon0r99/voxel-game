@@ -8,6 +8,7 @@
 [`terrain.rs`](../src/world/generation/terrain.rs) (климат, рельеф, реки, озёра, месы, навесы) ·
 [`biomes.rs`](../src/world/generation/biomes.rs) (биомы, поверхность, породы, оттенки травы, листвы и воды) ·
 [`features.rs`](../src/world/generation/features.rs) (пещеры, руды, трава, декор, деревья, `tree_boxes`) ·
+[`cave_decor.rs`](../src/world/generation/cave_decor.rs) (зоны и убранство пещер) ·
 [`trees.rs`](../src/world/generation/trees.rs) (чертежи пород деревьев) ·
 [`structures.rs`](../src/world/generation/structures.rs) (постройки из шаблонов, [structures.md](structures.md)) ·
 [`src/world/noise.rs`](../src/world/noise.rs) (Перлин, fBm, хеши) ·
@@ -54,7 +55,8 @@
 ```
 ColumnBuilder::new(cx, cz)            плоские массивы по секциям (секция заводится при первом не-воздухе)
 column_infos     рельеф сеткой 20×20 (рамка 2 — для уклона) → ColumnInfo 16×16
-fill_terrain     сверху вниз: бедрок, твёрдое/вода/лёд, пещеры (carve), почва по глубине; полублок сверху
+fill_terrain     сверху вниз: бедрок, твёрдое/вода/лёд, пещеры (carve), почва по глубине;
+                 убранство пещер вертикали (decorate_caves); полублок сверху
 place_ores       линзы пород, затем руды — в столбце и 8 соседях
 place_structures постройки из шаблонов: срез рельефа, фундамент, блоки шаблона (structures.md)
 place_ground_cover  трава, папоротники, цветы, сухие кусты, низкая трава
@@ -145,6 +147,25 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   под ними земля). **Обязан совпадать с `carve` по решётке** (тест `point_cave_query_matches_column_field`).
 - Подземные озёра — по клеткам `CAVE_LAKE_CELL` = 112 (шанс 35 %).
 
+## Убранство пещер (`cave_decor.rs`)
+
+`fill_terrain` запоминает вырезанные `carve` высоты вертикали; `decorate_caves` складывает их
+в пролёты «пол — свод» и украшает каждый (`decorate_span`). Нужна только эта вертикаль —
+соседи не влияют, `carve`/`is_cave` не меняются. Порода пола и свода заменяется, только если
+это камень или сланец; руды кладутся позже и в покрытие не попадают.
+
+`cave_zone(x, z, info)` → `CaveZone` по шуму `cave_zones` и климату сверху:
+
+| Зона | Где | Пол / свод | Мелочь |
+|------|-----|-----------|--------|
+| `Frozen` | под морозными биомами, выше `FROZEN_MIN_Y` (−8) | плотный лёд | сосульки, снег на полу, лёд на подземном озере |
+| `Fungal` | чаще под сырым теплом | ил, глина | светящиеся, бурые, красные грибы |
+| `Dripstone` | пятнами | капельниковый камень | сталактиты и сталагмиты до `MAX_DRIPSTONE` = 3 |
+| `Plain` | остальное | гравий пятнами | камешки, грибы глубже 20, редкие сталактиты |
+
+Ниже `DEEP_LEVEL` (−36) пол и свод — базальт, у лавы (до `LAVA_LEVEL` + 3) — обсидиан.
+Висящее и стоящее делят высоту пролёта: острие в конце, середины — `DRIPSTONE_COLUMN*`.
+
 ## Руды и линзы пород
 
 `ORES`: уголь (0..120), железо, золото, алмазы (глубже) — случайное блуждание жил;
@@ -199,6 +220,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 - **Новая порода дерева**: вариант `TreeKind`, функция роста в `trees.rs`, ветка в `grow()`,
   выбор в `tree_choice`, добавить в `gallery` (превью). Держать `MAX_REACH`.
 - **Новый блок поверхности**: `ground_block`/`Surface`; для полублоков — `place_surface_slab`.
+- **Новая зона пещер**: вариант `CaveZone`, условие в `cave_zone`, ветки пола, свода и мелочи
+  в `decorate_span`; добавить блоки в тест `caves_get_zone_decor_attached_to_rock`.
 - **Тюнинг рельефа**: смотреть `relief_map`, `terrain_histogram`, `landscape_preview`,
   `terrain_zones` ([testing-and-tools.md](testing-and-tools.md)); держать бенчмарк
   `bench_generation` (≤ 0.7 мс на столбец).
@@ -208,7 +231,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 Детерминизм по seed, разные seed — разный рельеф, высоты в пределах мира, доли пещер и руд,
 сплошной бедрок, `piecewise_linear`, вода озёр и рек не висит
 (`lake_and_river_water_does_not_hang`), спавн на суше, `is_cave` = `carve`, вода подземных
-озёр замкнута (`cave_lake_water_is_enclosed`), кроны через границу столбцов совпадают,
+озёр замкнута (`cave_lake_water_is_enclosed`), убранство пещер всех зон держится за породу
+(`caves_get_zone_decor_attached_to_rock`), кроны через границу столбцов совпадают,
 деревья не выходят за `MAX_REACH` и древесина связна. Инструменты — `relief_map`,
 `terrain_histogram`, `terrain_zones` (`BIOME_SPOTS=1`), `world_map`, `trees_preview`,
 `bench_generation`.

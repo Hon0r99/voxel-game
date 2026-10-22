@@ -227,6 +227,10 @@ fn source(texture: TextureId) -> Option<Source> {
         // Декоративных блоков в наборе файлов пака нет — процедурные.
         Lantern | Chain | Trapdoor | BookshelfSide | BarrelTop | BarrelSide => None,
         Obsidian | Bucket | WaterBucket | LavaBucket => None,
+        // Убранство пещер: камень пака, тонированный в бурый; острия, сосульки и
+        // светящийся гриб — процедурные.
+        DripstoneBlock => tinted("stone.png", [1.08, 0.86, 0.66]),
+        DripstoneTip | DripstoneTipHanging | DripstoneMiddle | Icicle | GlowMushroom => None,
         // Кожи и брони в наборе файлов пака нет — процедурные.
         Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings | LeatherBoots
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
