@@ -119,6 +119,8 @@ pub struct MobDef {
     pub behavior: Behavior,
     /// Дикий убегает от подошедшего игрока (олень); прирученный — нет.
     pub skittish: bool,
+    /// Дикие ходят стадом и вместе кочуют в сторону `Mobs::migration` (олени, козлы).
+    pub herds: bool,
     /// Добыча по порядку: каждая строка — независимо.
     pub drops: &'static [Drop],
 }
@@ -132,6 +134,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 2.0,
         behavior: Behavior::Animal,
         skittish: false,
+        herds: false,
         drops: &[drop(ItemId::RAW_PORKCHOP, 1, 3)],
     },
     MobDef {
@@ -141,6 +144,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 2.0,
         behavior: Behavior::Animal,
         skittish: false,
+        herds: false,
         drops: &[drop(ItemId::WOOL, 1, 1), drop(ItemId::RAW_MUTTON, 1, 2)],
     },
     MobDef {
@@ -150,6 +154,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 2.0,
         behavior: Behavior::Animal,
         skittish: false,
+        herds: false,
         drops: &[drop(ItemId::RAW_BEEF, 1, 3), drop(ItemId::LEATHER, 0, 2)],
     },
     MobDef {
@@ -164,6 +169,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
             burns_in_daylight: true,
         },
         skittish: false,
+        herds: false,
         drops: &[drop(ItemId::ROTTEN_FLESH, 0, 2), drop(ItemId::BONE, 0, 1)],
     },
     MobDef {
@@ -173,6 +179,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 2.6,
         behavior: Behavior::Animal,
         skittish: true,
+        herds: true,
         drops: &[drop(ItemId::RAW_VENISON, 1, 3), drop(ItemId::LEATHER, 0, 2)],
     },
     MobDef {
@@ -182,6 +189,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 2.0,
         behavior: Behavior::Animal,
         skittish: false,
+        herds: true,
         drops: &[drop(ItemId::RAW_MUTTON, 1, 2), drop(ItemId::LEATHER, 0, 1)],
     },
     MobDef {
@@ -191,6 +199,7 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         speed: 1.6,
         behavior: Behavior::Animal,
         skittish: false,
+        herds: false,
         drops: &[drop(ItemId::RAW_DUCK, 1, 1)],
     },
 ];
@@ -549,6 +558,9 @@ pub struct Mobs {
     rng: SplitMix64,
     spawn_timer: f32,
     next_id: u32,
+    /// Куда кочуют дикие стада (единичный вектор по x, z); меняется раз в `MIGRATION_PERIOD`.
+    pub migration: Vec2,
+    migration_timer: f32,
 }
 
 impl Mobs {
@@ -558,6 +570,8 @@ impl Mobs {
             rng: SplitMix64(seed ^ 0x6d0b_5eed),
             spawn_timer: 0.0,
             next_id: 1,
+            migration: Vec2::X,
+            migration_timer: 0.0,
         }
     }
 
@@ -587,8 +601,16 @@ impl Mobs {
             }
         }
 
+        self.migration_timer -= dt;
+        if self.migration_timer <= 0.0 {
+            self.migration_timer = MIGRATION_PERIOD;
+            let angle = (self.rng.next() % 3600) as f32 / 3600.0 * std::f32::consts::TAU;
+            self.migration = Vec2::new(angle.cos(), angle.sin());
+        }
+        let migration = self.migration;
         let partners = self.partners();
-        for (mob, partner) in self.list.iter_mut().zip(partners) {
+        let herds = self.herd_centers();
+        for ((mob, partner), herd) in self.list.iter_mut().zip(partners).zip(herds) {
             // Пока мир под мобом не загружен, он замирает, а не падает в пустоту.
             if !light_ready(world, mob.feet_cell()) {
                 continue;
@@ -605,7 +627,12 @@ impl Mobs {
                 }
                 continue;
             }
-            think(mob, world, dt, context, partner, &mut self.rng, &mut events);
+            let company = Company {
+                partner,
+                herd,
+                migration,
+            };
+            think(mob, world, dt, context, company, &mut self.rng, &mut events);
             let mut remaining = dt;
             let wish = desired_velocity(mob, context);
             while remaining > 0.0 {
@@ -674,6 +701,30 @@ impl Mobs {
         }
         mob.persistent = true;
         true
+    }
+
+    /// Для каждого дикого стадного — центр своих (того же вида, дикие) в `HERD_RANGE`
+    /// вместе с ним; `None` — не стадный или один.
+    fn herd_centers(&self) -> Vec<Option<Vec3>> {
+        let wild = |mob: &Mob| mob.kind.def().herds && !mob.persistent && !mob.is_dying();
+        self.list
+            .iter()
+            .map(|mob| {
+                if !wild(mob) {
+                    return None;
+                }
+                let (sum, count) = self
+                    .list
+                    .iter()
+                    .filter(|other| {
+                        other.kind == mob.kind
+                            && wild(other)
+                            && other.position.distance(mob.position) < HERD_RANGE
+                    })
+                    .fold((Vec3::ZERO, 0), |(sum, count), other| (sum + other.position, count + 1));
+                (count > 1).then(|| sum / count as f32)
+            })
+            .collect()
     }
 
     /// Для каждого влюблённого — ближайший влюблённый того же вида рядом.
@@ -856,7 +907,7 @@ fn think(
     world: &World,
     dt: f32,
     context: MobContext,
-    partner: Option<Vec3>,
+    company: Company,
     rng: &mut SplitMix64,
     events: &mut MobEvents,
 ) {
@@ -925,7 +976,7 @@ fn think(
                 let goal = random_nearby(mob.feet_cell(), 8, rng);
                 mob.path = find_path(world, mob.feet_cell(), goal, 300).unwrap_or_default();
             } else if mob.panic == 0.0
-                && let Some(partner) = partner
+                && let Some(partner) = company.partner
             {
                 // Влюблённые идут друг к другу.
                 if mob.repath <= 0.0 {
@@ -940,10 +991,54 @@ fn think(
                 let feet = mob.feet_cell();
                 let wet = context.rain > SHELTER_RAIN
                     && (context.biome)(feet.x, feet.z).precipitation() != Precipitation::None;
-                animal_wander(mob, world, rng, wet);
+                if mob.kind.def().herds && !mob.persistent && !wet {
+                    herd_wander(mob, world, rng, company);
+                } else {
+                    animal_wander(mob, world, rng, wet);
+                }
             }
         }
     }
+}
+
+/// Кто рядом с мобом на этом кадре: пара для влюблённого, центр стада, куда кочуют стада.
+#[derive(Clone, Copy)]
+struct Company {
+    partner: Option<Vec3>,
+    herd: Option<Vec3>,
+    migration: Vec2,
+}
+
+/// Направление кочёвки стад меняется раз в столько секунд.
+const MIGRATION_PERIOD: f32 = 600.0;
+/// Свои в стаде — ближе стольких блоков; отбившийся дальше `HERD_GATHER` от центра
+/// возвращается, остальные шагают на `MIGRATION_STEP` в сторону кочёвки.
+const HERD_RANGE: f32 = 20.0;
+const HERD_GATHER: f32 = 5.0;
+const MIGRATION_STEP: f32 = 6.0;
+
+/// Дикое стадное животное: держится своих и вместе с ними медленно кочует — за полчаса
+/// стадо уходит далеко, его ищут по следам.
+fn herd_wander(mob: &mut Mob, world: &World, rng: &mut SplitMix64, company: Company) {
+    if mob.idle > 0.0 || !mob.path.is_empty() {
+        return;
+    }
+    mob.idle = 2.0 + (rng.next() % 4000) as f32 / 1000.0;
+    let target = match company.herd {
+        Some(center) if center.distance(mob.position) > HERD_GATHER => center,
+        _ => {
+            let step = company.migration * MIGRATION_STEP;
+            let jitter = random_nearby(IVec3::ZERO, 2, rng).as_vec3();
+            mob.position + Vec3::new(step.x, 0.0, step.y) + jitter
+        }
+    };
+    let goal = target.floor().as_ivec3().with_y(mob.feet_cell().y);
+    // Цель на склоне: ищем проходимую клетку по высоте рядом.
+    let goal = (-SPOT_HEIGHT..=SPOT_HEIGHT)
+        .map(|dy| goal + IVec3::Y * dy)
+        .find(|cell| pathable(world, *cell))
+        .unwrap_or(goal);
+    mob.path = find_path(world, mob.feet_cell(), goal, 300).unwrap_or_default();
 }
 
 /// Животное бродит: в дождь — под деревья и крыши, иногда — к воде, иначе — как все.
@@ -1241,6 +1336,51 @@ mod tests {
             "овца под навесом: {}",
             mobs.list[0].position
         );
+    }
+
+    #[test]
+    fn wild_herds_keep_together_and_migrate() {
+        // Длинная каменная полоса на восток.
+        let mut world = World::default();
+        for z in -8..8 {
+            for x in -8..72 {
+                world.set_block(IVec3::new(x, 10, z), BlockId::STONE);
+            }
+        }
+        for cz in -1..=0 {
+            for cx in -1..=4 {
+                let column = IVec2::new(cx, cz);
+                let light =
+                    lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+                world.set_column_light(column, light);
+            }
+        }
+        let mut mobs = Mobs::new(7);
+        mobs.spawn_timer = f32::MAX;
+        mobs.migration_timer = f32::MAX;
+        mobs.migration = Vec2::X;
+        for (x, z) in [(0.5, 0.5), (2.5, -1.5), (1.5, 2.5)] {
+            mobs.list.push(Mob::new(MobKind::Deer, Vec3::new(x, 11.0, z)));
+        }
+        // Прирученный олень и корова не кочуют.
+        let mut tame = Mob::new(MobKind::Deer, Vec3::new(-4.5, 11.0, 0.5));
+        tame.persistent = true;
+        mobs.list.push(tame);
+        mobs.list.push(Mob::new(MobKind::Cow, Vec3::new(-5.5, 11.0, -3.5)));
+        assert!(mobs.herd_centers()[0].is_some());
+        assert!(mobs.herd_centers()[3].is_none() && mobs.herd_centers()[4].is_none());
+
+        let player = [(Vec3::new(-6.5, 11.0, 6.5), true)];
+        for _ in 0..(90 * 20) {
+            mobs.update(&world, 1.0 / 20.0, day(&player));
+        }
+        let herd: Vec<Vec3> = mobs.list[..3].iter().map(|mob| mob.position).collect();
+        let center = herd.iter().sum::<Vec3>() / 3.0;
+        assert!(center.x > 15.0, "стадо ушло на восток: {center}");
+        for deer in &herd {
+            assert!(deer.distance(center) < HERD_RANGE, "отбился: {deer} от {center}");
+        }
+        assert!(mobs.list[3].position.x < 10.0, "прирученный остался");
     }
 
     #[test]
