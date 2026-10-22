@@ -9,7 +9,7 @@ mod mesh_scheduler;
 
 pub use jobs::{WorldJob, WorldJobResult, WorldTasks, spawn_world_tasks, spawn_world_tasks_with};
 pub use light_scheduler::LightScheduler;
-pub use lod::LodStreamer;
+pub use lod::{LodReach, LodStreamer};
 #[cfg(test)]
 pub use lod::tiles_around;
 pub use mesh_scheduler::MeshScheduler;

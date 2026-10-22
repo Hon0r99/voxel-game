@@ -83,10 +83,10 @@ use pipelines::{
     frame_bind_group,
 };
 use post::{GradeInput, HDR_FORMAT, PostProcess};
-use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
+use shadows::{CASCADE_COUNT, CASCADE_RADII, RING_CASCADE, SHADOW_TILES_FROM, ShadowMap};
 use sky::SkyRenderer;
 use ssao::Ssao;
-use terrain_lod::LodRenderer;
+use terrain_lod::{LodFrame, LodRenderer};
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
@@ -381,6 +381,12 @@ impl GpuChunkMesh {
             })
     }
 
+    /// Расстояние по горизонтали от точки (x, z) до ближайшей точки столбца чанка.
+    fn horizontal_nearest(&self, point: glam::Vec2) -> f32 {
+        let min = glam::Vec2::new(self.origin.x, self.origin.z);
+        point.clamp(min, min + CHUNK_SIZE as f32).distance(point)
+    }
+
     /// Квадрат расстояния от `eye` до ближайшей точки чанка.
     fn nearest_distance_squared(&self, eye: Vec3) -> f32 {
         let min = self.origin;
@@ -471,6 +477,8 @@ pub struct RenderQuality {
     pub wind: bool,
     /// Доля разрешения 3D (0.5–1, `set_render_scale`); `None` — «авто» по времени GPU.
     pub render_scale: Option<f32>,
+    /// Сколько каскадов теней рисуется (0 — тени выключены, `CASCADE_COUNT` — все).
+    pub shadow_cascades: usize,
 }
 
 impl Default for RenderQuality {
@@ -482,7 +490,17 @@ impl Default for RenderQuality {
             antialiasing: false,
             wind: true,
             render_scale: Some(1.0),
+            shadow_cascades: CASCADE_COUNT,
         }
+    }
+}
+
+impl RenderQuality {
+    /// С какого радиуса дальний каскад теней берёт рельеф плитками (`SHADOW_TILES_FROM`):
+    /// только когда он рисуется. Плитки под чанками заказывает приложение
+    /// (`streaming::LodReach`), рендерер узнаёт радиус через `set_shadow_tiles`.
+    pub fn shadow_tiles(&self) -> Option<f32> {
+        (self.shadow_cascades > RING_CASCADE).then_some(SHADOW_TILES_FROM)
     }
 }
 
@@ -570,6 +588,9 @@ pub struct Renderer {
     lod: LodRenderer,
     lod_clip: [f32; 4],
     lod_highlight: bool,
+    /// Дальше этого радиуса от центра дальнего рельефа чанки в дальний каскад теней не
+    /// рисуются — там плитки (`set_shadow_tiles`).
+    shadow_tiles: Option<f32>,
 }
 
 /// Флаги wgpu: по умолчанию, но без проверки аргументов непрямых отрисовок
@@ -831,6 +852,7 @@ impl Renderer {
             lod,
             lod_clip: [0.0; 4],
             lod_highlight: false,
+            shadow_tiles: None,
         }
     }
 
@@ -1093,6 +1115,18 @@ impl Renderer {
     /// в полосе шириной `blend` перед краем чанки растворяются в нём.
     pub fn set_lod_clip(&mut self, center: glam::Vec2, edge: f32, blend: f32) {
         self.lod_clip = [center.x, center.y, edge, blend];
+    }
+
+    /// Плитки дальнего рельефа загружены и под чанками дальше `from` блоков от центра
+    /// (`set_lod_clip`): там дальний каскад теней берёт рельеф ими (`RenderQuality::shadow_tiles`);
+    /// `None` — плиток под чанками нет.
+    pub fn set_shadow_tiles(&mut self, from: Option<f32>) {
+        if from != self.shadow_tiles {
+            self.shadow_tiles = from;
+            self.pipelines
+                .shadows
+                .invalidate(Vec3::splat(-1.0e9), Vec3::splat(1.0e9));
+        }
     }
 
     /// Окрашивать плитки дальнего рельефа по уровню детализации.

@@ -24,11 +24,12 @@
 |-------|-----------|
 | `new(display, window, vsync)` | Адаптер HighPerformance, устройство с фичами `TIMESTAMP_QUERY` и `INDIRECT_FIRST_INSTANCE` (если есть) и **лимитами адаптера** (буферы мешей больше лимитов WebGPU по умолчанию) |
 | `resize`, `set_vsync` | Поверхность, глубина, HDR-цели, интерфейс |
-| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, разрешение 3D (`None` — «авто»); собирает `Settings::render_quality` |
+| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, разрешение 3D (`None` — «авто»), число каскадов теней; собирает `Settings::render_quality` |
 | `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
 | `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
 | `needs_decor(pos)` | Меш есть, но построен без травы |
 | `upload_lod_tile`, `remove_lod_tile`, `set_lod_clip(center, edge, blend)`, `set_lod_highlight` | Дальний рельеф и переход от чанков ([lod.md](lod.md)) |
+| `set_shadow_tiles(from)` | Плитки загружены и под чанками дальше `from` — дальний каскад теней берёт рельеф ими ([renderer-shadows.md](renderer-shadows.md)) |
 | `set_atmosphere(Atmosphere)` | Небо, свет, время, вода, дымка, свет в руке |
 | `set_fog_range(start, end)`, `set_view_distance`, `set_occlusion_enabled` | Туман, радиус обхода отсечения, вкл/выкл отсечения |
 | `set_biome_tint(origin, pixels)` | Карта оттенков травы |
@@ -56,10 +57,11 @@
   аргументы отрисовки (подряд в одном буфере): основной проход (видимые стороны + вырезанное,
   декор), проход глубины (сплошное вне полосы LOD | остальное), translucent (от дальних к
   ближним), тени каскадов (стороны к светилу | вырезанное)
-  lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
+  lod.prepare(LodFrame); chunk_pool.prepare_draws(draws)
 проходы GPU:
   shadow-pass × каскад (только обновляемые): чанки с casts_shadow (сплошное — shadow-solid без
-      фрагментного шейдера, вырезанное — fs_shadow), LOD (каскады ≥ 2), модели (каскады < 2)
+      фрагментного шейдера, вырезанное — fs_shadow; в каскад 3 — без закрытых кольцом и
+      дальних, [renderer-shadows.md](renderer-shadows.md)), LOD (каскады ≥ 2), модели (каскады < 2)
   depth-prepass (если SSAO включено): непрозрачные чанки только в глубину — сплошное вне полосы
       перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth; у чанков
       дальше PREPASS_DISTANCE сюда не идут сплошное и полоса, а вырезанное — только в кадрах

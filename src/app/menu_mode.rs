@@ -120,6 +120,7 @@ impl MenuMode {
                         self.shell.renderer.set_vsync(self.shell.settings.vsync);
                     }
                     SettingChange::ToggleSsao
+                    | SettingChange::Shadows(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)

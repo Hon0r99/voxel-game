@@ -27,6 +27,9 @@ pub struct Settings {
     pub lod_blend: i32,
     /// Затенение углов (SSAO) и контактные тени.
     pub ssao: bool,
+    /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
+    /// 3 — высокие (до километра, `SHADOW_CASCADES`).
+    pub shadows: i32,
     /// Объёмные облака с тенями на земле; иначе — плоский слой.
     pub volumetric_clouds: bool,
     /// Цветокоррекция кадра по времени суток.
@@ -61,6 +64,7 @@ impl Default for Settings {
             lod_detail: 2,
             lod_blend: 2,
             ssao: true,
+            shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -86,6 +90,7 @@ pub enum SettingChange {
     LodDetail(i32),
     LodBlend(i32),
     ToggleSsao,
+    Shadows(i32),
     Effects(i32),
     ToggleClouds,
     ToggleGrading,
@@ -103,6 +108,8 @@ impl Settings {
     pub const LOD_BLEND_RANGE: (i32, i32) = (0, 4);
     pub const RENDER_SCALE_RANGE: (i32, i32) = (50, 100);
     pub const RENDER_SCALE_STEP: i32 = 10;
+    /// Каскадов теней на каждой ступени настройки «Тени».
+    pub const SHADOW_CASCADES: [usize; 4] = [0, 2, 3, 4];
 
     /// Кольца уровней дальнего рельефа; `None` — он выключен. Кольцо нулевого уровня
     /// (клетка в блок) — 8/16/24 столбца, каждое следующее вдвое шире с вдвое большей клеткой.
@@ -198,6 +205,7 @@ impl Settings {
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
+            SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
@@ -241,6 +249,9 @@ impl Settings {
         let (min, max) = Self::RENDER_SCALE_RANGE;
         self.render_scale = self.render_scale.clamp(min, max);
         self.effects = self.effects.clamp(0, 2);
+        self.shadows = self
+            .shadows
+            .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
         if !crate::server::valid_name(&self.player_name) {
             self.player_name = DEFAULT_PLAYER_NAME.to_string();
         }
@@ -265,6 +276,7 @@ impl Settings {
             antialiasing: self.antialiasing,
             wind: self.wind(),
             render_scale: (!self.auto_render_scale).then(|| self.render_scale as f32 / 100.0),
+            shadow_cascades: Self::SHADOW_CASCADES[self.shadows as usize],
         }
     }
 }
@@ -284,6 +296,7 @@ mod tests {
             lod_detail: 3,
             lod_blend: 0,
             ssao: false,
+            shadows: 3,
             volumetric_clouds: false,
             color_grading: false,
             antialiasing: false,
@@ -300,6 +313,8 @@ mod tests {
 ",
         );
         assert_eq!(scaled.render_scale, 50);
+        assert_eq!(Settings::parse("shadows=9").render_quality().shadow_cascades, 4);
+        assert_eq!(Settings::parse("shadows=0").render_quality().shadow_cascades, 0);
         scaled.change(SettingChange::RenderScale(1));
         assert_eq!(scaled.render_quality().render_scale, Some(0.6));
         for _ in 0..4 {

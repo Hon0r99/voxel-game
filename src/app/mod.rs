@@ -72,8 +72,8 @@ use crate::{
     },
     sound::Sound,
     streaming::{
-        ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJob, WorldJobResult,
-        WorldTasks, column_of, spawn_world_tasks,
+        ChunkStreamer, LightScheduler, LodReach, LodStreamer, MeshScheduler, WorldJob,
+        WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
     },
     weather_view::WeatherView,
     world::{
@@ -786,9 +786,12 @@ impl State {
     fn apply_lod(&mut self) {
         let (edge, blend) = lod_blend(&self.settings);
         let rings = self.settings.lod_rings();
-        // Плитки нужны с начала полосы перехода (с запасом в полчанка).
-        let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
-        self.streaming.lod.configure(inner, rings);
+        // Плитки нужны с начала полосы перехода, а для дальнего каскада теней — и под чанками.
+        let shadow_tiles = rings.and(self.settings.render_quality().shadow_tiles());
+        self.streaming
+            .lod
+            .configure(LodReach::new(edge, blend, shadow_tiles), rings);
+        self.renderer.set_shadow_tiles(shadow_tiles);
         // Туман прячет край дальнего рельефа, если он есть, иначе — край чанков. С LOD он
         // начинается с четверти пути — ближний километр чистый, дальние хребты тонут в дымке.
         let (fog_start, fog_end) = match rings {

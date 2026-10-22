@@ -181,6 +181,7 @@ impl Renderer {
             camera.forward(),
             toward_light,
             light_strength > 0.0,
+            self.quality.shadow_cascades,
         );
         let cascade_matrices = *self.pipelines.shadows.matrices();
         let cascade_frustums: [Option<Frustum>; CASCADE_COUNT] = std::array::from_fn(|index| {
@@ -451,10 +452,24 @@ impl Renderer {
         let shadows: [_; CASCADE_COUNT] = std::array::from_fn(|cascade| {
             let frustum = cascade_frustums[cascade].as_ref()?;
             let regions = &self.region_cull[1 + cascade];
+            // В кольцо — только то, чья тень может лечь за внутреннюю часть прошлого каскада,
+            // и не дальше начала плиток под чанками: там тень дают они.
+            let ring =
+                (cascade == shadows::RING_CASCADE).then(|| self.pipelines.shadows.ring_cover());
+            let lod_center = glam::Vec2::new(self.lod_clip[0], self.lod_clip[1]);
+            let in_ring = |chunk: &GpuChunkMesh| {
+                let Some(ring) = &ring else {
+                    return true;
+                };
+                self.shadow_tiles
+                    .is_none_or(|from| chunk.horizontal_nearest(lod_center) < from)
+                    && !ring.covers(chunk.origin, chunk.origin + Vec3::splat(CHUNK_SIZE as f32))
+            };
             let casters: Vec<&GpuChunkMesh> = self
                 .chunk_meshes
                 .iter()
                 .filter(|chunk| chunk.casts_shadow && chunk.is_visible_in(frustum, regions))
+                .filter(|chunk| in_ring(chunk))
                 .collect();
             let solid: Vec<_> = casters.iter().map(|&chunk| (chunk, light_sides)).collect();
             let cutout: Vec<_> = casters
@@ -471,11 +486,15 @@ impl Renderer {
         stats.triangles += self.lod.prepare(
             &self.device,
             &self.queue,
-            frustum,
-            camera.position,
-            self.lod_clip,
-            cascade_frustums,
-            light_sides,
+            &LodFrame {
+                frustum,
+                eye: camera.position,
+                lod_clip: self.lod_clip,
+                cascades: cascade_frustums,
+                light_sides,
+                ring: self.pipelines.shadows.ring_cover(),
+                shadow_tiles: self.shadow_tiles,
+            },
         );
         stats.shadow_draws += self.lod.shadow_draw_count();
         self.chunk_pool

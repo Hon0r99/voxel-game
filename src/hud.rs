@@ -1154,6 +1154,17 @@ pub fn settings_rows<A>(
         ),
         (
             format!(
+                "Тени: {}",
+                ["выкл", "низкие", "средние", "высокие"][settings.shadows.clamp(0, 3) as usize]
+            ),
+            Some((
+                wrap(SettingChange::Shadows(-1)),
+                wrap(SettingChange::Shadows(1)),
+            )),
+            None,
+        ),
+        (
+            format!(
                 "Облака: {}",
                 if settings.volumetric_clouds {
                     "объёмные"

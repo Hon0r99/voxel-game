@@ -148,6 +148,11 @@ impl State {
                     SettingChange::Sensitivity(_) => {
                         self.input.sensitivity = self.settings.sensitivity;
                     }
+                    SettingChange::Shadows(_) => {
+                        // С дальним каскадом нужны и плитки под чанками.
+                        self.renderer.set_quality(self.settings.render_quality());
+                        self.apply_lod();
+                    }
                     SettingChange::ToggleSsao
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading

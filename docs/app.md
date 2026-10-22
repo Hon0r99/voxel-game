@@ -169,7 +169,9 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 - `apply_lod` — также при смене `lod_horizon`/`lod_detail`/`lod_blend`:
   - `(edge, blend) = lod_blend(settings)`: край чанков `chunk_edge = (view_distance − 1.75) · 16`
     и полоса перехода `lod_blend · 16` (не больше `edge − 16`);
-  - `lod.configure(edge − blend − 8, settings.lod_rings())`;
+  - `lod.configure(LodReach::new(edge, blend, shadow_tiles), settings.lod_rings())` — плитки с
+    начала полосы перехода, а с «Тени: высокие» и под чанками (`renderer.set_shadow_tiles`,
+    [lod.md](lod.md#плитки-под-чанками-для-теней)); также при смене «Теней»;
   - туман: с дальним рельефом — до `horizon · 16 · 0.95`, начало с четверти; без него — от
     `0.6 · edge` до `edge + 8`; `camera.z_far = fog_end · 1.5`.
 
@@ -276,6 +278,7 @@ R — следующая погода — команды серверу (`Action
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
 | `antialiasing` | false | FXAA (+0.7 мс в 5K) |
+| `shadows` | 3 | «Тени»: 0 — выкл, 1 — низкие, 2 — средние, 3 — высокие; каскадов `SHADOW_CASCADES` = 0/2/3/4 (`RenderQuality::shadow_cascades`, [renderer-shadows.md](renderer-shadows.md)) |
 | `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
 | `color_grading` | true | цветокоррекция кадра ([renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess)) |
@@ -287,7 +290,7 @@ R — следующая погода — команды серверу (`Action
 через `serde` (`serialize` / `parse`): неизвестные ключи и значения не того типа пропускаются,
 недостающие берутся из `Default`, затем значения зажимаются в `clamp` (горизонт — ближайший из
 списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `Shadows` (ещё и `apply_lod`), `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
 `apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.
