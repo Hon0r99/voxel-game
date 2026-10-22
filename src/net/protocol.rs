@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -50,6 +50,8 @@ pub enum ClientMessage {
     /// Игрок открыл или закрыл меню паузы.
     Pause(bool),
     Chat(String),
+    /// Подписать флажок карты в столбце (x, z); пустая подпись — убрать.
+    LabelMark { column: IVec2, label: String },
 }
 
 /// Положение и состояние тела игрока: движение считает клиент.
@@ -113,12 +115,17 @@ pub enum Action {
     RemoveMark(IVec2),
 }
 
+/// Подпись флажка — не длиннее стольких символов.
+pub const MAX_MARK_LABEL: usize = 24;
+
 /// Метка на карте мира, общая для всех игроков.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldMark {
     /// У флажка — столбец (y = 0), у стоянки — клетка костра.
     pub pos: IVec3,
     pub kind: MarkKind,
+    /// Подпись флажка (у стоянки пусто).
+    pub label: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +411,7 @@ mod tests {
         round_trip(ServerMessage::Marks(vec![WorldMark {
             pos: IVec3::new(5, 0, -7),
             kind: MarkKind::Flag,
+            label: "Шахта у озера".into(),
         }]));
         round_trip(ServerMessage::Explored(vec![crate::world::map::ExploredRegion {
             region: IVec2::new(-3, 2),

@@ -575,6 +575,17 @@ fn bedroll_camp_is_a_one_time_respawn_and_flags_are_shared() {
         _ => None,
     });
     assert_eq!(marks[0].pos, IVec3::new(40, 0, -12));
+    // Подпись флажка видят все.
+    host.send(ClientMessage::LabelMark {
+        column: IVec2::new(40, -12),
+        label: "Шахта".into(),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if marks.first().is_some_and(|mark| mark.label == "Шахта") => {
+            Some(())
+        }
+        _ => None,
+    });
     host.send(ClientMessage::Action {
         seq: 5,
         action: Action::RemoveMark(IVec2::new(40, -12)),

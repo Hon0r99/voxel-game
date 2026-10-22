@@ -257,6 +257,9 @@ impl State {
                 (KeyCode::F8, _) => self.debug.streaming_paused = !self.debug.streaming_paused,
                 (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyP, Screen::Map) => return self.save_map(),
+                (KeyCode::Enter | KeyCode::NumpadEnter, Screen::Map) => {
+                    return self.edit_hovered_flag();
+                }
                 (KeyCode::KeyM, Screen::Playing) => return self.open_map(),
                 _ => {}
             }
@@ -365,6 +368,19 @@ impl State {
                 ..
             } if self.screen == Screen::Chat && code != KeyCode::Escape => {
                 self.chat_key(code, text.as_deref());
+            }
+
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state: ElementState::Pressed,
+                        text,
+                        ..
+                    },
+                ..
+            } if self.screen == Screen::Map && self.map.editing.is_some() => {
+                self.map_label_key(code, text.as_deref());
             }
 
             WindowEvent::KeyboardInput {

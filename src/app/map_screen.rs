@@ -2,6 +2,7 @@
 //! режим), сохранение. В выживании видно только разведанное.
 
 use super::*;
+use crate::net::protocol::MAX_MARK_LABEL;
 
 /// Флажок под курсором — ближе стольких пикселей картинки карты.
 const FLAG_PICK: f32 = 5.0;
@@ -26,11 +27,14 @@ pub(super) struct MapScreen {
     pub(super) death: Option<IVec3>,
     /// Общие метки карты: флажки и костры.
     pub(super) marks: Vec<WorldMark>,
+    /// Набираемая подпись флажка: его столбец и текст.
+    pub(super) editing: Option<(IVec2, String)>,
 }
 
 impl State {
     /// Карта мира вокруг игрока: строится в фоновом потоке, показывается, когда готова.
     pub(super) fn open_map(&mut self) {
+        self.map.editing = None;
         self.set_screen(Screen::Map);
         self.request_map();
     }
@@ -185,9 +189,101 @@ impl State {
             });
         let action = match near {
             Some(flag) => Action::RemoveMark(IVec2::new(flag.pos.x, flag.pos.z)),
-            None => Action::AddMark(view.block_at(px, py)),
+            None => {
+                // Новый флажок сразу можно подписать: Enter — готово, Esc — без подписи.
+                let column = view.block_at(px, py);
+                self.map.editing = Some((column, String::new()));
+                Action::AddMark(column)
+            }
         };
         self.act(action);
+    }
+
+    /// Флажок ближе `FLAG_PICK` к курсору на карте.
+    fn hovered_flag(&self) -> Option<&WorldMark> {
+        let size = self.renderer.ui_begin().size();
+        let (view, _) = self.map.shown.as_ref()?;
+        let (px, py) = hud::map_pixel(size, self.ui_cursor()?, MAP_SIZE)?;
+        self.map
+            .marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Flag)
+            .find(|mark| {
+                let (fx, fy) = view.pixel_of(mark.pos.x as f32 + 0.5, mark.pos.z as f32 + 0.5);
+                (fx - px).abs() <= FLAG_PICK && (fy - py).abs() <= FLAG_PICK
+            })
+    }
+
+    /// Enter на карте: подписать флажок под курсором (прежняя подпись — для правки).
+    pub(super) fn edit_hovered_flag(&mut self) {
+        if let Some(flag) = self.hovered_flag() {
+            let column = IVec2::new(flag.pos.x, flag.pos.z);
+            self.map.editing = Some((column, flag.label.clone()));
+        }
+    }
+
+    /// Клавиша при наборе подписи: текст, стирание, Enter — отправить, Esc — бросить.
+    pub(super) fn map_label_key(&mut self, code: KeyCode, text: Option<&str>) {
+        let Some((column, label)) = &mut self.map.editing else {
+            return;
+        };
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                let message = ClientMessage::LabelMark {
+                    column: *column,
+                    label: label.trim().to_string(),
+                };
+                self.net.link.send(message);
+                self.map.editing = None;
+            }
+            KeyCode::Escape => self.map.editing = None,
+            KeyCode::Backspace => {
+                label.pop();
+            }
+            _ => {
+                for c in text.unwrap_or_default().chars() {
+                    if label.chars().count() < MAX_MARK_LABEL
+                        && (c == ' ' || (!c.is_control() && has_glyph(c)))
+                    {
+                        label.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Подписи флажков на картинке карты; набираемая — вместо прежней.
+    pub(super) fn map_labels(&self) -> Vec<hud::MapLabel> {
+        let Some((view, _)) = &self.map.shown else {
+            return Vec::new();
+        };
+        let editing = self.map.editing.as_ref();
+        let mut labels: Vec<hud::MapLabel> = self
+            .map
+            .marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Flag)
+            .filter(|mark| editing.is_none_or(|(column, _)| *column != IVec2::new(mark.pos.x, mark.pos.z)))
+            .map(|mark| {
+                let (px, py) = view.pixel_of(mark.pos.x as f32 + 0.5, mark.pos.z as f32 + 0.5);
+                hud::MapLabel {
+                    px,
+                    py,
+                    text: mark.label.clone(),
+                    editing: false,
+                }
+            })
+            .collect();
+        if let Some((column, text)) = editing {
+            let (px, py) = view.pixel_of(column.x as f32 + 0.5, column.y as f32 + 0.5);
+            labels.push(hud::MapLabel {
+                px,
+                py,
+                text: text.clone(),
+                editing: true,
+            });
+        }
+        labels
     }
 
     /// На верх самого высокого твёрдого блока под (или над) игроком.

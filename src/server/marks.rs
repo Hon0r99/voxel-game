@@ -1,11 +1,11 @@
 //! Метки на карте, общие для всех игроков: флажки, которые игроки ставят на экране карты, и
-//! стоянки — костры, поставленные в мире (метка живёт, пока костёр стоит). Файл
-//! `marks.txt`: строки `flag x y z` / `camp x y z`.
+//! стоянки — костры, поставленные в мире (метка живёт, пока костёр стоит). Флажок можно
+//! подписать. Файл `marks.txt`: строки `flag x y z [подпись]` / `camp x y z`.
 
 use glam::{IVec2, IVec3};
 
 use crate::{
-    net::protocol::{MarkKind, WorldMark},
+    net::protocol::{MAX_MARK_LABEL, MarkKind, WorldMark},
     world::{World, block::BlockId},
 };
 
@@ -41,7 +41,36 @@ impl Marks {
         self.list.push(WorldMark {
             pos,
             kind: MarkKind::Flag,
+            label: String::new(),
         });
+        true
+    }
+
+    /// Подписывает флажок в столбце `(x, z)`: без управляющих символов, обрезано до
+    /// `MAX_MARK_LABEL`; пустая подпись убирает прежнюю. `false` — флажка нет или подпись та же.
+    pub fn label_flag(&mut self, column: IVec2, label: &str) -> bool {
+        let label: String = label
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_MARK_LABEL)
+            .collect();
+        let pos = IVec3::new(column.x, 0, column.y);
+        let Some(flag) = self
+            .list
+            .iter_mut()
+            .find(|mark| mark.kind == MarkKind::Flag && mark.pos == pos)
+        else {
+            return false;
+        };
+        if flag.label == label {
+            return false;
+        }
+        flag.label = label;
         true
     }
 
@@ -69,6 +98,7 @@ impl Marks {
                     self.list.push(WorldMark {
                         pos: cell,
                         kind: MarkKind::Camp,
+                        label: String::new(),
                     });
                     dirty = true;
                 }
@@ -90,7 +120,12 @@ impl Marks {
                     MarkKind::Flag => "flag",
                     MarkKind::Camp => "camp",
                 };
-                format!("{kind} {} {} {}\n", mark.pos.x, mark.pos.y, mark.pos.z)
+                let (x, y, z) = (mark.pos.x, mark.pos.y, mark.pos.z);
+                if mark.label.is_empty() {
+                    format!("{kind} {x} {y} {z}\n")
+                } else {
+                    format!("{kind} {x} {y} {z} {}\n", mark.label)
+                }
             })
             .collect()
     }
@@ -100,15 +135,17 @@ impl Marks {
         let list = text
             .lines()
             .filter_map(|line| {
-                let mut fields = line.split_whitespace();
+                // Подпись — остаток строки после координат (в ней бывают пробелы).
+                let mut fields = line.splitn(5, ' ');
                 let kind = match fields.next()? {
                     "flag" => MarkKind::Flag,
                     "camp" => MarkKind::Camp,
                     _ => return None,
                 };
-                let mut number = || fields.next()?.parse::<i32>().ok();
+                let mut number = || fields.next()?.trim().parse::<i32>().ok();
                 let pos = IVec3::new(number()?, number()?, number()?);
-                Some(WorldMark { pos, kind })
+                let label = fields.next().unwrap_or_default().trim().to_string();
+                Some(WorldMark { pos, kind, label })
             })
             .collect();
         Self { list }
@@ -124,6 +161,14 @@ mod tests {
         let mut marks = Marks::default();
         assert!(marks.add_flag(IVec2::new(10, -4)));
         assert!(!marks.add_flag(IVec2::new(10, -4)), "второй флажок в том же месте");
+        assert!(marks.label_flag(IVec2::new(10, -4), "  Шахта\n у   озера "));
+        assert_eq!(marks.list()[0].label, "Шахта у озера");
+        assert!(!marks.label_flag(IVec2::new(10, -4), "Шахта у озера"), "та же подпись");
+        assert!(!marks.label_flag(IVec2::new(1, 1), "нет флажка"));
+        let long = "я".repeat(40);
+        assert!(marks.label_flag(IVec2::new(10, -4), &long));
+        assert_eq!(marks.list()[0].label.chars().count(), MAX_MARK_LABEL);
+        assert!(marks.label_flag(IVec2::new(10, -4), "Дом"));
         let mut world = World::default();
         let fire = IVec3::new(3, 70, 5);
         world.set_block(fire, BlockId::CAMPFIRE);
@@ -133,6 +178,7 @@ mod tests {
         world.set_block(fire, BlockId::CAMPFIRE_OFF);
         assert!(!marks.track_camps(&world, &[fire]));
         assert_eq!(Marks::parse(&marks.serialize()), marks);
+        assert_eq!(Marks::parse("flag 10 0 -4").list()[0].label, "", "старая строка");
         world.set_block(fire, BlockId::AIR);
         assert!(marks.track_camps(&world, &[fire]));
         assert!(marks.remove_flag(IVec2::new(10, -4)));

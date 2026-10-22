@@ -706,6 +706,11 @@ impl Server {
                     self.send(Target::All, ServerMessage::Chat { from, text });
                 }
             }
+            ClientMessage::LabelMark { column, label } => {
+                if self.marks.label_flag(column, &label) {
+                    self.send_marks();
+                }
+            }
         }
         if let Some(connection) = self.connections.get_mut(&id) {
             connection.player = Some(player);

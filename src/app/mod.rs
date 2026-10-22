@@ -704,6 +704,7 @@ impl State {
                 camp: None,
                 death: None,
                 marks: Vec::new(),
+                editing: None,
             },
             effects: Effects {
                 rng: SplitMix64(seed),
@@ -1735,6 +1736,7 @@ impl State {
         self.renderer.set_map_rect(map_rect);
         let map_hover = on_map.then(|| self.map_hover()).flatten();
         let map_marks = if on_map { self.map_marks() } else { Vec::new() };
+        let map_labels = if on_map { self.map_labels() } else { Vec::new() };
         let mut ui = self.renderer.ui_begin();
         let debug_lines = self.debug.overlay_visible.then(|| self.overlay_lines());
         // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
@@ -1764,6 +1766,7 @@ impl State {
                 hover: map_hover.as_deref(),
                 creative: self.gameplay.is_creative(),
                 marks: &map_marks,
+                labels: &map_labels,
             }),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,

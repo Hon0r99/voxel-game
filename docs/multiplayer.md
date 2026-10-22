@@ -152,7 +152,9 @@ TCP. Выделенный сервер — тот же `Server` без окна 
 стоянка спальника — `PlayerState::camp`.
 
 **Метки карты** (`server/marks.rs`, `Marks`, файл `marks.txt`) — общие: флажки
-(`Action::AddMark` / `RemoveMark`, столбец; не больше `MAX_FLAGS` = 128) и стоянки — костры в
+(`Action::AddMark` / `RemoveMark`, столбец; не больше `MAX_FLAGS` = 128; подпись —
+`ClientMessage::LabelMark`, `Marks::label_flag`: без управляющих символов, пробелы
+схлопнуты, до `MAX_MARK_LABEL` = 24 символов; в `marks.txt` — остаток строки) и стоянки — костры в
 мире: `Marks::track_camps` в начале `update_blocks` смотрит изменённые клетки: появился
 костёр (`CAMPFIRE`, `CAMPFIRE_OFF`) — новая стоянка, пропал — убрать. Список `WorldMark`
 целиком уходит всем `ServerMessage::Marks` после изменения и при входе.

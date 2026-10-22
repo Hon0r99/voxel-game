@@ -134,6 +134,17 @@ pub struct MapHud<'a> {
     pub creative: bool,
     /// Метки в пикселях картинки карты (`0..MAP_SIZE`).
     pub marks: &'a [(f32, f32, MapMark)],
+    /// Подписи флажков там же; набираемая — с курсором.
+    pub labels: &'a [MapLabel],
+}
+
+/// Подпись флажка на карте: точка флажка в пикселях картинки, текст, набирается ли.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapLabel {
+    pub px: f32,
+    pub py: f32,
+    pub text: String,
+    pub editing: bool,
 }
 
 /// Метка на карте.
@@ -241,14 +252,34 @@ fn draw_map(ui: &mut UiBuilder, size: (f32, f32), map: MapHud) {
             }
         }
     }
+    // Подписи флажков — справа от полотнища, на тёмной плашке; набираемая — жёлтая с курсором.
+    for label in map.labels {
+        let mx = (x + label.px / picture * w).floor();
+        let my = (y + label.py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        let text = if label.editing {
+            format!("{}_", label.text)
+        } else {
+            label.text.clone()
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let (tx, ty) = (mx + 9.0, my - 10.0);
+        let width = UiBuilder::text_width(&text);
+        ui.rect(tx - 2.0, ty - 1.0, width + 4.0, UiBuilder::LINE_HEIGHT + 2.0, [0.0, 0.0, 0.0, 0.6]);
+        ui.text(tx, ty, &text, if label.editing { YELLOW } else { WHITE });
+    }
     // Игрок — в центре карты.
     let (cx, cy) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
     ui.rect(cx - 2.0, cy - 2.0, 5.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
     ui.rect(cx - 1.0, cy - 1.0, 3.0, 3.0, [1.0, 0.2, 0.2, 1.0]);
     let hint = if map.creative {
-        "Колесо - масштаб  Клик - телепорт  ПКМ - флажок  P - PNG  M - закрыть"
+        "Колесо - масштаб  Клик - телепорт  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
     } else {
-        "Колесо - масштаб  ПКМ - флажок  P - сохранить PNG  M - закрыть"
+        "Колесо - масштаб  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
     };
     ui.text(x, y + h + 4.0, hint, GRAY);
     if let Some(hover) = map.hover {
@@ -1414,6 +1445,20 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         ),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
+    let labels = [
+        MapLabel {
+            px: 330.0,
+            py: 260.0,
+            text: "Шахта у озера".into(),
+            editing: false,
+        },
+        MapLabel {
+            px: 360.0,
+            py: 300.0,
+            text: "Дом".into(),
+            editing: true,
+        },
+    ];
     let view = HudView {
         screen,
         creative,
@@ -1433,6 +1478,7 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
                 (240.0, 220.0, MapMark::Camp),
                 (280.0, 300.0, MapMark::Bedroll),
             ],
+            labels: &labels,
             scale: 4,
             building: false,
             hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),
