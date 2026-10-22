@@ -112,6 +112,23 @@ const DUNGEON_LOOT: &[LootEntry] = &[
     loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.15, 1, 1),
     loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
 ];
+/// Подвал под развалинами: за ним ныряют (в болоте он затоплен).
+const CELLAR_LOOT: &[LootEntry] = &[
+    loot(ItemId::GOLD_INGOT, 0.6, 2, 5),
+    loot(ItemId::IRON_INGOT, 0.5, 2, 4),
+    loot(ItemId::DIAMOND, 0.3, 1, 2),
+    loot(ItemId::BUCKET, 0.2, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Legs, ArmorTier::Gold), 0.15, 1, 1),
+];
+/// Бочка у старого кострища.
+const CAMP_LOOT: &[LootEntry] = &[
+    loot(ItemId::TORCH, 0.6, 2, 5),
+    loot(ItemId::BREAD, 0.5, 1, 2),
+    loot(ItemId::COAL, 0.4, 1, 4),
+    loot(ItemId::LEATHER, 0.3, 1, 2),
+    loot(ItemId::RESIN, 0.3, 1, 3),
+    loot(ItemId::BEDROLL, 0.08, 1, 1),
+];
 
 /// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`.
 pub const STRUCTURE_KINDS: &[StructureKind] = &[
@@ -554,12 +571,16 @@ impl TerrainGenerator {
                 self.build_features(&plan, (min, max), column);
             }
         }
+        self.place_traces((min, max), column);
     }
 
     /// Точка у постройки на поверхности (в её следе с полосой `CLEARANCE`): деревья и декор
     /// здесь не растут.
     pub(super) fn near_surface_structure(&self, x: i32, z: i32) -> bool {
         let (cell_x, cell_z) = (x.div_euclid(STRUCTURE_CELL), z.div_euclid(STRUCTURE_CELL));
+        if self.near_trace(x, z) {
+            return true;
+        }
         let Some(site) = self.structure_site(cell_x, cell_z) else {
             return false;
         };
@@ -609,8 +630,7 @@ impl TerrainGenerator {
     /// клетке шаблона нет хранилища. Хотя бы один предмет есть всегда (если у вида есть
     /// добыча).
     pub fn structure_loot(&self, pos: IVec3) -> Option<Vec<ItemStack>> {
-        let placement = self.storage_part(pos)?;
-        let table = STRUCTURE_KINDS[placement.kind].loot;
+        let table = self.loot_table(pos)?;
         let salt = hash2(derive_seed(self.seed, 602), pos.x, pos.z);
         let mut rng = SplitMix64(derive_seed(salt, pos.y as u64));
         let mut stacks = Vec::new();
@@ -627,6 +647,23 @@ impl TerrainGenerator {
             stacks.push(ItemStack::new(entry.item, entry.min));
         }
         Some(stacks)
+    }
+
+    /// Таблица добычи хранилища в `pos`: часть-шаблон постройки, подвал или след прошлого.
+    fn loot_table(&self, pos: IVec3) -> Option<&'static [LootEntry]> {
+        if let Some(placement) = self.storage_part(pos) {
+            return Some(STRUCTURE_KINDS[placement.kind].loot);
+        }
+        let cell = (
+            pos.x.div_euclid(STRUCTURE_CELL),
+            pos.z.div_euclid(STRUCTURE_CELL),
+        );
+        if let Some(plan) = self.cell_plan(cell.0, cell.1)
+            && plan.features.iter().any(|feature| feature.chest() == Some(pos))
+        {
+            return Some(CELLAR_LOOT);
+        }
+        self.trace_storage(pos).then_some(CAMP_LOOT)
     }
 
     /// Часть постройки, у которой в `pos` сундук или бочка.
@@ -786,8 +823,10 @@ mod tests {
                 let covered = block == BlockId::AIR
                     && (world.def().shape.is_ground_cover()
                         || world.snow_layer_eighths().is_some());
+                // Лаз в подвал развалин пробит в полу.
+                let hatch = world.base() == BlockId::LADDER;
                 assert!(
-                    world == block || covered,
+                    world == block || covered || hatch,
                     "{}: {:?} вместо {block:?} в {}",
                     STRUCTURE_KINDS[placement.kind].name,
                     world,

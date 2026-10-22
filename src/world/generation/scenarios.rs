@@ -1,6 +1,7 @@
 //! Сценарии клетки построек: к основной постройке добавляются связанные части, из которых
 //! складывается история места, — шахта отшельника под хижиной (ствол с лестницей, штрек,
-//! подземелье), застава (развалины у сторожевой башни и тропа между ними). Части лежат в
+//! подземелье), застава (развалины у сторожевой башни и тропа между ними), подвал под
+//! развалинами (в болоте и джунглях — затопленный). Части лежат в
 //! своей клетке, поэтому столбцу и дереву хватает проверить одну клетку. Всё — чистые
 //! функции seed и клетки. Устройство — docs/structures.md.
 
@@ -15,6 +16,7 @@ use super::{
 use crate::world::{
     WORLD_MIN_Y,
     block::{BlockId, Facing},
+    generation::Biome,
     noise::{derive_seed, hash2},
     structure::Rotation,
 };
@@ -22,6 +24,12 @@ use crate::world::{
 /// Доля хижин с шахтой и башен с заставой.
 const MINE_CHANCE: f32 = 0.6;
 const OUTPOST_CHANCE: f32 = 0.75;
+/// Доля развалин с подвалом.
+const CELLAR_CHANCE: f32 = 0.6;
+/// Подвал: стены — кольцо на столько блоков внутрь от края следа развалин (9×9), высота
+/// комнаты с полом.
+const CELLAR_INSET: i32 = 1;
+const CELLAR_HEIGHT: i32 = 4;
 /// Ствол шахты — на столько блоков к западу от хижины.
 const SHAFT_OFFSET: i32 = 3;
 /// Подземелье шахты — глубже пола хижины на столько блоков и ещё до `MINE_EXTRA_DEPTH`.
@@ -70,6 +78,8 @@ pub(super) enum Layout {
     Mine { shaft: IVec2, dungeon: Site },
     /// Развалины у башни и тропа от середины башни к их середине.
     Outpost { ruins: Site, trail: (IVec2, IVec2) },
+    /// Подвал под развалинами (основной постройкой клетки).
+    Cellar { ruins: Site },
 }
 
 impl Layout {
@@ -80,6 +90,7 @@ impl Layout {
                 (*shaft - IVec2::splat(3)).min(dungeon.corner),
                 (*shaft + IVec2::splat(4)).max(dungeon.corner + dungeon.size),
             ),
+            Self::Cellar { ruins } => (ruins.corner, ruins.corner + ruins.size),
             Self::Outpost { ruins, trail } => {
                 let pad = IVec2::splat(TRAIL_CLEAR.ceil() as i32);
                 (
@@ -99,7 +110,7 @@ impl Layout {
     /// Угол хоть одной части на поверхности проходит проверку `inside`.
     pub(super) fn parts_inside(&self, inside: &dyn Fn(IVec2) -> bool) -> bool {
         match self {
-            Self::Mine { .. } => false,
+            Self::Mine { .. } | Self::Cellar { .. } => false,
             Self::Outpost { ruins, .. } => inside(ruins.corner),
         }
     }
@@ -113,6 +124,8 @@ impl Layout {
             Self::Outpost { ruins, trail } => {
                 ruins.covers(x, z, CLEARANCE) || trail_distance(*trail, x, z) <= TRAIL_CLEAR
             }
+            // Подвал под основной постройкой — её след и так свободен.
+            Self::Cellar { .. } => false,
         }
     }
 }
@@ -134,6 +147,29 @@ pub(super) enum Feature {
     Mine { shaft: IVec2, top: i32, floor: i32 },
     /// Тропа из гравия и старого булыжника.
     Trail { from: IVec2, to: IVec2 },
+    /// Подвал под развалинами с углом следа `corner` и полом развалин на `floor`: лестница
+    /// через пол, сундук в дальнем углу; `flooded` — залит водой.
+    Cellar {
+        corner: IVec2,
+        floor: i32,
+        flooded: bool,
+    },
+}
+
+impl Feature {
+    /// Сундук части (подвала) в `pos`.
+    pub(super) fn chest(&self) -> Option<IVec3> {
+        match *self {
+            Feature::Cellar { corner, floor, .. } => Some(cellar_chest(corner, floor)),
+            _ => None,
+        }
+    }
+}
+
+/// Сундук подвала: в дальнем от лестницы углу, на полу.
+fn cellar_chest(corner: IVec2, floor: i32) -> IVec3 {
+    let far = CELLAR_INSET + 5;
+    IVec3::new(corner.x + far, floor - CELLAR_HEIGHT + 1, corner.y + far)
 }
 
 /// Всё, что генератор ставит в клетке: части-шаблоны (первая — основная) и прочее.
@@ -152,6 +188,7 @@ impl TerrainGenerator {
                 (x - shaft.x).abs() <= SHAFT_OFFSET && (z - shaft.y).abs() <= SHAFT_OFFSET
             }
             Feature::Trail { from, to } => trail_distance((from, to), x, z) <= TRAIL_CLEAR,
+            Feature::Cellar { .. } => false,
         }) || plan.parts.iter().skip(1).any(|part| {
             let size = self.structures.template(part.kind, part.rotation).size();
             let site = Site {
@@ -219,6 +256,7 @@ impl TerrainGenerator {
                     trail: (tower, corner + size / 2),
                 })
             }
+            "ruins" if roll < CELLAR_CHANCE => Some(Layout::Cellar { ruins: *site }),
             _ => None,
         }
     }
@@ -271,6 +309,19 @@ impl TerrainGenerator {
                     });
                 }
             }
+            Some(Layout::Cellar { ruins }) => {
+                let ground = self.structures.template(ruins.kind, ruins.rotation).ground;
+                let floor = primary.origin.y + ground;
+                let center = ruins.corner + ruins.size / 2;
+                let flooded = matches!(self.biome_at(center.x, center.y), Biome::Swamp | Biome::Jungle);
+                if floor - CELLAR_HEIGHT > MINE_MIN_Y {
+                    plan.features.push(Feature::Cellar {
+                        corner: ruins.corner,
+                        floor,
+                        flooded,
+                    });
+                }
+            }
             None => {}
         }
         Some(plan)
@@ -292,6 +343,11 @@ impl TerrainGenerator {
                 Feature::Trail { from, to } => {
                     self.build_trail(plan, (from, to), columns, column);
                 }
+                Feature::Cellar {
+                    corner,
+                    floor,
+                    flooded,
+                } => self.build_cellar(corner, floor, flooded, columns, column),
             }
         }
     }
@@ -388,6 +444,77 @@ impl TerrainGenerator {
                     break;
                 }
                 _ => break,
+            }
+        }
+    }
+
+    /// Подвал: кольцо стен, пол и потолок из старой кладки, внутри вода или воздух,
+    /// лестница от пола развалин вниз у западной стены, сундук в дальнем углу; в сухом —
+    /// осыпь гравия.
+    fn build_cellar(
+        &self,
+        corner: IVec2,
+        floor: i32,
+        flooded: bool,
+        (min, max): (IVec2, IVec2),
+        access: &mut impl BlockAccess,
+    ) {
+        let inside =
+            |pos: IVec3| (min.x..max.x).contains(&pos.x) && (min.y..max.y).contains(&pos.z);
+        let masonry = derive_seed(self.seed, 614);
+        let stone = |pos: IVec3| {
+            if hash2(masonry ^ pos.y as u64, pos.x, pos.z).is_multiple_of(3) {
+                BlockId::MOSSY_COBBLESTONE
+            } else {
+                BlockId::COBBLESTONE
+            }
+        };
+        let (low, high) = (CELLAR_INSET, CELLAR_INSET + 6);
+        let bottom = floor - CELLAR_HEIGHT;
+        let ladder = IVec2::new(corner.x + low + 1, corner.y + (low + high) / 2);
+        for dz in low..=high {
+            for dx in low..=high {
+                let (x, z) = (corner.x + dx, corner.y + dz);
+                let wall = dx == low || dx == high || dz == low || dz == high;
+                for y in bottom..=floor {
+                    let pos = IVec3::new(x, y, z);
+                    if !inside(pos) {
+                        continue;
+                    }
+                    let block = if y == floor {
+                        // Потолок — пол развалин; дыры и сыпучее над комнатой заделаны.
+                        match access.get(pos) {
+                            Some(block) if block.def().solid => continue,
+                            _ if wall => continue,
+                            _ => stone(pos),
+                        }
+                    } else if wall || y == bottom {
+                        stone(pos)
+                    } else if flooded {
+                        BlockId::WATER
+                    } else {
+                        BlockId::AIR
+                    };
+                    access.set(pos, block);
+                }
+            }
+        }
+        for y in bottom + 1..=floor {
+            let pos = IVec3::new(ladder.x, y, ladder.y);
+            if inside(pos) {
+                access.set(pos, BlockId::ladder(Facing::East));
+            }
+        }
+        let chest = cellar_chest(corner, floor);
+        if inside(chest) {
+            access.set(chest, BlockId::CHEST);
+        }
+        if !flooded {
+            for (dx, dz) in [(4, 1), (5, 2), (5, 1)] {
+                let pos = IVec3::new(corner.x + low + dx, bottom + 1, corner.y + low + dz);
+                if inside(pos) {
+                    access.set(pos, BlockId::GRAVEL);
+                }
             }
         }
     }
@@ -555,6 +682,53 @@ mod tests {
             mine.expect("шахта в области"),
             outpost.expect("застава в области"),
         )
+    }
+
+    #[test]
+    fn ruins_cellar_has_a_ladder_and_a_chest_and_floods_in_swamps() {
+        let generator = TerrainGenerator::new(42);
+        let mut seen = [false; 2];
+        'cells: for cell_z in -30..30 {
+            for cell_x in -30..30 {
+                let Some(plan) = generator.cell_plan(cell_x, cell_z) else {
+                    continue;
+                };
+                let Some(&Feature::Cellar {
+                    corner,
+                    floor,
+                    flooded,
+                }) = plan.features.first()
+                else {
+                    continue;
+                };
+                if seen[usize::from(flooded)] {
+                    continue;
+                }
+                seen[usize::from(flooded)] = true;
+                let area = Area::generate(&generator, corner, corner + IVec2::splat(9));
+                let ladder = IVec2::new(corner.x + 2, corner.y + 4);
+                for y in floor - CELLAR_HEIGHT + 1..=floor {
+                    let block = area.block(IVec3::new(ladder.x, y, ladder.y));
+                    assert_eq!(block.base(), BlockId::LADDER, "лестница на {y}");
+                }
+                let chest = cellar_chest(corner, floor);
+                assert_eq!(area.block(chest), BlockId::CHEST);
+                assert!(generator.structure_loot(chest).is_some_and(|loot| !loot.is_empty()));
+                let room = IVec3::new(corner.x + 4, floor - 2, corner.y + 4);
+                let expected = if flooded { BlockId::WATER } else { BlockId::AIR };
+                assert_eq!(area.block(room), expected);
+                // Стены держат воду: кольцо вокруг комнаты твёрдое.
+                for y in floor - CELLAR_HEIGHT..floor {
+                    let wall = IVec3::new(corner.x + 1, y, corner.y + 5);
+                    assert!(area.block(wall).def().solid, "стена {wall}");
+                }
+                if seen == [true; 2] {
+                    break 'cells;
+                }
+            }
+        }
+        assert!(seen[0], "сухой подвал в области");
+        assert!(seen[1], "затопленный подвал в области");
     }
 
     #[test]
