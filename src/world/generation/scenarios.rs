@@ -1,7 +1,8 @@
 //! Сценарии клетки построек: к основной постройке добавляются связанные части, из которых
 //! складывается история места, — шахта отшельника под хижиной (ствол с лестницей, штрек,
 //! подземелье), застава (развалины у сторожевой башни и тропа между ними), подвал под
-//! развалинами (в болоте и джунглях — затопленный). Части лежат в
+//! развалинами (в болоте и джунглях — затопленный), деревня (хижины вокруг колодца, тропы
+//! к нему и поле пшеницы за изгородью). Части лежат в
 //! своей клетке, поэтому столбцу и дереву хватает проверить одну клетку. Всё — чистые
 //! функции seed и клетки. Устройство — docs/structures.md.
 
@@ -58,6 +59,15 @@ const DIRECTIONS: [(i32, i32); 8] = [
     (7, -7),
 ];
 
+/// Доля колодцев с деревней; хижин вокруг — от `VILLAGE_HUTS.0` до `.1`, на столько блоков
+/// от колодца (плюс разброс), не ближе `VILLAGE_GAP` друг к другу; поле — квадрат
+/// `FIELD_SIDE` с изгородью по краю.
+const VILLAGE_CHANCE: f32 = 0.6;
+const VILLAGE_HUTS: (u64, u64) = (2, 4);
+const VILLAGE_DISTANCE: i32 = 14;
+const VILLAGE_GAP: i32 = 3;
+const FIELD_SIDE: i32 = 7;
+
 /// Виды, у которых сундуки хранят набросок карты с соседней постройкой.
 const LEAD_KINDS: &[&str] = &["ruins", "watchtower"];
 /// Набросок ищет постройку не дальше стольких клеток сетки.
@@ -80,6 +90,13 @@ pub(super) enum Layout {
     Outpost { ruins: Site, trail: (IVec2, IVec2) },
     /// Подвал под развалинами (основной постройкой клетки).
     Cellar { ruins: Site },
+    /// Деревня: хижины вокруг колодца с серединой `well`, тропы от колодца к ним, поле с
+    /// углом `field`.
+    Village {
+        well: IVec2,
+        huts: [Option<Site>; 4],
+        field: Option<IVec2>,
+    },
 }
 
 impl Layout {
@@ -98,6 +115,20 @@ impl Layout {
                     (ruins.corner + ruins.size).max(trail.0.max(trail.1) + pad + IVec2::ONE),
                 )
             }
+            Self::Village { well, huts, field } => {
+                let pad = IVec2::splat(TRAIL_CLEAR.ceil() as i32 + CLEARANCE);
+                let mut low = *well - pad;
+                let mut high = *well + pad + IVec2::ONE;
+                for hut in huts.iter().flatten() {
+                    low = low.min(hut.corner - pad);
+                    high = high.max(hut.corner + hut.size + pad);
+                }
+                if let Some(field) = field {
+                    low = low.min(*field - IVec2::ONE);
+                    high = high.max(*field + IVec2::splat(FIELD_SIDE + 1));
+                }
+                (low, high)
+            }
         }
     }
 
@@ -112,6 +143,7 @@ impl Layout {
         match self {
             Self::Mine { .. } | Self::Cellar { .. } => false,
             Self::Outpost { ruins, .. } => inside(ruins.corner),
+            Self::Village { huts, .. } => huts.iter().flatten().any(|hut| inside(hut.corner)),
         }
     }
 
@@ -126,8 +158,21 @@ impl Layout {
             }
             // Подвал под основной постройкой — её след и так свободен.
             Self::Cellar { .. } => false,
+            Self::Village { well, huts, field } => {
+                huts.iter().flatten().any(|hut| {
+                    hut.covers(x, z, CLEARANCE)
+                        || trail_distance((*well, hut.corner + hut.size / 2), x, z) <= TRAIL_CLEAR
+                }) || field.is_some_and(|field| in_field(field, x, z, 1))
+            }
         }
     }
+}
+
+/// Столбец в поле с углом `field` (с изгородью), раздвинутом на `margin`.
+fn in_field(field: IVec2, x: i32, z: i32, margin: i32) -> bool {
+    let low = field - IVec2::splat(margin);
+    let high = field + IVec2::splat(FIELD_SIDE + margin);
+    (low.x..high.x).contains(&x) && (low.y..high.y).contains(&z)
 }
 
 /// Расстояние от середины столбца до отрезка тропы.
@@ -154,6 +199,9 @@ pub(super) enum Feature {
         floor: i32,
         flooded: bool,
     },
+    /// Поле деревни с углом `corner`: изгородь с калиткой, внутри грядки пшеницы и канавка
+    /// воды посередине.
+    Field { corner: IVec2 },
 }
 
 impl Feature {
@@ -189,6 +237,7 @@ impl TerrainGenerator {
             }
             Feature::Trail { from, to } => trail_distance((from, to), x, z) <= TRAIL_CLEAR,
             Feature::Cellar { .. } => false,
+            Feature::Field { corner } => in_field(corner, x, z, 1),
         }) || plan.parts.iter().skip(1).any(|part| {
             let size = self.structures.template(part.kind, part.rotation).size();
             let site = Site {
@@ -257,6 +306,53 @@ impl TerrainGenerator {
                 })
             }
             "ruins" if roll < CELLAR_CHANCE => Some(Layout::Cellar { ruins: *site }),
+            "well" if roll < VILLAGE_CHANCE => {
+                let well = site.corner + site.size / 2;
+                let kind = kind_index("hut");
+                let (few, many) = VILLAGE_HUTS;
+                let count = (few + (hash >> 16) % (many - few + 1)) as usize;
+                let first = ((hash >> 20) % 4) as usize;
+                let low = cell_min + CLEARANCE;
+                let apart = |a: &Site, b: (IVec2, IVec2)| {
+                    let gap = IVec2::splat(VILLAGE_GAP);
+                    (a.corner + a.size).cmple(b.0 - gap).any() || a.corner.cmpge(b.1 + gap).any()
+                };
+                let mut taken: Vec<(IVec2, IVec2)> = vec![(site.corner, site.corner + site.size)];
+                let mut huts = [None; 4];
+                for (slot, turn) in (0..count).enumerate() {
+                    let (dx, dz) = DIRECTIONS[((first + turn) % 4) * 2];
+                    let rotation = Rotation(((hash >> (24 + 2 * turn)) & 3) as u8);
+                    let size = self.structures.template(kind, rotation).size();
+                    let size = IVec2::new(size.x, size.z);
+                    let distance = VILLAGE_DISTANCE + ((hash >> (32 + 3 * turn)) % 6) as i32;
+                    let center = well + IVec2::new(dx, dz) * distance / 10;
+                    let high = cell_min + STRUCTURE_CELL - CLEARANCE - size;
+                    let hut = Site {
+                        kind,
+                        rotation,
+                        corner: (center - size / 2).clamp(low, high),
+                        size,
+                    };
+                    if fits(&hut, CLEARANCE) && taken.iter().all(|other| apart(&hut, *other)) {
+                        taken.push((hut.corner, hut.corner + hut.size));
+                        huts[slot] = Some(hut);
+                    }
+                }
+                // Поле — по диагонали от колодца, где нет хижин.
+                let (dx, dz) = DIRECTIONS[((hash >> 50) % 4) as usize * 2 + 1];
+                let center = well + IVec2::new(dx, dz) * (VILLAGE_DISTANCE + 2) / 10;
+                let corner = center - IVec2::splat(FIELD_SIDE / 2);
+                let field_site = Site {
+                    kind,
+                    rotation: Rotation(0),
+                    corner,
+                    size: IVec2::splat(FIELD_SIDE),
+                };
+                let field = (fits(&field_site, CLEARANCE)
+                    && taken.iter().all(|other| apart(&field_site, *other)))
+                .then_some(corner);
+                huts.iter().any(Option::is_some).then_some(Layout::Village { well, huts, field })
+            }
             _ => None,
         }
     }
@@ -309,6 +405,35 @@ impl TerrainGenerator {
                     });
                 }
             }
+            Some(Layout::Village { well, huts, field }) => {
+                for hut in huts.into_iter().flatten() {
+                    let Siting::Surface { max_drop } = STRUCTURE_KINDS[hut.kind].siting else {
+                        continue;
+                    };
+                    let Some(floor) = self.surface_floor(&hut, max_drop) else {
+                        continue;
+                    };
+                    let ground = self.structures.template(hut.kind, hut.rotation).ground;
+                    plan.parts.push(Placement {
+                        kind: hut.kind,
+                        rotation: hut.rotation,
+                        origin: IVec3::new(hut.corner.x, floor - ground, hut.corner.y),
+                    });
+                    plan.features.push(Feature::Trail {
+                        from: well,
+                        to: hut.corner + hut.size / 2,
+                    });
+                }
+                if let Some(corner) = field {
+                    let last = FIELD_SIDE - 1;
+                    let dry = [(0, 0), (last, 0), (0, last), (last, last), (last / 2, last / 2)]
+                        .into_iter()
+                        .all(|(dx, dz)| self.dry_ground(corner + IVec2::new(dx, dz)));
+                    if dry && plan.parts.len() > 1 {
+                        plan.features.push(Feature::Field { corner });
+                    }
+                }
+            }
             Some(Layout::Cellar { ruins }) => {
                 let ground = self.structures.template(ruins.kind, ruins.rotation).ground;
                 let floor = primary.origin.y + ground;
@@ -348,6 +473,7 @@ impl TerrainGenerator {
                     floor,
                     flooded,
                 } => self.build_cellar(corner, floor, flooded, columns, column),
+                Feature::Field { corner } => self.build_field(corner, columns, column),
             }
         }
     }
@@ -519,6 +645,66 @@ impl TerrainGenerator {
         }
     }
 
+    /// Поле деревни: по краю квадрата — изгородь с калиткой посередине северной стороны,
+    /// внутри — влажная пашня с пшеницей разной спелости, посередине — канавка воды. Всё —
+    /// на верхнем блоке земли столбца.
+    fn build_field(&self, corner: IVec2, (min, max): (IVec2, IVec2), access: &mut impl BlockAccess) {
+        let seed = derive_seed(self.seed, 615);
+        let last = FIELD_SIDE - 1;
+        for dz in 0..FIELD_SIDE {
+            for dx in 0..FIELD_SIDE {
+                let (x, z) = (corner.x + dx, corner.y + dz);
+                if !(min.x..max.x).contains(&x) || !(min.y..max.y).contains(&z) {
+                    continue;
+                }
+                let Some(ground) = self.field_ground(x, z, access) else {
+                    continue;
+                };
+                let border = dx == 0 || dz == 0 || dx == last || dz == last;
+                if border {
+                    if (dx, dz) != (FIELD_SIDE / 2, 0) {
+                        access.set(ground + IVec3::Y, BlockId::FENCE);
+                    }
+                } else if dz == FIELD_SIDE / 2 {
+                    access.set(ground, BlockId::WATER);
+                    access.set(ground + IVec3::Y, BlockId::AIR);
+                } else {
+                    access.set(ground, BlockId::FARMLAND_WET);
+                    let stage = (hash2(seed, x, z) % 8) as u8;
+                    access.set(ground + IVec3::Y, BlockId::wheat(stage));
+                }
+            }
+        }
+    }
+
+    /// Верхний блок земли столбца поля рядом с высотой рельефа (не вода и не постройка);
+    /// под полублоком поверхности — блок под ним.
+    fn field_ground(&self, x: i32, z: i32, access: &impl BlockAccess) -> Option<IVec3> {
+        let (height, _, water) = self.terrain(x, z);
+        if height < water {
+            return None;
+        }
+        for y in (height - 4..=height + 2).rev() {
+            let pos = IVec3::new(x, y, z);
+            match access.get(pos)? {
+                BlockId::AIR => continue,
+                block if block.is_replaceable() && block.liquid().is_none() => continue,
+                // Полублок поверх рельефа: поле — на блоке под ним, полублок заменяется.
+                BlockId::GRASS_SLAB | BlockId::DIRT_SLAB | BlockId::SAND_SLAB | BlockId::GRAVEL_SLAB => {
+                    return Some(pos - IVec3::Y);
+                }
+                BlockId::GRASS
+                | BlockId::DIRT
+                | BlockId::PODZOL
+                | BlockId::DRY_GRASS
+                | BlockId::SAND
+                | BlockId::GRAVEL => return Some(pos),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn build_trail(
         &self,
         plan: &CellPlan,
@@ -670,7 +856,10 @@ mod tests {
                 for feature in &plan.features {
                     match feature {
                         Feature::Mine { .. } if mine.is_none() => mine = Some(plan.clone()),
-                        Feature::Trail { .. } if outpost.is_none() => {
+                        Feature::Trail { .. }
+                            if outpost.is_none()
+                                && STRUCTURE_KINDS[plan.parts[0].kind].name == "watchtower" =>
+                        {
                             outpost = Some(plan.clone());
                         }
                         _ => {}
@@ -847,6 +1036,62 @@ mod tests {
             total > 0 && paved * 2 >= total,
             "вымощено {paved} из {total}"
         );
+    }
+
+    #[test]
+    fn village_has_huts_around_a_well_trails_and_a_field() {
+        let generator = TerrainGenerator::new(42);
+        let plan = (-30..30)
+            .flat_map(|z| (-30..30).map(move |x| (x, z)))
+            .filter_map(|(x, z)| generator.cell_plan(x, z))
+            .find(|plan| {
+                STRUCTURE_KINDS[plan.parts[0].kind].name == "well"
+                    && plan.parts.len() >= 3
+                    && plan.features.iter().any(|f| matches!(f, Feature::Field { .. }))
+            })
+            .expect("деревня с полем в области");
+        assert!(plan.parts[1..].iter().all(|part| STRUCTURE_KINDS[part.kind].name == "hut"));
+        let trails = plan
+            .features
+            .iter()
+            .filter(|f| matches!(f, Feature::Trail { .. }))
+            .count();
+        assert_eq!(trails, plan.parts.len() - 1, "тропа к каждой хижине");
+        // Хижины не налезают друг на друга.
+        let footprint = |part: &Placement| {
+            let size = generator.structure_template(part.kind, part.rotation).size();
+            let corner = IVec2::new(part.origin.x, part.origin.z);
+            (corner, corner + IVec2::new(size.x, size.z))
+        };
+        for (i, a) in plan.parts.iter().enumerate() {
+            for b in &plan.parts[i + 1..] {
+                let ((a0, a1), (b0, b1)) = (footprint(a), footprint(b));
+                assert!(a1.cmple(b0).any() || b1.cmple(a0).any(), "части пересекаются");
+            }
+        }
+        let corner = plan
+            .features
+            .iter()
+            .find_map(|f| match f {
+                Feature::Field { corner } => Some(*corner),
+                _ => None,
+            })
+            .unwrap();
+        let area = Area::generate(&generator, corner, corner + IVec2::splat(FIELD_SIDE));
+        let (mut wheat, mut fences) = (0, 0);
+        for dz in 0..FIELD_SIDE {
+            for dx in 0..FIELD_SIDE {
+                let (height, _, _) = generator.terrain(corner.x + dx, corner.y + dz);
+                for y in height - 4..=height + 3 {
+                    match area.block(IVec3::new(corner.x + dx, y, corner.y + dz)) {
+                        BlockId::FENCE => fences += 1,
+                        block if block.wheat_stage().is_some() => wheat += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(wheat >= 10 && fences >= 12, "пшеница {wheat}, изгородь {fences}");
     }
 
     #[test]

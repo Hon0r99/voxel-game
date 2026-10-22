@@ -253,7 +253,7 @@ impl TerrainGenerator {
     }
 
     /// Суша для следа: не вода, не навес и не ущелье (там земли на высоте рельефа нет).
-    fn dry_ground(&self, point: IVec2) -> bool {
+    pub(super) fn dry_ground(&self, point: IVec2) -> bool {
         let (height, _, water) = self.terrain(point.x, point.y);
         height >= water
             && self.relief(point.x, point.y).overhang <= 0.0
