@@ -280,6 +280,17 @@ impl State {
             self.particles
                 .step(self.player.position, block, self.player.velocity, crumbs);
         }
+        // Два следа на шаг: левый здесь, правый — на полшага позади.
+        if moved.length_squared() > 1e-6 {
+            let direction = moved.normalize();
+            let yaw = direction.x.atan2(-direction.z);
+            let feet = self.player.position;
+            self.particles.print(feet, block, yaw, -1.0, PRINT_SIZE);
+            let back = feet - direction * STEP_LENGTH * 0.5;
+            let below = (back - Vec3::Y * 0.1).floor().as_ivec3();
+            self.particles
+                .print(back, self.world.block(below), yaw, 1.0, PRINT_SIZE);
+        }
     }
 
     /// Частицы от чужих действий по снимкам: крошки из-под ног бегущих игроков (шаг —
@@ -310,6 +321,9 @@ impl State {
                     self.particles
                         .step(player.position, below, forward * speed, crumbs);
                 }
+                let side = foot_side(player.walk_phase);
+                self.particles
+                    .print(player.position, below, player.yaw, side, PRINT_SIZE);
             }
         }
 
@@ -320,18 +334,30 @@ impl State {
         self.effects
             .mob_still
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
+        let mut prints = Vec::new();
         for mob in mobs {
             let entry = self
                 .effects
                 .mob_still
                 .entry(mob.id)
                 .or_insert((mob.walk_phase, 0.0));
+            // Шаг моба — каждые полпериода фазы ходьбы: след под ним (зверя видно по следам).
+            let stepped = (mob.walk_phase / std::f32::consts::PI).floor()
+                != (entry.0 / std::f32::consts::PI).floor();
+            if stepped && mob.death == 0.0 {
+                prints.push((mob.position, mob.yaw, foot_side(mob.walk_phase), mob.scale()));
+            }
             entry.1 = if (mob.walk_phase - entry.0).abs() > 1e-3 {
                 0.0
             } else {
                 entry.1 + dt
             };
             entry.0 = mob.walk_phase;
+        }
+        for (feet, yaw, side, scale) in prints {
+            let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
+            self.particles
+                .print(feet, below, yaw, side, PRINT_SIZE * 0.8 * scale);
         }
         for index in 0..self.entities.mobs.len() {
             let mob = self.entities.mobs[index];

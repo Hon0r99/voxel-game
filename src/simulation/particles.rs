@@ -43,6 +43,20 @@ const BEACON_RATE: f32 = 6.0;
 const BEACON_SPEED: f32 = 4.0;
 const BEACON_LIFE: f32 = 10.0;
 
+/// Следы держатся столько секунд и их одновременно не больше `MAX_PRINTS`.
+const PRINT_LIFE: f32 = 45.0;
+const MAX_PRINTS: usize = 800;
+
+/// На каком блоке остаются следы: снег (`Some(true)`), песок и ил (`Some(false)`).
+pub fn print_ground(block: BlockId) -> Option<bool> {
+    match block {
+        BlockId::SNOW | BlockId::SNOW_SLAB => Some(true),
+        _ if block.snow_layer_eighths().is_some() => Some(true),
+        BlockId::SAND | BlockId::RED_SAND | BlockId::SAND_SLAB | BlockId::MUD => Some(false),
+        _ => None,
+    }
+}
+
 /// Вид частицы — от него зависят физика и отрисовка.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParticleKind {
@@ -70,6 +84,8 @@ pub enum ParticleKind {
     Bubble,
     /// Огонёк метки-столба над флажком карты: ровно поднимается и светится сам.
     Beacon,
+    /// След на снегу (`snow`) или песке и иле: лежит на земле носком в сторону `yaw`.
+    Print { yaw: f32, snow: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,7 +119,7 @@ impl Particle {
             ParticleKind::Heart => (-1.0, 3.0),
             ParticleKind::Hit => (16.0, 0.5),
             ParticleKind::Bubble => (-6.0, 3.0),
-            ParticleKind::Beacon => (0.0, 0.0),
+            ParticleKind::Beacon | ParticleKind::Print { .. } => (0.0, 0.0),
         }
     }
 }
@@ -265,6 +281,33 @@ impl Particles {
                 size,
             });
         }
+    }
+
+    /// След ноги на снегу, песке или иле (`block` под ногами, иначе ничего): `feet` —
+    /// ступни, `yaw` — куда шёл (как у камеры), `side` — левая (−1) или правая (1) нога,
+    /// `size` — половина длины следа.
+    pub fn print(&mut self, feet: Vec3, block: BlockId, yaw: f32, side: f32, size: f32) {
+        let Some(snow) = print_ground(block) else {
+            return;
+        };
+        let prints = self
+            .list
+            .iter()
+            .filter(|p| matches!(p.kind, ParticleKind::Print { .. }))
+            .count();
+        if prints >= MAX_PRINTS {
+            return;
+        }
+        let right = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+        let life = PRINT_LIFE * (0.9 + 0.2 * self.unit());
+        self.push(Particle {
+            kind: ParticleKind::Print { yaw, snow },
+            position: feet + right * side * size * 0.9 + Vec3::Y * 0.02,
+            velocity: Vec3::ZERO,
+            age: 0.0,
+            life,
+            size,
+        });
     }
 
     /// Удар по мобу: красные капельки и маленькое облачко.
@@ -484,7 +527,8 @@ impl Particles {
                 | ParticleKind::Heart
                 | ParticleKind::Hit
                 | ParticleKind::Bubble
-                | ParticleKind::Beacon => {
+                | ParticleKind::Beacon
+                | ParticleKind::Print { .. } => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.
@@ -868,6 +912,31 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn footprints_stay_on_snow_and_sand_then_melt_away() {
+        let world = floor_world();
+        let mut particles = Particles::new(4);
+        let feet = Vec3::new(0.5, 61.0, 0.5);
+        particles.print(feet, BlockId::STONE, 0.0, 1.0, 0.13);
+        particles.print(feet, BlockId::GRASS, 0.0, 1.0, 0.13);
+        assert!(particles.list.is_empty(), "на камне и траве следов нет");
+        particles.print(feet, BlockId::SNOW_LAYER, 0.0, -1.0, 0.13);
+        particles.print(feet, BlockId::SAND, 0.0, 1.0, 0.13);
+        assert_eq!(particles.list.len(), 2);
+        // Левая и правая нога — по разные стороны от линии шага (yaw 0 — на −Z, право — +X).
+        assert!(particles.list[0].position.x < feet.x && particles.list[1].position.x > feet.x);
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        for _ in 0..30 * 10 {
+            particles.update(&world, camera, 0.1);
+        }
+        assert_eq!(particles.list.len(), 2, "следы лежат полминуты");
+        assert!(particles.list.iter().all(|p| (p.position.y - 61.02).abs() < 1e-4));
+        for _ in 0..30 * 10 {
+            particles.update(&world, camera, 0.1);
+        }
+        assert!(particles.list.is_empty(), "и тают");
     }
 
     #[test]

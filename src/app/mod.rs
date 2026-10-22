@@ -114,6 +114,17 @@ const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
 /// Скорость бега другого игрока: быстрее — шаги поднимают крошки (ходьба — 4.3).
 const SPRINT_SPEED: f32 = 5.0;
+/// Половина длины следа ноги на снегу и песке.
+const PRINT_SIZE: f32 = 0.13;
+
+/// Какая нога ступила при этой фазе ходьбы: левая (−1) на чётном полупериоде, правая (1).
+fn foot_side(walk_phase: f32) -> f32 {
+    if (walk_phase / std::f32::consts::PI).floor().rem_euclid(2.0) == 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
 
 /// Крошек из-под ног за шаг: при беге — всегда, при ходьбе — только по сыпучему.
 fn step_crumbs(material: Material, sprinting: bool) -> usize {
