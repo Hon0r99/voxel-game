@@ -1004,6 +1004,7 @@ fn world_preview() {
         MobKind::Zombie,
         MobKind::Deer,
         MobKind::Goat,
+        MobKind::Duck,
     ]
         .into_iter()
         .enumerate()

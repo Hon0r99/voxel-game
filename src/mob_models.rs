@@ -302,6 +302,26 @@ const GOAT_PARTS: [Part; 13] = [
     part([0.16, 0.27, 0.34], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(1.0)),
 ];
 
+const DUCK_BODY: [u8; 3] = [150, 120, 90];
+const DUCK_HEAD: [u8; 3] = [40, 110, 60];
+const DUCK_WING: [u8; 3] = [110, 85, 60];
+const DUCK_BEAK: [u8; 3] = [235, 160, 40];
+
+/// Утка: тело-лодочка, зелёная голова, оранжевый клюв и лапы.
+const DUCK_PARTS: [Part; 11] = [
+    part([0.0, 0.3, 0.02], [0.36, 0.28, 0.56], DUCK_BODY, Swing::None),
+    part([0.0, 0.36, 0.33], [0.2, 0.1, 0.12], DUCK_WING, Swing::None),
+    part([-0.19, 0.33, 0.04], [0.04, 0.18, 0.38], DUCK_WING, Swing::None),
+    part([0.19, 0.33, 0.04], [0.04, 0.18, 0.38], DUCK_WING, Swing::None),
+    part([0.0, 0.5, -0.2], [0.14, 0.18, 0.12], DUCK_HEAD, Swing::Head),
+    part([0.0, 0.64, -0.26], [0.22, 0.22, 0.24], DUCK_HEAD, Swing::Head),
+    part([0.0, 0.6, -0.43], [0.12, 0.06, 0.12], DUCK_BEAK, Swing::Head),
+    part([-0.08, 0.68, -0.385], [0.04, 0.04, 0.02], EYE, Swing::Head),
+    part([0.08, 0.68, -0.385], [0.04, 0.04, 0.02], EYE, Swing::Head),
+    part([-0.08, 0.08, 0.0], [0.06, 0.16, 0.08], DUCK_BEAK, Swing::Leg(1.0)),
+    part([0.08, 0.08, 0.0], [0.06, 0.16, 0.08], DUCK_BEAK, Swing::Leg(-1.0)),
+];
+
 const ZOMBIE_PARTS: [Part; 8] = [
     part([0.0, 1.66, 0.0], [0.48, 0.48, 0.48], SKIN, Swing::Head),
     part([-0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::Head),
@@ -395,6 +415,7 @@ const COW_NECK: [f32; 3] = [0.0, 1.0, -0.55];
 const ZOMBIE_NECK: [f32; 3] = [0.0, 1.42, 0.0];
 const DEER_NECK: [f32; 3] = [0.0, 1.12, -0.42];
 const GOAT_NECK: [f32; 3] = [0.0, 0.92, -0.34];
+const DUCK_NECK: [f32; 3] = [0.0, 0.45, -0.2];
 
 /// Как живёт моб на месте: `time` — часы клиента, `still` — сколько секунд он не идёт.
 #[derive(Clone, Copy, Debug, Default)]
@@ -452,6 +473,11 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         parts: &GOAT_PARTS,
         neck: GOAT_NECK,
         graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &DUCK_PARTS,
+        neck: DUCK_NECK,
+        graze: Graze::Root,
     },
 ];
 

@@ -71,6 +71,8 @@ pub enum MobKind {
     Deer,
     /// Горы: ходит по камню и снегу.
     Goat,
+    /// У воды любого биома: плавает, ест семена.
+    Duck,
 }
 
 /// Как вид себя ведёт: ИИ, кормление, предел и правило появления.
@@ -182,18 +184,36 @@ static MOBS: [MobDef; MobKind::ALL.len()] = [
         skittish: false,
         drops: &[drop(ItemId::RAW_MUTTON, 1, 2), drop(ItemId::LEATHER, 0, 1)],
     },
+    MobDef {
+        name: "duck",
+        size: (0.25, 0.7),
+        max_health: 4.0,
+        speed: 1.6,
+        behavior: Behavior::Animal,
+        skittish: false,
+        drops: &[drop(ItemId::RAW_DUCK, 1, 1)],
+    },
 ];
 
 impl MobKind {
     /// Все виды по порядку `MOBS`.
-    pub const ALL: [MobKind; 6] = [
+    pub const ALL: [MobKind; 7] = [
         Self::Pig,
         Self::Sheep,
         Self::Cow,
         Self::Zombie,
         Self::Deer,
         Self::Goat,
+        Self::Duck,
     ];
+
+    /// Чем кормят животное: утку — семенами, остальных — пшеницей.
+    pub fn food(self) -> ItemId {
+        match self {
+            Self::Duck => ItemId::SEEDS,
+            _ => ItemId::WHEAT,
+        }
+    }
 
     pub fn def(self) -> &'static MobDef {
         &MOBS[self as usize]
@@ -642,7 +662,7 @@ impl Mobs {
     /// детёныш быстрее растёт; накормленное становится прирученным.
     pub fn feed(&mut self, index: usize, item: ItemId) -> bool {
         let mob = &mut self.list[index];
-        if !mob.kind.is_passive() || item != ItemId::WHEAT {
+        if !mob.kind.is_passive() || item != mob.kind.food() {
             return false;
         }
         if mob.is_baby() {
@@ -781,8 +801,15 @@ impl Mobs {
             .count();
         if animals < MAX_ANIMALS * players && self.rng.next().is_multiple_of(4) {
             let kinds = animals_of((context.biome)(column.x, column.y));
-            let kind = kinds[(self.rng.next() % kinds.len() as u64) as usize];
-            if let Some(feet) = surface(world, column)
+            let mut kind = kinds[(self.rng.next() % kinds.len() as u64) as usize];
+            let feet = surface(world, column);
+            // На берегу любого биома — утки (часто).
+            if feet.is_some_and(|feet| water_within(world, feet, DUCK_SHORE))
+                && !self.rng.next().is_multiple_of(3)
+            {
+                kind = MobKind::Duck;
+            }
+            if let Some(feet) = feet
                 && grazes_on(kind, world.block(feet - IVec3::Y))
                 && light_ready(world, feet)
             {
@@ -906,6 +933,9 @@ fn think(
                     let goal = (partner + Vec3::Y * 0.1).floor().as_ivec3();
                     mob.path = find_path(world, mob.feet_cell(), goal, 200).unwrap_or_default();
                 }
+            } else if mob.panic == 0.0 && mob.kind == MobKind::Duck {
+                // Утки дождя не боятся.
+                duck_wander(mob, world, rng);
             } else if mob.panic == 0.0 {
                 let feet = mob.feet_cell();
                 let wet = context.rain > SHELTER_RAIN
@@ -1005,8 +1035,51 @@ fn grazes_on(kind: MobKind, ground: BlockId) -> bool {
             )
         }
         MobKind::Deer => snow || matches!(ground, BlockId::GRASS | BlockId::PODZOL),
+        MobKind::Duck => matches!(
+            ground,
+            BlockId::GRASS | BlockId::SAND | BlockId::MUD | BlockId::GRAVEL | BlockId::CLAY
+        ),
         _ => ground == BlockId::GRASS,
     }
+}
+
+/// Утки появляются, если вода не дальше стольких блоков; плавают к точкам не дальше
+/// `DUCK_SWIM` блоков.
+const DUCK_SHORE: i32 = 3;
+const DUCK_SWIM: i32 = 6;
+
+/// Вода в квадрате ±`radius` вокруг клетки (на её уровне и на блок ниже).
+fn water_within(world: &World, cell: IVec3, radius: i32) -> bool {
+    (-radius..=radius).any(|dx| {
+        (-radius..=radius).any(|dz| {
+            (0..=1).any(|down| world.block(cell + IVec3::new(dx, -down, dz)).is_water())
+        })
+    })
+}
+
+/// Утка: то плавает к случайной точке поверхности воды рядом (по прямой — путь по суше
+/// воду обходит), то выходит на берег.
+fn duck_wander(mob: &mut Mob, world: &World, rng: &mut SplitMix64) {
+    if mob.idle > 0.0 || !mob.path.is_empty() {
+        return;
+    }
+    mob.idle = 2.0 + (rng.next() % 4000) as f32 / 1000.0;
+    let feet = mob.feet_cell();
+    let swimming = body_touches(world, mob.position, mob.size(), BlockId::is_water);
+    // На суше чаще идёт к воде, в воде — чаще плавает дальше.
+    if swimming || !rng.next().is_multiple_of(3) {
+        let water = (0..SPOT_TRIES).find_map(|_| {
+            let column = random_nearby(feet, DUCK_SWIM, rng);
+            (-SPOT_HEIGHT..=1)
+                .map(|dy| column + IVec3::Y * dy)
+                .find(|cell| world.block(*cell).is_water() && world.block(*cell + IVec3::Y) == BlockId::AIR)
+        });
+        if let Some(water) = water {
+            mob.path = vec![water];
+            return;
+        }
+    }
+    wander(mob, world, rng);
 }
 
 /// Сильнее этого дождь гонит животных в укрытие.
@@ -1168,6 +1241,39 @@ mod tests {
             "овца под навесом: {}",
             mobs.list[0].position
         );
+    }
+
+    #[test]
+    fn ducks_eat_seeds_live_by_water_and_swim() {
+        let mut world = floor_world();
+        // Пруд 4×4 вровень с полом.
+        for z in 0..4 {
+            for x in 0..4 {
+                world.set_block(IVec3::new(x, 10, z), BlockId::WATER);
+            }
+        }
+        let mut mobs = Mobs::new(3);
+        mobs.list.push(Mob::new(MobKind::Duck, Vec3::new(1.5, 10.6, 1.5)));
+        assert!(!mobs.feed(0, ItemId::WHEAT));
+        assert!(mobs.feed(0, ItemId::SEEDS));
+        assert!(grazes_on(MobKind::Duck, BlockId::SAND));
+        assert!(water_within(&world, IVec3::new(-2, 11, 1), DUCK_SHORE));
+        assert!(!water_within(&world, IVec3::new(-7, 11, -7), DUCK_SHORE));
+
+        // В воде утка плывёт к точке на поверхности пруда.
+        let mut rng = SplitMix64(5);
+        let duck = &mut mobs.list[0];
+        for _ in 0..20 {
+            duck.idle = 0.0;
+            duck.path.clear();
+            duck_wander(duck, &world, &mut rng);
+            if let Some(&goal) = duck.path.first()
+                && world.block(goal).is_water()
+            {
+                return;
+            }
+        }
+        panic!("утка не поплыла");
     }
 
     #[test]

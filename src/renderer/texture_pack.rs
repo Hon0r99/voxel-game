@@ -192,6 +192,9 @@ fn source(texture: TextureId) -> Option<Source> {
         Blueberries => file("blueberries.png"),
         PathTop => tinted("dirt.png", [1.2, 1.08, 0.8]),
         BerryPie => None,
+        // Утятина светлее свинины.
+        RawDuck => tinted("raw_porkchop.png", [1.05, 0.95, 0.85]),
+        CookedDuck => tinted("cooked_porkchop.png", [1.1, 1.0, 0.85]),
         // Спальника тоже — процедурный скатанный рулон.
         Bedroll => None,
         // Особое снаряжение — процедурные силуэты.

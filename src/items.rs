@@ -368,6 +368,8 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     BLUEBERRIES = 152,
     BERRY_PIE = 153,
     DIRT_PATH = 154,
+    RAW_DUCK = 155,
+    COOKED_DUCK = 156,
 });
 
 impl ItemId {
@@ -456,7 +458,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 155] = [
+static ITEMS: [ItemDef; 157] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -803,6 +805,8 @@ static ITEMS: [ItemDef; 155] = [
     ItemDef::food("Черника", 2, TextureId::Blueberries),
     ItemDef::food("Черничный пирог", 8, TextureId::BerryPie),
     ItemDef::block("Тропа", BlockId::DIRT_PATH),
+    ItemDef::food("Сырая утятина", 2, TextureId::RawDuck),
+    ItemDef::food("Жареная утятина", 6, TextureId::CookedDuck),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

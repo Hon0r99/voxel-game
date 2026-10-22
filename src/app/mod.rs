@@ -951,18 +951,18 @@ impl State {
             .then_some(mob)
     }
 
-    /// Покормить пшеницей животное под прицелом. `true` — просьба ушла на сервер.
+    /// Покормить животное под прицелом его едой (`MobKind::food`). `true` — просьба ушла на сервер.
     fn feed_mob(&mut self) -> bool {
         let held = self
             .gameplay
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
-        if held != Some(ItemId::WHEAT) {
+        let Some(held) = held else {
             return false;
-        }
+        };
         match self.aimed_mob() {
-            Some(mob) if mob.kind.is_passive() => {
+            Some(mob) if mob.kind.is_passive() && mob.kind.food() == held => {
                 self.act(Action::FeedMob(mob.id));
                 true
             }
