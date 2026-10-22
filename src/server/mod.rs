@@ -47,6 +47,7 @@ use crate::{
         sleep::{self, Sleep},
         snowfall::Snowfall,
         lightning,
+        phenomena,
         rainfall::Rainfall,
         time::WorldClock,
         vitals::{Exposure, Vitals},
@@ -84,6 +85,8 @@ const EVENT_RANGE: f32 = 32.0;
 const WEATHER_PERIOD: u64 = 5;
 /// Удар молнии видят и слышат игроки не дальше стольких блоков.
 const STRIKE_RANGE: f32 = 512.0;
+/// Метеорит видят игроки ближе этого (по горизонтали).
+const METEOR_RANGE: f32 = 1024.0;
 /// Разведка карты вокруг игроков — раз в столько тиков (секунда).
 const EXPLORE_PERIOD: u64 = 20;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -427,6 +430,8 @@ pub struct Server {
     random_ticks: RandomTicks,
     snowfall: Snowfall,
     rainfall: Rainfall,
+    /// Метеориты в полёте: столбец удара и секунды до него.
+    meteors: Vec<(glam::IVec2, f32)>,
     /// Генератор мира — для биома (копится ли снег).
     generator: Arc<TerrainGenerator>,
     rng: SplitMix64,
@@ -525,6 +530,7 @@ impl Server {
             random_ticks: RandomTicks::new(seed),
             snowfall: Snowfall::new(seed),
             rainfall: Rainfall::new(seed),
+            meteors: Vec::new(),
             generator: generator.clone(),
             rng: SplitMix64(seed ^ 0x7365_7276),
             connections: HashMap::new(),
@@ -998,6 +1004,11 @@ impl Server {
             if let Some(offset) = self.weather.update(dt) {
                 self.lightning(offset);
             }
+            let rain = self.weather.rain();
+            if let Some(offset) = self.weather.phenomena.update(self.clock.seconds, rain) {
+                self.meteor(offset);
+            }
+            self.update_meteors(dt);
             self.update_containers(dt);
             let centers: Vec<IVec3> = self
                 .players()
@@ -1073,6 +1084,70 @@ impl Server {
             .collect();
         for id in near {
             self.event(Target::Player(id), Event::Strike(column));
+        }
+    }
+
+    /// Метеорит появляется в небе на смещении `offset` от случайного игрока вне паузы:
+    /// видят его игроки ближе `METEOR_RANGE`, упадёт он через `METEOR_FALL_SECONDS`.
+    fn meteor(&mut self, offset: glam::Vec2) {
+        let centers: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.paused)
+            .map(|player| player.position)
+            .collect();
+        if centers.is_empty() {
+            return;
+        }
+        let center = centers[(self.rng.next() % centers.len() as u64) as usize];
+        let point = glam::Vec2::new(center.x, center.z) + offset;
+        let column = point.floor().as_ivec2();
+        self.meteors.push((column, phenomena::METEOR_FALL_SECONDS));
+        let near: Vec<PlayerId> = self
+            .players()
+            .filter(|player| {
+                glam::Vec2::new(player.position.x, player.position.z).distance(point)
+                    <= METEOR_RANGE
+            })
+            .map(|player| player.id)
+            .collect();
+        for id in near {
+            self.event(Target::Player(id), Event::Meteor(column));
+        }
+    }
+
+    /// Метеориты долетают: кратер (`phenomena::crater`), если вокруг всё загружено; мобы
+    /// рядом ранены и горят.
+    fn update_meteors(&mut self, dt: f32) {
+        for meteor in &mut self.meteors {
+            meteor.1 -= dt;
+        }
+        let landed: Vec<glam::IVec2> = self
+            .meteors
+            .iter()
+            .filter(|meteor| meteor.1 <= 0.0)
+            .map(|meteor| meteor.0)
+            .collect();
+        self.meteors.retain(|meteor| meteor.1 > 0.0);
+        for column in landed {
+            let reach = 16;
+            let loaded = [(-1, -1), (-1, 1), (1, -1), (1, 1)].iter().all(|&(x, z)| {
+                self.loaded(IVec3::new(column.x + x * reach, 0, column.y + z * reach))
+            });
+            let Some(top) = self.world.precipitation_height(column.x, column.y) else {
+                continue;
+            };
+            if !loaded {
+                continue;
+            }
+            let hit = IVec3::new(column.x, top - 1, column.y);
+            let formed = phenomena::crater(&mut self.world, hit, &mut self.rng);
+            tracing::debug!(?hit, formed, "Метеорит");
+            let ground = hit.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            for mob in &mut self.mobs.list {
+                if mob.position.distance(ground) <= phenomena::METEOR_MOB_RADIUS {
+                    mob.strike(phenomena::METEOR_MOB_DAMAGE, ground);
+                }
+            }
         }
     }
 

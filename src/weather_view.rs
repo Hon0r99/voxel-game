@@ -9,7 +9,10 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 use crate::{
     audio::Audio,
     renderer::{WeatherKind, WeatherStrip},
-    simulation::weather::{SNOW_HEIGHT, Weather},
+    simulation::{
+        phenomena::METEOR_FALL_SECONDS,
+        weather::{SNOW_HEIGHT, Weather},
+    },
     world::{WORLD_MAX_Y, World, generation::Precipitation, noise::SplitMix64},
 };
 
@@ -92,6 +95,28 @@ impl Bolt {
     }
 }
 
+/// Метеорит появляется так далеко в стороне и так высоко над точкой падения.
+const METEOR_RUN: f32 = 260.0;
+const METEOR_HEIGHT: f32 = 180.0;
+/// Длина светящегося хвоста — доля пути.
+const METEOR_TAIL: f32 = 0.18;
+/// Сколько тлеет след после удара, секунды.
+const METEOR_AFTERGLOW: f32 = 0.6;
+
+/// Метеорит: летит по прямой от `from` к `ground` за `METEOR_FALL_SECONDS`.
+struct Meteor {
+    from: Vec3,
+    ground: Vec3,
+    age: f32,
+}
+
+impl Meteor {
+    /// Точка на пути: 0 — появление, 1 — удар.
+    fn at(&self, t: f32) -> Vec3 {
+        self.from.lerp(self.ground, t.clamp(0.0, 1.0))
+    }
+}
+
 pub struct WeatherView {
     /// Тип осадков в биоме под игроком (берётся вместе с дымкой биома).
     pub biome_precipitation: Precipitation,
@@ -105,6 +130,9 @@ pub struct WeatherView {
     snow: f32,
     wetness: f32,
     bolts: Vec<Bolt>,
+    meteors: Vec<Meteor>,
+    /// Места ударов метеоритов с прошлого вызова `take_impacts` (для дыма).
+    impacts: Vec<Vec3>,
     /// Вспышка последней молнии на небе (0..1).
     flash: f32,
     /// Высоты осадков вокруг камеры: угол сетки и значения по строкам.
@@ -125,6 +153,8 @@ impl WeatherView {
             snow: 0.0,
             wetness: 0.0,
             bolts: Vec::new(),
+            meteors: Vec::new(),
+            impacts: Vec::new(),
             flash: 0.0,
             heights_origin: IVec2::ZERO,
             heights: Vec::new(),
@@ -154,6 +184,27 @@ impl WeatherView {
             "дождь {:.2}, снег {:.2}, намокание {:.2}",
             self.rain, self.snow, self.wetness
         )
+    }
+
+    /// Метеорит появился в небе и упадёт в столбец `column`: летит с наклоном издалека.
+    pub fn meteor(&mut self, column: IVec2, world: &World, camera: Vec3) {
+        let ground_y = world
+            .precipitation_height(column.x, column.y)
+            .map_or(camera.y, |height| height as f32);
+        let ground = Vec3::new(column.x as f32 + 0.5, ground_y, column.y as f32 + 0.5);
+        let unit = (self.rng.next() >> 40) as f32 / (1u64 << 24) as f32;
+        let side = Vec2::from_angle(unit * std::f32::consts::TAU) * METEOR_RUN;
+        let from = ground + Vec3::new(side.x, METEOR_HEIGHT, side.y);
+        self.meteors.push(Meteor {
+            from,
+            ground,
+            age: 0.0,
+        });
+    }
+
+    /// Места ударов метеоритов с прошлого вызова.
+    pub fn take_impacts(&mut self) -> Vec<Vec3> {
+        std::mem::take(&mut self.impacts)
     }
 
     /// Продвигает видимую погоду на кадр. `strike` — столбец удара молнии.
@@ -206,6 +257,19 @@ impl WeatherView {
             .map(Bolt::brightness)
             .fold(0.0f32, f32::max);
         self.flash = (self.flash - dt * 4.0).max(bolt_flash);
+        for meteor in &mut self.meteors {
+            let before = meteor.age;
+            meteor.age += dt;
+            if before < METEOR_FALL_SECONDS && meteor.age >= METEOR_FALL_SECONDS {
+                let distance = Vec2::new(meteor.ground.x - camera.x, meteor.ground.z - camera.z)
+                    .length();
+                self.flash = self.flash.max((1.0 - distance / 400.0).clamp(0.2, 0.8));
+                audio.play_thunder(distance);
+                self.impacts.push(meteor.ground);
+            }
+        }
+        self.meteors
+            .retain(|meteor| meteor.age < METEOR_FALL_SECONDS + METEOR_AFTERGLOW);
 
         let camera_block = camera.floor().as_ivec3();
         self.read_heights(world, camera_block);
@@ -319,6 +383,20 @@ impl WeatherView {
                     .iter()
                     .map(|&(a, b, width)| WeatherStrip::bolt(a, b, width, brightness)),
             );
+        }
+        for meteor in &self.meteors {
+            let t = meteor.age / METEOR_FALL_SECONDS;
+            let fade = 1.0 - ((meteor.age - METEOR_FALL_SECONDS) / METEOR_AFTERGLOW).max(0.0);
+            // Хвост из нескольких отрезков: у головы ярче и шире.
+            const PIECES: usize = 5;
+            for piece in 0..PIECES {
+                let near = piece as f32 / PIECES as f32;
+                let far = (piece + 1) as f32 / PIECES as f32;
+                let a = meteor.at(t - METEOR_TAIL * near);
+                let b = meteor.at(t - METEOR_TAIL * far);
+                let glow = (1.0 - near) * fade;
+                strips.push(WeatherStrip::meteor(a, b, 1.2 * (1.0 - near * 0.7), glow));
+            }
         }
         let amount = self.rain.max(self.snow);
         if underwater || amount < 0.02 {

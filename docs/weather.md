@@ -10,7 +10,8 @@
 `Biome::precipitation` ([`generation/biomes.rs`](../src/world/generation/biomes.rs)) ·
 `Audio::set_rain` / `play_thunder` ([`audio.rs`](../src/audio.rs)) ·
 [`src/simulation/lightning.rs`](../src/simulation/lightning.rs) (удар молнии меняет мир) ·
-[`src/simulation/rainfall.rs`](../src/simulation/rainfall.rs) (грибы после дождя)
+[`src/simulation/rainfall.rs`](../src/simulation/rainfall.rs) (грибы после дождя) ·
+[`src/simulation/phenomena.rs`](../src/simulation/phenomena.rs) (редкие явления, метеорит)
 
 **Связано:** [renderer-atmosphere-post.md](renderer-atmosphere-post.md) (небо, облака, туман) ·
 [renderer.md](renderer.md#порядок-кадра-encode_frame) · [shaders.md](shaders.md) ·
@@ -104,6 +105,37 @@
 клеткой сверху; гриб растёт только под пологом и если в квадрате ±`CROWD_RADIUS` (±2 по
 высоте) грибов меньше `MAX_NEARBY`. Бурый — 2 из 3, красный — 1 из 3.
 
+## Редкие явления (`simulation/phenomena.rs`)
+
+`Phenomena` — поле `Weather::phenomena`: сохраняется в `world.json` и уходит клиентам вместе
+с погодой. Сервер зовёт `Phenomena::update(seconds, rain)` каждый тик; шансы бросаются раз в
+сутки на ночь (доля суток ≥ 0.5) и раз на рассвет, без уведомлений:
+
+| Явление | Условие и шанс | Что видно |
+|---------|----------------|-----------|
+| `Mist` — туман в низинах | рассвет, дождь (> 0.3) был не раньше полусуток назад, сейчас сухо; `MIST_CHANCE` = 40 % | `State::mist`: туман у земли вплотную (`haze_density` × до 0.2) ниже `SEA_LEVEL` + `MIST_LOW` = 14, к +`MIST_HIGH` = 40 над ним проходит — с холма видно ясно |
+| `Aurora` — большое сияние | ночь, `AURORA_CHANCE` = 1/24 | `State::aurora`: к сиянию биома + `GREAT_AURORA` = 1 — видно во всех биомах, в снежных ярче |
+| `Fireflies` — ночь светлячков | ночь, `FIREFLIES_CHANCE` = 1/16 | светлячков до `SWARM_FIREFLIES` = 5 раз больше × `Biome::fireflies` (болото и река — 1, леса и луга — 0.5, прочее — 0.15) |
+| `Meteor` — метеорит | ночь, `METEOR_CHANCE` = 1/30, в случайный момент `METEOR_WINDOW` | след в небе, удар, кратер с рудой |
+
+Окно явления — `Occurrence { start, end }` (секунды часов мира); `strength` нарастает и
+угасает за минуту (туман — за две). Метеорит, не упавший за `METEOR_STALE` = 60 с после
+`start` (сон, сервер стоял), отменяется. Дев-режим: `/event <mist|aurora|fireflies|meteor>`
+— `Phenomena::order`, явление сейчас.
+
+**Метеорит.** `update` отдаёт смещение 64–104 блока (`METEOR_DISTANCE`: дальше полосы, где
+игроки меняют мир, но в загруженных на сервере столбцах). `Server::meteor` сразу шлёт
+`Event::Meteor(column)` игрокам ближе `METEOR_RANGE` = 1024 и через `METEOR_FALL_SECONDS` =
+2.5 с (`update_meteors`) бьёт в верхний блок столба, если загружены столбцы вокруг (±16):
+`phenomena::crater` выбивает чашу радиусом `CRATER_RADIUS` = 4.5 (центр на `CRATER_LIFT` = 2
+выше удара), дно спекается в базальт, на дне — ядро 3×2×3 из обсидиана, железной и золотой
+руды и хотя бы одного алмаза, трава по краю выгорает. В воду и туда, где чанки уже
+изменены (`World::is_modified`: постройки, шахты, правки), — без кратера. Мобы ближе
+`METEOR_MOB_RADIUS` = 6 получают `METEOR_MOB_DAMAGE` = 10 и загораются. У клиента
+`WeatherView::meteor` ведёт огненный хвост (`WeatherStrip::meteor`) с 260 блоков в стороне и
+180 выше к точке удара; в момент удара — вспышка, гром (`play_thunder`) и клубы дыма
+(`take_impacts` → `Particles::puff`).
+
 ## Отрисовка
 
 - `WeatherStrip` (48 байт, instance): начало + полуширина, конец + непрозрачность/яркость,
@@ -132,12 +164,16 @@
 - **Новый биом без осадков или со снегом** — `Biome::precipitation`.
 - **Брызги капель на земле** — `WeatherView::splash_point` / `splash_rate` → `Particles::rain_splashes` ([particles.md](particles.md)).
 - **Новый вид полосы** — вариант `WeatherKind`, ветка в `fs_main` (`params.x`).
+- **Новое редкое явление** — вариант `Phenomenon` (+ `key`, `ALL`), шанс в `roll_night` или
+  у рассвета в `Phenomena::update`, отрисовка по `strength` у клиента.
 
 ## Тесты
 
 `simulation::lightning`: дерево валится с пнём и одним стволом рядом, бревенчатая стена в
 стороне цела; песок — в стекло, трава — в землю, камень без изменений.
 `simulation::rainfall::tests::mushrooms_grow_under_canopy_and_not_in_crowds`.
+`simulation::phenomena`: ночные явления редки и только ночью, туман — на рассвете после дождя,
+явление по команде и JSON, кратер с рудой и без кратера там, где мир менялся.
 `server::tests::ordered_lightning_reaches_the_player_as_a_world_column`.
 `simulation::weather`: смена погоды и плавный переход, молнии только в грозу и на заданном
 расстоянии, JSON туда-обратно и старая строка (`weather_round_trips_and_old_text_is_read`). `world::tests::precipitation_stops_on_roofs_but_not_on_plants`.

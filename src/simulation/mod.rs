@@ -9,6 +9,7 @@ pub mod farming;
 pub mod mobs;
 pub mod particles;
 pub mod pathfinding;
+pub mod phenomena;
 pub mod rainfall;
 pub mod random_ticks;
 pub mod schedule;

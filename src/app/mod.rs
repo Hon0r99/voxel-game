@@ -63,6 +63,7 @@ use crate::{
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         particles::Particles,
+        phenomena::Phenomenon,
         player::Player,
         sleep::{self, Sleep},
         time::WorldClock,
@@ -168,6 +169,11 @@ const WIND_ALTITUDE_MIN: i32 = 90;
 const WIND_ALTITUDE_FADE: f32 = 60.0;
 /// Прибой слышен не выше стольких блоков над уровнем моря.
 const SHORE_HEIGHT: i32 = 16;
+/// Туманное утро: туман густой до стольких блоков над морем и редеет ещё за столько.
+const MIST_LOW: i32 = 14;
+const MIST_HIGH: f32 = 40.0;
+/// Большое сияние прибавляет к обычному столько (в холодном биоме — ярче).
+const GREAT_AURORA: f32 = 1.0;
 
 /// Сколько видна строка чата после прихода (последние две секунды — затухание) и сколько
 /// строк помнится.
@@ -717,6 +723,7 @@ impl State {
                 haze_sampled: Instant::now(),
                 aurora: 0.0,
                 aurora_target: 0.0,
+                fireflies: 0.0,
             },
             debug: DebugToggles {
                 overlay_visible: false,
@@ -1183,6 +1190,27 @@ impl State {
         self.clock.daylight() * self.weather.daylight_factor()
     }
 
+    /// Туман на рассвете после дождя (`Phenomenon::Mist`): густой в низинах, с высоты
+    /// холмов его почти нет.
+    fn mist(&self) -> f32 {
+        let strength = self
+            .weather
+            .phenomena
+            .strength(Phenomenon::Mist, self.clock.seconds);
+        let height = self.camera.position.y - (SEA_LEVEL + MIST_LOW) as f32;
+        strength * (1.0 - (height / MIST_HIGH).clamp(0.0, 1.0))
+    }
+
+    /// Северное сияние: обычное в холодных биомах, большое (`Phenomenon::Aurora`) — везде
+    /// и ярче.
+    fn aurora(&self) -> f32 {
+        let great = self
+            .weather
+            .phenomena
+            .strength(Phenomenon::Aurora, self.clock.seconds);
+        self.surroundings.aurora + great * GREAT_AURORA
+    }
+
     /// Цвет неба: в непогоду — серый и темнее, во вспышку молнии — светлее.
     fn sky_color(&self) -> [f32; 3] {
         let sky = self.clock.sky_color();
@@ -1213,6 +1241,7 @@ impl State {
             let biome = self.generator.biome_at(camera.x, camera.z);
             self.surroundings.haze_target = biome.haze();
             self.surroundings.aurora_target = biome.aurora();
+            self.surroundings.fireflies = biome.fireflies();
             self.weather_view.biome_precipitation = biome.precipitation();
             self.surroundings.soundscape = biome.soundscape();
         }
@@ -1431,13 +1460,13 @@ impl State {
             sun_angle: self.clock.sun_angle(),
             underwater,
             water_surface: self.water_surface(underwater),
-            // В дождь туман ближе.
-            haze_density: haze_density * (1.0 - 0.4 * overcast),
+            // В дождь туман ближе; в туманное утро — ещё ближе в низинах.
+            haze_density: haze_density * (1.0 - 0.4 * overcast) * (1.0 - 0.8 * self.mist()),
             held_light: self.held_light(),
             overcast,
             wetness: self.weather_view.wetness(),
             rain: self.weather_view.rain(),
-            aurora: self.surroundings.aurora,
+            aurora: self.aurora(),
         });
         self.renderer
             .set_weather(self.weather_view.strips(self.camera.position, underwater));

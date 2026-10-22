@@ -33,6 +33,8 @@ const AMBIENT_RADIUS: f32 = 14.0;
 const LEAF_CHANCE: f32 = 0.06;
 /// Светлячков одновременно не больше.
 const MAX_FIREFLIES: usize = 40;
+/// В ночь светлячков их во столько раз больше.
+const SWARM_FIREFLIES: f32 = 5.0;
 
 /// Вид частицы — от него зависят физика и отрисовка.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,7 +144,7 @@ impl Particles {
     }
 
     /// Случайный вектор в кубе [−1, 1]³.
-    fn spread(&mut self) -> Vec3 {
+    pub fn spread(&mut self) -> Vec3 {
         Vec3::new(self.unit(), self.unit(), self.unit()) * 2.0 - 1.0
     }
 
@@ -686,18 +688,30 @@ impl Particles {
     }
 
     /// Листья с крон и светлячки над травой. `night` — 0 днём, 1 глубокой ночью; `rain` —
-    /// сила дождя у игрока (листья срываются чаще, светлячков нет). Клетки вокруг камеры
+    /// сила дождя у игрока (листья срываются чаще, светлячков нет); `swarm` — ночь светлячков
+    /// (0..1): их до `SWARM_FIREFLIES` раз больше и появляются охотнее. Клетки вокруг камеры
     /// выбираются случайно (`AMBIENT_SAMPLES_PER_SECOND`), источник — то, что нашлось.
-    pub fn emit_ambient(&mut self, world: &World, camera: Vec3, dt: f32, night: f32, rain: f32) {
+    pub fn emit_ambient(
+        &mut self,
+        world: &World,
+        camera: Vec3,
+        dt: f32,
+        night: f32,
+        rain: f32,
+        swarm: f32,
+    ) {
         self.ambient_debt += dt * AMBIENT_SAMPLES_PER_SECOND;
         let fireflies_wanted = night > 0.6 && rain < 0.2;
+        let max_fireflies =
+            (MAX_FIREFLIES as f32 * (1.0 + (SWARM_FIREFLIES - 1.0) * swarm)) as usize;
+        let firefly_chance = 0.25 + 0.75 * swarm;
         let mut fireflies = if fireflies_wanted {
             self.list
                 .iter()
                 .filter(|p| p.kind == ParticleKind::Firefly)
                 .count()
         } else {
-            MAX_FIREFLIES
+            max_fireflies
         };
         while self.ambient_debt >= 1.0 {
             self.ambient_debt -= 1.0;
@@ -734,11 +748,11 @@ impl Particles {
                     life,
                     size: 0.06,
                 });
-            } else if fireflies < MAX_FIREFLIES
+            } else if fireflies < max_fireflies
                 && block == BlockId::GRASS
                 && world.block(cell + IVec3::Y).def().shape != BlockShape::Cube
                 && crate::world::lighting::sky_of(world.light_at(cell + IVec3::Y)) >= 13
-                && self.unit() < 0.25
+                && self.unit() < firefly_chance
             {
                 fireflies += 1;
                 let position =
@@ -863,7 +877,7 @@ mod tests {
 
         let mut day = Particles::new(3);
         for _ in 0..300 {
-            day.emit_ambient(&world, camera, 1.0 / 60.0, 0.0, 0.0);
+            day.emit_ambient(&world, camera, 1.0 / 60.0, 0.0, 0.0, 0.0);
             day.update(&world, camera, 1.0 / 60.0);
         }
         assert!(count(&day, is_leaf) > 0, "с кроны должны падать листья");
@@ -879,7 +893,7 @@ mod tests {
         // поэтому проверяем только предел числа светлячков.
         let mut night = Particles::new(4);
         for _ in 0..600 {
-            night.emit_ambient(&world, camera, 1.0 / 60.0, 1.0, 0.0);
+            night.emit_ambient(&world, camera, 1.0 / 60.0, 1.0, 0.0, 0.0);
             night.update(&world, camera, 1.0 / 60.0);
         }
         assert!(count(&night, is_firefly) <= MAX_FIREFLIES);

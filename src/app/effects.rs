@@ -38,6 +38,8 @@ pub(super) struct Surroundings {
     /// Северное сияние: плавно к `Biome::aurora` биома под камерой, как дымка.
     pub(super) aurora: f32,
     pub(super) aurora_target: f32,
+    /// Сколько светлячков в ночь светлячков: `Biome::fireflies` биома под камерой.
+    pub(super) fireflies: f32,
 }
 
 impl State {
@@ -158,8 +160,19 @@ impl State {
             .rain_splashes(dt, rate, |u, v| view.splash_point(camera, u, v));
         let night = ((1.0 - self.daylight()) / 0.8).clamp(0.0, 1.0);
         let rain = self.weather_view.rain();
+        let swarm = self
+            .weather
+            .phenomena
+            .strength(Phenomenon::Fireflies, self.clock.seconds)
+            * self.surroundings.fireflies;
         self.particles
-            .emit_ambient(&self.world, camera, dt, night, rain);
+            .emit_ambient(&self.world, camera, dt, night, rain, swarm);
+        for impact in self.weather_view.take_impacts() {
+            for _ in 0..8 {
+                let offset = self.particles.spread() * Vec3::new(3.0, 1.5, 3.0);
+                self.particles.puff(impact + Vec3::Y + offset);
+            }
+        }
         self.particles.update(&self.world, camera, dt);
     }
 

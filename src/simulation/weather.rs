@@ -4,7 +4,7 @@
 
 use glam::Vec2;
 
-use crate::world::noise::SplitMix64;
+use crate::{simulation::phenomena::Phenomena, world::noise::SplitMix64};
 
 /// Изменение погоды из меню паузы творческого режима (творческая команда серверу;
 /// `Precipitation` меняет только вид у клиента).
@@ -102,6 +102,9 @@ pub struct Weather {
     pub strength: f32,
     /// Молния, заказанная из меню: ударит в следующем кадре при любой погоде.
     strike_requested: bool,
+    /// Редкие явления: туман, большое сияние, светлячки, метеорит.
+    #[serde(default)]
+    pub phenomena: Phenomena,
 }
 
 impl Weather {
@@ -117,6 +120,7 @@ impl Weather {
             locked: false,
             strength: 1.0,
             strike_requested: false,
+            phenomena: Phenomena::new(seed),
         };
         weather.remaining = weather.duration(Sky::Clear);
         weather.next_strike = weather.range(STRIKE_INTERVAL);
@@ -251,6 +255,7 @@ impl Weather {
             locked,
             strength,
             strike_requested: false,
+            phenomena: Phenomena::default(),
         })
     }
 

@@ -10,7 +10,7 @@
 
 | Что | Где | Значение |
 |-----|-----|----------|
-| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 20 |
+| Протокол сети | `PROTOCOL_VERSION`, `src/net/protocol.rs` | 21 |
 | Формат региона на диске | `FORMAT_VERSION`, `src/storage/format.rs` | 3 (с таблицей ключей блоков) |
 | Формат шаблона постройки | `TEMPLATE_VERSION`, `src/world/structure.rs` | 2 (палитра ключей) |
 | Файлы мира | `world.json`, `players/`, `containers.json`, `mobs.json` | JSON (`serde`) |
@@ -48,7 +48,8 @@
 - Объёмные облака — [clouds.md](clouds.md); SSAO и контактные тени — [ssao.md](ssao.md);
   вода с преломлением и SSR — [water.md](water.md); частицы — [particles.md](particles.md);
   погода (дождь, снег, гроза, намокание; молния валит деревья, спекает песок, выжигает
-  траву; после дождя в лесу растут грибы) — [weather.md](weather.md).
+  траву; после дождя в лесу растут грибы; редкие явления — туман в низинах, большое сияние,
+  ночь светлячков, метеорит с кратером) — [weather.md](weather.md).
 - Текстуры Pixel Perfection + процедурные заглушки, оттенки по климату —
   [renderer-textures.md](renderer-textures.md).
 - Интерфейс: HUD, инвентарь, меню, карта, рука и предмет в руке —

@@ -399,6 +399,10 @@ impl State {
                 }
             }
             Event::Strike(offset) => self.strike = Some(offset),
+            Event::Meteor(column) => {
+                let camera = self.player.eye_position();
+                self.weather_view.meteor(column, &self.world, camera);
+            }
             Event::ToolBroke => {
                 self.audio.play(Sound::ToolBreak);
                 self.selection_changed = Instant::now();
