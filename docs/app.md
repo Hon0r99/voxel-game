@@ -264,8 +264,10 @@ R — следующая погода — команды серверу (`Action
 | `player_name` | `Игрок` | имя на сервере (`server::valid_name`, иначе — по умолчанию); в одиночной игре — хозяин мира |
 | `server_address` | пусто | последний адрес «Сетевой игры» |
 
-Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
-`clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
+Файл `settings.cfg` — строки `ключ=значение` с именами полей `Settings`; запись и чтение —
+через `serde` (`serialize` / `parse`): неизвестные ключи и значения не того типа пропускаются,
+недостающие берутся из `Default`, затем значения зажимаются в `clamp` (горизонт — ближайший из
+списка не меньше заданного). `lod_rings()` → `LodRings`.
 Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
@@ -286,7 +288,8 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 - **Новая клавиша** — `State::on_key` (глобальная или по экрану) или `creative_key`;
   удерживаемая — в `InputState::process_key` + поле `MovementInput`.
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
-- **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`;
+- **Новая настройка** — поле в `Settings` со значением в `Default` (и диапазоном в `clamp`;
+  файл пишется и читается сам), вариант `SettingChange`;
   графическая — ещё поле `RenderQuality` и строка в `Settings::render_quality` (применяется
   везде одним `Renderer::set_quality`),
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.

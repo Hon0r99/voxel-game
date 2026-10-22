@@ -1,4 +1,5 @@
-//! Пользовательские настройки, общие для всех миров: `settings.cfg` в рабочем каталоге.
+//! Пользовательские настройки, общие для всех миров: `settings.cfg` в рабочем каталоге —
+//! строки `ключ=значение` (имена полей `Settings`), файл можно править руками.
 
 use std::{fs, io, path::Path};
 
@@ -6,7 +7,10 @@ use crate::{renderer::RenderQuality, world::lod::LodRings};
 
 pub const SETTINGS_FILE: &str = "settings.cfg";
 
-#[derive(Clone, Debug, PartialEq)]
+/// Новая настройка — поле с значением в `Default` (и диапазоном в `clamp`): запись и чтение
+/// `settings.cfg` идут через `serde` по именам полей.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Радиус загрузки мира в столбцах чанков.
     pub view_distance: i32,
@@ -129,114 +133,48 @@ impl Settings {
         }
     }
 
+    /// Строки `ключ=значение` из полей (`serde`): новое поле пишется само.
     fn serialize(&self) -> String {
-        format!(
-            "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
-             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\neffects={}\nrender_scale={}\n\
-             auto_render_scale={}\nplayer_name={}\nserver_address={}\n",
-            self.view_distance,
-            self.fov,
-            self.sensitivity,
-            self.vsync,
-            self.lod_horizon,
-            self.lod_detail,
-            self.lod_blend,
-            self.ssao,
-            self.volumetric_clouds,
-            self.color_grading,
-            self.antialiasing,
-            self.effects,
-            self.render_scale,
-            self.auto_render_scale,
-            self.player_name,
-            self.server_address,
-        )
+        let serde_json::Value::Object(fields) =
+            serde_json::to_value(self).expect("настройки сериализуются")
+        else {
+            unreachable!("настройки — структура");
+        };
+        fields
+            .iter()
+            .map(|(key, value)| match value {
+                serde_json::Value::String(text) => format!("{key}={text}\n"),
+                other => format!("{key}={other}\n"),
+            })
+            .collect()
     }
 
+    /// Обратное к `serialize`: неизвестные ключи и значения не того типа пропускаются,
+    /// недостающие — по умолчанию, затем `clamp`.
     fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
+        let mut fields = serde_json::to_value(Self::default()).expect("настройки сериализуются");
         for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else {
+            let Some((key, raw)) = line.split_once('=') else {
                 continue;
             };
-            let value = value.trim();
-            match key.trim() {
-                "view_distance" => {
-                    if let Ok(v) = value.parse() {
-                        settings.view_distance = v;
-                    }
+            let Some(field) = fields.get_mut(key.trim()) else {
+                continue;
+            };
+            let raw = raw.trim();
+            let value = if field.is_string() {
+                serde_json::Value::String(raw.to_string())
+            } else {
+                match serde_json::from_str(raw) {
+                    Ok(value) => value,
+                    Err(_) => continue,
                 }
-                "fov" => {
-                    if let Ok(v) = value.parse() {
-                        settings.fov = v;
-                    }
-                }
-                "sensitivity" => {
-                    if let Ok(v) = value.parse() {
-                        settings.sensitivity = v;
-                    }
-                }
-                "vsync" => {
-                    if let Ok(v) = value.parse() {
-                        settings.vsync = v;
-                    }
-                }
-                "lod_horizon" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_horizon = v;
-                    }
-                }
-                "lod_detail" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_detail = v;
-                    }
-                }
-                "lod_blend" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_blend = v;
-                    }
-                }
-                "ssao" => {
-                    if let Ok(v) = value.parse() {
-                        settings.ssao = v;
-                    }
-                }
-                "volumetric_clouds" => {
-                    if let Ok(v) = value.parse() {
-                        settings.volumetric_clouds = v;
-                    }
-                }
-                "color_grading" => {
-                    if let Ok(v) = value.parse() {
-                        settings.color_grading = v;
-                    }
-                }
-                "antialiasing" => {
-                    if let Ok(v) = value.parse() {
-                        settings.antialiasing = v;
-                    }
-                }
-                "effects" => {
-                    if let Ok(v) = value.parse() {
-                        settings.effects = v;
-                    }
-                }
-                "render_scale" => {
-                    if let Ok(v) = value.parse() {
-                        settings.render_scale = v;
-                    }
-                }
-                "auto_render_scale" => {
-                    if let Ok(v) = value.parse() {
-                        settings.auto_render_scale = v;
-                    }
-                }
-                "player_name" => settings.player_name = value.to_string(),
-                "server_address" => settings.server_address = value.to_string(),
-                _ => {}
+            };
+            let previous = std::mem::replace(field, value);
+            if serde_json::from_value::<Self>(fields.clone()).is_err() {
+                fields[key.trim()] = previous;
             }
         }
+        let mut settings: Self = serde_json::from_value(fields).unwrap_or_default();
         settings.clamp();
         settings
     }
@@ -382,6 +320,20 @@ mod tests {
         assert_eq!(wild.view_distance, 32);
         assert_eq!(wild.fov, 50);
         assert_eq!(wild.sensitivity, 1.0);
+
+        // Файл прежней версии (ручная запись) читается так же; значение не того типа
+        // пропускается, строковое поле остаётся строкой, даже если похоже на число.
+        let old = Settings::parse(
+            "view_distance=20\nfov=90\nsensitivity=1.5\nvsync=false\nlod_horizon=8\n\
+             lod_detail=3\nlod_blend=0\nssao=false\nvolumetric_clouds=false\n\
+             color_grading=false\nantialiasing=false\neffects=1\nrender_scale=70\n\
+             auto_render_scale=true\nplayer_name=Друг-2\nserver_address=192.168.1.5:24680\n",
+        );
+        assert_eq!(old, settings);
+        let typed = Settings::parse("vsync=может быть\nplayer_name= 123 \nfov=80.5\n");
+        assert!(typed.vsync);
+        assert_eq!(typed.player_name, "123");
+        assert_eq!(typed.fov, Settings::default().fov);
 
         let lod = Settings::parse("lod_horizon=3\nlod_detail=9\nlod_blend=-1\n");
         assert_eq!((lod.lod_horizon, lod.lod_detail, lod.lod_blend), (4, 3, 0));
