@@ -1028,6 +1028,7 @@ impl Server {
                 .collect();
             self.farming
                 .update(&mut self.world, &self.generator, &centers, dt, self.clock.seconds);
+            self.random_ticks.dry = self.weather.rain() < crate::simulation::rainfall::PUDDLE_RAIN;
             self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
                 &mut self.world,

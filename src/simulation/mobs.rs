@@ -1082,7 +1082,12 @@ fn sheltered(world: &World, cell: IVec3) -> bool {
 fn near_water(world: &World, cell: IVec3) -> bool {
     [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
         .iter()
-        .any(|side| (0..=1).any(|down| world.block(cell + *side - IVec3::Y * down).is_water()))
+        .any(|side| {
+            (0..=1).any(|down| {
+                let block = world.block(cell + *side - IVec3::Y * down);
+                block.is_water() || block == BlockId::PUDDLE
+            })
+        })
 }
 
 /// Случайная проходимая клетка у земли не дальше `radius` по горизонтали (по высоте — рядом

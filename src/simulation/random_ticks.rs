@@ -49,6 +49,9 @@ const WILD_RADIUS: i32 = 4;
 /// `SPREAD_LIGHT` — в среднем за ~6 минут.
 const BERRY_CHANCE: u64 = 4;
 
+/// Лужа при тике без дождя высыхает с вероятностью 1 из N.
+const PUDDLE_DRY_CHANCE: u64 = 2;
+
 /// Цветы, которые рассеиваются.
 fn is_flower(block: BlockId) -> bool {
     matches!(block, BlockId::YELLOW_FLOWER | BlockId::RED_FLOWER)
@@ -57,6 +60,8 @@ fn is_flower(block: BlockId) -> bool {
 pub struct RandomTicks {
     timer: f32,
     rng: SplitMix64,
+    /// Дождя нет (слабее `rainfall::PUDDLE_RAIN`): лужи высыхают. Ставит сервер по погоде.
+    pub dry: bool,
 }
 
 impl RandomTicks {
@@ -64,6 +69,7 @@ impl RandomTicks {
         Self {
             timer: 0.0,
             rng: SplitMix64(seed ^ 0x7261_6e64),
+            dry: true,
         }
     }
 
@@ -109,6 +115,7 @@ impl RandomTicks {
                     || is_flower(*block)
                     || wild_leaves(*block)
                     || *block == BlockId::BERRY_BUSH
+                    || (*block == BlockId::PUDDLE && self.dry)
             })
         {
             return;
@@ -128,6 +135,11 @@ impl RandomTicks {
                 self.grass_tick(world, cell, block, changes);
             } else if is_flower(block) {
                 self.flower_tick(world, cell, block, changes);
+            } else if block == BlockId::PUDDLE {
+                // Без дождя лужа высыхает (в среднем за ~3 минуты).
+                if self.dry && self.rng.next().is_multiple_of(PUDDLE_DRY_CHANCE) {
+                    changes.push((cell, BlockId::AIR));
+                }
             } else if block == BlockId::BERRY_BUSH {
                 if self.rng.next().is_multiple_of(BERRY_CHANCE)
                     && light_above(world, cell - IVec3::Y) >= SPREAD_LIGHT
@@ -353,6 +365,24 @@ mod tests {
         for _ in 0..steps {
             ticks.update(world, &[IVec3::ZERO], TICK);
         }
+    }
+
+    #[test]
+    fn puddles_dry_up_only_without_rain() {
+        let mut world = meadow();
+        let puddle = IVec3::new(3, 1, 3);
+        world.set_block(puddle, BlockId::PUDDLE);
+        let mut ticks = RandomTicks::new(2);
+        ticks.dry = false;
+        for _ in 0..(600.0 / TICK) as usize {
+            ticks.update(&mut world, &[IVec3::ZERO], TICK);
+        }
+        assert_eq!(world.block(puddle), BlockId::PUDDLE, "в дождь лужа стоит");
+        ticks.dry = true;
+        for _ in 0..(1200.0 / TICK) as usize {
+            ticks.update(&mut world, &[IVec3::ZERO], TICK);
+        }
+        assert_eq!(world.block(puddle), BlockId::AIR, "без дождя высохла");
     }
 
     #[test]

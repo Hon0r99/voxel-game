@@ -722,6 +722,8 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     BERRY_BUSH_RIPE = 192,
     /// Утоптанная лопатой тропа: по ней ходят быстрее, как по дороге.
     DIRT_PATH = 193,
+    /// Лужа после ливня: тонкий слой воды на земле, высыхает без дождя.
+    PUDDLE = 194,
 });
 
 impl BlockId {
@@ -1909,6 +1911,19 @@ impl BlockDef {
         }
     }
 
+    /// Лужа: слой воды 1/16 на земле — рисуется с водой, сквозь неё ходят, установка блока
+    /// её вытесняет; не жидкость (не течёт).
+    const fn puddle() -> Self {
+        let mut def = Self::base("Лужа")
+            .replaceable()
+            .of(Material::Earth, INSTANT)
+            .drops(Loot::Nothing);
+        def.shape = BlockShape::Layer { height: 1 };
+        def.layer = RenderLayer::Translucent;
+        def.textures = Some([TextureId::Water; 6]);
+        def
+    }
+
     /// Растение-«крестик»: не мешает ходить и не задерживает свет, ломается сразу.
     const fn plant(name: &'static str, texture: TextureId) -> Self {
         let mut def = Self::base(name).of(Material::Plant, INSTANT);
@@ -2109,7 +2124,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 194] = [
+static BLOCKS: [BlockDef; 195] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2515,6 +2530,7 @@ static BLOCKS: [BlockDef; 194] = [
         .of(Material::Earth, MINE_DIRT)
         .drops(Loot::item(ItemId::DIRT))
         .surface(1.0, ROAD_SPEED),
+    BlockDef::puddle(),
 ];
 
 /// Фонарь на полу: корпус и крышка.

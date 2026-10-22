@@ -10,7 +10,7 @@
 `Biome::precipitation` ([`generation/biomes.rs`](../src/world/generation/biomes.rs)) ·
 `Audio::set_rain` / `play_thunder` ([`audio.rs`](../src/audio.rs)) ·
 [`src/simulation/lightning.rs`](../src/simulation/lightning.rs) (удар молнии меняет мир) ·
-[`src/simulation/rainfall.rs`](../src/simulation/rainfall.rs) (грибы после дождя) ·
+[`src/simulation/rainfall.rs`](../src/simulation/rainfall.rs) (грибы и лужи после дождя) ·
 [`src/simulation/phenomena.rs`](../src/simulation/phenomena.rs) (редкие явления, метеорит)
 
 **Связано:** [renderer-atmosphere-post.md](renderer-atmosphere-post.md) (небо, облака, туман) ·
@@ -96,7 +96,7 @@
 `Event::Strike(column)` — абсолютный столбец; получают игроки ближе `STRIKE_RANGE` = 512.
 У клиента `WeatherView::update` рисует молнию в столбце и считает задержку грома от камеры.
 
-## Грибы после дождя (`simulation/rainfall.rs`, сервер)
+## Грибы и лужи после дождя (`simulation/rainfall.rs`, сервер)
 
 `Rainfall::update` (каждый тик сервера, после снега): при силе дождя ≥ 0.3 проверяет
 `SAMPLES_PER_SECOND` = 0.5 × сила случайных столбцов в квадрате ±48 вокруг каждого игрока в
@@ -104,6 +104,16 @@
 сгенерированную листву (поставленная игроком не считается) до травы или подзола со свободной
 клеткой сверху; гриб растёт только под пологом и если в квадрате ±`CROWD_RADIUS` (±2 по
 высоте) грибов меньше `MAX_NEARBY`. Бурый — 2 из 3, красный — 1 из 3.
+
+**Лужи.** В ливень (сила ≥ `PUDDLE_RAIN` = 0.6) — ещё `PUDDLE_SAMPLES_PER_SECOND` = 4 × сила
+столбцов на игрока в том же квадрате, где осадки — дождь. `puddle_spot`: первая клетка над
+верхним блоком (земля, трава, подзол, тропа, гравий, ил) под открытым небом, все четыре
+соседа земли твёрдые (вода не стекает), других луж в ±`PUDDLE_SPACING` = 2 нет; если рядом
+нет бортика (твёрдого блока на уровне лужи) — только в 1 случае из `FLAT_PUDDLE_ONE_IN` = 3.
+Лужа — блок `PUDDLE` (слой 1/16 с текстурой воды, рисуется с водой, не течёт, сквозь неё
+ходят, блок её вытесняет; животные пьют из неё). Высыхает случайными тиками без дождя
+([simulation.md](simulation.md#случайные-тики-random_ticksrs)) — отдельной очереди не нужно:
+лужа вдали от игроков стоит, пока туда не вернутся, и тогда высыхает за минуты.
 
 ## Редкие явления (`simulation/phenomena.rs`)
 
@@ -171,7 +181,8 @@
 
 `simulation::lightning`: дерево валится с пнём и одним стволом рядом, бревенчатая стена в
 стороне цела; песок — в стекло, трава — в землю, камень без изменений.
-`simulation::rainfall::tests::mushrooms_grow_under_canopy_and_not_in_crowds`.
+`simulation::rainfall::tests::mushrooms_grow_under_canopy_and_not_in_crowds`,
+`puddles_gather_in_dips_on_open_ground`; `random_ticks`: `puddles_dry_up_only_without_rain`.
 `simulation::phenomena`: ночные явления редки и только ночью, туман — на рассвете после дождя,
 явление по команде и JSON, кратер с рудой и без кратера там, где мир менялся.
 `server::tests::ordered_lightning_reaches_the_player_as_a_world_column`.

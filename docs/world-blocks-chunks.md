@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 194]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 195]`. Константы `BlockId::STONE` и т. д.
   На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
   свойствами, [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)): порядок таблицы
   можно менять, константы не переименовываются. `from_raw` проверяет границу (сеть).
