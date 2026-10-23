@@ -45,7 +45,7 @@ use crate::{
     input::InputState,
     items::{ClickButton, InventoryTarget, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
-    mob_models::{Idle, mob_boxes, player_boxes, player_item},
+    mob_models::{MobAnimator, mob_boxes, player_boxes, player_item},
     net::{
         ClientLink,
         protocol::{
@@ -731,7 +731,7 @@ impl State {
                 remote_swings: HashMap::new(),
                 remote_steps: HashMap::new(),
                 mob_hurt: HashMap::new(),
-                mob_still: HashMap::new(),
+                mob_animators: HashMap::new(),
             },
             surroundings: Surroundings {
                 haze: ([1.0; 3], 1.0),

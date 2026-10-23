@@ -1,6 +1,7 @@
 //! Как выглядят мобы и другие игроки: риг из костей с коробками на каждого вида
 //! (`rig`, `mobs`, `player`) и поза костей по состоянию из снимка.
 
+mod animator;
 mod mobs;
 mod player;
 mod rig;
@@ -13,14 +14,8 @@ use crate::{
     renderer::{ItemDraw, ItemShape, ModelBox},
     simulation::mobs::MobKind,
 };
+pub use animator::MobAnimator;
 use rig::{BoneTransform, MAX_BONES, Pose, RIGHT_ARM, Role};
-
-/// Как живёт моб на месте: `time` — часы клиента, `still` — сколько секунд он не идёт.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Idle {
-    pub time: f32,
-    pub still: f32,
-}
 
 /// Что делает голова моба на месте, когда опущена.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,10 +78,12 @@ fn model(kind: MobKind) -> &'static MobModel {
     &MODELS[kind as usize]
 }
 
-/// Что задаёт позу: фаза шага, голова, правая рука.
-#[derive(Clone, Copy, Debug, Default)]
-struct Motion {
+/// Что задаёт позу: фаза и размах шага, голова, правая рука.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shape {
     walk_phase: f32,
+    /// Размах шага ног, радианы (`animator::STRIDE` — обычный шаг, 0 — ноги в покое).
+    stride: f32,
     /// Наклон головы (вниз — меньше нуля) и поворот относительно тела, радианы.
     head_pitch: f32,
     head_yaw: f32,
@@ -94,14 +91,9 @@ struct Motion {
     arm_raise: f32,
 }
 
-/// Размах шага ног.
-fn stride(walk_phase: f32) -> f32 {
-    walk_phase.sin() * 0.7
-}
-
 /// Поза костей по их ролям.
-fn pose(bones: &[rig::Bone], motion: Motion) -> Pose {
-    let stride = stride(motion.walk_phase);
+fn pose(bones: &[rig::Bone], motion: Shape) -> Pose {
+    let stride = motion.walk_phase.sin() * motion.stride;
     let mut pose = [BoneTransform::REST; MAX_BONES];
     for (transform, bone) in pose.iter_mut().zip(bones) {
         transform.rotation = match bone.role {
@@ -136,14 +128,15 @@ fn death_fall(death: f32) -> f32 {
 
 /// Голова моба на месте (наклон, поворот): оглядывается; овца и корова пасутся, свинья
 /// роется — каждые ~10 с на 2–3 с, со своей фазой по `id`. На ходу — смотрит вперёд.
-fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
+/// `time` — часы клиента, `still` — сколько секунд моб не идёт.
+fn idle_head(kind: MobKind, id: u32, time: f32, still: f32) -> (f32, f32) {
     // Плавно входит в покой за секунду.
-    let calm = (idle.still - 0.5).clamp(0.0, 1.0);
+    let calm = (still - 0.5).clamp(0.0, 1.0);
     if calm == 0.0 {
         return (0.0, 0.0);
     }
     let phase = (id % 97) as f32 * 0.61;
-    let t = idle.time + phase * 10.0;
+    let t = time + phase * 10.0;
     let look = 0.45 * (t * 0.37).sin() * (t * 0.13 + phase).sin();
     // Доля цикла 10 с, в которой голова опущена (с плавными краями).
     let cycle = (t / 10.0).fract();
@@ -163,18 +156,12 @@ fn smooth_window(x: f32, start: f32, end: f32) -> f32 {
     rise.min(fall)
 }
 
-/// Параллелепипеды моба в мире с освещением `brightness`; `idle` — анимация на месте.
-pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<ModelBox>) {
+/// Параллелепипеды моба в мире с освещением `brightness` в позе `shape` (её ведёт
+/// `MobAnimator`).
+pub fn mob_boxes(mob: &MobView, shape: Shape, brightness: f32, out: &mut Vec<ModelBox>) {
     let MobModel { bones, boxes, .. } = model(mob.kind);
-    let (head_pitch, head_yaw) = idle_head(mob.kind, mob.id, idle);
-    let motion = Motion {
-        walk_phase: mob.walk_phase,
-        head_pitch,
-        head_yaw,
-        arm_raise: 0.0,
-    };
     let root = placement(mob.position, mob.yaw, death_fall(mob.death), mob.scale());
-    let matrices = rig::bone_matrices(bones, &pose(bones, motion), root);
+    let matrices = rig::bone_matrices(bones, &pose(bones, shape), root);
     // Погибший весь красный, пока не исчезнет.
     let hurt = if mob.death > 0.0 {
         1.0
@@ -188,8 +175,9 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<Model
 fn player_matrices(player: &PlayerView, swing: Option<f32>) -> [Mat4; MAX_BONES] {
     let holding = if player.held.is_some() { 0.3 } else { 0.0 };
     let swing = swing.map_or(0.0, |t| 1.6 * (t * std::f32::consts::PI).sin());
-    let motion = Motion {
+    let motion = Shape {
         walk_phase: player.walk_phase,
+        stride: animator::STRIDE,
         head_pitch: player.pitch,
         head_yaw: 0.0,
         arm_raise: holding + swing,
@@ -254,26 +242,12 @@ mod tests {
     /// На ходу голова прямо; на месте овца иногда опускает голову пастись, зомби — никогда.
     #[test]
     fn idle_heads_graze_only_when_standing() {
-        let walking = Idle {
-            time: 3.0,
-            still: 0.0,
-        };
-        assert_eq!(idle_head(MobKind::Sheep, 4, walking), (0.0, 0.0));
-        let grazes = (0..200).any(|step| {
-            let idle = Idle {
-                time: step as f32 * 0.1,
-                still: 10.0,
-            };
-            idle_head(MobKind::Sheep, 4, idle).0 < -0.5
-        });
+        assert_eq!(idle_head(MobKind::Sheep, 4, 3.0, 0.0), (0.0, 0.0));
+        let grazes =
+            (0..200).any(|step| idle_head(MobKind::Sheep, 4, step as f32 * 0.1, 10.0).0 < -0.5);
         assert!(grazes);
-        let zombie_grazes = (0..200).any(|step| {
-            let idle = Idle {
-                time: step as f32 * 0.1,
-                still: 10.0,
-            };
-            idle_head(MobKind::Zombie, 4, idle).0 != 0.0
-        });
+        let zombie_grazes =
+            (0..200).any(|step| idle_head(MobKind::Zombie, 4, step as f32 * 0.1, 10.0).0 != 0.0);
         assert!(!zombie_grazes);
     }
 

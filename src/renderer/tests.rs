@@ -1030,11 +1030,12 @@ fn world_preview() {
         mob.yaw = -2.0;
         mob.walk_phase = 0.6;
         // Овца и корова на месте пасутся (голова опущена), остальные смотрят вперёд.
-        let idle = crate::mob_models::Idle {
-            time: 7.0,
-            still: 5.0,
-        };
-        crate::mob_models::mob_boxes(&mob.view(), 1.0, idle, &mut boxes);
+        let view = mob.view();
+        let mut animator = crate::mob_models::MobAnimator::new(&view);
+        for frame in 0..300 {
+            animator.update(&view, 2.0 + frame as f32 / 60.0, 1.0 / 60.0);
+        }
+        crate::mob_models::mob_boxes(&view, animator.shape(), 1.0, &mut boxes);
     }
     renderer.set_models(boxes);
     let pixels = renderer.render_to_pixels(&camera);

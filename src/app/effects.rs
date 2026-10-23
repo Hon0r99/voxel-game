@@ -23,8 +23,8 @@ pub(super) struct Effects {
     pub(super) remote_steps: HashMap<PlayerId, f32>,
     /// Вспышка удара мобов с прошлого кадра — новый удар даёт частицы.
     pub(super) mob_hurt: HashMap<EntityId, f32>,
-    /// Фаза шага моба в прошлом кадре и сколько секунд он стоит — для анимации на месте.
-    pub(super) mob_still: HashMap<EntityId, (f32, f32)>,
+    /// Анимация мобов (пружины, время на месте) — по `id`, пока моб в снимках.
+    pub(super) mob_animators: HashMap<EntityId, MobAnimator>,
 }
 
 /// Биом под камерой: дымка, звуковой фон, северное сияние — плавно догоняют цель.
@@ -134,15 +134,12 @@ impl State {
         let mut boxes = Vec::new();
         for mob in &self.entities.mobs {
             let brightness = self.brightness_at(mob.position + Vec3::Y * 0.5);
-            let idle = Idle {
-                time: (self.clock.seconds % 3600.0) as f32,
-                still: self
-                    .effects
-                    .mob_still
-                    .get(&mob.id)
-                    .map_or(0.0, |&(_, still)| still),
-            };
-            mob_boxes(mob, brightness, idle, &mut boxes);
+            let shape = self
+                .effects
+                .mob_animators
+                .get(&mob.id)
+                .map_or_else(|| MobAnimator::new(mob).shape(), MobAnimator::shape);
+            mob_boxes(mob, shape, brightness, &mut boxes);
         }
         for player in &self.entities.players {
             let brightness = self.brightness_at(player.position + Vec3::Y * 1.5);
@@ -332,27 +329,23 @@ impl State {
             .mob_hurt
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
         self.effects
-            .mob_still
+            .mob_animators
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
+        let time = (self.clock.seconds % 3600.0) as f32;
         let mut prints = Vec::new();
         for mob in mobs {
-            let entry = self
+            let animator = self
                 .effects
-                .mob_still
+                .mob_animators
                 .entry(mob.id)
-                .or_insert((mob.walk_phase, 0.0));
+                .or_insert_with(|| MobAnimator::new(mob));
             // Шаг моба — каждые полпериода фазы ходьбы: след под ним (зверя видно по следам).
             let stepped = (mob.walk_phase / std::f32::consts::PI).floor()
-                != (entry.0 / std::f32::consts::PI).floor();
+                != (animator.last_walk_phase() / std::f32::consts::PI).floor();
             if stepped && mob.death == 0.0 {
                 prints.push((mob.position, mob.yaw, foot_side(mob.walk_phase), mob.scale()));
             }
-            entry.1 = if (mob.walk_phase - entry.0).abs() > 1e-3 {
-                0.0
-            } else {
-                entry.1 + dt
-            };
-            entry.0 = mob.walk_phase;
+            animator.update(mob, time, dt);
         }
         for (feet, yaw, side, scale) in prints {
             let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
