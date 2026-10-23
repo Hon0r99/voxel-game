@@ -310,6 +310,16 @@ impl Server {
             player.open_container = Some(pos);
             return;
         }
+        // Спелый ягодный куст: ягоды — в руки (выпадают у куста), куст отрастит их снова.
+        if let Some((pos, _)) = hit
+            && farming::harvest_berries(&mut self.world, pos)
+        {
+            let center = pos.as_vec3() + Vec3::splat(0.5);
+            let stack = ItemStack::new(ItemId::BERRIES, farming::BERRIES_PER_HARVEST);
+            self.drop_item(center, stack, Vec3::Y * 2.0);
+            self.sound_at(Sound::Hit(Material::Plant), center, None);
+            return;
+        }
         if let Some((pos, _)) = hit
             && targeted == Some(BlockId::CRAFTING_TABLE)
             && !player.gameplay.is_creative()

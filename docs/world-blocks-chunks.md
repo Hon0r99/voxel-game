@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 204]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 206]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -48,7 +48,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 181]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 184]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -73,6 +73,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | дверь | `DOOR` | `Facing`, `Open`, `Upper` | 106–121 |
 | люк | `TRAPDOOR` | `Facing`, `Open` | 140–147 |
 | пшеница | `WHEAT_SEEDLING` | `Stage` (`WHEAT_STAGES` = 8) | 93–100 |
+| ягодный куст | `BERRY_BUSH` | `Stage` (2: без ягод, с ягодами) | 204, 205 |
 | слой снега | `SNOW_LAYER` | `Layers` (1–`SNOW_LAYERS` = 7; 8 восьмых — `SNOW`) | 130–136 |
 | печь | `FURNACE` | `Lit` | 30, 31 |
 | костёр | `CAMPFIRE` | `Lit` | 129, 128 |

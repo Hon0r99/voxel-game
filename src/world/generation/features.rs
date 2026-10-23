@@ -608,7 +608,15 @@ impl TerrainGenerator {
 
             let hash = hash2(salt, x, z);
             let roll = (hash & 0xffff) as f32 / 65535.0;
-            let plant = if roll < flowers {
+            // Ягодные кусты — редкие, в тайге и лесах, сразу с ягодами.
+            let berries = match info.biome {
+                Biome::Taiga => 0.008,
+                Biome::Forest | Biome::BirchForest => 0.003,
+                _ => 0.0,
+            };
+            let plant = if ((hash >> 36) & 0xffff) as f32 / 65535.0 < berries {
+                BlockId::BERRY_BUSH_RIPE
+            } else if roll < flowers {
                 self.flower(info.biome, x, z)
             } else if roll < flowers + grass {
                 // В джунглях и тёмном лесу папоротник вперемешку с травой.

@@ -260,6 +260,8 @@ fn source(texture: TextureId) -> Option<Source> {
         Daisy => recolored("dandelion.png", [238, 236, 226]),
         Bellflower => recolored("rose.png", [140, 85, 205]),
         Tulip => recolored("rose.png", [240, 125, 40]),
+        // Ягодного куста и ягод в наборе файлов пака нет — процедурные.
+        BerryBush | BerryBushRipe | Berries => None,
         // Кожи и брони в наборе файлов пака нет — процедурные.
         Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings | LeatherBoots
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate

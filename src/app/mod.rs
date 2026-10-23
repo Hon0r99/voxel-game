@@ -1015,6 +1015,7 @@ impl State {
                 || sleep::bed_at(&self.world, pos).is_some()
                 || gameplay::campfire_toggle(block, held).is_some()
                 || block.trapdoor_part().is_some()
+                || block == BlockId::BERRY_BUSH_RIPE
             {
                 return;
             }

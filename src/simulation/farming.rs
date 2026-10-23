@@ -1,4 +1,4 @@
-//! Фермерство: вспашка земли, посадка семян, влажность пашни и рост пшеницы.
+//! Фермерство: вспашка земли, посадка семян, влажность пашни, рост пшеницы и ягод на кустах.
 //!
 //! Рост — не по таймеру на каждое растение: раз в `TICK` секунд обходятся чанки рядом
 //! с игроком, в палитре которых есть пашня или пшеница, и каждая стадия растёт со своей
@@ -29,6 +29,10 @@ const STAGE_SECONDS_DRY: f32 = 150.0;
 const MAX_CATCH_UP_TICKS: usize = 600;
 /// Наименьший свет (небо или факелы), при котором пшеница растёт.
 const MIN_LIGHT: u8 = 9;
+/// Средняя длительность, за которую на кусте отрастают ягоды, секунды.
+const BERRY_SECONDS: f32 = 180.0;
+/// Ягод с куста за один сбор.
+pub const BERRIES_PER_HARVEST: u8 = 2;
 /// Вода увлажняет пашню на столько блоков по горизонтали (на её уровне и на блок выше).
 const WATER_REACH: i32 = 4;
 
@@ -120,6 +124,27 @@ pub fn crop_step(world: &World, pos: IVec3, light: u8, roll: f32) -> Option<Bloc
     (roll < TICK / stage_seconds).then(|| BlockId::wheat(stage + 1))
 }
 
+/// Отросли ли ягоды на кусте в `pos` за этот обход (`roll` — случайное 0–1, `light` —
+/// упакованный свет клетки): `None` — не куст без ягод, темно или не отросли.
+pub fn berry_step(world: &World, pos: IVec3, light: u8, roll: f32) -> Option<BlockId> {
+    if world.block(pos) != BlockId::BERRY_BUSH {
+        return None;
+    }
+    if lighting::sky_of(light).max(lighting::block_of(light)) < MIN_LIGHT {
+        return None;
+    }
+    (roll < TICK / BERRY_SECONDS).then_some(BlockId::BERRY_BUSH_RIPE)
+}
+
+/// Собирает ягоды с куста в `pos`: куст остаётся без ягод. `false` — там нет спелого куста.
+pub fn harvest_berries(world: &mut World, pos: IVec3) -> bool {
+    if world.block(pos) != BlockId::BERRY_BUSH_RIPE {
+        return false;
+    }
+    world.set_block(pos, BlockId::BERRY_BUSH);
+    true
+}
+
 pub struct Farming {
     timer: f32,
     rng: SplitMix64,
@@ -184,7 +209,9 @@ impl Farming {
         let Some(chunk) = world.chunk(chunk_pos) else {
             return;
         };
-        let farm = |block: &BlockId| block.is_farmland() || block.wheat_stage().is_some();
+        let farm = |block: &BlockId| {
+            block.is_farmland() || block.wheat_stage().is_some() || *block == BlockId::BERRY_BUSH
+        };
         if !chunk.palette().iter().any(farm) {
             return;
         }
@@ -205,7 +232,10 @@ impl Farming {
                         continue;
                     }
                     let roll = (self.rng.next() >> 40) as f32 / (1u64 << 24) as f32;
-                    if let Some(next) = crop_step(world, pos, world.light_at(pos), roll) {
+                    let light = world.light_at(pos);
+                    if let Some(next) = crop_step(world, pos, light, roll)
+                        .or_else(|| berry_step(world, pos, light, roll))
+                    {
                         changes.push((pos, next));
                     }
                 }
@@ -315,5 +345,32 @@ mod tests {
         let mut farming = Farming::new(1);
         farming.update(&mut world, &[IVec3::ZERO], TICK);
         assert_eq!(world.block(IVec3::ZERO), BlockId::FARMLAND);
+    }
+
+    /// Ягоды отрастают на свету, в темноте — нет; сбор оставляет куст без ягод, и с него
+    /// падают ягоды (`Loot` спелого куста — сам куст и ягоды).
+    #[test]
+    fn berries_regrow_in_light_and_harvest_resets_bush() {
+        let mut world = field();
+        let bush = IVec3::new(0, 1, 0);
+        world.set_block(bush, BlockId::BERRY_BUSH);
+        let chance = TICK / BERRY_SECONDS;
+        assert_eq!(
+            berry_step(&world, bush, DAYLIGHT, chance * 0.9),
+            Some(BlockId::BERRY_BUSH_RIPE)
+        );
+        assert_eq!(berry_step(&world, bush, DAYLIGHT, chance * 1.1), None);
+        assert_eq!(berry_step(&world, bush, 4, 0.0), None);
+
+        assert!(!harvest_berries(&mut world, bush));
+        world.set_block(bush, BlockId::BERRY_BUSH_RIPE);
+        assert!(harvest_berries(&mut world, bush));
+        assert_eq!(world.block(bush), BlockId::BERRY_BUSH);
+        assert_eq!(BlockId::BERRY_BUSH_RIPE.base(), BlockId::BERRY_BUSH);
+        let drops_berries = BlockId::BERRY_BUSH_RIPE.def().loot.iter().any(|loot| {
+            matches!(loot, crate::world::block::Loot::Item { item, .. }
+                if *item == crate::items::ItemId::BERRIES)
+        });
+        assert!(drops_berries);
     }
 }

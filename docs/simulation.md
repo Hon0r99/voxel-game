@@ -9,7 +9,7 @@ winit (ввод приходит как `MovementInput`).
 [`time.rs`](../src/simulation/time.rs) · [`vitals.rs`](../src/simulation/vitals.rs) ·
 [`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
 [`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
-[`farming.rs`](../src/simulation/farming.rs) (рост пшеницы, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
+[`farming.rs`](../src/simulation/farming.rs) (рост пшеницы и ягод, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
 [`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
 отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/items.rs`](../src/renderer/items.rs)
 

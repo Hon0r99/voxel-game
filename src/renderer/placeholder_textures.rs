@@ -307,6 +307,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
         TextureId::Vine => vine(x * 16 / size, y * 16 / size),
         TextureId::LilyPad => lily_pad(x * 16 / size, y * 16 / size),
+        TextureId::BerryBush => berry_bush(x * 16 / size, y * 16 / size, false),
+        TextureId::BerryBushRipe => berry_bush(x * 16 / size, y * 16 / size, true),
+        TextureId::Berries => berries(x * 16 / size, y * 16 / size),
         TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.08, 0.86, 0.66])),
         TextureId::DripstoneTip | TextureId::DripstoneTipHanging | TextureId::DripstoneMiddle => {
             let (px, py) = (x * 16 / size, y * 16 / size);
@@ -1066,6 +1069,48 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Ягода 2×2 цвета `BERRY` со светлым бликом, если `(x, y)` в ней (угол — `(bx, by)`).
+fn berry_pixel(x: u32, y: u32, bx: u32, by: u32) -> Option<[u8; 4]> {
+    ((bx..bx + 2).contains(&x) && (by..by + 2).contains(&y)).then(|| {
+        let shine = x == bx && y == by;
+        opaque(if shine { [235, 120, 130] } else { BERRY })
+    })
+}
+
+const BERRY: [u8; 3] = [185, 28, 48];
+
+/// Куст: ком листвы на коротких стеблях; спелый — с красными ягодами.
+fn berry_bush(x: u32, y: u32, ripe: bool) -> [u8; 4] {
+    if ripe {
+        for (bx, by) in [(3, 6), (9, 4), (11, 9), (5, 10), (8, 7)] {
+            if let Some(pixel) = berry_pixel(x, y, bx, by) {
+                return pixel;
+            }
+        }
+    }
+    let (dx, dy) = (x as f32 - 7.5, y as f32 - 8.5);
+    if dx * dx / 56.0 + dy * dy / 42.0 < 1.0 && y < 14 {
+        return leaves([50, 110, 40], x, y, noise(x, y, 6800));
+    }
+    let stem = y >= 13 && (x == 6 || x == 9);
+    if stem {
+        opaque(tint(BARK, 0.8))
+    } else {
+        CLEAR
+    }
+}
+
+/// Иконка ягод: горсть из пяти ягод с листиком.
+fn berries(x: u32, y: u32) -> [u8; 4] {
+    for (bx, by) in [(4, 8), (7, 9), (10, 8), (6, 11), (9, 12)] {
+        if let Some(pixel) = berry_pixel(x, y, bx, by) {
+            return pixel;
+        }
+    }
+    let leaf = (6..=9).contains(&x) && (5..=6).contains(&y) || (x == 8 && y == 7);
+    if leaf { opaque([60, 130, 45]) } else { CLEAR }
 }
 
 /// Кувшинка сверху: круглый лист с вырезом-клином к центру и прожилками.

@@ -70,7 +70,6 @@
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (деревни, значки на карте, жители) |
-| [plans/biomes-caves.md](plans/biomes-caves.md) | Прокачка текущих биомов и пещер: этапы |
 
 ## Задача → документы
 

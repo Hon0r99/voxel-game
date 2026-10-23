@@ -258,11 +258,15 @@ pub enum TextureId {
     Daisy,
     Bellflower,
     Tulip,
+    // Ягодный куст.
+    BerryBush,
+    BerryBushRipe,
+    Berries,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 181] = [
+    pub const ALL: [TextureId; 184] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -444,6 +448,9 @@ impl TextureId {
         TextureId::Daisy,
         TextureId::Bellflower,
         TextureId::Tulip,
+        TextureId::BerryBush,
+        TextureId::BerryBushRipe,
+        TextureId::Berries,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -533,6 +540,8 @@ impl TextureId {
                 | Daisy
                 | Bellflower
                 | Tulip
+                | BerryBush
+                | BerryBushRipe
         )
     }
 }
@@ -723,6 +732,10 @@ impl BlockId {
     pub const DAISY: Self = Self(201);
     pub const BELLFLOWER: Self = Self(202);
     pub const TULIP: Self = Self(203);
+    /// Ягодный куст без ягод; `BERRY_BUSH_RIPE` (`Stage(1)`) — с ягодами: ПКМ собирает их,
+    /// они отрастают (`simulation::farming`).
+    pub const BERRY_BUSH: Self = Self(204);
+    pub const BERRY_BUSH_RIPE: Self = Self(205);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -1256,6 +1269,11 @@ const TRAPDOOR_FAMILY: BlockFamily = BlockFamily {
     states: &TRAPDOOR_STATES,
 };
 const WHEAT_STATES: [BlockId; WHEAT_STAGES as usize] = consecutive(93);
+const BERRY_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::BERRY_BUSH,
+    props: &[(Prop::Stage, 2)],
+    states: &[BlockId::BERRY_BUSH, BlockId::BERRY_BUSH_RIPE],
+};
 const WHEAT_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::WHEAT_SEEDLING,
     props: &[(Prop::Stage, WHEAT_STAGES)],
@@ -2012,6 +2030,24 @@ impl BlockDef {
             .family(family)
     }
 
+    /// Ягодный куст: «крестик», не мешает ходить; с ягодами роняет и их.
+    const fn berry_bush(ripe: bool) -> Self {
+        let def = Self::plant(
+            "Ягодный куст",
+            if ripe {
+                TextureId::BerryBushRipe
+            } else {
+                TextureId::BerryBush
+            },
+        )
+        .family(&BERRY_FAMILY);
+        if ripe {
+            def.drops_two(Loot::Itself, Loot::items(ItemId::BERRIES, 1, 2))
+        } else {
+            def
+        }
+    }
+
     /// Светящийся гриб: «крестик» с мягким голубым светом.
     const fn glow_mushroom() -> Self {
         let mut def = Self::mushroom("Светящийся гриб", TextureId::GlowMushroom);
@@ -2077,7 +2113,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 204] = [
+static BLOCKS: [BlockDef; 206] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2471,6 +2507,8 @@ static BLOCKS: [BlockDef; 204] = [
     BlockDef::plant("Ромашка", TextureId::Daisy),
     BlockDef::plant("Колокольчик", TextureId::Bellflower),
     BlockDef::plant("Тюльпан", TextureId::Tulip),
+    BlockDef::berry_bush(false),
+    BlockDef::berry_bush(true),
 ];
 
 /// Фонарь на полу: корпус и крышка.
