@@ -7,7 +7,7 @@
 use glam::{IVec2, IVec3};
 
 use crate::world::{
-    block::BlockId,
+    block::{BlockId, Facing},
     noise::{SplitMix64, hash2},
 };
 
@@ -33,6 +33,29 @@ pub(super) enum TreeKind {
     GiantJungle,
     /// Пальма: изогнутый ствол и свисающие вайи.
     Palm,
+    /// Гигантская ель старой тайги: ствол 2×2 до 34 блоков, высокий узкий конус хвои.
+    GiantSpruce,
+    /// Гигантский дуб: ствол 2×2, длинные толстые ветви с отдельными шапками листвы, корни.
+    GiantOak,
+}
+
+impl TreeKind {
+    /// Все породы — для превью и тестов.
+    #[cfg(test)]
+    pub const ALL: [TreeKind; 12] = [
+        TreeKind::Oak,
+        TreeKind::OldOak,
+        TreeKind::Birch,
+        TreeKind::Spruce,
+        TreeKind::Acacia,
+        TreeKind::DarkOak,
+        TreeKind::Jungle,
+        TreeKind::GiantJungle,
+        TreeKind::Palm,
+        TreeKind::GiantSpruce,
+        TreeKind::GiantOak,
+        TreeKind::Cactus,
+    ];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,11 +66,14 @@ pub(super) struct Tree {
     pub seed: u64,
 }
 
-/// Блоки дерева. Древесина ставится поверх всего (кроме уже стоящей), листва — только в воздух.
+/// Блоки дерева. Древесина ставится поверх всего (кроме уже стоящей), листва и лианы —
+/// только в воздух.
 #[derive(Default)]
 pub(super) struct Blueprint {
     pub wood: Vec<(IVec3, BlockId)>,
     pub leaves: Vec<(IVec3, BlockId)>,
+    /// Лианы на стволе — отдельно от листвы: в габариты кроны (LOD) они не входят.
+    pub vines: Vec<(IVec3, BlockId)>,
 }
 
 /// Восемь направлений роста ветвей по горизонтали.
@@ -65,7 +91,20 @@ const DIRECTIONS: [IVec2; 8] = [
 struct Grower {
     rng: SplitMix64,
     seed: u64,
+    /// Возраст дерева — множитель высоты: молодое (0.7), обычное (1.0) или старое (1.25).
+    /// В одном лесу рядом стоят деревья разного роста.
+    age: f32,
     blueprint: Blueprint,
+}
+
+/// Возраст дерева по seed: четверть — молодые, пятая часть — старые. Seed перемешивается:
+/// его биты уже выбрали место и породу.
+fn age(seed: u64) -> f32 {
+    match SplitMix64(seed ^ 0xa9e5).next() % 20 {
+        0..=4 => 0.7,
+        5..=15 => 1.0,
+        _ => 1.25,
+    }
 }
 
 impl Grower {
@@ -75,6 +114,12 @@ impl Grower {
 
     fn unit(&mut self) -> f32 {
         (self.rng.next() % 10_000) as f32 / 10_000.0
+    }
+
+    /// Высота от `low` до `high` с поправкой на возраст дерева (не меньше `min`).
+    fn height(&mut self, low: i32, high: i32, min: i32) -> i32 {
+        let height = self.range(low, high) as f32 * self.age;
+        (height.round() as i32).max(min)
     }
 
     fn wood(&mut self, pos: IVec3, block: BlockId) {
@@ -135,6 +180,36 @@ impl Grower {
         }
     }
 
+    /// Лианы на стволе 2×2 с углом в `base` высотой `height`: на каждой из восьми внешних
+    /// граней — с шансом `chance` полоса от середины ствола или выше вниз. Лиана держится за
+    /// бревно и смотрит от него.
+    fn trunk_vines(&mut self, base: IVec3, height: i32, chance: u32) {
+        for index in 0..8 {
+            let corner = IVec3::new(index / 2 % 2, 0, index / 4);
+            // Две внешние грани угла: по X и по Z.
+            let outward = if index % 2 == 0 {
+                IVec3::new(corner.x * 2 - 1, 0, 0)
+            } else {
+                IVec3::new(0, 0, corner.z * 2 - 1)
+            };
+            if self.range(0, 99) as u32 >= chance {
+                continue;
+            }
+            let facing = match (outward.x, outward.z) {
+                (1, _) => Facing::East,
+                (-1, _) => Facing::West,
+                (_, 1) => Facing::South,
+                _ => Facing::North,
+            };
+            let top = self.range(height / 2, height - 1);
+            let bottom = self.range(1, top);
+            for y in bottom..=top {
+                let cell = base + corner + outward + IVec3::Y * y;
+                self.blueprint.vines.push((cell, BlockId::vine(facing)));
+            }
+        }
+    }
+
     /// Направление ветви: чаще по сторонам света — диагональ растёт «лесенкой» из колен.
     fn direction(&mut self) -> IVec2 {
         let index = (self.rng.next() % 8) as usize;
@@ -151,6 +226,7 @@ impl Tree {
         let mut grower = Grower {
             rng: SplitMix64(self.seed),
             seed: self.seed,
+            age: age(self.seed),
             blueprint: Blueprint::default(),
         };
         match self.kind {
@@ -169,6 +245,8 @@ impl Tree {
             TreeKind::Jungle => jungle(&mut grower, self.base),
             TreeKind::GiantJungle => giant_jungle(&mut grower, self.base),
             TreeKind::Palm => palm(&mut grower, self.base),
+            TreeKind::GiantSpruce => giant_spruce(&mut grower, self.base),
+            TreeKind::GiantOak => giant_oak(&mut grower, self.base),
         }
         grower.blueprint
     }
@@ -203,7 +281,7 @@ fn bent_trunk(grower: &mut Grower, base: IVec3, height: i32, block: BlockId) -> 
 }
 
 fn oak(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(5, 7);
+    let height = grower.height(6, 8, 4);
     let trunk = bent_trunk(grower, base, height, BlockId::OAK_TRUNK);
     let top = *trunk.last().expect("ствол не пуст");
     let branches = grower.range(2, 4);
@@ -214,18 +292,19 @@ fn oak(grower: &mut Grower, base: IVec3) {
     for _ in 0..branches {
         let from = trunk[grower.range(first, trunk.len() as i32 - 1) as usize];
         let direction = grower.direction();
-        let length = grower.range(2, 3);
+        // У старых деревьев ветви длиннее.
+        let length = grower.range(2, 3) + i32::from(grower.age > 1.0);
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_BRANCH);
         // Крона прямо на конце ветви: конец прячется в листве.
-        let (rx, ry) = (1.9 + 0.6 * grower.unit(), 1.5 + 0.3 * grower.unit());
+        let (rx, ry) = (1.9 + 0.6 * grower.unit(), 1.5 + 0.4 * grower.unit());
         grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
     }
-    let rx = 2.1 + 0.6 * grower.unit();
-    grower.crown(top + IVec3::Y, rx, 1.9, BlockId::OAK_LEAVES);
+    let rx = 2.1 + 0.7 * grower.unit();
+    grower.crown(top + IVec3::Y, rx, 2.1, BlockId::OAK_LEAVES);
 }
 
 fn old_oak(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(7, 9);
+    let height = grower.height(9, 12, 8);
     for y in 0..height {
         grower.wood(base + IVec3::Y * y, BlockId::OAK_LOG);
     }
@@ -238,10 +317,10 @@ fn old_oak(grower: &mut Grower, base: IVec3) {
     let top = base + IVec3::Y * (height - 1);
     let branches = grower.range(3, 4);
     for index in 0..branches {
-        let from = base + IVec3::Y * grower.range(height - 4, height - 2);
+        let from = base + IVec3::Y * grower.range(height - 5, height - 2);
         // Ветви расходятся в разные стороны: направление по кругу со сдвигом.
         let direction = DIRECTIONS[((index * 2 + grower.range(0, 1)) % 8) as usize];
-        let length = grower.range(3, 4);
+        let length = grower.range(3, 5);
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_TRUNK);
         let (rx, ry) = (2.8 + 0.8 * grower.unit(), 2.0 + 0.5 * grower.unit());
         grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
@@ -250,7 +329,7 @@ fn old_oak(grower: &mut Grower, base: IVec3) {
 }
 
 fn birch(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(6, 9);
+    let height = grower.height(7, 11, 5);
     for y in 0..height {
         grower.wood(base + IVec3::Y * y, BlockId::BIRCH_TRUNK);
     }
@@ -265,30 +344,40 @@ fn birch(grower: &mut Grower, base: IVec3) {
     }
     // Узкая вытянутая крона.
     let rx = 2.0 + 0.4 * grower.unit();
-    grower.crown(top, rx, 3.0, BlockId::BIRCH_LEAVES);
+    let ry = 3.0 + 0.6 * grower.unit();
+    grower.crown(top, rx, ry, BlockId::BIRCH_LEAVES);
 }
 
 fn spruce(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(8, 12);
+    let height = grower.height(11, 16, 8);
     for y in 0..height {
         grower.wood(base + IVec3::Y * y, BlockId::SPRUCE_TRUNK);
     }
     let top = base.y + height - 1;
-    // Ярусы конуса сверху вниз: каждый второй уже — хвоя лапами.
-    let layers = height - 2;
+    // Хвоя — с двух-четырёх блоков над землёй; у старых елей конус шире.
+    let layers = height - grower.range(2, 4);
+    let spread = 2.2 + 0.6 * grower.age;
+    conifer(grower, base, top + 1, layers, spread, 0.0);
+}
+
+/// Конус хвои ярусами сверху вниз от `top`: `layers` ярусов, радиус от 0.6 у макушки до
+/// `0.6 + spread` внизу; каждый второй ярус уже — хвоя лапами. `offset` — сдвиг оси от
+/// центра клетки `base` (0.5 — ствол 2×2).
+fn conifer(grower: &mut Grower, base: IVec3, top: i32, layers: i32, spread: f32, offset: f32) {
     for layer in 0..=layers {
-        let y = top + 1 - layer;
+        let y = top - layer;
         let t = layer as f32 / layers as f32;
-        let mut radius = 0.6 + 2.8 * t;
+        let mut radius = 0.6 + spread * t;
         if layer % 2 == 1 {
             radius *= 0.7;
         }
-        let reach = radius.ceil() as i32;
+        let reach = (radius + offset).ceil() as i32;
         for dz in -reach..=reach {
             for dx in -reach..=reach {
                 let pos = IVec3::new(base.x + dx, y, base.z + dz);
                 let jitter = (hash2(grower.seed ^ y as u64, pos.x, pos.z) % 1000) as f32 / 1000.0;
-                let distance = ((dx * dx + dz * dz) as f32).sqrt();
+                let (fx, fz) = (dx as f32 - offset, dz as f32 - offset);
+                let distance = (fx * fx + fz * fz).sqrt();
                 if distance <= radius - 0.4 * jitter {
                     grower.blueprint.leaves.push((pos, BlockId::SPRUCE_LEAVES));
                 }
@@ -315,8 +404,9 @@ fn canopy_disk(grower: &mut Grower, center: IVec3, radius: f32, leaves: BlockId)
 }
 
 /// Ствол 2×2 из брёвен от `base` (угол -X -Z) высотой `height`, с корнями-брусьями.
+/// Ствол уходит на два блока в землю: на склоне под ним нет щели.
 fn thick_trunk(grower: &mut Grower, base: IVec3, height: i32, log: BlockId, root: BlockId) {
-    for y in 0..height {
+    for y in -THICK_TRUNK_ROOTS..height {
         for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             grower.wood(base + IVec3::new(dx, y, dz), log);
         }
@@ -333,6 +423,9 @@ fn thick_trunk(grower: &mut Grower, base: IVec3, height: i32, log: BlockId, root
     }
 }
 
+/// На сколько блоков ствол 2×2 уходит в землю.
+const THICK_TRUNK_ROOTS: i32 = 2;
+
 fn acacia(grower: &mut Grower, base: IVec3) {
     // Ствол наклонён: каждые два шага вверх — шаг вбок.
     let lean = grower.direction();
@@ -341,7 +434,7 @@ fn acacia(grower: &mut Grower, base: IVec3) {
     } else {
         IVec3::new(0, 0, lean.y)
     };
-    let height = grower.range(4, 6);
+    let height = grower.height(5, 7, 4);
     let mut pos = base;
     grower.wood(pos, BlockId::ACACIA_TRUNK);
     for y in 1..height {
@@ -363,7 +456,7 @@ fn acacia(grower: &mut Grower, base: IVec3) {
 }
 
 fn dark_oak(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(5, 7);
+    let height = grower.height(6, 9, 5);
     thick_trunk(
         grower,
         base,
@@ -371,6 +464,10 @@ fn dark_oak(grower: &mut Grower, base: IVec3) {
         BlockId::DARK_OAK_LOG,
         BlockId::DARK_OAK_TRUNK,
     );
+    // Половина тёмных дубов увита лианами.
+    if grower.range(0, 1) == 0 {
+        grower.trunk_vines(base, height, 50);
+    }
     let top = base + IVec3::new(0, height - 1, 0);
     // Короткие толстые ветви во все стороны, на них — части широкого купола.
     for index in 0..4 {
@@ -390,7 +487,7 @@ fn dark_oak(grower: &mut Grower, base: IVec3) {
 }
 
 fn jungle(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(6, 10);
+    let height = grower.height(8, 12, 6);
     let trunk = bent_trunk(grower, base, height, BlockId::JUNGLE_TRUNK);
     let top = *trunk.last().expect("ствол не пуст");
     for _ in 0..grower.range(1, 2) {
@@ -404,7 +501,7 @@ fn jungle(grower: &mut Grower, base: IVec3) {
 }
 
 fn giant_jungle(grower: &mut Grower, base: IVec3) {
-    let height = grower.range(14, 20);
+    let height = grower.height(18, 26, 16);
     thick_trunk(
         grower,
         base,
@@ -412,13 +509,14 @@ fn giant_jungle(grower: &mut Grower, base: IVec3) {
         BlockId::JUNGLE_LOG,
         BlockId::JUNGLE_TRUNK,
     );
+    grower.trunk_vines(base, height, 70);
     let top = base + IVec3::new(0, height - 1, 0);
     // Ветви из верхней половины ствола в разные стороны.
     for index in 0..grower.range(3, 5) {
         let y = grower.range(height / 2, height - 3);
         let corner = IVec3::new(index % 2, y, (index / 2) % 2);
         let direction = DIRECTIONS[(index * 3 + grower.range(0, 1)) as usize % 8];
-        let length = grower.range(2, 3);
+        let length = grower.range(2, 4);
         let end = grower.branch(base + corner, direction, length, 1, BlockId::JUNGLE_TRUNK);
         grower.crown(end + IVec3::Y, 2.4, 1.6, BlockId::JUNGLE_LEAVES);
     }
@@ -434,7 +532,7 @@ fn palm(grower: &mut Grower, base: IVec3) {
     } else {
         IVec3::new(0, 0, lean.y)
     };
-    let height = grower.range(6, 9);
+    let height = grower.height(7, 10, 6);
     let mut pos = base;
     grower.wood(pos, BlockId::JUNGLE_TRUNK);
     let mut shifts = 0;
@@ -464,24 +562,85 @@ fn palm(grower: &mut Grower, base: IVec3) {
     }
 }
 
+fn giant_spruce(grower: &mut Grower, base: IVec3) {
+    let height = grower.height(24, 32, 22);
+    thick_trunk(
+        grower,
+        base,
+        height,
+        BlockId::SPRUCE_LOG,
+        BlockId::SPRUCE_TRUNK,
+    );
+    // Макушка — тонкий ствол над углом.
+    let spire = grower.range(2, 3);
+    for y in height..height + spire {
+        grower.wood(base + IVec3::Y * y, BlockId::SPRUCE_TRUNK);
+    }
+    // Нижняя треть ствола голая, на ней — сухие сучья.
+    let bare = height / 3 + grower.range(0, 2);
+    for index in 0..grower.range(2, 4) {
+        let corner = IVec3::new(index % 2, grower.range(3, bare), (index / 2) % 2);
+        // Сук растёт наружу от своего угла ствола.
+        let outward = IVec2::new(corner.x * 2 - 1, corner.z * 2 - 1);
+        let direction = if grower.range(0, 1) == 0 {
+            IVec2::new(outward.x, 0)
+        } else {
+            IVec2::new(0, outward.y)
+        };
+        let length = grower.range(1, 2);
+        grower.branch(base + corner, direction, length, 3, BlockId::SPRUCE_BRANCH);
+    }
+    let top = base.y + height + spire;
+    let layers = height + spire - bare;
+    let spread = 4.6 + 0.6 * grower.unit();
+    conifer(grower, base, top, layers, spread, 0.5);
+}
+
+fn giant_oak(grower: &mut Grower, base: IVec3) {
+    let height = grower.height(11, 14, 9);
+    thick_trunk(grower, base, height, BlockId::OAK_LOG, BlockId::OAK_TRUNK);
+    // Каждый третий гигантский дуб увит лианами.
+    if grower.range(0, 2) == 0 {
+        grower.trunk_vines(base, height, 40);
+    }
+    // Длинные корни по земле от углов ствола.
+    for index in 0..4 {
+        let corner = IVec3::new(index % 2, 0, index / 2);
+        if grower.range(0, 2) == 0 {
+            continue;
+        }
+        let outward = IVec2::new(corner.x * 2 - 1, corner.z * 2 - 1);
+        let step = if index % 3 == 0 {
+            IVec3::new(outward.x, 0, 0)
+        } else {
+            IVec3::new(0, 0, outward.y)
+        };
+        for length in 1..=grower.range(2, 3) {
+            grower.wood(base + corner + step * length, BlockId::OAK_TRUNK);
+        }
+    }
+    // Толстые ветви из верхней половины ствола во все стороны, на каждой — своя шапка.
+    let branches = grower.range(4, 6);
+    for index in 0..branches {
+        let low = height * 2 / 5;
+        let corner = IVec3::new(index % 2, grower.range(low, height - 3), (index / 2) % 2);
+        let direction = DIRECTIONS[((index * 3 + grower.range(0, 1)) % 8) as usize];
+        let length = grower.range(3, 5);
+        let end = grower.branch(base + corner, direction, length, 2, BlockId::OAK_TRUNK);
+        let (rx, ry) = (2.3 + 0.6 * grower.unit(), 1.8 + 0.5 * grower.unit());
+        grower.crown(end + IVec3::Y, rx, ry, BlockId::OAK_LEAVES);
+    }
+    let top = base + IVec3::Y * (height - 1);
+    grower.crown(top + IVec3::new(0, 2, 0), 3.6, 2.6, BlockId::OAK_LEAVES);
+    grower.crown(top + IVec3::new(1, 2, 1), 3.6, 2.6, BlockId::OAK_LEAVES);
+}
+
 /// Все породы в ряд вдоль X через 16 блоков от `base` — для превью деревьев.
 /// Древесина поверх листвы, как при генерации.
 #[cfg(test)]
 pub fn gallery(base: IVec3) -> Vec<(IVec3, BlockId)> {
-    let kinds = [
-        TreeKind::Oak,
-        TreeKind::OldOak,
-        TreeKind::Birch,
-        TreeKind::Spruce,
-        TreeKind::Acacia,
-        TreeKind::DarkOak,
-        TreeKind::Jungle,
-        TreeKind::GiantJungle,
-        TreeKind::Palm,
-        TreeKind::Cactus,
-    ];
     let mut blocks = Vec::new();
-    for (index, kind) in kinds.into_iter().enumerate() {
+    for (index, kind) in TreeKind::ALL.into_iter().enumerate() {
         let tree = Tree {
             base: base + IVec3::X * (index as i32 * 16),
             kind,
@@ -489,6 +648,7 @@ pub fn gallery(base: IVec3) -> Vec<(IVec3, BlockId)> {
         };
         let blueprint = tree.grow();
         blocks.extend(blueprint.leaves);
+        blocks.extend(blueprint.vines);
         blocks.extend(blueprint.wood);
     }
     blocks
@@ -500,20 +660,10 @@ mod tests {
 
     #[test]
     fn trees_stay_within_reach_and_wood_is_connected() {
-        for (index, kind) in [
-            TreeKind::Oak,
-            TreeKind::OldOak,
-            TreeKind::Birch,
-            TreeKind::Spruce,
-            TreeKind::Acacia,
-            TreeKind::DarkOak,
-            TreeKind::Jungle,
-            TreeKind::GiantJungle,
-            TreeKind::Palm,
-        ]
-        .into_iter()
-        .cycle()
-        .take(200)
+        for (index, kind) in TreeKind::ALL
+            .into_iter()
+            .cycle()
+            .take(600)
         .enumerate()
         {
             let base = IVec3::new(0, 60, 0);
@@ -523,6 +673,8 @@ mod tests {
                 seed: index as u64 * 7919,
             };
             let blueprint = tree.grow();
+            // Ствол 2×2 уходит в землю — эти брёвна стоят на земле.
+            let grounded = |pos: IVec3| pos.y <= base.y;
             for (pos, _) in blueprint.wood.iter().chain(&blueprint.leaves) {
                 let offset = *pos - base;
                 assert!(
@@ -534,7 +686,7 @@ mod tests {
             let wood: std::collections::HashSet<IVec3> =
                 blueprint.wood.iter().map(|(pos, _)| *pos).collect();
             for &(pos, block) in &blueprint.wood {
-                let grounded = pos.y == base.y;
+                let grounded = grounded(pos);
                 let neighbors = [
                     IVec3::X,
                     IVec3::NEG_X,
@@ -549,6 +701,12 @@ mod tests {
                     grounded || neighbors,
                     "{kind:?}: {block:?} в {pos} висит в воздухе"
                 );
+            }
+            // Лиана держится за бревно за своей спиной.
+            for &(pos, vine) in &blueprint.vines {
+                let facing: Facing = vine.get().expect("у лианы есть сторона");
+                let wall = pos - IVec3::from(facing.face().normal());
+                assert!(wood.contains(&wall), "{kind:?}: лиана в {pos} без ствола");
             }
         }
     }

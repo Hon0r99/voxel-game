@@ -272,11 +272,23 @@ pub enum TextureId {
     RawDuck,
     CookedDuck,
     GlowMark,
+    // Старая тайга, лианы и подземные биомы.
+    MossBlock,
+    Vine,
+    CaveVine,
+    CaveVineBerries,
+    GlowBerries,
+    DripstoneBlock,
+    Stalagmite,
+    Stalactite,
+    Calcite,
+    AmethystBlock,
+    AmethystCluster,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 191] = [
+    pub const ALL: [TextureId; 202] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -468,6 +480,17 @@ impl TextureId {
         TextureId::RawDuck,
         TextureId::CookedDuck,
         TextureId::GlowMark,
+        TextureId::MossBlock,
+        TextureId::Vine,
+        TextureId::CaveVine,
+        TextureId::CaveVineBerries,
+        TextureId::GlowBerries,
+        TextureId::DripstoneBlock,
+        TextureId::Stalagmite,
+        TextureId::Stalactite,
+        TextureId::Calcite,
+        TextureId::AmethystBlock,
+        TextureId::AmethystCluster,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -497,7 +520,7 @@ impl TextureId {
         match self {
             GrassTop | Clover | TallGrass | Fern => Tint::Whole,
             GrassSide => Tint::Masked,
-            Leaves | JungleLeaves | DarkOakLeaves => Tint::Foliage,
+            Leaves | JungleLeaves | DarkOakLeaves | Vine => Tint::Foliage,
             Water => Tint::Water,
             _ => Tint::None,
         }
@@ -549,6 +572,12 @@ impl TextureId {
                 | BerryBush
                 | BerryBushRipe
                 | GlowMark
+                | Vine
+                | CaveVine
+                | CaveVineBerries
+                | Stalagmite
+                | Stalactite
+                | AmethystCluster
         )
     }
 }
@@ -729,6 +758,21 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     PUDDLE = 194,
     /// Светящаяся метка: комочек на полу — отметить путь в шахте.
     GLOW_MARK = 195,
+    /// Мох: подстилка старой тайги и живых пещер.
+    MOSS_BLOCK = 196,
+    /// Лиана лицом на север (на стене с юга), по ней лазят; остальные стороны — `BlockId::vine`.
+    VINE = 197,
+    /// Пещерная лиана свисает с потолка; с ягодами — светится.
+    CAVE_VINE = 201,
+    CAVE_VINE_BERRIES = 202,
+    DRIPSTONE_BLOCK = 203,
+    /// Сталагмит растёт с пола; `STALACTITE` (`Hanging(true)`) свисает с потолка.
+    STALAGMITE = 204,
+    STALACTITE = 205,
+    CALCITE = 206,
+    AMETHYST_BLOCK = 207,
+    /// Друза аметиста — кристаллы в жеоде, слабо светятся.
+    AMETHYST_CLUSTER = 208,
 });
 
 impl BlockId {
@@ -792,6 +836,11 @@ impl BlockId {
     /// Лестница лицом в сторону `facing` (стена — с противоположной стороны).
     pub fn ladder(facing: Facing) -> Self {
         Self::LADDER.with(facing)
+    }
+
+    /// Лиана лицом в сторону `facing` (держится за стену с противоположной стороны).
+    pub fn vine(facing: Facing) -> Self {
+        Self::VINE.with(facing)
     }
 
     /// Половина двери: `upper` — верхняя, `facing` — куда смотрел игрок, ставя её.
@@ -895,7 +944,9 @@ impl BlockId {
             return self.with(Facing::from_direction(forward.x, forward.z));
         }
         match self {
-            BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
+            BlockId::LANTERN | BlockId::STALAGMITE if normal == glam::IVec3::NEG_Y => {
+                self.with(Hanging(true))
+            }
             BlockId::TRAPDOOR => {
                 BlockId::trapdoor(Facing::from_direction(forward.x, forward.z), false)
             }
@@ -1319,6 +1370,12 @@ const LADDER_FAMILY: BlockFamily = BlockFamily {
     props: &[(Prop::Facing, 4)],
     states: &LADDER_STATES,
 };
+const VINE_STATES: [BlockId; 4] = consecutive(197);
+const VINE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::VINE,
+    props: &[(Prop::Facing, 4)],
+    states: &VINE_STATES,
+};
 const DOOR_STATES: [BlockId; 16] = consecutive(106);
 const DOOR_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::DOOR,
@@ -1357,6 +1414,11 @@ const LANTERN_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::LANTERN,
     props: &[(Prop::Hanging, 2)],
     states: &[BlockId::LANTERN, BlockId::LANTERN_HANGING],
+};
+const DRIPSTONE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::STALAGMITE,
+    props: &[(Prop::Hanging, 2)],
+    states: &[BlockId::STALAGMITE, BlockId::STALACTITE],
 };
 /// Уровней в семействе жидкости — у всех одинаково; лава доходит только до `LiquidDef::reach`.
 pub const LIQUID_LEVELS: u8 = 8;
@@ -1448,7 +1510,7 @@ pub struct BuildingForms {
 
 /// Первый ID форм строительных материалов (= число строк `BASE_BLOCKS`): новые полублоки,
 /// затем брусья, затем ступеньки.
-pub const FIRST_FORM: u16 = 196;
+pub const FIRST_FORM: u16 = 209;
 /// Полублоков, добавленных вместе с формами (у камня, булыжника, досок, песчаника и
 /// кирпича они были раньше).
 pub const NEW_SLABS: usize = 7;
@@ -2098,6 +2160,57 @@ impl BlockDef {
         def
     }
 
+    /// Лиана на стене: пластина, как лестница (по ней лазят), сквозь неё проходят.
+    const fn vine(facing: Facing) -> Self {
+        let mut def = Self::uniform("Лиана", TextureId::Vine)
+            .of(Material::Plant, by_hand(0.2))
+            .family(&VINE_FAMILY);
+        def.shape = BlockShape::Ladder { facing };
+        def.opaque = false;
+        def.solid = false;
+        def.light_filter = 0;
+        def
+    }
+
+    /// Пещерная лиана: свисающий «крестик»; с ягодами — светится и роняет ягоды.
+    const fn cave_vine(berries: bool) -> Self {
+        let def = if berries {
+            Self::plant("Пещерная лиана с ягодами", TextureId::CaveVineBerries)
+                .drops(Loot::items(ItemId::GLOW_BERRIES, 1, 2))
+        } else {
+            Self::plant("Пещерная лиана", TextureId::CaveVine).drops(Loot::Nothing)
+        };
+        let mut def = def;
+        def.waves = false;
+        if berries {
+            def.light_emission = CAVE_BERRY_LIGHT;
+        }
+        def
+    }
+
+    /// Натёчный шип: сталагмит на полу, сталактит под потолком — один предмет.
+    const fn dripstone(hanging: bool) -> Self {
+        let (name, texture) = if hanging {
+            ("Сталактит", TextureId::Stalactite)
+        } else {
+            ("Сталагмит", TextureId::Stalagmite)
+        };
+        let mut def = Self::plant(name, texture)
+            .of(Material::Stone, pickaxe_optional(0.8))
+            .family(&DRIPSTONE_FAMILY);
+        def.waves = false;
+        def
+    }
+
+    /// Друза аметиста: кристаллы-«крестик», слабо светятся.
+    const fn amethyst_cluster() -> Self {
+        let mut def = Self::plant("Друза аметиста", TextureId::AmethystCluster)
+            .of(Material::Glass, pickaxe_optional(1.0));
+        def.waves = false;
+        def.light_emission = AMETHYST_LIGHT;
+        def
+    }
+
     /// Лужа: слой воды 1/16 на земле — рисуется с водой, сквозь неё ходят, установка блока
     /// её вытесняет; не жидкость (не течёт).
     const fn puddle() -> Self {
@@ -2722,6 +2835,19 @@ const BASE_BLOCKS: [BlockDef; FIRST_FORM as usize] = [
         .surface(1.0, ROAD_SPEED),
     BlockDef::puddle(),
     BlockDef::glow_mark(),
+    BlockDef::uniform("Мох", TextureId::MossBlock).of(Material::Grass, MINE_GRASS),
+    BlockDef::vine(Facing::North),
+    BlockDef::vine(Facing::South),
+    BlockDef::vine(Facing::West),
+    BlockDef::vine(Facing::East),
+    BlockDef::cave_vine(false),
+    BlockDef::cave_vine(true),
+    BlockDef::uniform("Натёчный камень", TextureId::DripstoneBlock).of(Material::Stone, MINE_STONE),
+    BlockDef::dripstone(false),
+    BlockDef::dripstone(true),
+    BlockDef::uniform("Кальцит", TextureId::Calcite).of(Material::Stone, MINE_STONE),
+    BlockDef::uniform("Аметист", TextureId::AmethystBlock).of(Material::Glass, MINE_STONE),
+    BlockDef::amethyst_cluster(),
 ];
 
 static BLOCKS: [BlockDef; BLOCK_COUNT] = with_building_forms();
@@ -2747,6 +2873,9 @@ const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {
 /// Светящаяся метка — комочек посреди клетки; светит так.
 const GLOW_MARK_PARTS: [Cuboid; 1] = [part([6, 0, 6], [10, 3, 10])];
 const GLOW_MARK_LIGHT: u8 = 10;
+/// Ягоды пещерной лианы светят почти как факел — живые пещеры видны без света.
+const CAVE_BERRY_LIGHT: u8 = 14;
+const AMETHYST_LIGHT: u8 = 5;
 const PEBBLE_PARTS: [Cuboid; 3] = [
     part([3, 0, 4], [7, 2, 8]),
     part([9, 0, 9], [12, 1, 13]),
@@ -2850,7 +2979,7 @@ mod tests {
                 BlockShape::Trapdoor { facing, open } => {
                     assert_eq!(block.trapdoor_part(), Some((facing, open)))
                 }
-                BlockShape::Ladder { facing } => assert_eq!(block, BlockId::ladder(facing)),
+                BlockShape::Ladder { facing } => assert_eq!(block, block.base().with(facing)),
                 BlockShape::Layer { height } => {
                     assert_eq!(block, BlockId::snow_layer(height / 2))
                 }

@@ -43,6 +43,8 @@ pub enum Biome {
     Jungle,
     Swamp,
     Taiga,
+    /// Старая тайга: гигантские ели, подзол и мох.
+    OldGrowthTaiga,
     SnowyTaiga,
     SnowyPlains,
     Savanna,
@@ -77,6 +79,7 @@ impl Biome {
             Biome::Jungle => "джунгли",
             Biome::Swamp => "болото",
             Biome::Taiga => "тайга",
+            Biome::OldGrowthTaiga => "старая тайга",
             Biome::SnowyTaiga => "снежная тайга",
             Biome::SnowyPlains => "снежная равнина",
             Biome::Savanna => "саванна",
@@ -126,6 +129,7 @@ impl Biome {
             Biome::Swamp => ([0.78, 0.86, 0.72], 0.4),
             Biome::Jungle => ([0.86, 1.0, 0.86], 0.6),
             Biome::DarkForest => ([0.82, 0.9, 0.82], 0.55),
+            Biome::OldGrowthTaiga => ([0.86, 0.94, 0.92], 0.6),
             Biome::Desert | Biome::Badlands => ([1.12, 1.02, 0.85], 0.8),
             Biome::Savanna => ([1.08, 1.02, 0.9], 0.9),
             Biome::Volcanic => ([0.9, 0.86, 0.84], 0.55),
@@ -154,7 +158,8 @@ impl Biome {
             | Biome::DarkForest
             | Biome::Jungle
             | Biome::Swamp
-            | Biome::Taiga => Soundscape::Forest,
+            | Biome::Taiga
+            | Biome::OldGrowthTaiga => Soundscape::Forest,
             Biome::Plains | Biome::FlowerMeadow | Biome::Savanna | Biome::AlpineMeadow => {
                 Soundscape::Meadow
             }
@@ -221,6 +226,8 @@ pub(super) enum Surface {
     DryGrass,
     /// Хвойная подстилка вперемешку с травой.
     Podzol,
+    /// Подстилка старой тайги: подзол, мох и трава пятнами.
+    ForestFloor,
     /// Снег поверх земли.
     Snowy,
     /// Снег поверх песка.
@@ -251,7 +258,11 @@ impl Surface {
     pub(super) fn is_soil(self) -> bool {
         matches!(
             self,
-            Surface::Grass | Surface::DryGrass | Surface::Podzol | Surface::Snowy
+            Surface::Grass
+                | Surface::DryGrass
+                | Surface::Podzol
+                | Surface::ForestFloor
+                | Surface::Snowy
         )
     }
 }
@@ -388,7 +399,13 @@ impl TerrainGenerator {
             };
         }
         if temperature < -0.18 {
-            return Biome::Taiga;
+            // Старая тайга — массивами среди обычной, где посырее.
+            let old_growth = self.forests.fbm2(fx / 500.0 - 40.0, fz / 500.0 + 73.0, 2);
+            return if old_growth > 0.05 && humidity > -0.1 {
+                Biome::OldGrowthTaiga
+            } else {
+                Biome::Taiga
+            };
         }
         if temperature > 0.22 && humidity < 0.15 {
             return Biome::Savanna;
@@ -466,6 +483,7 @@ impl TerrainGenerator {
         match biome {
             Biome::Savanna => Surface::DryGrass,
             Biome::Taiga => Surface::Podzol,
+            Biome::OldGrowthTaiga => Surface::ForestFloor,
             Biome::SnowyTaiga | Biome::SnowyPlains => Surface::Snowy,
             _ => Surface::Grass,
         }
@@ -503,8 +521,22 @@ impl TerrainGenerator {
                     BlockId::GRASS
                 }
             }
+            Surface::ForestFloor if depth == 0 => {
+                let spots = spots();
+                if spots > 0.3 {
+                    BlockId::MOSS_BLOCK
+                } else if spots > -0.25 {
+                    BlockId::PODZOL
+                } else {
+                    BlockId::GRASS
+                }
+            }
             Surface::Snowy | Surface::SnowySand | Surface::Snow if depth == 0 => BlockId::SNOW,
-            Surface::Grass | Surface::DryGrass | Surface::Podzol | Surface::Snowy => BlockId::DIRT,
+            Surface::Grass
+            | Surface::DryGrass
+            | Surface::Podzol
+            | Surface::ForestFloor
+            | Surface::Snowy => BlockId::DIRT,
             Surface::Sand | Surface::Desert | Surface::SnowySand => BlockId::SAND,
             Surface::Seabed | Surface::Riverbed => {
                 let spots = spots();

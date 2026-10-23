@@ -266,13 +266,15 @@ impl DebugView {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
-const EMISSIVE_TEXTURES: [TextureId; 6] = [
+const EMISSIVE_TEXTURES: [TextureId; 8] = [
     TextureId::Lava,
     TextureId::Torch,
     TextureId::FurnaceFrontLit,
     TextureId::CampfireFlame,
     TextureId::Lantern,
     TextureId::GlowMark,
+    TextureId::CaveVineBerries,
+    TextureId::AmethystCluster,
 ];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени

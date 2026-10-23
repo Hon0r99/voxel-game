@@ -259,6 +259,16 @@ fn source(texture: TextureId) -> Option<Source> {
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
         | IronLeggings | IronBoots | DiamondHelmet | DiamondChestplate | DiamondLeggings
         | DiamondBoots => None,
+        // Мха, лиан, натёчного камня и аметиста в паке нет: блоки — тонированные текстуры
+        // пака, лианы с ягодами, шипы и друзы — процедурные спрайты.
+        MossBlock => tinted("grass_top.png", [0.95, 1.05, 0.55]),
+        Vine => tinted("leaves.png", [0.85, 1.1, 0.75]),
+        DripstoneBlock => tinted("stone.png", [1.1, 0.9, 0.72]),
+        Calcite => tinted("stone.png", [1.65, 1.62, 1.55]),
+        AmethystBlock => tinted("stone.png", [1.15, 0.8, 1.55]),
+        CaveVine | CaveVineBerries | GlowBerries | Stalagmite | Stalactite | AmethystCluster => {
+            None
+        }
     }
 }
 

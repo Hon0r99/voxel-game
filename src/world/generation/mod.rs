@@ -294,7 +294,9 @@ impl TerrainGenerator {
             Biome::DarkForest => Some(BlockId::DARK_OAK_LEAVES),
             Biome::Jungle => Some(BlockId::JUNGLE_LEAVES),
             Biome::BirchForest => Some(BlockId::BIRCH_LEAVES),
-            Biome::Taiga | Biome::SnowyTaiga => Some(BlockId::SPRUCE_LEAVES),
+            Biome::Taiga | Biome::OldGrowthTaiga | Biome::SnowyTaiga => {
+                Some(BlockId::SPRUCE_LEAVES)
+            }
             _ => None,
         };
         SurfaceSample {
