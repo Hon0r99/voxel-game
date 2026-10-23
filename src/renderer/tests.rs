@@ -858,6 +858,52 @@ fn structures_preview() {
     println!("постройки: {}", path.display());
 }
 
+/// Лист кадров анимаций мобов в `target/animation-preview.png`: строки — виды (последняя —
+/// детёныш свиньи), столбцы — `mob_models::SHEET_COLUMNS` (покой, шаг, бег, моргание, удар,
+/// действие, прыжок). Смотреть глазами при изменении анимаций.
+/// Запуск: `cargo test animation_preview -- --ignored`.
+#[test]
+#[ignore]
+fn animation_preview() {
+    use crate::simulation::mobs::MobKind;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 1280);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    renderer.set_fog_range(500.0, 1000.0);
+    let rows: Vec<(MobKind, bool)> = MobKind::ALL
+        .into_iter()
+        .map(|kind| (kind, false))
+        .chain([(MobKind::Pig, true)])
+        .collect();
+    let spacing = 2.4;
+    let mut boxes = Vec::new();
+    for (row, &(kind, baby)) in rows.iter().enumerate() {
+        for (column, (mut view, shape)) in crate::mob_models::sheet(kind, baby).into_iter().enumerate() {
+            view.position = Vec3::new(column as f32 * spacing, -(row as f32) * spacing, 0.0);
+            // Три четверти: лицом к камере и чуть вправо.
+            view.yaw = std::f32::consts::PI - 0.9;
+            crate::mob_models::mob_boxes(&view, shape, 1.0, &mut boxes);
+        }
+    }
+    renderer.set_models(boxes);
+    let columns = crate::mob_models::SHEET_COLUMNS.len() as f32;
+    let center = Vec3::new(
+        (columns - 1.0) * spacing * 0.5,
+        -(rows.len() as f32 - 1.0) * spacing * 0.5 + 1.2,
+        0.0,
+    );
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 3.0, 15.0), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+}
+
 /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
 /// рендерером в `target/world-preview.png`. Запуск: `cargo test world_preview -- --ignored`.
 #[test]
@@ -1029,11 +1075,16 @@ fn world_preview() {
         let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
         mob.yaw = -2.0;
         mob.walk_phase = 0.6;
-        // Овца и корова на месте пасутся (голова опущена), остальные смотрят вперёд.
+        // Мобы пять секунд стоят: дышат, оглядываются, начинают действия на месте.
         let view = mob.view();
         let mut animator = crate::mob_models::MobAnimator::new(&view);
         for frame in 0..300 {
-            animator.update(&view, 2.0 + frame as f32 / 60.0, 1.0 / 60.0);
+            let around = crate::mob_models::Around {
+                time: 2.0 + frame as f32 / 60.0,
+                distance: 7.0,
+                ..Default::default()
+            };
+            animator.update(&view, &around, 1.0 / 60.0);
         }
         crate::mob_models::mob_boxes(&view, animator.shape(), 1.0, &mut boxes);
     }

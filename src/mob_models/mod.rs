@@ -1,10 +1,14 @@
 //! Как выглядят мобы и другие игроки: риг из костей с коробками на каждого вида
-//! (`rig`, `mobs`, `player`) и поза костей по состоянию из снимка.
+//! (`rig`, `mobs`, `player`) и поза костей (`Shape`) — её у мобов слоями складывает
+//! `animator` (с действиями на месте из `actions`).
 
+mod actions;
 mod animator;
 mod mobs;
 mod player;
 mod rig;
+
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::{Mat4, Vec3};
 
@@ -14,25 +18,22 @@ use crate::{
     renderer::{ItemDraw, ItemShape, ModelBox},
     simulation::mobs::MobKind,
 };
-pub use animator::MobAnimator;
+use actions::Action;
+pub use animator::{ANIM_DETAIL_RANGE, Around, MobAnimator};
+#[cfg(test)]
+pub use animator::{SHEET_COLUMNS, sheet};
 use rig::{BoneTransform, MAX_BONES, Pose, RIGHT_ARM, Role};
 
-/// Что делает голова моба на месте, когда опущена.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Graze {
-    /// Пасётся: голова к траве.
-    Grass,
-    /// Роется: голова ниже и покачивается.
-    Root,
-    /// Не опускает голову.
-    Never,
-}
-
-/// Модель вида: кости, коробки на них, как пасётся.
+/// Модель вида: кости, коробки на них и повадки — какие действия на месте, отмахивается ли
+/// хвостом от мух, ложится ли после долгого покоя, переваливается ли на ходу, покачивается ли.
 struct MobModel {
     bones: &'static [rig::Bone],
     boxes: &'static [rig::BoneBox],
-    graze: Graze,
+    actions: &'static [Action],
+    swish: bool,
+    lies_down: bool,
+    waddle: bool,
+    shambles: bool,
 }
 
 /// Модели видов по порядку `MobKind` (как `MOBS` в `simulation::mobs`).
@@ -40,37 +41,65 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
     MobModel {
         bones: &mobs::PIG_BONES,
         boxes: &mobs::PIG_BOXES,
-        graze: Graze::Root,
+        actions: &[Action::Root, Action::Root, Action::Shake],
+        swish: true,
+        lies_down: false,
+        waddle: false,
+        shambles: false,
     },
     MobModel {
         bones: &mobs::SHEEP_BONES,
         boxes: &mobs::SHEEP_BOXES,
-        graze: Graze::Grass,
+        actions: &[Action::Graze, Action::Graze, Action::Shift],
+        swish: false,
+        lies_down: false,
+        waddle: false,
+        shambles: false,
     },
     MobModel {
         bones: &mobs::COW_BONES,
         boxes: &mobs::COW_BOXES,
-        graze: Graze::Grass,
+        actions: &[Action::Graze, Action::Graze, Action::Shift],
+        swish: true,
+        lies_down: true,
+        waddle: false,
+        shambles: false,
     },
     MobModel {
         bones: &mobs::ZOMBIE_BONES,
         boxes: &mobs::ZOMBIE_BOXES,
-        graze: Graze::Never,
+        actions: &[Action::HeadTilt],
+        swish: false,
+        lies_down: false,
+        waddle: false,
+        shambles: true,
     },
     MobModel {
         bones: &mobs::DEER_BONES,
         boxes: &mobs::DEER_BOXES,
-        graze: Graze::Grass,
+        actions: &[Action::Graze, Action::Alert, Action::Alert],
+        swish: false,
+        lies_down: false,
+        waddle: false,
+        shambles: false,
     },
     MobModel {
         bones: &mobs::GOAT_BONES,
         boxes: &mobs::GOAT_BOXES,
-        graze: Graze::Grass,
+        actions: &[Action::Graze, Action::HeadShake, Action::Butt],
+        swish: false,
+        lies_down: false,
+        waddle: false,
+        shambles: false,
     },
     MobModel {
         bones: &mobs::DUCK_BONES,
         boxes: &mobs::DUCK_BOXES,
-        graze: Graze::Root,
+        actions: &[Action::Peck, Action::Peck, Action::Preen],
+        swish: false,
+        lies_down: false,
+        waddle: true,
+        shambles: false,
     },
 ];
 
@@ -78,33 +107,116 @@ fn model(kind: MobKind) -> &'static MobModel {
     &MODELS[kind as usize]
 }
 
-/// Что задаёт позу: фаза и размах шага, голова, правая рука.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Поза модели: что слои анимации задали костям по ролям. Углы в радианах.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     walk_phase: f32,
-    /// Размах шага ног, радианы (`animator::STRIDE` — обычный шаг, 0 — ноги в покое).
+    /// Размах шага ног (`animator::STRIDE` — обычный шаг, 0 — ноги в покое) и доля галопа:
+    /// задние ноги толкаются парой.
     stride: f32,
-    /// Наклон головы (вниз — меньше нуля) и поворот относительно тела, радианы.
-    head_pitch: f32,
-    head_yaw: f32,
-    /// Поворот правой руки вперёд сверх качания (предмет, замах), радианы.
+    gallop: f32,
+    /// Отставание тела от поворота `yaw` (голова смотрит по `yaw`).
+    yaw_lag: f32,
+    /// Тело: наклон (нос вверх — больше нуля), —, крен; сдвиг; масштаб дыхания.
+    body_rotation: Vec3,
+    body_offset: Vec3,
+    body_scale: f32,
+    /// Голова относительно тела: наклон (вверх — больше нуля), поворот по `yaw`, крен.
+    head_rotation: Vec3,
+    head_scale: f32,
+    /// Ноги поджаты в прыжке; подогнуты (лёг); приподняты (по порядку `Gesture::legs`).
+    tuck: f32,
+    fold: f32,
+    legs: [f32; 4],
+    /// Хвост: поднят, виляет.
+    tail: Vec3,
+    /// Уши (левое, правое): вперёд, тянутся вбок, взмах вверх.
+    ears: [Vec3; 2],
+    /// Веки: 0 — открыты, 1 — закрыты.
+    lids: f32,
+    /// Крылья в стороны.
+    wings: f32,
+    /// Правая рука игрока вперёд сверх качания (предмет, замах); покачивание рук зомби.
     arm_raise: f32,
+    arm_sway: f32,
+}
+
+impl Shape {
+    pub const REST: Self = Self {
+        walk_phase: 0.0,
+        stride: 0.0,
+        gallop: 0.0,
+        yaw_lag: 0.0,
+        body_rotation: Vec3::ZERO,
+        body_offset: Vec3::ZERO,
+        body_scale: 1.0,
+        head_rotation: Vec3::ZERO,
+        head_scale: 1.0,
+        tuck: 0.0,
+        fold: 0.0,
+        legs: [0.0; 4],
+        tail: Vec3::ZERO,
+        ears: [Vec3::ZERO; 2],
+        lids: 0.0,
+        wings: 0.0,
+        arm_raise: 0.0,
+        arm_sway: 0.0,
+    };
 }
 
 /// Поза костей по их ролям.
-fn pose(bones: &[rig::Bone], motion: Shape) -> Pose {
-    let stride = motion.walk_phase.sin() * motion.stride;
+fn pose(bones: &[rig::Bone], shape: Shape) -> Pose {
+    let swing = shape.walk_phase.sin() * shape.stride;
     let mut pose = [BoneTransform::REST; MAX_BONES];
     for (transform, bone) in pose.iter_mut().zip(bones) {
-        transform.rotation = match bone.role {
-            Role::Body | Role::Fixed => Vec3::ZERO,
-            Role::Head => Vec3::new(motion.head_pitch, -motion.head_yaw, 0.0),
-            Role::Leg(phase) | Role::SwingArm(phase) => Vec3::X * stride * phase,
-            Role::ReachArm(phase) => {
-                Vec3::X * (std::f32::consts::FRAC_PI_2 + stride * phase * 0.15)
+        match bone.role {
+            Role::Body => {
+                transform.rotation = shape.body_rotation;
+                transform.offset = shape.body_offset;
+                transform.scale = Vec3::new(shape.body_scale, shape.body_scale, 1.0);
             }
-            Role::RightArm => Vec3::X * (stride * 0.8 + motion.arm_raise),
-        };
+            Role::Head => {
+                let r = shape.head_rotation;
+                transform.rotation = Vec3::new(r.x, -r.y, r.z);
+                transform.scale = Vec3::splat(shape.head_scale);
+            }
+            Role::Leg { side, hind } => {
+                // Передняя левая шагает вместе с задней правой; на бегу задние — парой.
+                let sign = if hind { side } else { -side };
+                let walk = if sign > 0.0 { 0.0 } else { PI };
+                let phase = if hind {
+                    walk + (animator::gallop_phase(side) - walk) * shape.gallop
+                } else {
+                    walk
+                };
+                let slot = usize::from(hind) * 2 + usize::from(side > 0.0);
+                // Вперёд — больше нуля: передние поджимаются и приподнимаются вперёд, задние —
+                // назад; подогнутые (лёг) — под тело.
+                let front = if hind { -1.0 } else { 1.0 };
+                transform.rotation.x = shape.stride * (shape.walk_phase + phase).sin()
+                    + front * (0.6 * shape.tuck + shape.legs[slot])
+                    - front * 1.4 * shape.fold;
+            }
+            Role::ReachArm(phase) => {
+                transform.rotation.x =
+                    FRAC_PI_2 + swing * phase * 0.15 + shape.arm_sway * phase;
+            }
+            Role::SwingArm(phase) => transform.rotation.x = swing * phase,
+            Role::RightArm => transform.rotation.x = swing * 0.8 + shape.arm_raise,
+            Role::Tail { hanging } => {
+                transform.rotation = if hanging {
+                    Vec3::new(-shape.tail.x, 0.0, shape.tail.y)
+                } else {
+                    Vec3::new(-shape.tail.x, shape.tail.y, 0.0)
+                };
+            }
+            Role::Ear(side) => {
+                let ear = shape.ears[usize::from(side > 0.0)];
+                transform.rotation = Vec3::new(-ear.x, ear.y, ear.z * side);
+            }
+            Role::Lids => transform.scale = Vec3::new(1.0, shape.lids, 1.0),
+            Role::Wing(side) => transform.rotation.z = shape.wings * side,
+        }
     }
     pose
 }
@@ -126,41 +238,16 @@ fn death_fall(death: f32) -> f32 {
     (death / FALL_TIME).clamp(0.0, 1.0).sqrt() * std::f32::consts::FRAC_PI_2
 }
 
-/// Голова моба на месте (наклон, поворот): оглядывается; овца и корова пасутся, свинья
-/// роется — каждые ~10 с на 2–3 с, со своей фазой по `id`. На ходу — смотрит вперёд.
-/// `time` — часы клиента, `still` — сколько секунд моб не идёт.
-fn idle_head(kind: MobKind, id: u32, time: f32, still: f32) -> (f32, f32) {
-    // Плавно входит в покой за секунду.
-    let calm = (still - 0.5).clamp(0.0, 1.0);
-    if calm == 0.0 {
-        return (0.0, 0.0);
-    }
-    let phase = (id % 97) as f32 * 0.61;
-    let t = time + phase * 10.0;
-    let look = 0.45 * (t * 0.37).sin() * (t * 0.13 + phase).sin();
-    // Доля цикла 10 с, в которой голова опущена (с плавными краями).
-    let cycle = (t / 10.0).fract();
-    let down = smooth_window(cycle, 0.6, 0.9);
-    let pitch = match model(kind).graze {
-        Graze::Grass => -0.85 * down,
-        Graze::Root => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
-        Graze::Never => 0.0,
-    };
-    (pitch * calm, look * (1.0 - down) * calm)
-}
-
-/// 0 вне `[start, end]`, 1 внутри, плавные края по 0.05 доли.
-fn smooth_window(x: f32, start: f32, end: f32) -> f32 {
-    let rise = ((x - start) / 0.05).clamp(0.0, 1.0);
-    let fall = ((end - x) / 0.05).clamp(0.0, 1.0);
-    rise.min(fall)
-}
-
 /// Параллелепипеды моба в мире с освещением `brightness` в позе `shape` (её ведёт
 /// `MobAnimator`).
 pub fn mob_boxes(mob: &MobView, shape: Shape, brightness: f32, out: &mut Vec<ModelBox>) {
     let MobModel { bones, boxes, .. } = model(mob.kind);
-    let root = placement(mob.position, mob.yaw, death_fall(mob.death), mob.scale());
+    let root = placement(
+        mob.position,
+        mob.yaw + shape.yaw_lag,
+        death_fall(mob.death),
+        mob.scale(),
+    );
     let matrices = rig::bone_matrices(bones, &pose(bones, shape), root);
     // Погибший весь красный, пока не исчезнет.
     let hurt = if mob.death > 0.0 {
@@ -178,9 +265,9 @@ fn player_matrices(player: &PlayerView, swing: Option<f32>) -> [Mat4; MAX_BONES]
     let motion = Shape {
         walk_phase: player.walk_phase,
         stride: animator::STRIDE,
-        head_pitch: player.pitch,
-        head_yaw: 0.0,
+        head_rotation: Vec3::X * player.pitch,
         arm_raise: holding + swing,
+        ..Shape::REST
     };
     let bones = &player::PLAYER_BONES;
     let root = placement(player.position, player.yaw, 0.0, 1.0);
@@ -239,18 +326,6 @@ mod tests {
         assert_eq!(death_fall(10.0), std::f32::consts::FRAC_PI_2);
     }
 
-    /// На ходу голова прямо; на месте овца иногда опускает голову пастись, зомби — никогда.
-    #[test]
-    fn idle_heads_graze_only_when_standing() {
-        assert_eq!(idle_head(MobKind::Sheep, 4, 3.0, 0.0), (0.0, 0.0));
-        let grazes =
-            (0..200).any(|step| idle_head(MobKind::Sheep, 4, step as f32 * 0.1, 10.0).0 < -0.5);
-        assert!(grazes);
-        let zombie_grazes =
-            (0..200).any(|step| idle_head(MobKind::Zombie, 4, step as f32 * 0.1, 10.0).0 != 0.0);
-        assert!(!zombie_grazes);
-    }
-
     /// Кости в каждом риге: родитель раньше ребёнка, коробки — на существующих костях.
     #[test]
     fn rigs_are_ordered() {
@@ -269,3 +344,4 @@ mod tests {
         }
     }
 }
+

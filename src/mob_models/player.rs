@@ -1,8 +1,8 @@
 //! Риг другого игрока: человечек ростом 1.8 и надетая броня на его костях.
 
-use super::mobs::EYE;
+use super::mobs::{EYE, lid};
 use super::rig::{
-    BODY, Bone, BoneBox, HEAD, LEFT_ARM, LEFT_LEG, RIGHT_ARM, RIGHT_LEG, Role, bone, part, root,
+    BODY, Bone, BoneBox, HEAD, HUMAN_LIDS, LEFT_ARM, LEFT_LEG, RIGHT_ARM, RIGHT_LEG, Role, bone, part, root,
 };
 use crate::{
     items::{ArmorSlot, ItemKind},
@@ -28,19 +28,20 @@ const HIP: f32 = 0.68;
 const SHOULDER: f32 = 1.33;
 
 /// Голова смотрит за взглядом, левая рука качается навстречу ногам, правая держит предмет.
-pub const PLAYER_BONES: [Bone; 6] = [
+pub const PLAYER_BONES: [Bone; 7] = [
     root([0.0, 1.0, 0.0]),
     bone(NECK, BODY, Role::Head),
-    bone([-0.115, HIP, 0.0], BODY, Role::Leg(1.0)),
-    bone([0.115, HIP, 0.0], BODY, Role::Leg(-1.0)),
+    bone([-0.115, HIP, 0.0], BODY, Role::Leg { side: -1.0, hind: false }),
+    bone([0.115, HIP, 0.0], BODY, Role::Leg { side: 1.0, hind: false }),
     bone([-0.34, SHOULDER, 0.0], BODY, Role::SwingArm(-0.8)),
     bone([0.34, SHOULDER, 0.0], BODY, Role::RightArm),
+    bone([0.0, 1.63, -0.235], HEAD, Role::Lids),
 ];
 
 /// Правая рука: центр и размер — от них кисть с предметом (`player_item`).
 pub const RIGHT_ARM_BOX: ([f32; 3], [f32; 3]) = ([0.34, 1.0, 0.0], [0.2, 0.66, 0.2]);
 
-pub fn player_parts(shirt: [u8; 3]) -> [BoneBox; 9] {
+pub fn player_parts(shirt: [u8; 3]) -> [BoneBox; 11] {
     let (arm_center, arm_size) = RIGHT_ARM_BOX;
     [
         part(HEAD, [0.0, 1.56, 0.0], [0.46, 0.46, 0.46], FACE),
@@ -52,6 +53,8 @@ pub fn player_parts(shirt: [u8; 3]) -> [BoneBox; 9] {
         part(RIGHT_LEG, [0.115, 0.34, 0.0], [0.22, 0.68, 0.22], JEANS),
         part(LEFT_ARM, [-0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt),
         part(RIGHT_ARM, arm_center, arm_size, shirt),
+        lid(HUMAN_LIDS, [-0.1, 1.6, -0.235], [0.08, 0.06, 0.02], FACE),
+        lid(HUMAN_LIDS, [0.1, 1.6, -0.235], [0.08, 0.06, 0.02], FACE),
     ]
 }
 

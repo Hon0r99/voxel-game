@@ -19,13 +19,21 @@ pub const BACK_LEFT: usize = 4;
 pub const BACK_RIGHT: usize = 5;
 pub const TAIL: usize = 6;
 
+/// Веки и уши четвероногих — на голове.
+pub const QUAD_LIDS: usize = 7;
+pub const LEFT_EAR: usize = 8;
+pub const RIGHT_EAR: usize = 9;
+
 /// Кости человечков (игрок, зомби) и утки: ноги и руки (крылья) на теле.
 pub const LEFT_LEG: usize = 2;
 pub const RIGHT_LEG: usize = 3;
 pub const LEFT_ARM: usize = 4;
 pub const RIGHT_ARM: usize = 5;
-/// Хвост утки — после крыльев.
+/// Веки человечков — на голове.
+pub const HUMAN_LIDS: usize = 6;
+/// Хвост утки — после крыльев, веки — на голове.
 pub const DUCK_TAIL: usize = 6;
+pub const DUCK_LIDS: usize = 7;
 
 /// Что кость делает в анимации: по роли поза ставит ей поворот.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,30 +42,44 @@ pub enum Role {
     Body,
     /// Голова: поворачивается и наклоняется вокруг опоры-шеи.
     Head,
-    /// Нога; знак — фаза шага (у четвероногих по диагонали).
-    Leg(f32),
+    /// Нога: сторона (−1 — левая, +1 — правая) и задняя ли. Шаг у четвероногих по
+    /// диагонали (передняя левая с задней правой), на бегу задние толкаются парой.
+    Leg { side: f32, hind: bool },
     /// Рука, вытянутая вперёд (зомби); знак — фаза покачивания.
     ReachArm(f32),
     /// Рука качается навстречу ногам; множитель — доля и фаза качания.
     SwingArm(f32),
     /// Правая рука игрока: качание, предмет в руке и замах.
     RightArm,
-    /// Без своей анимации (хвост, крылья).
-    Fixed,
+    /// Хвост: торчит назад и виляет вбок или свисает (`hanging`) и качается из стороны в сторону.
+    Tail { hanging: bool },
+    /// Ухо; сторона −1 — левое, +1 — правое.
+    Ear(f32),
+    /// Веки: в покое сжаты к верхнему краю глаз, при моргании опускаются (масштаб по Y).
+    Lids,
+    /// Крыло; сторона −1 — левое, +1 — правое.
+    Wing(f32),
 }
 
-/// Кость: опора (центр поворота) в координатах модели (блоки, перед — по −Z), родитель —
-/// кость раньше по списку.
+/// Кость: опора (центр поворота) в координатах модели (блоки, перед — по −Z), поворот покоя
+/// (наклон ушей) по X, Y, Z, родитель — кость раньше по списку.
 #[derive(Clone, Copy, Debug)]
 pub struct Bone {
     pub pivot: [f32; 3],
+    pub rest: [f32; 3],
     pub parent: Option<usize>,
     pub role: Role,
 }
 
 pub const fn bone(pivot: [f32; 3], parent: usize, role: Role) -> Bone {
+    tilted(pivot, [0.0; 3], parent, role)
+}
+
+/// Кость, в покое повёрнутая на `rest`.
+pub const fn tilted(pivot: [f32; 3], rest: [f32; 3], parent: usize, role: Role) -> Bone {
     Bone {
         pivot,
+        rest,
         parent: Some(parent),
         role,
     }
@@ -66,6 +88,7 @@ pub const fn bone(pivot: [f32; 3], parent: usize, role: Role) -> Bone {
 pub const fn root(pivot: [f32; 3]) -> Bone {
     Bone {
         pivot,
+        rest: [0.0; 3],
         parent: None,
         role: Role::Body,
     }
@@ -118,6 +141,7 @@ pub fn bone_matrices(bones: &[Bone], pose: &Pose, root: Mat4) -> [Mat4; MAX_BONE
             scale,
         } = pose[index];
         let pivot = Vec3::from_array(bone.pivot);
+        let rotation = rotation + Vec3::from_array(bone.rest);
         let local = Mat4::from_translation(pivot + offset)
             * Mat4::from_rotation_y(rotation.y)
             * Mat4::from_rotation_x(rotation.x)

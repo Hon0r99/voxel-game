@@ -45,7 +45,7 @@ use crate::{
     input::InputState,
     items::{ClickButton, InventoryTarget, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
-    mob_models::{MobAnimator, mob_boxes, player_boxes, player_item},
+    mob_models::{ANIM_DETAIL_RANGE, Around, MobAnimator, mob_boxes, player_boxes, player_item},
     net::{
         ClientLink,
         protocol::{

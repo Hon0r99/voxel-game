@@ -332,8 +332,40 @@ impl State {
             .mob_animators
             .retain(|id, _| mobs.iter().any(|mob| mob.id == *id));
         let time = (self.clock.seconds % 3600.0) as f32;
+        let camera = self.camera.position;
+        // Глаза игроков, на которых мобы смотрят: свои (если жив) и чужие.
+        let mut eyes: Vec<Vec3> = self
+            .entities
+            .players
+            .iter()
+            .filter(|player| !player.sleeping)
+            .map(|player| player.position + Vec3::Y * 1.62)
+            .collect();
+        if self.screen != Screen::Dead && self.sleep.is_none() {
+            eyes.push(self.player.eye_position());
+        }
         let mut prints = Vec::new();
         for mob in mobs {
+            let distance = mob.position.distance(camera);
+            let player = eyes
+                .iter()
+                .copied()
+                .filter(|eye| eye.distance_squared(mob.position) < 16.0 * 16.0)
+                .min_by(|a, b| {
+                    a.distance_squared(mob.position)
+                        .total_cmp(&b.distance_squared(mob.position))
+                });
+            let in_water = distance < ANIM_DETAIL_RANGE
+                && self
+                    .world
+                    .liquid_at(mob.position + Vec3::Y * 0.2)
+                    .is_some_and(BlockId::is_water);
+            let around = Around {
+                time,
+                player,
+                distance,
+                in_water,
+            };
             let animator = self
                 .effects
                 .mob_animators
@@ -345,7 +377,7 @@ impl State {
             if stepped && mob.death == 0.0 {
                 prints.push((mob.position, mob.yaw, foot_side(mob.walk_phase), mob.scale()));
             }
-            animator.update(mob, time, dt);
+            animator.update(mob, &around, dt);
         }
         for (feet, yaw, side, scale) in prints {
             let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
