@@ -529,7 +529,10 @@ fn draw_slot(ui: &mut UiBuilder, slot: Rect, stack: Option<ItemStack>, show_coun
 }
 
 fn draw_stack(ui: &mut UiBuilder, x: f32, y: f32, stack: ItemStack, show_count: bool) {
-    ui.icon(x, y, ICON, stack.item.icon_layer());
+    let (parts, count) = stack.item.icon_parts();
+    for part in &parts[..count] {
+        ui.icon_part(x, y, ICON, stack.item.icon_layer(), *part);
+    }
     if let Some(left) = stack.durability_left() {
         // Полоска прочности под иконкой: от зелёного к красному.
         let (bar_x, bar_y, width) = (x + 1.0, y + ICON - 2.0, ICON - 2.0);

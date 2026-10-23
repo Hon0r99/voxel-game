@@ -796,11 +796,14 @@ impl BlockId {
     }
 
     /// Вариант блока при установке по грани с нормалью `normal`, взглядом `forward`: фонарь
-    /// под потолок — подвесной, люк — повёрнут по взгляду, листва — неопадающая.
+    /// под потолок — подвесной, люк и ступеньки — повёрнуты по взгляду, листва — неопадающая.
     pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
         // Листва от игрока не опадает.
         if self.get::<Persistent>() == Some(Persistent(false)) {
             return self.with(Persistent(true));
+        }
+        if let BlockShape::Stairs { .. } = self.def().shape {
+            return self.with(Facing::from_direction(forward.x, forward.z));
         }
         match self {
             BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
@@ -827,18 +830,26 @@ impl BlockId {
 
     /// Полный блок, в который превращаются два полублока одного вида.
     pub fn slab_full(self) -> Option<BlockId> {
+        if let Some(forms) = BUILDING_FORMS.iter().find(|forms| forms.slab == self) {
+            return Some(forms.full);
+        }
         Some(match self {
             BlockId::GRASS_SLAB => BlockId::GRASS,
             BlockId::DIRT_SLAB => BlockId::DIRT,
             BlockId::SAND_SLAB => BlockId::SAND,
             BlockId::GRAVEL_SLAB => BlockId::GRAVEL,
             BlockId::SNOW_SLAB => BlockId::SNOW,
-            BlockId::STONE_SLAB => BlockId::STONE,
-            BlockId::COBBLESTONE_SLAB => BlockId::COBBLESTONE,
-            BlockId::PLANKS_SLAB => BlockId::PLANKS,
-            BlockId::SANDSTONE_SLAB => BlockId::SANDSTONE,
             _ => return None,
         })
+    }
+
+    /// Формы строительного материала, к которому относится блок (целый, полублок, брус или
+    /// ступеньки любой стороны); `None` — не строительный материал.
+    pub fn building_forms(self) -> Option<&'static BuildingForms> {
+        let base = self.base();
+        BUILDING_FORMS
+            .iter()
+            .find(|forms| [forms.full, forms.slab, forms.post, forms.stairs].contains(&base))
     }
 }
 
@@ -900,6 +911,9 @@ pub enum BlockShape {
     /// Люк в нижней половине клетки: закрытый — пластина 3/16 на полу, открытый — у петель
     /// со стороны игрока (`facing.opposite()`).
     Trapdoor { facing: Facing, open: bool },
+    /// Ступеньки: нижняя половина клетки и верхняя ступень у стороны `facing` (куда смотрел
+    /// игрок, ставя их, — по ним поднимаются вперёд).
+    Stairs { facing: Facing },
 }
 
 impl BlockShape {
@@ -1286,6 +1300,137 @@ pub const LAVA_LIQUID: LiquidDef = LiquidDef {
     infinite: false,
 };
 
+/// Строительный материал и его формы: полублок, брус и ступеньки (четыре стороны подряд —
+/// семейство по `Facing`, основа смотрит на север). Строки форм строит `with_building_forms`
+/// из строки целого блока: те же текстуры, звук и инструмент.
+pub struct BuildingForms {
+    pub full: BlockId,
+    pub slab: BlockId,
+    pub post: BlockId,
+    pub stairs: BlockId,
+    /// Названия полублока, бруса и ступенек.
+    pub names: [&'static str; 3],
+    family: &'static BlockFamily,
+}
+
+/// Первый ID форм строительных материалов: новые полублоки, затем брусья, затем ступеньки.
+pub const FIRST_FORM: u16 = 188;
+/// Полублоков, добавленных вместе с формами (у камня, булыжника, досок и песчаника они
+/// были раньше).
+pub const NEW_SLABS: usize = 7;
+pub const BUILDING_MATERIALS: usize = 11;
+const FIRST_POST: u16 = FIRST_FORM + NEW_SLABS as u16;
+const FIRST_STAIRS: u16 = FIRST_POST + BUILDING_MATERIALS as u16;
+const BLOCK_COUNT: usize = FIRST_STAIRS as usize + 4 * BUILDING_MATERIALS;
+/// Полутолщина строительного бруса в 1/16: брус 8/16, как тонкий ствол.
+const BUILDING_POST_RADIUS: u8 = 4;
+
+macro_rules! building_forms {
+    ($($index:literal: $full:ident, $slab:expr, $names:expr;)*) => {
+        /// Строительные материалы и их формы. Новый материал — только в конец, его формы —
+        /// новые ID в конце `BLOCKS` (сдвинуть `FIRST_POST`/`FIRST_STAIRS` нельзя: ID на диске).
+        pub const BUILDING_FORMS: [BuildingForms; BUILDING_MATERIALS] = [$(BuildingForms {
+            full: BlockId::$full,
+            slab: $slab,
+            post: BlockId(FIRST_POST + $index),
+            stairs: BlockId(FIRST_STAIRS + 4 * $index),
+            names: $names,
+            family: &BlockFamily {
+                base: BlockId(FIRST_STAIRS + 4 * $index),
+                props: &[(Prop::Facing, 4)],
+                states: &[
+                    BlockId(FIRST_STAIRS + 4 * $index),
+                    BlockId(FIRST_STAIRS + 4 * $index + 1),
+                    BlockId(FIRST_STAIRS + 4 * $index + 2),
+                    BlockId(FIRST_STAIRS + 4 * $index + 3),
+                ],
+            },
+        }),*];
+    };
+}
+
+building_forms! {
+    0: STONE, BlockId::STONE_SLAB,
+        ["Полублок камня", "Брус из камня", "Ступеньки из камня"];
+    1: COBBLESTONE, BlockId::COBBLESTONE_SLAB,
+        ["Полублок булыжника", "Брус из булыжника", "Ступеньки из булыжника"];
+    2: MOSSY_COBBLESTONE, BlockId(FIRST_FORM),
+        ["Полублок замшелого булыжника", "Брус из замшелого булыжника",
+         "Ступеньки из замшелого булыжника"];
+    3: PLANKS, BlockId::PLANKS_SLAB,
+        ["Полублок досок", "Брус из досок", "Ступеньки из досок"];
+    4: SANDSTONE, BlockId::SANDSTONE_SLAB,
+        ["Полублок песчаника", "Брус из песчаника", "Ступеньки из песчаника"];
+    5: GRANITE, BlockId(FIRST_FORM + 1),
+        ["Полублок гранита", "Брус из гранита", "Ступеньки из гранита"];
+    6: DIORITE, BlockId(FIRST_FORM + 2),
+        ["Полублок диорита", "Брус из диорита", "Ступеньки из диорита"];
+    7: ANDESITE, BlockId(FIRST_FORM + 3),
+        ["Полублок андезита", "Брус из андезита", "Ступеньки из андезита"];
+    8: DEEPSLATE, BlockId(FIRST_FORM + 4),
+        ["Полублок глубинного сланца", "Брус из глубинного сланца",
+         "Ступеньки из глубинного сланца"];
+    9: BASALT, BlockId(FIRST_FORM + 5),
+        ["Полублок базальта", "Брус из базальта", "Ступеньки из базальта"];
+    10: TERRACOTTA, BlockId(FIRST_FORM + 6),
+        ["Полублок терракоты", "Брус из терракоты", "Ступеньки из терракоты"];
+}
+
+/// Все блоки: `BASE_BLOCKS` и за ними формы строительных материалов. Пропущенный или
+/// занятый дважды ID — ошибка компиляции.
+const fn with_building_forms() -> [BlockDef; BLOCK_COUNT] {
+    const fn place(
+        all: &mut [BlockDef; BLOCK_COUNT],
+        filled: &mut [bool; BLOCK_COUNT],
+        id: BlockId,
+        def: BlockDef,
+    ) {
+        let index = id.0 as usize;
+        assert!(!filled[index], "ID формы строительного материала занят дважды");
+        all[index] = def;
+        filled[index] = true;
+    }
+
+    let base = BASE_BLOCKS;
+    let mut all = [BlockDef::base(""); BLOCK_COUNT];
+    let mut filled = [false; BLOCK_COUNT];
+    let mut index = 0;
+    while index < base.len() {
+        all[index] = base[index];
+        filled[index] = true;
+        index += 1;
+    }
+    let mut row = 0;
+    while row < BUILDING_MATERIALS {
+        let forms = &BUILDING_FORMS[row];
+        let full = base[forms.full.0 as usize];
+        if forms.slab.0 >= FIRST_FORM {
+            place(&mut all, &mut filled, forms.slab, full.form(forms.names[0], BlockShape::Slab));
+        }
+        let post = BlockShape::Post {
+            radius: BUILDING_POST_RADIUS,
+        };
+        place(&mut all, &mut filled, forms.post, full.form(forms.names[1], post));
+        let facings = [Facing::North, Facing::South, Facing::West, Facing::East];
+        let mut side = 0;
+        while side < facings.len() {
+            let stairs = BlockShape::Stairs {
+                facing: facings[side],
+            };
+            let def = full.form(forms.names[2], stairs).family(forms.family);
+            place(&mut all, &mut filled, BlockId(forms.stairs.0 + side as u16), def);
+            side += 1;
+        }
+        row += 1;
+    }
+    let mut index = 0;
+    while index < BLOCK_COUNT {
+        assert!(filled[index], "ID формы строительного материала пропущен");
+        index += 1;
+    }
+    all
+}
+
 /// Листва: сгенерированная (старый ID) и поставленная игроком (`Persistent`, добавлена позже).
 macro_rules! leaves_families {
     ($($family:ident: $natural:ident = $placed:literal),* $(,)?) => {$(
@@ -1450,6 +1595,7 @@ impl Contact {
 }
 
 /// Описание типа блока.
+#[derive(Clone, Copy)]
 pub struct BlockDef {
     pub shape: BlockShape,
     pub name: &'static str,
@@ -1639,6 +1785,21 @@ impl BlockDef {
         def.opaque = false;
         def.light_filter = 0;
         def
+    }
+
+    /// Форма строительного материала из его целого блока: свет проходит, роняет себя;
+    /// полублок и брус добываются вдвое быстрее целого блока, ступеньки — как он.
+    const fn form(mut self, name: &'static str, shape: BlockShape) -> Self {
+        self.name = name;
+        self.shape = shape;
+        self.opaque = false;
+        self.light_filter = 0;
+        self.loot = [Loot::Itself, Loot::Nothing];
+        self.family = None;
+        if let (Some(mining), false) = (self.mining, matches!(shape, BlockShape::Stairs { .. })) {
+            self.mining = Some(mining.half());
+        }
+        self
     }
 
     /// Половина кровати: низкая, свет пропускает. Торец с подушкой — у изголовья, торец
@@ -1970,7 +2131,10 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 188] = [
+/// Блоки, записанные строками; за ними — формы строительных материалов (`BUILDING_FORMS`).
+/// Читается только при компиляции (`with_building_forms`), в памяти — одна таблица `BLOCKS`.
+#[allow(clippy::large_const_arrays)]
+const BASE_BLOCKS: [BlockDef; FIRST_FORM as usize] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2347,6 +2511,8 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
 ];
 
+static BLOCKS: [BlockDef; BLOCK_COUNT] = with_building_forms();
+
 /// Фонарь на полу: корпус и крышка.
 const LANTERN_PARTS: [Cuboid; 2] = [part([5, 0, 5], [11, 7, 11]), part([6, 7, 6], [10, 9, 10])];
 
@@ -2468,6 +2634,7 @@ mod tests {
                     assert_eq!(block, BlockId::snow_layer(height / 2))
                 }
                 BlockShape::Campfire { lit } => assert_eq!(block.get(), Some(Lit(lit))),
+                BlockShape::Stairs { facing } => assert_eq!(block.get(), Some(facing)),
                 _ => {}
             }
         }
@@ -2481,6 +2648,38 @@ mod tests {
         assert_eq!(BlockId::FURNACE_LIT.base(), BlockId::FURNACE);
         assert_eq!(BlockId::STONE.with(Open(true)), BlockId::STONE);
         assert_eq!(BlockId::SNOW_LAYER.with(Layers(0)), BlockId::SNOW_LAYER);
+    }
+
+    #[test]
+    fn building_materials_have_all_forms() {
+        for forms in &BUILDING_FORMS {
+            let full = forms.full.def();
+            assert_eq!(full.shape, BlockShape::Cube, "{}", full.name);
+            assert_eq!(forms.slab.slab_full(), Some(forms.full), "{}", full.name);
+            assert_eq!(forms.slab.def().shape, BlockShape::Slab);
+            assert!(matches!(forms.post.def().shape, BlockShape::Post { .. }));
+            for block in [forms.full, forms.slab, forms.post, forms.stairs.with(Facing::West)] {
+                assert_eq!(block.building_forms().map(|f| f.full), Some(forms.full));
+                let def = block.def();
+                assert_eq!(def.textures, full.textures, "{}", def.name);
+                assert_eq!(def.material, full.material, "{}", def.name);
+                assert_eq!(
+                    def.mining.and_then(|m| m.tool),
+                    full.mining.and_then(|m| m.tool),
+                    "{}",
+                    def.name
+                );
+            }
+            // Ступеньки ставятся ступенью от игрока.
+            let forward = glam::Vec3::new(1.0, 0.0, 0.2);
+            let east = forms.stairs.placed_variant(glam::IVec3::Y, forward);
+            assert_eq!(east.def().shape, BlockShape::Stairs { facing: Facing::East });
+            assert_eq!(east.base(), forms.stairs);
+        }
+        // Старые полублоки сохранили ID.
+        assert_eq!(BlockId::STONE.building_forms().unwrap().slab, BlockId::STONE_SLAB);
+        assert_eq!(BlockId::GRASS_SLAB.slab_full(), Some(BlockId::GRASS));
+        assert_eq!(BlockId::DIRT.building_forms().map(|f| f.full), None);
     }
 
     /// Вытесняемое установкой не мешает ходить, а обжигающее касанием — не твёрдое

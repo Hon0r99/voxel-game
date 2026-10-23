@@ -2,7 +2,10 @@
 
 use std::sync::OnceLock;
 
-use crate::items::{ArmorSlot, ArmorTier, ItemId, ItemStack, ToolKind, ToolTier};
+use crate::{
+    items::{ArmorSlot, ArmorTier, ItemId, ItemStack, ToolKind, ToolTier},
+    world::block::BUILDING_FORMS,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ingredient {
@@ -124,15 +127,15 @@ fn recipes() -> &'static [Recipe] {
             ),
         ];
 
-        // Три блока в ряд — шесть полублоков.
-        for (block, slab) in [
-            (ItemId::STONE, ItemId::STONE_SLAB),
-            (ItemId::COBBLESTONE, ItemId::COBBLESTONE_SLAB),
-            (ItemId::PLANKS, ItemId::PLANKS_SLAB),
-            (ItemId::SANDSTONE, ItemId::SANDSTONE_SLAB),
-            (ItemId::SNOW, ItemId::SNOW_SLAB),
-        ] {
-            recipes.push(shaped(&["MMM"], &[('M', Item(block))], slab, 6));
+        // Формы строительных материалов: три блока в ряд — шесть полублоков, три в столбик —
+        // шесть брусьев, лесенкой из шести — четыре ступеньки.
+        recipes.push(shaped(&["MMM"], &[('M', Item(ItemId::SNOW))], ItemId::SNOW_SLAB, 6));
+        for forms in &BUILDING_FORMS {
+            let item = |block| ItemId::for_block(block).expect("у формы есть предмет");
+            let key = [('M', Item(item(forms.full)))];
+            recipes.push(shaped(&["MMM"], &key, item(forms.slab), 6));
+            recipes.push(shaped(&["M", "M", "M"], &key, item(forms.post), 6));
+            recipes.push(shaped(&["M  ", "MM ", "MMM"], &key, item(forms.stairs), 4));
         }
 
         for (material, tier) in [
@@ -298,6 +301,29 @@ mod tests {
         assert_eq!(grid3([P, P, P, N, S, N, N, N, N]), None);
         assert_eq!(grid3([P, P, P, N, S, N, N, S, S]), None);
         assert_eq!(craft(&[None; 4], 2), None);
+    }
+
+    #[test]
+    fn building_blocks_make_slabs_posts_and_stairs() {
+        let g = Some(ItemId::for_block(crate::world::block::BlockId::GRANITE).unwrap());
+        let forms = crate::world::block::BlockId::GRANITE.building_forms().unwrap();
+        let item = |block| ItemId::for_block(block).unwrap();
+        assert_eq!(
+            grid3([N, N, N, N, N, N, g, g, g]),
+            Some(ItemStack::new(item(forms.slab), 6))
+        );
+        assert_eq!(
+            grid3([N, g, N, N, g, N, N, g, N]),
+            Some(ItemStack::new(item(forms.post), 6))
+        );
+        // Лесенка в любую сторону.
+        let stairs = Some(ItemStack::new(item(forms.stairs), 4));
+        assert_eq!(grid3([g, N, N, g, g, N, g, g, g]), stairs);
+        assert_eq!(grid3([N, N, g, N, g, g, g, g, g]), stairs);
+        // Две доски в столбик — по-прежнему палки, три — брус.
+        assert_eq!(grid3([P, N, N, P, N, N, N, N, N]).map(|s| s.item), Some(ItemId::STICK));
+        let planks_post = item(crate::world::block::BlockId::PLANKS.building_forms().unwrap().post);
+        assert_eq!(grid3([P, N, N, P, N, N, P, N, N]).map(|s| s.item), Some(planks_post));
     }
 
     #[test]

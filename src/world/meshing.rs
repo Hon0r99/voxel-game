@@ -321,6 +321,7 @@ fn mesh_flags(block: BlockId) -> u8 {
             | BlockShape::Layer { .. }
             | BlockShape::Fixture(_)
             | BlockShape::Trapdoor { .. }
+            | BlockShape::Stairs { .. }
     );
     let cross = matches!(
         (def.shape, def.textures),
@@ -990,6 +991,8 @@ enum CuboidRole {
     Arm(Face),
     /// Ножка кровати: верх упирается в днище.
     Leg,
+    /// Ступень ступенек: низ лежит на нижней половине.
+    Step,
 }
 
 impl CuboidRole {
@@ -999,6 +1002,7 @@ impl CuboidRole {
         let radius = match block_shape {
             BlockShape::Post { radius } => radius,
             BlockShape::Bed { .. } if index > 0 => return Self::Leg,
+            BlockShape::Stairs { .. } if index > 0 => return Self::Step,
             // Торцы перекладины: у столба и у соседа.
             BlockShape::Fence if index > 0 => {
                 let face = Face::ALL
@@ -1028,6 +1032,7 @@ impl CuboidRole {
             Self::Center(radius) => arms[face.index()] >= radius,
             Self::Arm(direction) => face == direction || face == direction.opposite(),
             Self::Leg => face == Face::PosY,
+            Self::Step => face == Face::NegY,
         }
     }
 }
@@ -1267,11 +1272,14 @@ impl MeshData {
             let light_cell = if on_border {
                 let front = cell + IVec3::from(face.normal());
                 let neighbor = neighborhood.get(front);
-                // Соседние полублоки (и половины кроватей) закрывают друг другу бока; слой
-                // снега закрыт сбоку слоем не ниже себя.
+                // Соседние полублоки (и половины кроватей) закрывают друг другу бока, такие же
+                // ступеньки — бока поперёк подъёма; слой снега закрыт сбоку слоем не ниже себя.
                 let same_slab = axis != 1
                     && match (block.def().shape, neighbor.def().shape) {
                         (BlockShape::Slab, _) => neighbor == block,
+                        (BlockShape::Stairs { facing }, _) => {
+                            neighbor == block && axis != facing.face().axis()
+                        }
                         (BlockShape::Layer { height }, BlockShape::Layer { height: other }) => {
                             other >= height
                         }
@@ -2046,6 +2054,32 @@ mod tests {
         // Верх камня закрыт полублоком; видна одна верхняя грань — на высоте 5.5.
         assert_eq!(tops.len(), 1);
         assert_eq!(tops[0].y, 5 * SUB + SUB / 2);
+    }
+
+    #[test]
+    fn stairs_side_by_side_share_hidden_sides_and_hide_back_against_wall() {
+        let mut world = World::default();
+        let stairs = BlockId::STONE.building_forms().unwrap().stairs;
+        for x in [4, 5] {
+            world.set_block(IVec3::new(x, 5, 4), stairs);
+            world.set_block(IVec3::new(x, 5, 3), BlockId::STONE);
+        }
+        let mesh = mesh_of(&world, IVec3::ZERO);
+        // Грани ступенек (и стены, если бы она торчала к ним): все вершины в z ≥ 4.
+        let count = |face| {
+            side_quads(&mesh.opaque, face)
+                .iter()
+                .filter(|quad| quad.iter().all(|v| v.position_sub().z >= 4 * SUB))
+                .count()
+        };
+        // Ступень на северной (−Z) стороне: спереди — грань низа и ступени у каждой.
+        assert_eq!(count(Face::PosZ), 4);
+        // Зад ступенек закрыт стеной, а стена — ступеньками.
+        assert_eq!(count(Face::NegZ), 0, "зад ступенек закрыт стеной");
+        assert_eq!(count(Face::PosX), 2, "общие бока скрыты");
+        assert_eq!(count(Face::NegX), 2);
+        assert_eq!(count(Face::PosY), 4);
+        assert_eq!(count(Face::NegY), 2, "низ ступени лежит на нижней половине");
     }
 
     #[test]

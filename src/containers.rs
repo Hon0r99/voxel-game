@@ -10,7 +10,7 @@ use crate::{
         ClickButton, ItemId, ItemKind, ItemStack, ToolTier, click_slot, parse_slots,
         serialize_slots,
     },
-    world::block::BlockId,
+    world::block::{BlockId, BlockShape},
 };
 
 pub const CHEST_SLOTS: usize = 27;
@@ -44,6 +44,16 @@ pub fn fuel_time(item: ItemId) -> Option<f32> {
     // Деревянные инструменты и мотыги — как в Minecraft, по 10 с.
     if matches!(item.def().kind, ItemKind::Tool(_, ToolTier::Wood)) {
         return Some(10.0);
+    }
+    // Ступеньки из досок — как доски, брус — как полублок.
+    if let Some(block) = item.block()
+        && block.building_forms().is_some_and(|forms| forms.full == BlockId::PLANKS)
+    {
+        match block.def().shape {
+            BlockShape::Stairs { .. } => return Some(15.0),
+            BlockShape::Post { .. } => return Some(7.5),
+            _ => {}
+        }
     }
     Some(match item {
         ItemId::LAVA_BUCKET => 1000.0,

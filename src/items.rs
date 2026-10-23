@@ -3,7 +3,10 @@
 //! Предмет — не блок: блоки ставятся в мир, а предметы лежат в инвентаре. Блочный предмет
 //! ссылается на блок, остальные (материалы, инструменты, еда) существуют только в инвентаре.
 
-use crate::world::block::{BlockId, Face, Loot, TextureId};
+use crate::world::block::{
+    BUILDING_FORMS, BUILDING_MATERIALS, BlockId, BlockShape, FIRST_FORM, Face, Loot, NEW_SLABS,
+    TextureId,
+};
 
 /// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -114,6 +117,7 @@ pub enum ItemKind {
     Armor(ArmorSlot, ArmorTier),
 }
 
+#[derive(Clone, Copy)]
 pub struct ItemDef {
     pub name: &'static str,
     pub kind: ItemKind,
@@ -372,9 +376,62 @@ impl ItemId {
             (None, _) => 0,
         }
     }
+
+    /// Силуэт иконки: части квадрата `[x0, y0, x1, y1]` (доли, y вниз), в которых рисуется
+    /// иконка, и их число. У полублока — нижняя половина, у ступенек — ещё правая верхняя
+    /// четверть, у бруса — полоса посередине; у остального — весь квадрат.
+    pub fn icon_parts(self) -> ([[f32; 4]; 2], usize) {
+        const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        const LOWER: [f32; 4] = [0.0, 0.5, 1.0, 1.0];
+        let def = self.def();
+        let shape = match (def.icon, def.kind) {
+            (None, ItemKind::Block(block)) => block.def().shape,
+            _ => BlockShape::Cube,
+        };
+        match shape {
+            BlockShape::Slab => ([LOWER, FULL], 1),
+            BlockShape::Stairs { .. } => ([LOWER, [0.5, 0.0, 1.0, 0.5]], 2),
+            BlockShape::Post { radius } => {
+                let half = f32::from(radius) / 16.0;
+                ([[0.5 - half, 0.0, 0.5 + half, 1.0], FULL], 1)
+            }
+            _ => ([FULL, FULL], 1),
+        }
+    }
 }
 
-static ITEMS: [ItemDef; 137] = [
+/// Предметов, записанных строками; за ними — формы строительных материалов.
+const BASE_ITEM_COUNT: usize = 137;
+const ITEM_COUNT: usize = BASE_ITEM_COUNT + NEW_SLABS + 2 * BUILDING_MATERIALS;
+
+/// Все предметы: `BASE_ITEMS` и за ними формы строительных материалов по материалам
+/// (новый полублок, брус, ступеньки) — в творческом они рядом.
+static ITEMS: [ItemDef; ITEM_COUNT] = with_building_forms();
+
+const fn with_building_forms() -> [ItemDef; ITEM_COUNT] {
+    let mut all = [ItemDef::block("", BlockId::AIR); ITEM_COUNT];
+    let mut index = 0;
+    while index < BASE_ITEM_COUNT {
+        all[index] = BASE_ITEMS[index];
+        index += 1;
+    }
+    let mut row = 0;
+    while row < BUILDING_MATERIALS {
+        let forms = &BUILDING_FORMS[row];
+        if forms.slab.0 >= FIRST_FORM {
+            all[index] = ItemDef::block(forms.names[0], forms.slab);
+            index += 1;
+        }
+        all[index] = ItemDef::block(forms.names[1], forms.post);
+        all[index + 1] = ItemDef::block(forms.names[2], forms.stairs);
+        index += 2;
+        row += 1;
+    }
+    assert!(index == ITEM_COUNT, "число предметов форм не сходится");
+    all
+}
+
+const BASE_ITEMS: [ItemDef; BASE_ITEM_COUNT] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),

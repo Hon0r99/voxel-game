@@ -546,6 +546,31 @@ mod tests {
     }
 
     #[test]
+    fn walks_up_stairs_without_jumping() {
+        let mut world = world_with_floor();
+        // Ступень на востоке (+X) — подъём в сторону движения, за ступеньками — площадка.
+        let stairs = BlockId::STONE
+            .building_forms()
+            .unwrap()
+            .stairs
+            .with(Facing::East);
+        for z in -16..16 {
+            world.set_block(IVec3::new(3, FLOOR + 1, z), stairs);
+            for x in 4..12 {
+                world.set_block(IVec3::new(x, FLOOR + 1, z), BlockId::STONE);
+            }
+        }
+        let mut player = standing_player(&world);
+        let input = MovementInput {
+            strafe: 1.0,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 1.5);
+        assert!(player.position.x > 4.5, "{}", player.position.x);
+        assert!((player.position.y - (FLOOR as f32 + 2.0)).abs() < 0.01, "{}", player.position);
+    }
+
+    #[test]
     fn wall_stops_horizontal_movement() {
         let mut world = world_with_floor();
         for z in -16..16 {

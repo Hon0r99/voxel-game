@@ -18,8 +18,9 @@
   множителем (`UI_SCALE` = 2 × scale factor окна) — пиксельный стиль не размывается.
 - `Renderer::ui_begin()` → пустой `UiBuilder` под размер окна; `size()`,
   `physical_to_ui(x, y)` (курсор).
-- Рисование: `rect`, `frame`, `text`, `text_scaled`, `text_width`, `icon(x, y, size, layer)` —
-  иконка = слой texture array блоков. Текст — с тенью.
+- Рисование: `rect`, `frame`, `text`, `text_scaled`, `text_width`, `icon_part(x, y, size, layer, part)` —
+  иконка = слой texture array блоков, `part` — доля квадрата (силуэт неполного блока,
+  `ItemId::icon_parts`). Текст — с тенью.
 - `Renderer::set_ui(&ui)` загружает вершины; рисуются в финальном проходе поверх кадра.
 - Цвета (`Color = [f32; 4]`) — в sRGB.
 - `FONT_LAYER = u32::MAX` в вершине — выборка из атласа шрифта, иначе — из массива блоков.

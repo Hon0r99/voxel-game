@@ -1466,7 +1466,7 @@ fn shaders_and_pipelines_pass_validation() {
     ui.resize(&queue, 1280, 800, 2.0);
     let mut frame = ui.begin();
     frame.text(1.0, 1.0, "FPS 60 кадр 16.6 мс", [1.0; 4]);
-    frame.icon(1.0, 10.0, 16.0, 3);
+    frame.icon_part(1.0, 10.0, 16.0, 3, [0.0, 0.0, 1.0, 1.0]);
     ui.upload(&device, &queue, &frame);
     let error = pollster::block_on(scope.pop());
 

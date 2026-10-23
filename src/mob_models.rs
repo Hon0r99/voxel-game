@@ -455,7 +455,7 @@ pub fn player_item(player: &PlayerView, swing: Option<f32>, brightness: f32) -> 
     let wrist = center - Vec3::Y * (size.y * 0.5 - 0.05);
     let shape = hand::item_shape(item);
     let held = match shape {
-        ItemShape::Block { .. } => {
+        ItemShape::Block { .. } | ItemShape::Stairs { .. } => {
             Mat4::from_translation(Vec3::new(0.0, -0.08, -0.1)) * Mat4::from_scale(Vec3::splat(0.25))
         }
         _ => {

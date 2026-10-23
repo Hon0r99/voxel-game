@@ -19,7 +19,7 @@ const BOB_PER_BLOCK: f32 = 2.2;
 
 const SKIN: [u8; 3] = [222, 170, 130];
 
-/// Модель предмета: блок-куб (полублок, брус) своими текстурами, остальное — объёмная иконка.
+/// Модель предмета: блок-куб (полублок, брус, ступеньки) своими текстурами, остальное — объёмная иконка.
 pub fn item_shape(item: ItemId) -> ItemShape {
     let flat = ItemShape::Flat {
         layer: item.icon_layer(),
@@ -30,8 +30,8 @@ pub fn item_shape(item: ItemId) -> ItemShape {
     }
 }
 
-/// Блок параллелепипедом своих текстур в `[-0.5, 0.5]³`; `None` — форма не куб, полублок
-/// или брус.
+/// Блок параллелепипедом своих текстур в `[-0.5, 0.5]³` (ступеньки — двумя); `None` — форма
+/// не куб, полублок, брус или ступеньки.
 fn block_shape(block: BlockId) -> Option<ItemShape> {
     let def = block.def();
     let layers = def.textures?.map(|texture| texture.layer());
@@ -42,6 +42,7 @@ fn block_shape(block: BlockId) -> Option<ItemShape> {
             let r = f32::from(radius) / 16.0;
             (Vec3::new(-r, -0.5, -r), Vec3::new(r, 0.5, r))
         }
+        BlockShape::Stairs { .. } => return Some(ItemShape::Stairs { layers }),
         _ => return None,
     };
     Some(ItemShape::Block { min, max, layers })
@@ -58,7 +59,7 @@ pub fn falling_block(view: &FallingView, brightness: f32) -> Option<ItemDraw> {
 
 /// Блок держится кубиком, остальное — иконкой.
 fn is_block(shape: ItemShape) -> bool {
-    matches!(shape, ItemShape::Block { .. })
+    matches!(shape, ItemShape::Block { .. } | ItemShape::Stairs { .. })
 }
 
 /// Рука от первого лица.

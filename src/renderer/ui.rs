@@ -164,8 +164,15 @@ impl UiBuilder {
     }
 
     /// Иконка — слой массива текстур блоков.
-    pub fn icon(&mut self, x: f32, y: f32, size: f32, layer: u32) {
-        self.quad((x, y, size, size), [0.0, 0.0, 1.0, 1.0], [1.0; 4], layer);
+    /// Часть иконки `[x0, y0, x1, y1]` (доли квадрата) — силуэт неполного блока.
+    pub fn icon_part(&mut self, x: f32, y: f32, size: f32, layer: u32, part: [f32; 4]) {
+        let [x0, y0, x1, y1] = part;
+        self.quad(
+            (x + x0 * size, y + y0 * size, (x1 - x0) * size, (y1 - y0) * size),
+            part,
+            [1.0; 4],
+            layer,
+        );
     }
 
     #[cfg(test)]
