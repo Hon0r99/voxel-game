@@ -377,6 +377,9 @@ fn mark_color(name: &str) -> [u8; 3] {
         "watchtower" => [235, 200, 90],
         "ruins" => [170, 190, 150],
         "well" | "desert_well" => [120, 180, 235],
+        "desert_temple" | "jungle_temple" => [240, 160, 70],
+        "ruined_portal" => [170, 110, 230],
+        "farm" => [200, 220, 90],
         _ => [235, 225, 205],
     }
 }

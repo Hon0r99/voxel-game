@@ -812,19 +812,27 @@ fn structures_preview() {
     let flat = TerrainGenerator::with_options(1, options);
     let templates = TerrainGenerator::new(1);
     let mut edits = Edits(std::collections::HashMap::new());
-    let mut x = 0;
-    for (kind, def) in STRUCTURE_KINDS.iter().enumerate() {
-        let template = templates.structure_template(kind, Rotation(0));
-        let size = template.size();
-        // Подземелье — тоже на траве: превью показывает шаблон, а не место.
-        let origin = glam::IVec3::new(x, 64 - template.ground, -size.z / 2);
-        let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
-        let siting = Siting::Surface { max_drop: 0 };
-        build_structure(template, siting, def.foundation, origin, columns, &mut edits);
-        x += size.x + 4;
+    // Два ряда: первая половина видов — дальний ряд, вторая — ближний.
+    let half = STRUCTURE_KINDS.len().div_ceil(2);
+    let mut widest = 0;
+    for (row, kinds) in [(0..half), (half..STRUCTURE_KINDS.len())].into_iter().enumerate() {
+        let mut x = 0;
+        let row_z = if row == 0 { -40 } else { 0 };
+        for kind in kinds {
+            let template = templates.structure_template(kind, Rotation(0));
+            let size = template.size();
+            // Подземелье — тоже на траве: превью показывает шаблон, а не место.
+            let origin = glam::IVec3::new(x, 64 - template.ground, row_z - size.z / 2);
+            let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
+            let siting = Siting::Surface { max_drop: 0 };
+            let foundation = STRUCTURE_KINDS[kind].foundation;
+            build_structure(template, siting, foundation, origin, columns, &mut edits);
+            x += size.x + 4;
+        }
+        widest = widest.max(x);
     }
     let edits: Vec<_> = edits.0.into_iter().collect();
-    let center = x / 2;
+    let center = widest / 2;
     load_preview_world(
         &mut renderer,
         &flat,
@@ -842,7 +850,7 @@ fn structures_preview() {
         ..Atmosphere::default()
     });
     let camera =
-        Camera::looking_at(Vec3::new(center, 76.0, 24.0), Vec3::new(center, 67.0, 0.0));
+        Camera::looking_at(Vec3::new(center, 92.0, 48.0), Vec3::new(center, 62.0, -22.0));
     let pixels = renderer.render_to_pixels(&camera);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/structures-preview.png");

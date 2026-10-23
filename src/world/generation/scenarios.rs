@@ -763,6 +763,17 @@ impl TerrainGenerator {
                             access.set(pos, block);
                             break;
                         }
+                        // Ступени склона — полублоки: тропа из полублоков.
+                        Some(BlockId::GRASS_SLAB | BlockId::DIRT_SLAB | BlockId::SAND_SLAB) => {
+                            let old = hash2(paving, x, z).is_multiple_of(7);
+                            let block = if old {
+                                BlockId::COBBLESTONE_SLAB
+                            } else {
+                                BlockId::GRAVEL_SLAB
+                            };
+                            access.set(pos, block);
+                            break;
+                        }
                         _ => break,
                     }
                 }
@@ -1014,7 +1025,15 @@ mod tests {
                 total += 1;
                 if column
                     .iter()
-                    .any(|block| matches!(*block, BlockId::GRAVEL | BlockId::MOSSY_COBBLESTONE))
+                    .any(|block| {
+                        matches!(
+                            *block,
+                            BlockId::GRAVEL
+                                | BlockId::MOSSY_COBBLESTONE
+                                | BlockId::GRAVEL_SLAB
+                                | BlockId::COBBLESTONE_SLAB
+                        )
+                    })
                 {
                     paved += 1;
                 }
