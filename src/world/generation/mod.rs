@@ -837,6 +837,51 @@ mod tests {
         assert!(vines > 10, "{vines}");
     }
 
+    /// Болото — кочки и мелкие заводи вперемешку: на воде кувшинки, на суше пятна ила.
+    #[test]
+    fn swamp_has_pools_lily_pads_and_mud() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-8000..8000)
+            .step_by(48)
+            .flat_map(|x| (-8000..8000).step_by(48).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (24, 0), (0, 24), (-24, 0), (0, -24)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::Swamp)
+            })
+            .expect("болото в квадрате 16 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let chunks: HashMap<ChunkPos, Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (cx + dx, cz + dz)))
+            .flat_map(|(x, z)| generator.generate_column(x, z))
+            .collect();
+        let block_at = |pos: IVec3| {
+            let (chunk, local) = ChunkPos::split(pos);
+            chunks
+                .get(&chunk)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        let (mut pools, mut land, mut lilies, mut mud) = (0, 0, 0, 0);
+        for z in (cz - 1) * 16..(cz + 2) * 16 {
+            for x in (cx - 1) * 16..(cx + 2) * 16 {
+                let sample = generator.surface_sample(x, z);
+                if sample.height < sample.water {
+                    pools += 1;
+                } else {
+                    land += 1;
+                    mud += (sample.top == BlockId::MUD) as u32;
+                }
+                let above = IVec3::new(x, SEA_LEVEL + 1, z);
+                if block_at(above) == BlockId::LILY_PAD {
+                    lilies += 1;
+                    assert!(block_at(above - IVec3::Y).is_water(), "кувшинка не на воде в {above}");
+                }
+            }
+        }
+        assert!(pools > 100 && land > 100, "заводей {pools}, суши {land}");
+        assert!(lilies > 5 && mud > 10, "кувшинок {lilies}, ила {mud}");
+    }
+
     #[test]
     fn different_seeds_generate_different_terrain() {
         let a = TerrainGenerator::new(1);

@@ -302,6 +302,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
         TextureId::Vine => vine(x * 16 / size, y * 16 / size),
+        TextureId::LilyPad => lily_pad(x * 16 / size, y * 16 / size),
         TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.08, 0.86, 0.66])),
         TextureId::DripstoneTip | TextureId::DripstoneTipHanging | TextureId::DripstoneMiddle => {
             let (px, py) = (x * 16 / size, y * 16 / size);
@@ -1061,6 +1062,18 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Кувшинка сверху: круглый лист с вырезом-клином к центру и прожилками.
+fn lily_pad(x: u32, y: u32) -> [u8; 4] {
+    let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+    let notch = dx > 0.0 && dy.abs() < dx * 0.35;
+    if dx * dx + dy * dy > 7.2 * 7.2 || notch {
+        return CLEAR;
+    }
+    let vein = (x == 7 || y == 7 || x == y) && !hash(x, y, 6600).is_multiple_of(3);
+    let shade = if vein { 1.15 } else { 0.8 + 0.25 * noise(x, y, 6700) };
+    opaque(tint([60, 128, 44], shade))
 }
 
 /// Лиана: несколько свисающих плетей с листочками по бокам, между ними — просветы.

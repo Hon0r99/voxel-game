@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 199]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 200]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -48,7 +48,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 176]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 177]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -157,7 +157,8 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 (сосулька, ничего не роняет); `GLOW_MUSHROOM` — гриб со светом 10 и светящейся текстурой.
 
 Лиана (`BlockId::vine(facing)`, ID 195–198) — форма `Ladder` с текстурой `Vine` (окраска как
-у листвы): по ней лазят, как по лестнице; ломается рукой, роняет себя.
+у листвы): по ней лазят, как по лестнице; ломается рукой, роняет себя. Кувшинка
+`LILY_PAD` (199) — плоская мелочь (`Parts`) на воде болота.
 
 Слои снега — ID 130–136 (`BlockId::snow_layer(eighths)`: 1–7 восьмых, 8 — целый `SNOW`;
 `snow_layer_eighths`). Твёрдые (игрок заходит, как на ступеньку), свет не задерживают; тонкий

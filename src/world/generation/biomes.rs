@@ -296,10 +296,14 @@ impl TerrainGenerator {
         let (temperature, humidity) = (climate.temperature, climate.humidity);
         let (height, water) = (input.height, input.water);
         let river = climate.river.abs() < 0.03 && climate.continentalness > -0.1;
+        // Болото: и мелкие заводи, и их берега — болото, а не море и пляж.
+        let swamp = climate.swampiness() > 0.5 && !river && water == SEA_LEVEL;
 
         if height < water - 1 && water == SEA_LEVEL {
             return if river {
                 Biome::River
+            } else if swamp && height >= SEA_LEVEL - 4 {
+                Biome::Swamp
             } else if temperature < -0.3 {
                 Biome::FrozenOcean
             } else if height < SEA_LEVEL - 28 {
@@ -314,7 +318,9 @@ impl TerrainGenerator {
         }
         // Берег моря и озёр; у рек трава подходит к самой воде.
         if height <= water + 1 + (detail * 1.5).round() as i32 && !river {
-            return if input.slope >= 1.0 || climate.erosion < -0.35 {
+            return if swamp {
+                Biome::Swamp
+            } else if input.slope >= 1.0 || climate.erosion < -0.35 {
                 Biome::StonyShore
             } else if temperature < -0.3 {
                 Biome::SnowyBeach
@@ -460,6 +466,10 @@ impl TerrainGenerator {
         }
         match biome {
             Biome::Savanna => Surface::DryGrass,
+            // Ил пятнами среди болотной травы.
+            Biome::Swamp if self.details.noise2(x as f32 / 9.0 - 70.0, z as f32 / 9.0) > 0.35 => {
+                Surface::Mud
+            }
             Biome::Taiga => Surface::Podzol,
             Biome::SnowyTaiga | Biome::SnowyPlains => Surface::Snowy,
             _ => Surface::Grass,

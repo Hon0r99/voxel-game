@@ -252,11 +252,12 @@ pub enum TextureId {
     Icicle,
     GlowMushroom,
     Vine,
+    LilyPad,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 176] = [
+    pub const ALL: [TextureId; 177] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -433,6 +434,7 @@ impl TextureId {
         TextureId::Icicle,
         TextureId::GlowMushroom,
         TextureId::Vine,
+        TextureId::LilyPad,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -517,6 +519,7 @@ impl TextureId {
                 | Icicle
                 | GlowMushroom
                 | Vine
+                | LilyPad
         )
     }
 }
@@ -701,6 +704,8 @@ impl BlockId {
     /// Лиана лицом на север (висит на стене или листве с юга); остальные — `BlockId::vine`.
     /// Лазят по ней, как по лестнице.
     pub const VINE: Self = Self(195);
+    /// Кувшинка на воде болота.
+    pub const LILY_PAD: Self = Self(199);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -2055,7 +2060,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 199] = [
+static BLOCKS: [BlockDef; 200] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2444,6 +2449,7 @@ static BLOCKS: [BlockDef; 199] = [
     BlockDef::vine(Facing::South),
     BlockDef::vine(Facing::West),
     BlockDef::vine(Facing::East),
+    BlockDef::ground_parts("Кувшинка", TextureId::LilyPad, &CLOVER_PARTS),
 ];
 
 /// Фонарь на полу: корпус и крышка.

@@ -94,6 +94,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
    `chains` (до 230 блоков, гребневый мультифрактал `ridged`) + нагорья при низкой эрозии +
    пики/долины по `ridges`; затем `mesa` (плато-месы: подъём до плато, останцы-шпили, сухие
    каньоны, террасы по 9 блоков) в жарком сухом климате; не выше `WORLD_MAX_Y − 24`.
+   В болотном климате (`Climate::swampiness`) низина у моря сглаживается в кочки вокруг
+   уровня воды (`swamp`) — между ними мелкие заводи.
 2. `carve_river`: у нулевой линии `river` — русло ниже уровня моря и долина к нему; у
    гористого побережья русло глубже и шире (фьорд); в открытом океане рек нет.
 3. `overhang`: сила навесов — в изрезанных нагорьях и на месах, пятнами, не у рек.
@@ -110,8 +112,9 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 
 `biome(x, z, BiomeInput)` — 26 вариантов `Biome` (`name()` — для F3):
 
-1. Вода моря → `River` / `FrozenOcean` / `DeepOcean` / `Ocean`.
-2. Берег (высота до воды +1 ± дрожь, не река) → `StonyShore` / `SnowyBeach` / `Beach`.
+1. Вода моря → `River` / `Swamp` (мелкая заводь болота) / `FrozenOcean` / `DeepOcean` / `Ocean`.
+2. Берег (высота до воды +1 ± дрожь, не река) → `Swamp` (в болотном климате) / `StonyShore` /
+   `SnowyBeach` / `Beach`.
 3. Особые зоны: `Badlands` (меса), `Desert` (аридность > 0.5), `Crags` (навесы > 0.5), `Volcanic`.
 4. Высокогорье (`MOUNTAIN_LEVEL` = 125 + дрожь): `FrozenPeaks`, `SnowySlopes`, `StonyPeaks`,
    горный `Forest`/`Taiga`, `AlpineMeadow`.
@@ -179,6 +182,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 
 ## Растительность
 
+- Болото: суша — трава с пятнами ила (`Surface::Mud`), на мелкой воде (до 3 блоков) —
+  кувшинки `LILY_PAD` (`place_ground_cover`).
 - `place_ground_cover` — по биому доля трав, цветов и вид «травы» (высокая трава, папоротник,
   сухой куст на песке), на остальной открытой траве — доля низкой травы `SHORT_GRASS`
   (0.35–0.75); на травяном полублоке растение стоит клеткой выше (меш опускает). Верх столба —
@@ -247,7 +252,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 озёр замкнута (`cave_lake_water_is_enclosed`), лавовые пруды есть и держатся берегами
 (`lava_lakes_exist_and_do_not_hang`), в горах — слои пород и осыпи
 (`mountains_have_rock_strata_and_scree`), лианы джунглей держатся за листву
-(`jungle_vines_hang_from_leaves`), убранство пещер всех зон держится за породу
+(`jungle_vines_hang_from_leaves`), в болоте заводи, кувшинки и ил
+(`swamp_has_pools_lily_pads_and_mud`), убранство пещер всех зон держится за породу
 (`caves_get_zone_decor_attached_to_rock`), кроны через границу столбцов совпадают,
 деревья не выходят за `MAX_REACH` и древесина связна. Инструменты — `relief_map`,
 `terrain_histogram`, `terrain_zones` (`BIOME_SPOTS=1`), `world_map`, `trees_preview`,

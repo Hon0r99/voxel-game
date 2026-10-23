@@ -556,6 +556,21 @@ impl TerrainGenerator {
     pub(super) fn place_ground_cover(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
         let salt = derive_seed(self.seed, 77);
         for (index, info) in infos.iter().enumerate() {
+            // Кувшинки на мелкой воде болота.
+            if info.biome == Biome::Swamp && info.height < info.water {
+                let x = column.origin.x + (index % CHUNK_SIZE) as i32;
+                let z = column.origin.z + (index / CHUNK_SIZE) as i32;
+                let above = IVec3::new(x, info.water + 1, z);
+                let roll = hash2(salt ^ 5, x, z) % 100;
+                if !info.frozen
+                    && info.water - info.height <= 3
+                    && roll < 14
+                    && column.get(above) == Some(BlockId::AIR)
+                {
+                    column.set(above, BlockId::LILY_PAD);
+                }
+                continue;
+            }
             // Доля трав, доля цветов, какая «трава» растёт в биоме и доля низкой травы на
             // оставшейся траве.
             let (grass, flowers, herb, short) = match info.biome {
@@ -1101,7 +1116,7 @@ impl TerrainGenerator {
                     TreeKind::Jungle
                 },
             ),
-            Biome::Swamp => (0.08, oak),
+            Biome::Swamp => (0.14, oak),
             Biome::Savanna => (0.05, TreeKind::Acacia),
             Biome::Beach if info.temperature > 0.15 => (0.06, TreeKind::Palm),
             Biome::Taiga | Biome::SnowyTaiga => (0.55, TreeKind::Spruce),

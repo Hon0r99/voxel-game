@@ -39,6 +39,13 @@ impl Climate {
     pub fn aridity(&self) -> f32 {
         smoothstep(0.0, 0.2, self.temperature) * smoothstep(0.1, -0.1, self.humidity)
     }
+
+    /// Болотный климат (сыро, умеренно тепло, но не джунгли): 0..1.
+    pub fn swampiness(&self) -> f32 {
+        smoothstep(0.2, 0.27, self.humidity)
+            * smoothstep(-0.05, 0.0, self.temperature)
+            * smoothstep(0.15, 0.1, self.temperature)
+    }
 }
 
 /// Рельеф столбца без округления: высота поверхности и уровень воды над ней.
@@ -292,7 +299,26 @@ impl TerrainGenerator {
 
         let height = base + hills + mountains + peaks_and_valleys;
         let height = self.mesa(x, z, height, climate);
+        let height = self.swamp(x, z, height, climate);
         height.min((WORLD_MAX_Y - 24) as f32)
+    }
+
+    /// Болото: низина у моря сглажена в кочки вокруг уровня воды — между ними мелкие
+    /// заводи в блок-два.
+    fn swamp(&self, x: i32, z: i32, height: f32, climate: &Climate) -> f32 {
+        let sea = SEA_LEVEL as f32;
+        let wet = climate.swampiness()
+            * (1.0 - smoothstep(sea + 4.0, sea + 14.0, height))
+            * smoothstep(sea - 8.0, sea - 2.0, height);
+        if wet <= 0.0 {
+            return height;
+        }
+        let (fx, fz) = (x as f32, z as f32);
+        let hummocks = sea
+            + 0.4
+            + 1.8 * self.details.noise2(fx / 19.0 + 900.0, fz / 19.0)
+            + 0.8 * self.details.noise2(fx / 7.0 - 300.0, fz / 7.0);
+        height + (hummocks - height) * wet
     }
 
     /// Насколько точка — в зоне плато-мес (жарко, сухо, глубь суши): 0..1.
