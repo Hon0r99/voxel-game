@@ -5,9 +5,13 @@
 
 use crate::{
     containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
-    items::{ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
+    items::{
+        ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, InventoryTarget, ItemId,
+        ItemStack,
+    },
     renderer::{Color, UiBuilder},
     settings::{SettingChange, Settings},
+    simulation::weather::WeatherChange,
 };
 
 const SLOT: f32 = 20.0;
@@ -18,18 +22,206 @@ const TITLE_HEIGHT: f32 = 12.0;
 const HOTBAR_GAP: f32 = 6.0;
 
 pub const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
-pub const GRAY: Color = [0.75, 0.75, 0.78, 1.0];
 pub const YELLOW: Color = [1.0, 0.9, 0.4, 1.0];
-pub const PANEL: Color = [0.1, 0.1, 0.12, 0.85];
-const SLOT_BACKGROUND: Color = [0.0, 0.0, 0.0, 0.35];
-const SLOT_BORDER: Color = [0.55, 0.55, 0.6, 0.9];
-pub const DIM: Color = [0.0, 0.0, 0.0, 0.5];
-const HOVER: Color = [1.0, 1.0, 1.0, 0.25];
-const BUTTON: Color = [0.25, 0.25, 0.3, 0.95];
-const BUTTON_HOVER: Color = [0.4, 0.4, 0.5, 0.95];
-const BUTTON_DISABLED: Color = [0.18, 0.18, 0.21, 0.8];
-const DISABLED_TEXT: Color = [0.45, 0.45, 0.48, 1.0];
-const FLAME: Color = [1.0, 0.6, 0.15, 1.0];
+/// Затемнение мира под окнами — тёплое, как сумерки.
+pub const DIM: Color = [0.08, 0.05, 0.02, 0.5];
+const FLAME: Color = [0.95, 0.5, 0.12, 1.0];
+
+// Стиль «старая бумага»: листы пергамента, чернила, утопленные слоты.
+pub const PAPER: Color = [0.87, 0.79, 0.63, 1.0];
+pub const PAPER_LIGHT: Color = [0.95, 0.9, 0.77, 1.0];
+pub const PAPER_SHADE: Color = [0.73, 0.63, 0.46, 1.0];
+/// Основной текст и контуры.
+pub const INK: Color = [0.22, 0.14, 0.08, 1.0];
+/// Второстепенный текст: подписи, подсказки.
+pub const INK_FADED: Color = [0.45, 0.35, 0.23, 1.0];
+/// Выделение: наведённая кнопка, выбранный мир, ошибки.
+pub const INK_RED: Color = [0.62, 0.14, 0.08, 1.0];
+const SLOT_FILL: Color = [0.68, 0.58, 0.42, 1.0];
+const SLOT_DARK: Color = [0.42, 0.33, 0.21, 1.0];
+const SLOT_LIGHT: Color = [0.94, 0.88, 0.73, 1.0];
+const HOVER: Color = [1.0, 0.97, 0.85, 0.35];
+const BUTTON: Color = [0.9, 0.83, 0.68, 1.0];
+const BUTTON_HOVER: Color = [0.97, 0.93, 0.8, 1.0];
+const BUTTON_DISABLED: Color = [0.76, 0.67, 0.5, 1.0];
+
+/// Простой хеш для пятен бумаги: одинаков в каждом кадре.
+fn speck_hash(x: u32, y: u32) -> u32 {
+    let mut h = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^ (h >> 12)
+}
+
+fn with_alpha([r, g, b, a]: Color, alpha: f32) -> Color {
+    [r, g, b, a * alpha]
+}
+
+/// Контур в пиксель со срезанными углами — пиксельная «скруглённость».
+fn notched_outline(ui: &mut UiBuilder, rect: Rect, color: Color) {
+    let Rect { x, y, w, h } = rect;
+    ui.rect(x + 1.0, y, w - 2.0, 1.0, color);
+    ui.rect(x + 1.0, y + h - 1.0, w - 2.0, 1.0, color);
+    ui.rect(x, y + 1.0, 1.0, h - 2.0, color);
+    ui.rect(x + w - 1.0, y + 1.0, 1.0, h - 2.0, color);
+}
+
+/// Лист старой бумаги: тень под листом, контур чернилами, блик сверху-слева, тень
+/// снизу-справа, потемневшие края и пятнышки. `alpha` — непрозрачность всего листа.
+pub fn draw_paper(ui: &mut UiBuilder, rect: Rect, alpha: f32) {
+    let Rect { x, y, w, h } = rect;
+    let a = |color| with_alpha(color, alpha);
+    ui.rect(x + 2.0, y + h, w - 1.0, 2.0, [0.0, 0.0, 0.0, 0.3 * alpha]);
+    ui.rect(x + w, y + 2.0, 2.0, h - 2.0, [0.0, 0.0, 0.0, 0.3 * alpha]);
+    notched_outline(ui, rect, a(INK));
+    ui.rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, a(PAPER));
+    // Края листа пожелтели сильнее середины.
+    let edge = a([PAPER_SHADE[0], PAPER_SHADE[1], PAPER_SHADE[2], 0.35]);
+    ui.frame(x + 2.0, y + 2.0, w - 4.0, h - 4.0, 2.0, edge);
+    ui.rect(x + 1.0, y + 1.0, w - 2.0, 1.0, a(PAPER_LIGHT));
+    ui.rect(x + 1.0, y + 2.0, 1.0, h - 3.0, a(PAPER_LIGHT));
+    ui.rect(x + 2.0, y + h - 2.0, w - 3.0, 1.0, a(PAPER_SHADE));
+    ui.rect(x + w - 2.0, y + 2.0, 1.0, h - 4.0, a(PAPER_SHADE));
+    // Пятнышки и волокна по сетке 5×5 — от положения на листе, не на экране.
+    let (cols, rows) = (((w - 8.0) / 5.0) as u32, ((h - 8.0) / 5.0) as u32);
+    for row in 0..rows {
+        for col in 0..cols {
+            let hash = speck_hash(col, row);
+            let (px, py) = (
+                x + 4.0 + (col * 5 + hash % 4) as f32,
+                y + 4.0 + (row * 5 + (hash >> 4) % 4) as f32,
+            );
+            match hash >> 8 & 31 {
+                0..=3 => ui.rect(px, py, 1.0, 1.0, a([0.6, 0.5, 0.34, 0.45])),
+                4 => ui.rect(px, py, 2.0, 1.0, a([0.98, 0.95, 0.85, 0.5])),
+                5 => ui.rect(px, py, 1.0, 1.0, a([0.5, 0.38, 0.24, 0.35])),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Утопленная ячейка: тёмная кромка сверху-слева, светлая снизу-справа.
+fn draw_inset(ui: &mut UiBuilder, rect: Rect, fill: Color) {
+    let Rect { x, y, w, h } = rect;
+    ui.rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill);
+    ui.rect(x, y, w, 1.0, SLOT_DARK);
+    ui.rect(x, y + 1.0, 1.0, h - 1.0, SLOT_DARK);
+    ui.rect(x + 1.0, y + h - 1.0, w - 1.0, 1.0, SLOT_LIGHT);
+    ui.rect(x + w - 1.0, y + 1.0, 1.0, h - 2.0, SLOT_LIGHT);
+}
+
+/// Прямоугольник, охватывающий все `rects`.
+pub fn union(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+    rects.into_iter().reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect {
+            x,
+            y,
+            w: (a.x + a.w).max(b.x + b.w) - x,
+            h: (a.y + a.h).max(b.y + b.h) - y,
+        }
+    })
+}
+
+/// Поля листа вокруг содержимого.
+pub const SHEET_PADDING: f32 = 10.0;
+/// Место под заголовок листа над содержимым.
+pub const SHEET_TITLE: f32 = 18.0;
+
+/// Лист бумаги вокруг `content` с заголовком сверху по центру.
+pub fn draw_sheet(ui: &mut UiBuilder, content: Rect, title: Option<&str>) {
+    let top = if title.is_some() { SHEET_TITLE } else { 0.0 };
+    let sheet = Rect {
+        x: content.x - SHEET_PADDING,
+        y: content.y - SHEET_PADDING - top,
+        w: content.w + 2.0 * SHEET_PADDING,
+        h: content.h + 2.0 * SHEET_PADDING + top,
+    };
+    draw_paper(ui, sheet, 1.0);
+    if let Some(title) = title {
+        let width = UiBuilder::text_width(title);
+        let tx = (sheet.x + (sheet.w - width) / 2.0).floor();
+        let ty = sheet.y + SHEET_PADDING - 2.0;
+        ui.text(tx, ty, title, INK);
+        // Росчерк под заголовком.
+        ui.rect(tx - 4.0, ty + UiBuilder::LINE_HEIGHT + 3.0, width + 8.0, 1.0, INK_FADED);
+    }
+}
+
+/// Пиксельный значок по маске: `o` — контур, `f` — заливка, `h` — блик, `b` — кость/белое;
+/// `fill(column)` — цвет заливки в столбце (половинки сердец), `None` — пустая.
+fn draw_mask(
+    ui: &mut UiBuilder,
+    (x, y): (f32, f32),
+    rows: &[&str],
+    fill: impl Fn(usize) -> Option<Color>,
+) {
+    const EMPTY: Color = [0.18, 0.12, 0.08, 0.55];
+    for (row, line) in rows.iter().enumerate() {
+        for (column, c) in line.chars().enumerate() {
+            let color = match c {
+                'o' => [0.12, 0.07, 0.04, 0.95],
+                'f' => fill(column).unwrap_or(EMPTY),
+                'h' => fill(column).map_or(EMPTY, |[r, g, b, a]| {
+                    [(r + 0.35).min(1.0), (g + 0.35).min(1.0), (b + 0.3).min(1.0), a]
+                }),
+                'b' => [0.95, 0.92, 0.84, 1.0],
+                _ => continue,
+            };
+            ui.rect(x + column as f32, y + row as f32, 1.0, 1.0, color);
+        }
+    }
+}
+
+const HEART: [&str; 6] = [
+    ".oo.oo.",
+    "ohfofho",
+    "offffff",
+    ".offfo.",
+    "..ofo..",
+    "...o...",
+];
+const DRUMSTICK: [&str; 6] = [
+    "...ooo.",
+    "..ohffo",
+    "..offfo",
+    ".offfo.",
+    "obooo..",
+    "bo.....",
+];
+const SHIELD: [&str; 6] = [
+    "oo...oo",
+    "ohfofho",
+    "offffff",
+    ".offfo.",
+    ".offfo.",
+    "..ooo..",
+];
+const DROP: [&str; 6] = [
+    "..o...",
+    ".ofo..",
+    "ohffo.",
+    "offfo.",
+    "offfo.",
+    ".ooo..",
+];
+const FLAME_ICON: [&str; 6] = [
+    "..o...",
+    ".ofo..",
+    ".offo.",
+    "ohffo.",
+    "offffo",
+    ".oooo.",
+];
+const BUBBLE: [&str; 6] = [
+    ".oooo.",
+    "ohhffo",
+    "ohfffo",
+    "offffo",
+    "offffo",
+    ".oooo.",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -65,6 +257,9 @@ pub struct HudView<'a> {
     pub vitals: Option<(u8, u8)>,
     /// Пузырьки воздуха (0–10) под водой; `None` — над водой.
     pub air: Option<u8>,
+    /// Тепло и вода, если не полные (холод и жажда в походе).
+    pub warmth: Option<u8>,
+    pub water: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
     /// Затемнение экрана во сне и после пробуждения (0–1).
@@ -76,6 +271,8 @@ pub struct HudView<'a> {
     /// Сеть в меню паузы: `None` — игра на чужом сервере (строки нет), пусто — можно
     /// открыть свой мир для сети, иначе — адрес, по которому подключаются друзья.
     pub network: Option<String>,
+    /// Открытая страница меню паузы.
+    pub pause_page: PausePage,
     /// Строки чата снизу слева и их непрозрачность (старые гаснут).
     pub chat: Vec<(String, f32)>,
     /// Набираемое сообщение (экран чата).
@@ -126,6 +323,36 @@ pub struct MapHud<'a> {
     pub building: bool,
     /// Описание точки под курсором.
     pub hover: Option<&'a str>,
+    /// Творческий режим: клик — телепорт.
+    pub creative: bool,
+    /// Метки в пикселях картинки карты (`0..MAP_SIZE`).
+    pub marks: &'a [(f32, f32, MapMark)],
+    /// Подписи флажков там же; набираемая — с курсором.
+    pub labels: &'a [MapLabel],
+}
+
+/// Подпись флажка на карте: точка флажка в пикселях картинки, текст, набирается ли.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapLabel {
+    pub px: f32,
+    pub py: f32,
+    pub text: String,
+    pub editing: bool,
+}
+
+/// Метка на карте.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMark {
+    /// Кровать — точка возрождения.
+    Bed,
+    /// Где игрок умер последний раз (вещи лежат там).
+    Death,
+    /// Флажок игрока.
+    Flag,
+    /// Костёр — стоянка.
+    Camp,
+    /// Стоянка спальника.
+    Bedroll,
 }
 
 /// Квадрат картинки карты: по центру экрана, с местом под заголовок и подсказки.
@@ -160,25 +387,127 @@ fn draw_map(ui: &mut UiBuilder, size: (f32, f32), map: MapHud) {
     ui.rect(0.0, y + h, size.0, size.1 - y - h, DIM);
     ui.rect(0.0, y, x, h, DIM);
     ui.rect(x + w, y, size.0 - x - w, h, DIM);
-    ui.frame(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 1.0, GRAY);
+    // Бумажная рамка вокруг картинки (сама картинка — под интерфейсом, её не закрывать).
+    let border = 5.0;
+    let strip = |ui: &mut UiBuilder, rect: Rect| {
+        ui.rect(rect.x, rect.y, rect.w, rect.h, PAPER);
+    };
+    let outer = Rect {
+        x: x - border,
+        y: y - TITLE_HEIGHT - 4.0,
+        w: w + 2.0 * border,
+        h: h + TITLE_HEIGHT + 4.0 + border,
+    };
+    ui.rect(outer.x + 2.0, outer.y + outer.h, outer.w - 1.0, 2.0, [0.0, 0.0, 0.0, 0.3]);
+    notched_outline(ui, outer, INK);
+    strip(ui, Rect { x: outer.x + 1.0, y: outer.y + 1.0, w: outer.w - 2.0, h: y - outer.y - 1.0 });
+    strip(ui, Rect { x: outer.x + 1.0, y: y + h, w: outer.w - 2.0, h: border - 1.0 });
+    strip(ui, Rect { x: outer.x + 1.0, y, w: border - 1.0, h });
+    strip(ui, Rect { x: x + w, y, w: border - 1.0, h });
+    ui.frame(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 1.0, INK_FADED);
     let title = format!("Карта  {} блок/пикс.", map.scale);
-    ui.text(x, y - TITLE_HEIGHT, &title, WHITE);
+    ui.text(x, y - TITLE_HEIGHT + 1.0, &title, INK);
     if map.building {
         ui.text(
             x + w - UiBuilder::text_width("Строится..."),
-            y - TITLE_HEIGHT,
+            y - TITLE_HEIGHT + 1.0,
             "Строится...",
-            YELLOW,
+            INK_RED,
         );
+    }
+    // Метки: кровать — синий квадрат, смерть — крест.
+    let picture = crate::renderer::MAP_SIZE as f32;
+    for &(px, py, mark) in map.marks {
+        let mx = (x + px / picture * w).floor();
+        let my = (y + py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        match mark {
+            MapMark::Bed => {
+                ui.rect(mx - 3.0, my - 3.0, 7.0, 7.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx - 2.0, my - 2.0, 5.0, 5.0, [0.3, 0.55, 1.0, 1.0]);
+            }
+            MapMark::Flag => {
+                // Древко и красное полотнище, низ древка — точка метки.
+                ui.rect(mx - 1.0, my - 8.0, 3.0, 10.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx, my - 7.0, 1.0, 8.0, [0.9, 0.85, 0.75, 1.0]);
+                ui.rect(mx + 1.0, my - 8.0, 6.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx + 1.0, my - 7.0, 5.0, 3.0, [0.9, 0.2, 0.15, 1.0]);
+            }
+            MapMark::Camp => {
+                // Огонёк: оранжевый треугольник в тёмной обводке.
+                for row in 0..4 {
+                    let r = row as f32;
+                    ui.rect(mx - r - 1.0, my - 3.0 + r, 2.0 * r + 3.0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+                    ui.rect(mx - r, my - 3.0 + r, 2.0 * r + 1.0, 1.0, [1.0, 0.6, 0.15, 1.0]);
+                }
+                ui.rect(mx - 4.0, my + 1.0, 9.0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+            }
+            MapMark::Bedroll => {
+                ui.rect(mx - 3.0, my - 2.0, 7.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx - 2.0, my - 1.0, 5.0, 3.0, [0.3, 0.6, 0.25, 1.0]);
+            }
+            MapMark::Death => {
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d - 1.0, my + d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                    ui.rect(mx + d - 1.0, my - d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                }
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d, my + d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                    ui.rect(mx + d, my - d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                }
+            }
+        }
+    }
+    // Подписи флажков — справа от полотнища, на тёмной плашке; набираемая — жёлтая с курсором.
+    for label in map.labels {
+        let mx = (x + label.px / picture * w).floor();
+        let my = (y + label.py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        let text = if label.editing {
+            format!("{}_", label.text)
+        } else {
+            label.text.clone()
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let (tx, ty) = (mx + 9.0, my - 10.0);
+        let width = UiBuilder::text_width(&text);
+        ui.rect(tx - 2.0, ty - 1.0, width + 4.0, UiBuilder::LINE_HEIGHT + 2.0, [0.0, 0.0, 0.0, 0.6]);
+        ui.text(tx, ty, &text, if label.editing { YELLOW } else { WHITE });
     }
     // Игрок — в центре карты.
     let (cx, cy) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
     ui.rect(cx - 2.0, cy - 2.0, 5.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
     ui.rect(cx - 1.0, cy - 1.0, 3.0, 3.0, [1.0, 0.2, 0.2, 1.0]);
-    let hint = "Колесо - масштаб  Клик - телепорт  P - сохранить PNG  M - закрыть";
-    ui.text(x, y + h + 4.0, hint, GRAY);
-    if let Some(hover) = map.hover {
-        ui.text(x, y + h + 14.0, hover, WHITE);
+    let hint = if map.creative {
+        "Колесо - масштаб  Клик - телепорт  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
+    } else {
+        "Колесо - масштаб  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
+    };
+    let lines = [Some(hint), map.hover];
+    let width = lines
+        .iter()
+        .flatten()
+        .map(|line| UiBuilder::text_width(line))
+        .fold(0.0, f32::max);
+    let count = lines.iter().flatten().count() as f32;
+    let notes = Rect {
+        x: ((size.0 - width) / 2.0).floor() - 5.0,
+        y: y + h + border + 3.0,
+        w: width + 10.0,
+        h: count * 10.0 + 6.0,
+    };
+    draw_paper(ui, notes, 1.0);
+    for (row, line) in lines.iter().flatten().enumerate() {
+        let color = if row == 0 { INK_FADED } else { INK };
+        ui.text(notes.x + 5.0, notes.y + 4.0 + row as f32 * 10.0, line, color);
     }
 }
 
@@ -191,29 +520,21 @@ pub struct CraftingView {
     pub output: Option<ItemStack>,
 }
 
-/// На что указывает курсор в окне инвентаря.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum InventoryTarget {
-    Slot(usize),
-    /// Предмет из палитры творческого режима.
-    Palette(ItemId),
-    /// Клетка сетки крафта.
-    CraftGrid(usize),
-    /// Слот результата крафта.
-    CraftOutput,
-    /// Слот сундука или печи.
-    Container(usize),
-    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
-    Armor(usize),
-    /// Внутри окна, но не на слоте.
-    Panel,
-    Outside,
+/// Страница меню паузы.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PausePage {
+    #[default]
+    Main,
+    Settings,
+    /// Погода (творческий режим).
+    Weather,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PauseAction {
     Resume,
-    ToggleMode,
+    /// Перейти на страницу паузы (`Main` — назад).
+    Open(PausePage),
     Setting(SettingChange),
     /// Настройка погоды (творческий режим).
     Weather(WeatherChange),
@@ -221,23 +542,6 @@ pub enum PauseAction {
     ToMenu,
     /// Пустить друзей: встроенный сервер начинает принимать подключения по сети.
     OpenToNetwork,
-}
-
-/// Изменение погоды из меню паузы творческого режима.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum WeatherChange {
-    /// Предыдущая (−1) или следующая (+1) погода.
-    Sky(i32),
-    /// Сила дождя на шаг.
-    Strength(i32),
-    /// Время до смены погоды на минуту.
-    Duration(i32),
-    /// Запретить или разрешить смену погоды.
-    ToggleLock,
-    /// Осадки: по биому, дождь, снег, без осадков.
-    Precipitation(i32),
-    /// Молния рядом с игроком.
-    Strike,
 }
 
 /// Погода для меню паузы творческого режима.
@@ -281,15 +585,27 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     if let Some(lines) = view.debug_lines {
         draw_debug(ui, lines);
     }
-    if let Some(vitals) = view.vitals {
+    // В окне инвентаря свой хотбар: полосы и хотбар внизу экрана его бы дублировали.
+    let bars = !matches!(view.screen, Screen::Map | Screen::Inventory);
+    if let Some(vitals) = view.vitals.filter(|_| bars) {
         draw_vitals(ui, size, vitals);
         draw_defense(ui, size, view.inventory.defense());
-        if let Some(air) = view.air {
-            draw_air(ui, size, air);
+        // Над сытостью — неполные запасы снизу вверх: воздух, вода, тепло.
+        let needs: [(Option<u8>, &[&str], Color); 3] = [
+            (view.air, &BUBBLE, [0.45, 0.68, 0.95, 1.0]),
+            (view.water, &DROP, [0.2, 0.42, 0.9, 1.0]),
+            (view.warmth, &FLAME_ICON, [0.95, 0.58, 0.18, 1.0]),
+        ];
+        let mut row = 0;
+        for (value, mask, color) in needs {
+            if let Some(value) = value {
+                draw_need(ui, size, row, value, mask, color);
+                row += 1;
+            }
         }
     }
     // На экране карты хотбар не нужен и мешал бы подписям.
-    if view.screen != Screen::Map {
+    if bars {
         draw_hotbar(ui, size, view);
     }
 
@@ -332,24 +648,25 @@ const CHAT_LINE: f32 = UiBuilder::LINE_HEIGHT + 3.0;
 
 /// Чат снизу слева над хотбаром: строки снизу вверх, под ними — поле ввода.
 fn draw_chat(ui: &mut UiBuilder, size: (f32, f32), lines: &[(String, f32)], input: Option<&str>) {
-    let width = (size.0 * 0.45).clamp(160.0, 360.0);
+    // Не шире промежутка до хотбара: строки не заходят под название предмета над ним.
+    let width = (hotbar_slot(size, 0).x - 12.0).clamp(160.0, 360.0);
     let input_y = size.1 - SLOT - 8.0 - CHAT_LINE - 4.0;
     if let Some(input) = input {
-        ui.rect(
-            2.0,
-            input_y - 2.0,
-            width,
-            CHAT_LINE + 1.0,
-            [0.0, 0.0, 0.0, 0.6],
-        );
+        let field = Rect {
+            x: 2.0,
+            y: input_y - 3.0,
+            w: width,
+            h: CHAT_LINE + 3.0,
+        };
+        draw_paper(ui, field, 1.0);
         let text = format!("> {input}");
         // Длинное сообщение прокручивается: виден конец.
         let fits = ((width - 12.0) / 6.0) as usize;
         let count = text.chars().count();
         let shown: String = text.chars().skip(count.saturating_sub(fits)).collect();
-        ui.text(5.0, input_y, &shown, WHITE);
+        ui.text(5.0, input_y, &shown, INK);
         let caret = 5.0 + UiBuilder::text_width(&shown) + 1.0;
-        ui.rect(caret, input_y, 1.0, UiBuilder::LINE_HEIGHT, WHITE);
+        ui.rect(caret, input_y, 1.0, UiBuilder::LINE_HEIGHT, INK);
     }
     let mut y = input_y - CHAT_LINE - 2.0;
     for (line, alpha) in lines.iter().rev() {
@@ -357,8 +674,10 @@ fn draw_chat(ui: &mut UiBuilder, size: (f32, f32), lines: &[(String, f32)], inpu
             break;
         }
         let shown = fit_text(line, width - 8.0);
-        ui.rect(2.0, y - 2.0, width, CHAT_LINE, [0.0, 0.0, 0.0, 0.4 * alpha]);
-        ui.text(5.0, y, &shown, [1.0, 1.0, 1.0, *alpha]);
+        // Строки — на полупрозрачной полосе бумаги, гаснут вместе с ней.
+        ui.rect(2.0, y - 2.0, width, CHAT_LINE, with_alpha(PAPER, 0.78 * alpha));
+        ui.rect(2.0, y - 2.0, 1.0, CHAT_LINE, with_alpha(INK_FADED, *alpha));
+        ui.text(5.0, y, &shown, with_alpha(INK, *alpha));
         y -= CHAT_LINE;
     }
 }
@@ -402,19 +721,35 @@ fn hotbar_slot(size: (f32, f32), index: usize) -> Rect {
 }
 
 fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
+    // Полоса бумаги под слотами.
+    let first = hotbar_slot(size, 0);
+    draw_paper(
+        ui,
+        Rect {
+            x: first.x - 3.0,
+            y: first.y - 3.0,
+            w: HOTBAR_SLOTS as f32 * SLOT + 6.0,
+            h: SLOT + 6.0,
+        },
+        1.0,
+    );
     for index in 0..HOTBAR_SLOTS {
         let slot = hotbar_slot(size, index);
         draw_slot(ui, slot, view.inventory.slots[index], !view.creative);
     }
+    // Выбранный слот обведён чернилами и красной рамкой внутри.
     let selected = hotbar_slot(size, view.inventory.selected);
-    ui.frame(
-        selected.x - 1.0,
-        selected.y - 1.0,
-        SLOT + 2.0,
-        SLOT + 2.0,
-        2.0,
-        WHITE,
+    notched_outline(
+        ui,
+        Rect {
+            x: selected.x - 2.0,
+            y: selected.y - 2.0,
+            w: SLOT + 4.0,
+            h: SLOT + 4.0,
+        },
+        INK,
     );
+    ui.frame(selected.x - 1.0, selected.y - 1.0, SLOT + 2.0, SLOT + 2.0, 2.0, INK_RED);
 
     let label = view.notice.or_else(|| {
         view.inventory
@@ -424,27 +759,41 @@ fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     if view.selection_label > 0.0
         && let Some(name) = label
     {
-        let x = ((size.0 - UiBuilder::text_width(name)) / 2.0).floor();
+        let width = UiBuilder::text_width(name);
+        let x = ((size.0 - width) / 2.0).floor();
+        // Рядов значков над хотбаром: слева сердца и броня, справа сытость и запасы.
         let bars = match view.vitals {
             None => 0.0,
-            Some(_) if view.inventory.defense() > 0 => 19.0,
-            Some(_) => 10.0,
+            Some(_) => {
+                let left = 1 + usize::from(view.inventory.defense() > 0);
+                let needs = [view.air, view.water, view.warmth];
+                let right = 1 + needs.iter().flatten().count();
+                left.max(right) as f32 * 9.0
+            }
         };
-        let y = selected.y - 12.0 - bars;
-        ui.text(x, y, name, [1.0, 1.0, 1.0, view.selection_label]);
+        let y = selected.y - 17.0 - bars;
+        // Ярлычок из бумаги с названием предмета.
+        let tag = Rect {
+            x: x - 4.0,
+            y: y - 3.0,
+            w: width + 8.0,
+            h: UiBuilder::LINE_HEIGHT + 6.0,
+        };
+        draw_paper(ui, tag, view.selection_label);
+        ui.text(x, y, name, with_alpha(INK, view.selection_label));
     }
 }
 
-/// Здоровье (красные) и сытость (оранжевые) — по 10 значков, каждый на 2 единицы.
+/// Здоровье (сердца) и сытость (окорочка) — по 10 значков, каждый на 2 единицы.
 fn draw_vitals(ui: &mut UiBuilder, size: (f32, f32), (health, food): (u8, u8)) {
     let first = hotbar_slot(size, 0);
     let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
-    let y = first.y - 9.0;
+    let y = first.y - 12.0;
     for index in 0..10u8 {
-        let heart_x = first.x + index as f32 * 8.0;
-        let food_x = last.x + last.w - 7.0 - index as f32 * 8.0;
-        draw_pip(ui, heart_x, y, health, index, [0.9, 0.15, 0.15, 1.0]);
-        draw_pip(ui, food_x, y, food, index, [0.85, 0.55, 0.2, 1.0]);
+        let heart_x = first.x - 2.0 + index as f32 * 8.0;
+        let food_x = last.x + last.w - 5.0 - index as f32 * 8.0;
+        draw_pip(ui, (heart_x, y), &HEART, health, index, [0.86, 0.12, 0.1, 1.0], false);
+        draw_pip(ui, (food_x, y), &DRUMSTICK, food, index, [0.76, 0.42, 0.18, 1.0], true);
     }
 }
 
@@ -454,22 +803,40 @@ fn draw_defense(ui: &mut UiBuilder, size: (f32, f32), defense: u8) {
         return;
     }
     let first = hotbar_slot(size, 0);
-    let y = first.y - 18.0;
+    let y = first.y - 21.0;
     for index in 0..10u8 {
-        let x = first.x + index as f32 * 8.0;
-        draw_pip(ui, x, y, defense, index, [0.78, 0.8, 0.86, 1.0]);
+        let x = first.x - 2.0 + index as f32 * 8.0;
+        draw_pip(ui, (x, y), &SHIELD, defense, index, [0.72, 0.74, 0.8, 1.0], false);
     }
 }
 
-/// Пузырьки воздуха над полосой сытости.
-fn draw_air(ui: &mut UiBuilder, size: (f32, f32), air: u8) {
+/// Запас над полосой сытости (`row` — ряд снизу): по значку на единицу, пустые — тёмные,
+/// чтобы было видно, сколько осталось.
+fn draw_need(ui: &mut UiBuilder, size: (f32, f32), row: usize, value: u8, mask: &[&str], color: Color) {
     let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
-    let y = last.y - 18.0;
-    for index in 0..air.min(10) {
-        let x = last.x + last.w - 7.0 - index as f32 * 8.0;
-        ui.rect(x + 1.0, y + 1.0, 5.0, 5.0, [0.55, 0.75, 1.0, 0.9]);
-        ui.frame(x, y, 7.0, 7.0, 1.0, [0.1, 0.2, 0.5, 0.9]);
+    let y = last.y - 21.0 - row as f32 * 9.0;
+    for index in 0..10u8 {
+        let x = last.x + last.w - 4.0 - index as f32 * 8.0;
+        draw_mask(ui, (x, y), mask, |_| (index < value).then_some(color));
     }
+}
+
+/// Значок полосы: полный, половинка (левая часть или, у отражённой полосы сытости, правая)
+/// или пустой.
+fn draw_pip(
+    ui: &mut UiBuilder,
+    at: (f32, f32),
+    mask: &[&str],
+    value: u8,
+    index: u8,
+    color: Color,
+    mirrored: bool,
+) {
+    let filled = value.saturating_sub(index * 2).min(2);
+    draw_mask(ui, at, mask, |column| {
+        let half = if mirrored { column >= 3 } else { column <= 3 };
+        (filled == 2 || (filled == 1 && half)).then_some(color)
+    });
 }
 
 fn respawn_button(size: (f32, f32)) -> Rect {
@@ -487,42 +854,23 @@ pub fn respawn_clicked(size: (f32, f32), point: (f32, f32)) -> bool {
 }
 
 fn draw_death(ui: &mut UiBuilder, size: (f32, f32), mouse: Option<(f32, f32)>) {
-    ui.rect(0.0, 0.0, size.0, size.1, [0.45, 0.0, 0.0, 0.55]);
-    let title = "Вы погибли";
-    let x = ((size.0 - UiBuilder::text_width(title)) / 2.0).floor();
-    ui.text(x, (size.1 / 2.0 - 24.0).floor(), title, WHITE);
-
+    ui.rect(0.0, 0.0, size.0, size.1, [0.4, 0.02, 0.0, 0.55]);
     let button = respawn_button(size);
-    let hovered = mouse.is_some_and(|point| button.contains(point));
-    ui.rect(
-        button.x,
-        button.y,
-        button.w,
-        button.h,
-        if hovered { BUTTON_HOVER } else { BUTTON },
-    );
-    let label = "Возродиться";
-    let tx = (button.x + (button.w - UiBuilder::text_width(label)) / 2.0).floor();
-    ui.text(
-        tx,
-        button.y + 4.0,
-        label,
-        if hovered { YELLOW } else { WHITE },
-    );
-}
-
-fn draw_pip(ui: &mut UiBuilder, x: f32, y: f32, value: u8, index: u8, color: Color) {
-    ui.rect(x, y, 7.0, 7.0, [0.0, 0.0, 0.0, 0.6]);
-    let filled = value.saturating_sub(index * 2).min(2);
-    if filled > 0 {
-        let width = if filled == 2 { 5.0 } else { 2.5 };
-        ui.rect(x + 1.0, y + 1.0, width, 5.0, color);
-    }
+    let content = Rect {
+        y: button.y - 20.0,
+        h: button.h + 20.0,
+        ..button
+    };
+    draw_sheet(ui, content, Some("Вы погибли"));
+    let text = "Вещи остались на месте гибели";
+    let x = ((size.0 - UiBuilder::text_width(text)) / 2.0).floor();
+    ui.text(x, content.y + 2.0, text, INK_FADED);
+    let buttons = [Button::new(button, "Возродиться", ())];
+    draw_buttons(ui, &buttons, mouse);
 }
 
 fn draw_slot(ui: &mut UiBuilder, slot: Rect, stack: Option<ItemStack>, show_count: bool) {
-    ui.rect(slot.x, slot.y, slot.w, slot.h, SLOT_BACKGROUND);
-    ui.frame(slot.x, slot.y, slot.w, slot.h, 1.0, SLOT_BORDER);
+    draw_inset(ui, slot, SLOT_FILL);
     if let Some(stack) = stack {
         draw_stack(ui, slot.x + 2.0, slot.y + 2.0, stack, show_count);
     }
@@ -774,8 +1122,7 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     let station = view.station.map(|station| station.station());
     let layout = inventory_layout(size, station);
     let panel = layout.panel;
-    ui.rect(panel.x, panel.y, panel.w, panel.h, PANEL);
-    ui.frame(panel.x, panel.y, panel.w, panel.h, 1.0, GRAY);
+    draw_paper(ui, panel, 1.0);
     let title = match station {
         None => "Предметы",
         Some(Station::Craft(3)) => "Верстак",
@@ -786,7 +1133,17 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
         },
         Some(Station::Furnace) => "Печь",
     };
-    ui.text(layout.grid.0, panel.y + PANEL_PADDING, title, GRAY);
+    ui.text(layout.grid.0, panel.y + PANEL_PADDING, title, INK);
+    // Подпись рюкзака над его сеткой (у палитры — сетка предметов сразу под заголовком).
+    if station.is_some() {
+        ui.rect(
+            layout.grid.0,
+            layout.grid.1 - CRAFT_GAP / 2.0 - 1.0,
+            HOTBAR_SLOTS as f32 * SLOT,
+            1.0,
+            with_alpha(INK_FADED, 0.5),
+        );
+    }
 
     let palette = station.is_none();
     if palette {
@@ -842,13 +1199,25 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
             ) {
                 // Огонь между входом и топливом убывает по мере сгорания.
                 let (fx, fy) = (input.x + 6.0, input.y + SLOT + 4.0);
-                ui.rect(fx, fy, 8.0, 12.0, SLOT_BACKGROUND);
+                draw_inset(
+                    ui,
+                    Rect {
+                        x: fx - 1.0,
+                        y: fy - 1.0,
+                        w: 10.0,
+                        h: 14.0,
+                    },
+                    SLOT_FILL,
+                );
                 let flame = (12.0 * burn).round();
                 ui.rect(fx, fy + 12.0 - flame, 8.0, flame, FLAME);
+                if flame >= 3.0 {
+                    ui.rect(fx + 2.0, fy + 13.0 - flame, 4.0, flame - 3.0, YELLOW);
+                }
                 // Стрелка к результату заполняется по готовности предмета.
                 let (ax, ay) = (input.x + 1.5 * SLOT, output.y + SLOT / 2.0 - 1.0);
                 draw_arrow(ui, ax, ay, 2.0 * SLOT);
-                ui.rect(ax, ay, (progress * 2.0 * SLOT).round(), 3.0, WHITE);
+                ui.rect(ax, ay, (progress * 2.0 * SLOT).round(), 3.0, INK_RED);
             }
             for (index, stack) in slots.iter().enumerate() {
                 if let Some(cell) = layout.container_cell(index) {
@@ -932,24 +1301,23 @@ fn draw_inventory(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     }
 }
 
-/// Стрелка вправо длиной `length`.
+/// Стрелка вправо длиной `length`, нарисованная чернилами.
 fn draw_arrow(ui: &mut UiBuilder, x: f32, y: f32, length: f32) {
-    ui.rect(x, y, length, 3.0, GRAY);
-    ui.rect(x + length - 2.0, y - 2.0, 2.0, 7.0, GRAY);
-    ui.rect(x + length, y - 1.0, 2.0, 5.0, GRAY);
+    ui.rect(x, y, length, 3.0, INK_FADED);
+    ui.rect(x + length - 2.0, y - 2.0, 2.0, 7.0, INK_FADED);
+    ui.rect(x + length, y - 1.0, 2.0, 5.0, INK_FADED);
 }
 
+/// Подсказка у курсора — клочок бумаги с подписью.
 fn draw_tooltip(ui: &mut UiBuilder, (x, y): (f32, f32), text: &str) {
-    let width = UiBuilder::text_width(text) + 6.0;
-    let (x, y) = (x + 8.0, y - 12.0);
-    ui.rect(
-        x,
-        y,
-        width,
-        UiBuilder::LINE_HEIGHT + 6.0,
-        [0.05, 0.0, 0.1, 0.95],
-    );
-    ui.text(x + 3.0, y + 3.0, text, WHITE);
+    let rect = Rect {
+        x: x + 8.0,
+        y: y - 14.0,
+        w: UiBuilder::text_width(text) + 8.0,
+        h: UiBuilder::LINE_HEIGHT + 7.0,
+    };
+    draw_paper(ui, rect, 1.0);
+    ui.text(rect.x + 4.0, rect.y + 4.0, text, INK);
 }
 
 /// Строка колонки кнопок: подпись, пара кнопок «−»/«+» или действие всей строки.
@@ -1031,6 +1399,72 @@ pub fn button_column<A: Copy>(
     buttons
 }
 
+/// Заголовки колонок страницы настроек: центр по x, y и текст.
+pub type ColumnTitles = [(f32, f32, &'static str); 2];
+
+/// Сколько первых строк `settings_rows` относятся к игре (остальные — графика).
+const GAME_SETTINGS: usize = 4;
+
+/// Настройки двумя колонками «Игра» и «Графика» по центру экрана с действием `back` под
+/// ними — общие для паузы и главного меню. Возвращает кнопки и заголовки колонок.
+pub fn settings_page<A: Copy>(
+    size: (f32, f32),
+    settings: &Settings,
+    wrap: impl Fn(SettingChange) -> A,
+    back: A,
+) -> (Vec<Button<A>>, ColumnTitles) {
+    const WIDTH: f32 = 180.0;
+    const GAP: f32 = 16.0;
+    let mut graphics = settings_rows(settings, wrap);
+    let game: Vec<_> = graphics.drain(..GAME_SETTINGS).collect();
+    let rows = graphics.len().max(game.len());
+    let total = column_height(rows) + BUTTON_GAP + 14.0 + BUTTON_HEIGHT + 4.0;
+    let left = ((size.0 - 2.0 * WIDTH - GAP) / 2.0).floor();
+    let top = ((size.1 - total) / 2.0).floor() + 14.0;
+    let right = left + WIDTH + GAP;
+    let mut buttons = button_column(game, left, top, WIDTH);
+    buttons.extend(button_column(graphics, right, top, WIDTH));
+    let back_y = top + column_height(rows) + BUTTON_GAP + 4.0;
+    let back_x = ((size.0 - WIDTH) / 2.0).floor();
+    buttons.push(Button::new(
+        Rect {
+            x: back_x,
+            y: back_y,
+            w: WIDTH,
+            h: BUTTON_HEIGHT,
+        },
+        "Готово",
+        back,
+    ));
+    let titles = [
+        (left + WIDTH / 2.0, top - 12.0, "Игра"),
+        (right + WIDTH / 2.0, top - 12.0, "Графика"),
+    ];
+    (buttons, titles)
+}
+
+/// Лист настроек: бумага вокруг кнопок, заголовок и подписи колонок.
+pub fn draw_settings_page<A>(
+    ui: &mut UiBuilder,
+    buttons: &[Button<A>],
+    titles: &ColumnTitles,
+    mouse: Option<(f32, f32)>,
+) {
+    if let Some(content) = union(buttons.iter().map(|button| button.rect)) {
+        let content = Rect {
+            y: content.y - 14.0,
+            h: content.h + 14.0,
+            ..content
+        };
+        draw_sheet(ui, content, Some("Настройки"));
+    }
+    for &(center, y, title) in titles {
+        let x = (center - UiBuilder::text_width(title) / 2.0).floor();
+        ui.text(x, y, title, INK_FADED);
+    }
+    draw_buttons(ui, buttons, mouse);
+}
+
 /// Строки настроек — общие для паузы и главного меню.
 pub fn settings_rows<A>(
     settings: &Settings,
@@ -1067,6 +1501,17 @@ pub fn settings_rows<A>(
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
             None,
             Some(wrap(SettingChange::ToggleSsao)),
+        ),
+        (
+            format!(
+                "Тени: {}",
+                ["выкл", "низкие", "средние", "высокие"][settings.shadows.clamp(0, 3) as usize]
+            ),
+            Some((
+                wrap(SettingChange::Shadows(-1)),
+                wrap(SettingChange::Shadows(1)),
+            )),
+            None,
         ),
         (
             format!(
@@ -1172,21 +1617,37 @@ pub fn button_at<A: Copy>(buttons: &[Button<A>], point: (f32, f32)) -> Option<A>
         .and_then(|button| button.action)
 }
 
+/// Кнопки — таблички из плотной бумаги: контур чернилами, светлый верх, тень снизу;
+/// наведённая светлее и подписана красными чернилами, недоступная — блёклая. Строка без
+/// действия — просто подпись чернилами (значение настройки).
 pub fn draw_buttons<A>(ui: &mut UiBuilder, buttons: &[Button<A>], mouse: Option<(f32, f32)>) {
     for button in buttons {
         let rect = button.rect;
         let hovered = button.enabled && mouse.is_some_and(|mouse| rect.contains(mouse));
-        let (background, text) = match (button.action.is_some(), button.enabled, hovered) {
-            (false, _, _) => ([0.0, 0.0, 0.0, 0.0], GRAY),
-            (true, false, _) => (BUTTON_DISABLED, DISABLED_TEXT),
-            (true, true, true) => (BUTTON_HOVER, YELLOW),
-            (true, true, false) => (BUTTON, WHITE),
-        };
-        ui.rect(rect.x, rect.y, rect.w, rect.h, background);
         let width = UiBuilder::text_width(&button.label);
         let tx = (rect.x + (rect.w - width) / 2.0).floor();
         let ty = (rect.y + (rect.h - UiBuilder::LINE_HEIGHT) / 2.0).floor();
-        ui.text(tx, ty, &button.label, text);
+        if button.action.is_none() {
+            ui.text(tx, ty, &button.label, INK);
+            continue;
+        }
+        let (fill, outline, text) = match (button.enabled, hovered) {
+            (false, _) => (BUTTON_DISABLED, INK_FADED, INK_FADED),
+            (true, true) => (BUTTON_HOVER, INK, INK_RED),
+            (true, false) => (BUTTON, INK, INK),
+        };
+        notched_outline(ui, rect, outline);
+        let Rect { x, y, w, h } = rect;
+        ui.rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, fill);
+        ui.rect(x + 1.0, y + 1.0, w - 2.0, 1.0, with_alpha(PAPER_LIGHT, 0.9));
+        ui.rect(x + 1.0, y + h - 2.0, w - 2.0, 1.0, PAPER_SHADE);
+        // Нажатая на вид кнопка: текст на пиксель ниже.
+        let lift = if hovered { 1.0 } else { 0.0 };
+        ui.text(tx, ty + lift, &button.label, text);
+        if hovered && rect.w > width + 24.0 {
+            ui.text(x + 5.0, ty + lift, ">", INK_RED);
+            ui.text(x + w - 10.0, ty + lift, "<", INK_RED);
+        }
     }
 }
 
@@ -1199,60 +1660,64 @@ pub fn draw_centered(ui: &mut UiBuilder, y: f32, text: &str, color: Color) {
 /// Ширина колонки кнопок паузы.
 const PAUSE_COLUMN_WIDTH: f32 = 180.0;
 
-/// Кнопки паузы: основная колонка, а в творческом режиме справа от неё — колонка погоды.
+/// Кнопки страницы паузы и, у настроек, заголовки колонок.
 fn pause_buttons(
     size: (f32, f32),
+    page: PausePage,
     settings: &Settings,
-    creative: bool,
     weather: Option<&WeatherHud>,
     network: Option<&str>,
-) -> Vec<Button<PauseAction>> {
+) -> (Vec<Button<PauseAction>>, Option<ColumnTitles>) {
     const WIDTH: f32 = PAUSE_COLUMN_WIDTH;
-    const COLUMN_GAP: f32 = 16.0;
-    let mode = if creative {
-        "творческий"
-    } else {
-        "выживание"
+    let back = PauseAction::Open(PausePage::Main);
+    let rows = match (page, weather) {
+        (PausePage::Settings, _) => {
+            let (buttons, titles) =
+                settings_page(size, settings, PauseAction::Setting, back);
+            return (buttons, Some(titles));
+        }
+        (PausePage::Weather, Some(weather)) => {
+            let mut rows = weather_rows(weather);
+            rows.push(("Готово".into(), None, Some(back)));
+            rows
+        }
+        _ => {
+            let mut rows: Vec<ButtonRow<PauseAction>> = vec![
+                ("Продолжить".into(), None, Some(PauseAction::Resume)),
+                (
+                    "Настройки".into(),
+                    None,
+                    Some(PauseAction::Open(PausePage::Settings)),
+                ),
+            ];
+            if weather.is_some() {
+                rows.push((
+                    "Погода".into(),
+                    None,
+                    Some(PauseAction::Open(PausePage::Weather)),
+                ));
+            }
+            match network {
+                None => {}
+                Some("") => rows.push((
+                    "Открыть для сети".into(),
+                    None,
+                    Some(PauseAction::OpenToNetwork),
+                )),
+                Some(address) => rows.push((format!("Сервер: {address}"), None, None)),
+            }
+            rows.push((
+                "Сохранить и выйти".into(),
+                None,
+                Some(PauseAction::ToMenu),
+            ));
+            rows
+        }
     };
-    let mut rows: Vec<ButtonRow<PauseAction>> = vec![
-        ("Продолжить".into(), None, Some(PauseAction::Resume)),
-        (
-            format!("Режим: {mode}"),
-            None,
-            Some(PauseAction::ToggleMode),
-        ),
-    ];
-    rows.extend(settings_rows(settings, PauseAction::Setting));
-    match network {
-        None => {}
-        Some("") => rows.push((
-            "Открыть для сети".into(),
-            None,
-            Some(PauseAction::OpenToNetwork),
-        )),
-        Some(address) => rows.push((format!("Сервер: {address}"), None, None)),
-    }
-    rows.push((
-        "Сохранить и выйти в меню".into(),
-        None,
-        Some(PauseAction::ToMenu),
-    ));
-
     let total = column_height(rows.len());
     let top = ((size.1 - total) / 2.0).floor() + 10.0;
-    let Some(weather) = weather else {
-        let x = ((size.0 - WIDTH) / 2.0).floor();
-        return button_column(rows, x, top, WIDTH);
-    };
-    let left = ((size.0 - 2.0 * WIDTH - COLUMN_GAP) / 2.0).floor();
-    let mut buttons = button_column(rows, left, top, WIDTH);
-    buttons.extend(button_column(
-        weather_rows(weather),
-        left + WIDTH + COLUMN_GAP,
-        top,
-        WIDTH,
-    ));
-    buttons
+    let x = ((size.0 - WIDTH) / 2.0).floor();
+    (button_column(rows, x, top, WIDTH), None)
 }
 
 /// Строки колонки погоды.
@@ -1302,41 +1767,34 @@ fn weather_rows(weather: &WeatherHud) -> Vec<ButtonRow<PauseAction>> {
 
 pub fn pause_action(
     size: (f32, f32),
+    page: PausePage,
     settings: &Settings,
-    creative: bool,
     weather: Option<&WeatherHud>,
     network: Option<&str>,
     point: (f32, f32),
 ) -> Option<PauseAction> {
-    button_at(
-        &pause_buttons(size, settings, creative, weather, network),
-        point,
-    )
+    button_at(&pause_buttons(size, page, settings, weather, network).0, point)
 }
 
 fn draw_pause(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     ui.rect(0.0, 0.0, size.0, size.1, DIM);
-    let buttons = pause_buttons(
+    let (buttons, titles) = pause_buttons(
         size,
+        view.pause_page,
         view.settings,
-        view.creative,
         view.weather.as_ref(),
         view.network.as_deref(),
     );
-    // «Пауза» — по центру основной колонки (её первая кнопка — «Продолжить»).
-    if let Some(first) = buttons.first() {
-        let x = (first.rect.x + (first.rect.w - UiBuilder::text_width("Пауза")) / 2.0).floor();
-        ui.text(x, first.rect.y - 16.0, "Пауза", WHITE);
+    if let Some(titles) = titles {
+        draw_settings_page(ui, &buttons, &titles, view.mouse);
+        return;
     }
-    // Заголовок колонки погоды — над её первой строкой, по центру колонки.
-    if view.weather.is_some()
-        && let Some(first) = buttons
-            .iter()
-            .find(|button| button.label.starts_with("Погода:"))
-    {
-        let title = "Погода (творческий)";
-        let x = (first.rect.x + (PAUSE_COLUMN_WIDTH - UiBuilder::text_width(title)) / 2.0).floor();
-        ui.text(x, first.rect.y - 16.0, title, WHITE);
+    let title = match view.pause_page {
+        PausePage::Weather => "Погода",
+        _ => "Пауза",
+    };
+    if let Some(content) = union(buttons.iter().map(|button| button.rect)) {
+        draw_sheet(ui, content, Some(title));
     }
     draw_buttons(ui, &buttons, view.mouse);
 }
@@ -1377,8 +1835,23 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
             true,
             (size.0 / 2.0 + 60.0, size.1 / 2.0 - 70.0),
         ),
+        7 => (Screen::Paused, false, (size.0 / 2.0 - 100.0, size.1 / 2.0)),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
+    let labels = [
+        MapLabel {
+            px: 330.0,
+            py: 260.0,
+            text: "Шахта у озера".into(),
+            editing: false,
+        },
+        MapLabel {
+            px: 360.0,
+            py: 300.0,
+            text: "Дом".into(),
+            editing: true,
+        },
+    ];
     let view = HudView {
         screen,
         creative,
@@ -1390,12 +1863,23 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         selection_label: 1.0,
         notice: None,
         map: (variant == 5).then_some(MapHud {
+            creative: true,
+            marks: &[
+                (300.0, 200.0, MapMark::Bed),
+                (200.0, 300.0, MapMark::Death),
+                (330.0, 260.0, MapMark::Flag),
+                (240.0, 220.0, MapMark::Camp),
+                (280.0, 300.0, MapMark::Bedroll),
+            ],
+            labels: &labels,
             scale: 4,
             building: false,
             hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),
         }),
         vitals: (!creative).then_some((17, 12)),
         air: (variant == 3).then_some(6),
+        warmth: (variant == 3).then_some(3),
+        water: (variant == 3).then_some(7),
         damage_flash: 0.0,
         sleep_fade: 0.0,
         weather: (variant == 6).then_some(WeatherHud {
@@ -1426,7 +1910,12 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
                 }
             })),
         },
-        network: None,
+        network: (variant == 2).then(String::new),
+        pause_page: match variant {
+            6 => PausePage::Weather,
+            7 => PausePage::Settings,
+            _ => PausePage::Main,
+        },
         chat: vec![("<Друг> привет!".into(), 1.0)],
         chat_input: None,
         name_tags: Vec::new(),
@@ -1550,44 +2039,44 @@ mod tests {
             minutes: 7,
             precipitation: "по биому",
         };
-        for (creative, weather, network) in [
-            (false, None, Some("")),
-            (true, Some(&weather), Some("192.168.1.5:24680")),
-            (false, None, None),
+        let pages = [PausePage::Main, PausePage::Settings, PausePage::Weather];
+        for (weather, network) in [
+            (None, Some("")),
+            (Some(&weather), Some("192.168.1.5:24680")),
+            (None, None),
         ] {
-            let buttons = pause_buttons(SIZE, &settings, creative, weather, network);
-            for button in &buttons {
-                assert!(button.rect.x >= 0.0 && button.rect.x + button.rect.w <= SIZE.0);
-                assert!(button.rect.y >= 0.0 && button.rect.y + button.rect.h <= SIZE.1);
-                assert_eq!(
-                    pause_action(
-                        SIZE,
-                        &settings,
-                        creative,
-                        weather,
-                        network,
-                        center(button.rect)
-                    ),
-                    button.action
-                );
+            for page in pages {
+                let (buttons, _) = pause_buttons(SIZE, page, &settings, weather, network);
+                for button in &buttons {
+                    assert!(button.rect.x >= 0.0 && button.rect.x + button.rect.w <= SIZE.0);
+                    assert!(button.rect.y >= 0.0 && button.rect.y + button.rect.h <= SIZE.1);
+                    assert_eq!(
+                        pause_action(SIZE, page, &settings, weather, network, center(button.rect)),
+                        button.action
+                    );
+                }
+                let has = |action| buttons.iter().any(|button| button.action == Some(action));
+                // Страница погоды без творческого режима откатывается на главную.
+                let main = page == PausePage::Main
+                    || (page == PausePage::Weather && weather.is_none());
+                if main {
+                    assert_eq!(has(PauseAction::OpenToNetwork), network == Some(""));
+                    assert!(has(PauseAction::ToMenu));
+                    assert_eq!(
+                        has(PauseAction::Open(PausePage::Weather)),
+                        weather.is_some()
+                    );
+                } else {
+                    assert!(has(PauseAction::Open(PausePage::Main)));
+                }
+                let weather_buttons = buttons
+                    .iter()
+                    .filter(|button| matches!(button.action, Some(PauseAction::Weather(_))))
+                    .count();
+                // Шесть строк: четыре с «−»/«+» и две кнопки.
+                let expected = page == PausePage::Weather && weather.is_some();
+                assert_eq!(weather_buttons, if expected { 10 } else { 0 });
             }
-            assert_eq!(
-                buttons
-                    .iter()
-                    .any(|button| button.action == Some(PauseAction::OpenToNetwork)),
-                network == Some("")
-            );
-            assert!(
-                buttons
-                    .iter()
-                    .any(|button| button.action == Some(PauseAction::ToMenu))
-            );
-            let weather_buttons = buttons
-                .iter()
-                .filter(|button| matches!(button.action, Some(PauseAction::Weather(_))))
-                .count();
-            // Шесть строк: четыре с «−»/«+» и две кнопки.
-            assert_eq!(weather_buttons, if creative { 10 } else { 0 });
         }
     }
 }

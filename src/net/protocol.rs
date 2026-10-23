@@ -2,21 +2,26 @@
 //! каналам как есть, по сети — кадрами `postcard` (см. `encode_frame`). Устройство — в
 //! docs/multiplayer.md.
 
-use glam::{IVec2, IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    audio::Sound,
     containers::Container,
     gameplay::GameMode,
-    hud::{InventoryTarget, WeatherChange},
-    items::{ARMOR_SLOTS, ClickButton, Inventory, ItemId, ItemStack},
-    simulation::{mobs::MobKind, weather::Weather},
-    world::block::{BlockId, Facing},
+    items::{ARMOR_SLOTS, ClickButton, Inventory, InventoryTarget, ItemId, ItemStack},
+    simulation::{
+        mobs::{MobAction, MobKind},
+        weather::{Weather, WeatherChange},
+    },
+    sound::Sound,
+    world::{
+        block::{BlockId, Facing},
+        map::ExploredRegion,
+    },
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -45,6 +50,8 @@ pub enum ClientMessage {
     /// Игрок открыл или закрыл меню паузы.
     Pause(bool),
     Chat(String),
+    /// Подписать флажок карты в столбце (x, z); пустая подпись — убрать.
+    LabelMark { column: IVec2, label: String },
 }
 
 /// Положение и состояние тела игрока: движение считает клиент.
@@ -102,6 +109,31 @@ pub enum Action {
     LeaveBed,
     ToggleMode,
     Creative(CreativeCommand),
+    /// Поставить флажок на карте в столбце (x, z).
+    AddMark(IVec2),
+    /// Убрать флажок в столбце (x, z).
+    RemoveMark(IVec2),
+}
+
+/// Подпись флажка — не длиннее стольких символов.
+pub const MAX_MARK_LABEL: usize = 24;
+
+/// Метка на карте мира, общая для всех игроков.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldMark {
+    /// У флажка — столбец (y = 0), у стоянки — клетка костра.
+    pub pos: IVec3,
+    pub kind: MarkKind,
+    /// Подпись флажка (у стоянки пусто).
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarkKind {
+    /// Поставил игрок на экране карты.
+    Flag,
+    /// Костёр в мире — стоянка.
+    Camp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +198,10 @@ pub enum ServerMessage {
     },
     /// Выделение дев-режима `(min, max)` включительно — клиент рисует рамку.
     Selection(Option<(IVec3, IVec3)>),
+    /// Разведанные области карты (целиком): при входе — все, потом — изменившиеся.
+    Explored(Vec<ExploredRegion>),
+    /// Все метки карты — при входе и после каждого изменения.
+    Marks(Vec<WorldMark>),
 }
 
 /// Ответ на `Hello`: всё, чтобы начать игру.
@@ -199,10 +235,20 @@ pub struct PlayerState {
     pub cursor_stack: Option<ItemStack>,
     pub craft_grid: [Option<ItemStack>; 9],
     pub craft_size: u8,
+    /// Верстак в мастерской: в сетке можно чинить.
+    pub workshop: bool,
     pub health: f32,
     pub food: f32,
     pub air: f32,
+    /// Тепло и вода (холод и жажда в походе).
+    pub warmth: f32,
+    pub water: f32,
     pub dead: bool,
+    /// Кровать (точка возрождения) и место последней смерти — метки на карте.
+    pub bed: Option<IVec3>,
+    pub death: Option<IVec3>,
+    /// Стоянка спальника (возрождение здесь один раз).
+    pub camp: Option<IVec3>,
 }
 
 /// Сущности вокруг игрока на момент тика.
@@ -241,6 +287,11 @@ pub struct MobView {
     pub death: f32,
     pub baby: bool,
     pub love: bool,
+    /// Чем занят: клиент показывает панику, преследование, замах.
+    pub action: MobAction,
+    /// Откуда пришёл последний удар (направление от моба по горизонтали; ноль — неизвестно):
+    /// клиент отдёргивает модель прочь.
+    pub hit_from: Vec2,
 }
 
 impl MobView {
@@ -309,8 +360,10 @@ pub enum Event {
         knockback: Vec3,
         sound: Option<Sound>,
     },
-    /// Молния: смещение от игрока по (x, z).
-    Strike(glam::Vec2),
+    /// Молния ударила в столбец (x, z) мира.
+    Strike(IVec2),
+    /// Метеорит появился в небе и упадёт в столбец (x, z) через `METEOR_FALL_SECONDS`.
+    Meteor(IVec2),
     /// Инструмент в руке или часть брони сломались.
     ToolBroke,
     Notice(String),
@@ -354,11 +407,26 @@ mod tests {
             cursor_stack: Some(ItemStack::new(ItemId::DIRT, 3)),
             craft_grid: [None; 9],
             craft_size: 2,
+            workshop: false,
             health: 17.5,
             food: 20.0,
             air: 10.0,
+            warmth: 4.0,
+            water: 10.0,
             dead: false,
+            bed: Some(IVec3::new(4, 70, -9)),
+            death: None,
+            camp: Some(IVec3::new(1, 2, 3)),
         })));
+        round_trip(ServerMessage::Marks(vec![WorldMark {
+            pos: IVec3::new(5, 0, -7),
+            kind: MarkKind::Flag,
+            label: "Шахта у озера".into(),
+        }]));
+        round_trip(ServerMessage::Explored(vec![crate::world::map::ExploredRegion {
+            region: IVec2::new(-3, 2),
+            bits: [1, 0, u64::MAX, 7],
+        }]));
         round_trip(ServerMessage::Weather(Box::new(Weather::new(3))));
         round_trip(ServerMessage::BlockChanges(vec![(
             IVec3::new(-5, 70, 12),

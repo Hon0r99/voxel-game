@@ -1,7 +1,7 @@
 # Облака
 
 Два варианта, выбор — настройка «Облака» (`Settings::volumetric_clouds`,
-`Renderer::set_volumetric_clouds`): объёмные (по умолчанию) или прежний плоский слой
+`RenderQuality::volumetric_clouds`): объёмные (по умолчанию) или прежний плоский слой
 (`renderer/clouds.rs`, см. [renderer-atmosphere-post.md](renderer-atmosphere-post.md#облака-cloudlayer)).
 
 **Файлы:** [`src/renderer/cloud_volume.rs`](../src/renderer/cloud_volume.rs) ·

@@ -33,7 +33,7 @@
 | Документ | О чём |
 |----------|-------|
 | [streaming.md](streaming.md) | `ChunkStreamer`, `LightScheduler`, `MeshScheduler`, `WorldJob`, приоритеты, ревизии, `TaskPool`, поток ввода-вывода |
-| [storage.md](storage.md) | Каталог мира, `world.meta`, регионы 32×32 столбца (RLE + zstd), игроки, список миров |
+| [storage.md](storage.md) | Каталог мира, ключи блоков и предметов, JSON-файлы мира, регионы 32×32 столбца (RLE + zstd), старые форматы, список миров |
 | [lod.md](lod.md) | Дальний рельеф: кольца уровней, квадродерево, меш плиток, `lod.wgsl`, переход от чанков (`surface.wgsl`), тени, туман |
 
 ## Рендерер
@@ -69,7 +69,8 @@
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
-| [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (деревни, значки на карте, жители) |
+| [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (жители) |
+| [plans/engagement.md](plans/engagement.md) | Игра на сотни часов: фильтр механик, направления E1–E7 (карта разведки, сценарии находок, живой мир, функциональные постройки), вопросы |
 
 ## Задача → документы
 
@@ -89,7 +90,7 @@
 | Постройка, шаблон, команда дев-режима | [structures.md](structures.md) → [world-generation.md](world-generation.md) |
 | Экран или элемент интерфейса | [ui.md](ui.md) → [app.md](app.md) (ввод) |
 | Оптимизация | [plans/performance.md](plans/performance.md) → [testing-and-tools.md](testing-and-tools.md) → документ подсистемы |
-| Выбор следующей задачи | [status.md](status.md) |
+| Выбор следующей задачи | [status.md](status.md) → [plans/engagement.md](plans/engagement.md) (новые механики) |
 
 ## Файл → документ
 
@@ -102,7 +103,7 @@
 | `src/bench.rs`, `src/docs_check.rs` | [testing-and-tools.md](testing-and-tools.md) |
 | `src/tasks.rs`, `src/streaming/mod.rs`, `jobs.rs`, `light_scheduler.rs`, `mesh_scheduler.rs` | [streaming.md](streaming.md) |
 | `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |
-| `src/storage/mod.rs`, `src/storage/format.rs` | [storage.md](storage.md) |
+| `src/storage/mod.rs`, `src/storage/format.rs`, `src/storage/legacy.rs`, `src/registry.rs` | [storage.md](storage.md) |
 | `src/world/mod.rs`, `block.rs`, `chunk.rs`, `shape.rs`, `raycast.rs`, `fixtures.rs` | [world-blocks-chunks.md](world-blocks-chunks.md), [gameplay.md](gameplay.md) |
 | `src/world/lighting.rs`, `src/world/relight.rs` | [world-lighting.md](world-lighting.md) |
 | `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
@@ -119,7 +120,7 @@
 | `src/renderer/ssao.rs`, `shaders/ssao.wgsl` | [ssao.md](ssao.md) |
 | `src/renderer/water.rs`, `shaders/water.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |
-| `src/simulation/weather.rs`, `src/simulation/snowfall.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
-| `src/simulation/*`, `src/mob_models.rs`, `src/renderer/models.rs` | [simulation.md](simulation.md) |
+| `src/simulation/weather.rs`, `src/simulation/snowfall.rs`, `src/simulation/lightning.rs`, `src/simulation/rainfall.rs`, `src/simulation/phenomena.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
+| `src/simulation/*`, `src/mob_models/*`, `src/renderer/models.rs` | [simulation.md](simulation.md) |
 | `src/hand.rs`, `src/renderer/items.rs`, `shaders/items.wgsl` | [renderer.md](renderer.md#как-сделать), [simulation.md](simulation.md) |
-| `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs` | [gameplay.md](gameplay.md) |
+| `src/gameplay.rs`, `src/items.rs`, `src/crafting.rs`, `src/containers.rs`, `src/audio.rs`, `src/sound.rs` | [gameplay.md](gameplay.md) |

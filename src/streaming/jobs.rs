@@ -4,11 +4,10 @@ use glam::IVec2;
 
 use super::{ColumnPos, column_of};
 use crate::{
-    renderer::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL},
     tasks::TaskPool,
     world::{
         chunk::{Chunk, ChunkPos},
-        generation::TerrainGenerator,
+        generation::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL, TerrainGenerator},
         lighting::{self, ColumnLight, LightRegion},
         lod::{self, LodMesh, LodTile},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},

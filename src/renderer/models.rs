@@ -1,14 +1,11 @@
-//! Модели мобов из цветных параллелепипедов. Геометрия собирается на CPU каждый кадр:
-//! мобов немного, а анимация ног проще всего так.
+//! Модели мобов из цветных параллелепипедов. Коробка — инстанс (матрица и цвет), куб из 36
+//! вершин разворачивает вершинный шейдер: CPU каждый кадр пишет только позы.
 
 use glam::{Mat4, Vec3};
 
 use super::{shadows, texture::DEPTH_FORMAT};
 
 const SHADER: &str = include_str!("../../shaders/models.wgsl");
-
-/// Затенение граней как у блоков: +X, −X, +Y, −Y, +Z, −Z.
-const FACE_SHADE: [f32; 6] = [0.6, 0.6, 1.0, 0.5, 0.8, 0.8];
 
 /// Параллелепипед модели: `transform` переводит единичный куб `[-0.5, 0.5]³` в мир.
 #[derive(Clone, Copy, Debug)]
@@ -22,19 +19,35 @@ pub struct ModelBox {
     pub hurt: f32,
 }
 
+/// Коробка для GPU: столбцы матрицы и линейный цвет с освещением и вспышкой (затенение
+/// граней — в шейдере, как у блоков).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ModelVertex {
-    position: [f32; 3],
+struct ModelInstance {
+    transform: [[f32; 4]; 4],
     color: [f32; 3],
 }
+
+impl ModelInstance {
+    fn of(model: &ModelBox) -> Self {
+        let base = Vec3::from_array(model.color.map(srgb_to_linear));
+        let color = base.lerp(Vec3::new(1.0, 0.1, 0.1), model.hurt * 0.6) * model.brightness;
+        Self {
+            transform: model.transform.to_cols_array_2d(),
+            color: color.to_array(),
+        }
+    }
+}
+
+/// Вершин в кубе: по два треугольника на грань.
+const CUBE_VERTICES: u32 = 36;
 
 pub struct ModelRenderer {
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    vertex_capacity: usize,
-    vertex_count: u32,
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: usize,
+    instance_count: u32,
 }
 
 impl ModelRenderer {
@@ -56,7 +69,7 @@ impl ModelRenderer {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout())],
+                buffers: &[Some(instance_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -89,7 +102,7 @@ impl ModelRenderer {
                 module: &shader,
                 entry_point: Some("vs_shadow"),
                 compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout())],
+                buffers: &[Some(instance_layout())],
             },
             fragment: None,
             primitive: shadows::primitive(device),
@@ -99,57 +112,61 @@ impl ModelRenderer {
             cache: None,
         });
 
-        let vertex_capacity = 36 * 128;
+        let instance_capacity = 1024;
         Self {
             pipeline,
             shadow_pipeline,
-            vertex_buffer: create_vertex_buffer(device, vertex_capacity),
-            vertex_capacity,
-            vertex_count: 0,
+            instance_buffer: create_instance_buffer(device, instance_capacity),
+            instance_capacity,
+            instance_count: 0,
         }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, boxes: &[ModelBox]) {
-        let vertices: Vec<ModelVertex> = boxes.iter().flat_map(box_vertices).collect();
-        if vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = vertices.len().next_power_of_two();
-            self.vertex_buffer = create_vertex_buffer(device, self.vertex_capacity);
+        let instances: Vec<ModelInstance> = boxes.iter().map(ModelInstance::of).collect();
+        if instances.len() > self.instance_capacity {
+            self.instance_capacity = instances.len().next_power_of_two();
+            self.instance_buffer = create_instance_buffer(device, self.instance_capacity);
         }
-        if !vertices.is_empty() {
-            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+        if !instances.is_empty() {
+            queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         }
-        self.vertex_count = vertices.len() as u32;
+        self.instance_count = instances.len() as u32;
     }
 
     /// Рисует при уже установленной группе привязок кадра.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.vertex_count == 0 {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..self.vertex_count, 0..1);
+        self.draw_with(pass, &self.pipeline);
     }
 
     /// Рисует модели в проходе теней (привязки кадра каскада уже стоят).
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.vertex_count == 0 {
+        self.draw_with(pass, &self.shadow_pipeline);
+    }
+
+    fn draw_with(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
+        if self.instance_count == 0 {
             return;
         }
-        pass.set_pipeline(&self.shadow_pipeline);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..self.vertex_count, 0..1);
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+        pass.draw(0..CUBE_VERTICES, 0..self.instance_count);
     }
 }
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x3,
+];
 
-fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<ModelVertex>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &VERTEX_ATTRIBUTES,
+        array_stride: std::mem::size_of::<ModelInstance>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &INSTANCE_ATTRIBUTES,
     }
 }
 
@@ -157,46 +174,10 @@ fn srgb_to_linear(channel: u8) -> f32 {
     (channel as f32 / 255.0).powf(2.2)
 }
 
-/// 36 вершин параллелепипеда: по два треугольника на грань.
-fn box_vertices(model: &ModelBox) -> Vec<ModelVertex> {
-    let base = Vec3::from_array(model.color.map(srgb_to_linear));
-    let color = base.lerp(Vec3::new(1.0, 0.1, 0.1), model.hurt * 0.6) * model.brightness;
-    let corner = |x: f32, y: f32, z: f32| model.transform.transform_point3(Vec3::new(x, y, z));
-
-    let mut vertices = Vec::with_capacity(36);
-    for (face, shade) in FACE_SHADE.iter().enumerate() {
-        let axis = face / 2;
-        let sign = if face % 2 == 0 { 0.5 } else { -0.5 };
-        // Две другие оси обходят квадрат грани.
-        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let point = |a: f32, b: f32| {
-            let mut local = [0.0; 3];
-            local[axis] = sign;
-            local[u] = a;
-            local[v] = b;
-            corner(local[0], local[1], local[2]).to_array()
-        };
-        let color = (color * *shade).to_array();
-        let quad = [
-            point(-0.5, -0.5),
-            point(0.5, -0.5),
-            point(0.5, 0.5),
-            point(-0.5, 0.5),
-        ];
-        for index in [0, 1, 2, 0, 2, 3] {
-            vertices.push(ModelVertex {
-                position: quad[index],
-                color,
-            });
-        }
-    }
-    vertices
-}
-
-fn create_vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("model-vertices"),
-        size: (capacity * std::mem::size_of::<ModelVertex>()) as wgpu::BufferAddress,
+        label: Some("model-instances"),
+        size: (capacity * std::mem::size_of::<ModelInstance>()) as wgpu::BufferAddress,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })

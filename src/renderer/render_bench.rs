@@ -6,9 +6,11 @@
 //!
 //! `cargo test --release bench_render -- --ignored --nocapture`. Переменные окружения:
 //! `BENCH_SIZES` (`5120x2880,2560x1440`), `BENCH_VIEW` (32), `BENCH_LOD_KM` (8),
-//! `BENCH_LOD_DETAIL` (3), `BENCH_LOD_BLEND` (4), `BENCH_FRAMES` (120), `BENCH_VARIANTS`
-//! (`максимум,3d-70,облака,без-ssao,без-lod`; `3d-N` — разрешение 3D N %). Итог дописывается
-//! и в `target/bench-render.txt`.
+//! `BENCH_LOD_DETAIL` (3), `BENCH_LOD_BLEND` (4), `BENCH_FRAMES` (120), `BENCH_SHADOWS`
+//! (каскадов теней, 4), `BENCH_VARIANTS`
+//! (`максимум,3d-70,облака,без-ssao,без-lod`; `3d-N` — разрешение 3D N %, `тени` — дальние
+//! каскады перерисовываются каждый кадр, как при ходьбе и подгрузке). Итог дописывается и в
+//! `target/bench-render.txt`.
 
 use std::{
     collections::VecDeque,
@@ -153,7 +155,14 @@ struct Measured {
     shadow_draws: u32,
 }
 
-fn measure(renderer: &mut Renderer, camera: &Camera, view: &wgpu::TextureView) -> Measured {
+/// `redraw_shadows` — каждый кадр помечать каскады теней устаревшими (как при ходьбе и
+/// подгрузке чанков): дальние перерисовываются по очереди, а не стоят в кэше.
+fn measure(
+    renderer: &mut Renderer,
+    camera: &Camera,
+    view: &wgpu::TextureView,
+    redraw_shadows: bool,
+) -> Measured {
     let frames: usize = env_or("BENCH_FRAMES", 120);
     let mut measured = Measured::default();
     let mut in_flight = VecDeque::new();
@@ -168,6 +177,12 @@ fn measure(renderer: &mut Renderer, camera: &Camera, view: &wgpu::TextureView) -
             in_flight.clear();
             measured = Measured::default();
             started = Instant::now();
+        }
+        if redraw_shadows {
+            renderer
+                .pipelines
+                .shadows
+                .invalidate(Vec3::splat(-1.0e9), Vec3::splat(1.0e9));
         }
         let mut stats = super::RenderStats::default();
         let cpu_started = Instant::now();
@@ -248,6 +263,21 @@ fn bench_render() {
 
     let (width, height) = sizes[0];
     let mut renderer = Renderer::headless(device, queue, width, height);
+    // Каскадов теней (настройка «Тени»): от этого зависят и плитки под чанками.
+    let shadow_cascades = env_or("BENCH_SHADOWS", super::CASCADE_COUNT);
+    let quality = |variant: &str| super::RenderQuality {
+        ssao: variant != "без-ssao",
+        volumetric_clouds: variant == "облака",
+        render_scale: Some(
+            variant
+                .strip_prefix("3d-")
+                .and_then(|percent| percent.parse::<f32>().ok())
+                .map_or(1.0, |percent| percent / 100.0),
+        ),
+        shadow_cascades,
+        ..super::RenderQuality::default()
+    };
+    renderer.set_quality(quality(""));
     let generator = TerrainGenerator::new(SEED);
     let loading = Instant::now();
     let world = load_preview_world(
@@ -275,13 +305,14 @@ fn bench_render() {
         crate::world::lod::MAX_LEVELS,
     );
     let lod_fog_end = (rings.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
-    let side = super::TINT_MAP_SIZE as i32 * super::TINT_TEXEL;
+    let side =
+        crate::world::generation::TINT_MAP_SIZE as i32 * crate::world::generation::TINT_TEXEL;
     let tint_origin = IVec2::splat(-side / 2);
     let pixels = generator.climate_tint_maps(
         tint_origin,
-        super::TINT_MAP_SIZE,
-        super::TINT_TEXEL,
-        super::TINT_SCALE,
+        crate::world::generation::TINT_MAP_SIZE,
+        crate::world::generation::TINT_TEXEL,
+        crate::world::generation::TINT_SCALE,
     );
     renderer.set_biome_tint(tint_origin, &pixels);
     renderer.set_view_distance(settings.view_distance);
@@ -298,14 +329,15 @@ fn bench_render() {
     writeln!(
         report,
         "bench_render: дальность {} столбцов, LOD {} км (детализация {}, полоса {}), {} чанков \
-         и {} плиток загружены за {:.1} с",
+         загружены за {:.1} с, {} плиток ({:.0} МБ на GPU)",
         settings.view_distance,
         settings.lod_horizon,
         settings.lod_detail,
         settings.lod_blend,
         renderer.chunk_meshes.len(),
-        tiles.len(),
         chunks_loaded.as_secs_f64(),
+        tiles.len(),
+        renderer.lod.memory().used_bytes as f64 / (1024.0 * 1024.0),
     )
     .unwrap();
     println!("{report}");
@@ -321,14 +353,8 @@ fn bench_render() {
             lod_loaded = false;
         }
         assert!(lod == lod_loaded, "«без-lod» должен идти последним");
-        renderer.set_ssao(variant != "без-ssao");
-        renderer.set_volumetric_clouds(variant == "облака");
         // «3d-70» — разрешение 3D 70 %.
-        let scale = variant
-            .strip_prefix("3d-")
-            .and_then(|percent| percent.parse::<f32>().ok())
-            .map_or(1.0, |percent| percent / 100.0);
-        renderer.set_render_scale(scale);
+        renderer.set_quality(quality(variant));
         let (fog_start, fog_end) = if lod {
             (lod_fog_end * 0.25, lod_fog_end)
         } else {
@@ -368,7 +394,7 @@ fn bench_render() {
                 let mut camera = Camera::looking_at(scene.eye, scene.target);
                 camera.fov_y = (settings.fov as f32).to_radians();
                 camera.z_far = fog_end * 1.5;
-                let measured = measure(&mut renderer, &camera, &view);
+                let measured = measure(&mut renderer, &camera, &view, variant == "тени");
                 let sections = SECTION_NAMES
                     .iter()
                     .zip(measured.sections)

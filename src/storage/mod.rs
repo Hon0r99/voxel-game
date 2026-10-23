@@ -1,14 +1,17 @@
-//! Сохранение мира на диск: изменённые игроком чанки и метаданные (seed, игрок).
+//! Сохранение мира на диск: изменённые игроком чанки, метаданные, игроки, сундуки, мобы.
 //!
 //! Раскладка каталога мира:
-//! - `world.meta` — текстовые пары `ключ=значение`;
-//! - `regions/r.<rx>.<rz>.bin` — сжатые изменённые чанки столбцов региона (`REGION_SIZE`²);
-//! - `columns/<cx>_<cz>.bin` — старый формат (столбец на файл), только чтение: при записи
-//!   столбец переезжает в регион, а старый файл удаляется.
+//! - `world.json`, `players/<имя>.json`, `containers.json`, `mobs.json` — JSON (`serde`):
+//!   предметы в нём — ключами (`ItemId::key`), новые поля — с `#[serde(default)]`;
+//! - `regions/r.<rx>.<rz>.bin` — сжатые изменённые чанки столбцов региона (`REGION_SIZE`²)
+//!   с таблицей ключей блоков;
+//! - старые форматы (`world.meta` и другие текстовые файлы, `columns/<cx>_<cz>.bin`) только
+//!   читаются (`legacy.rs`) и при записи переезжают в новые.
 //!
 //! Процедурная основа не сохраняется: она восстанавливается из seed.
 
 mod format;
+pub mod legacy;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -20,92 +23,118 @@ use std::{
 };
 
 use glam::{IVec2, IVec3, Vec3};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
+    containers::SavedContainers,
     items::Inventory,
-    simulation::weather::Weather,
+    simulation::{mobs::SavedMob, weather::Weather},
     world::chunk::{Chunk, ChunkPos},
 };
 
-use format::{Region, region_of};
+use format::{BlockRemap, Region, region_of};
 
 /// Столбец внутри региона и его новые сжатые данные; `None` — удалить из сохранения.
 type ColumnUpdate = ((u8, u8), Option<Vec<u8>>);
 
+/// Файл мира в новом формате и старый текстовый, который читается, пока нового нет.
+struct WorldFile {
+    json: &'static str,
+    legacy: &'static str,
+}
+
+const META_FILE: WorldFile = WorldFile {
+    json: "world.json",
+    legacy: "world.meta",
+};
 /// Сундуки и печи всего мира: их немного, поэтому один файл, а не по столбцам.
-const CONTAINERS_FILE: &str = "containers.txt";
-const MOBS_FILE: &str = "mobs.txt";
-const META_FILE: &str = "world.meta";
-/// Игроки сетевой игры — по файлу на имя (`<имя>.meta`, ключи как у игрока в `world.meta`).
+const CONTAINERS_FILE: WorldFile = WorldFile {
+    json: "containers.json",
+    legacy: "containers.txt",
+};
+const MOBS_FILE: WorldFile = WorldFile {
+    json: "mobs.json",
+    legacy: "mobs.txt",
+};
+/// Разведанная карта и метки карты — свои текстовые форматы (`Exploration::serialize`,
+/// `Marks::serialize`).
+const EXPLORED_FILE: &str = "explored.txt";
+const MARKS_FILE: &str = "marks.txt";
+/// Игроки сетевой игры — по файлу на имя: `<имя>.json` (старые — `<имя>.meta`).
 const PLAYERS_DIR: &str = "players";
 const COLUMNS_DIR: &str = "columns";
 const REGIONS_DIR: &str = "regions";
 
-/// Состояние мира, которое не выводится из seed.
-#[derive(Clone, Debug, PartialEq)]
+/// Состояние мира, которое не выводится из seed (`world.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldMeta {
     pub seed: u64,
-    pub player_position: Vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub flying: bool,
-    pub creative: bool,
-    pub inventory: Inventory,
+    /// Плоский мир (мастерская дев-режима).
+    #[serde(default)]
+    pub flat: bool,
     /// Секунды с создания мира (время суток).
+    #[serde(default)]
     pub world_time: f64,
-    pub health: f32,
-    pub food: f32,
     /// Точка возрождения мира.
     pub spawn: Vec3,
-    /// Изголовье кровати, у которой игрок возрождается; `None` — у точки мира.
-    pub bed: Option<IVec3>,
     /// Погода; `None` — мир сохранён до появления погоды.
+    #[serde(default)]
     pub weather: Option<Weather>,
-    /// Плоский мир (мастерская дев-режима) — ключ `kind=flat`.
-    pub flat: bool,
+    /// Столбцы с грядками, оставленные без игроков, и когда (секунды часов мира): по
+    /// возвращении рост наверстывается (`Farming::away`).
+    #[serde(default)]
+    pub farms_away: Vec<(IVec2, f64)>,
+    /// Хозяин мира — тот, кто играет в одиночную игру (его имя не важно).
+    pub owner: PlayerRecord,
 }
 
-/// Игрок мира: где он, что у него с собой. Хозяин мира (одиночная игра) хранится в
-/// `world.meta`, остальные игроки сервера — в `players/<имя>.meta`.
-#[derive(Clone, Debug, PartialEq)]
+/// Игрок мира: где он, что у него с собой. Хозяин мира хранится в `world.json`, остальные
+/// игроки сервера — в `players/<имя>.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerRecord {
     pub position: Vec3,
+    #[serde(default)]
     pub yaw: f32,
+    #[serde(default)]
     pub pitch: f32,
+    #[serde(default)]
     pub flying: bool,
+    #[serde(default)]
     pub creative: bool,
+    #[serde(default)]
     pub inventory: Inventory,
+    #[serde(default = "full_bar")]
     pub health: f32,
+    #[serde(default = "full_bar")]
     pub food: f32,
+    /// Изголовье кровати, у которой игрок возрождается; `None` — у точки мира.
+    #[serde(default)]
     pub bed: Option<IVec3>,
+    /// Стоянка спальника — возрождение здесь один раз.
+    #[serde(default)]
+    pub camp: Option<IVec3>,
 }
 
-impl WorldMeta {
-    /// Хозяин мира.
-    pub fn player(&self) -> PlayerRecord {
-        PlayerRecord {
-            position: self.player_position,
-            yaw: self.yaw,
-            pitch: self.pitch,
-            flying: self.flying,
-            creative: self.creative,
-            inventory: self.inventory.clone(),
-            health: self.health,
-            food: self.food,
-            bed: self.bed,
-        }
-    }
+/// Полные здоровье и сытость.
+fn full_bar() -> f32 {
+    20.0
+}
 
-    pub fn set_player(&mut self, player: &PlayerRecord) {
-        self.player_position = player.position;
-        self.yaw = player.yaw;
-        self.pitch = player.pitch;
-        self.flying = player.flying;
-        self.creative = player.creative;
-        self.inventory = player.inventory.clone();
-        self.health = player.health;
-        self.food = player.food;
-        self.bed = player.bed;
+impl PlayerRecord {
+    /// Новый игрок в `position`: пустой инвентарь, полные здоровье и сытость.
+    pub fn new(position: Vec3, creative: bool) -> Self {
+        Self {
+            position,
+            yaw: 0.0,
+            pitch: 0.0,
+            flying: false,
+            creative,
+            inventory: Inventory::default(),
+            health: full_bar(),
+            food: full_bar(),
+            bed: None,
+            camp: None,
+        }
     }
 }
 
@@ -119,36 +148,6 @@ pub fn decode_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, C
     format::decompress_column(column, bytes)
 }
 
-/// Строки игрока в формате `world.meta`.
-fn player_text(player: &PlayerRecord) -> String {
-    let p = player.position;
-    let mut text = format!(
-        "player={},{},{}\nlook={},{}\nflying={}\nmode={}\nselected={}\ninventory={}\nhealth={}\nfood={}\n",
-        p.x,
-        p.y,
-        p.z,
-        player.yaw,
-        player.pitch,
-        player.flying,
-        if player.creative {
-            "creative"
-        } else {
-            "survival"
-        },
-        player.inventory.selected,
-        player.inventory.serialize(),
-        player.health,
-        player.food,
-    );
-    if player.inventory.armor.iter().any(Option::is_some) {
-        text += &format!("armor={}\n", player.inventory.serialize_armor());
-    }
-    if let Some(bed) = player.bed {
-        text += &format!("bed={},{},{}\n", bed.x, bed.y, bed.z);
-    }
-    text
-}
-
 /// Каталог одного мира. Делится между потоками: столбцы читает и пишет поток ввода-вывода,
 /// метаданные — главный поток.
 pub struct WorldStorage {
@@ -156,6 +155,9 @@ pub struct WorldStorage {
     /// Прочитанные регионы. Файл региона перезаписывается целиком, поэтому его столбцы
     /// держатся в памяти (сжатыми — это килобайты на изменённый столбец).
     regions: Mutex<HashMap<IVec2, Region>>,
+    /// Перевод ID блоков в данных без своей таблицы ключей (`legacy::BLOCK_KEYS`); `None` —
+    /// порядок блоков с тех пор не менялся.
+    keyless: Option<BlockRemap>,
 }
 
 impl WorldStorage {
@@ -165,6 +167,7 @@ impl WorldStorage {
         Ok(Self {
             root,
             regions: Mutex::default(),
+            keyless: legacy::block_remap(),
         })
     }
 
@@ -194,13 +197,38 @@ impl WorldStorage {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
                 let loaded = match fs::read(self.region_path(region)) {
-                    Ok(bytes) => format::decode_region(&bytes)?,
+                    Ok(bytes) => self.current_ids(region, format::decode_region(&bytes)?)?,
                     Err(err) if err.kind() == io::ErrorKind::NotFound => Region::new(),
                     Err(err) => return Err(err),
                 };
                 Ok(entry.insert(loaded))
             }
         }
+    }
+
+    /// Столбцы региона в текущих ID блоков: записанные по другой таблице ключей
+    /// переводятся сразу, и в кэше регионы всегда в текущих ID.
+    fn current_ids(
+        &self,
+        region: IVec2,
+        (mut columns, keys): (Region, Option<Vec<String>>),
+    ) -> io::Result<Region> {
+        let own;
+        let remap = match &keys {
+            Some(keys) => {
+                own = BlockRemap::new(keys);
+                own.as_ref()
+            }
+            None => self.keyless.as_ref(),
+        };
+        if let Some(remap) = remap {
+            for (&(x, z), data) in &mut columns {
+                let column = region * format::REGION_SIZE + IVec2::new(x.into(), z.into());
+                *data = format::remap_column(column, data, remap)?;
+            }
+            tracing::info!(?region, "Регион переведён на текущие ID блоков");
+        }
+        Ok(columns)
     }
 
     fn lock_regions(&self) -> std::sync::MutexGuard<'_, HashMap<IVec2, Region>> {
@@ -244,7 +272,7 @@ impl WorldStorage {
             }
         }
         let bytes = fs::read(self.legacy_column_path(column))?;
-        format::decode_legacy_column(column, &bytes)
+        format::decode_legacy_column(column, &bytes, self.keyless.as_ref())
     }
 
     /// Записывает изменённые чанки столбцов; каждый затронутый регион перезаписывается один раз.
@@ -287,75 +315,125 @@ impl WorldStorage {
     }
 
     pub fn load_meta(&self) -> io::Result<Option<WorldMeta>> {
-        let text = match fs::read_to_string(self.root.join(META_FILE)) {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        parse_meta(&text).map(Some)
-    }
-
-    /// Содержимое сундуков и печей (текст, см. `containers.rs`); пусто, если файла нет.
-    pub fn load_containers(&self) -> io::Result<String> {
-        match fs::read_to_string(self.root.join(CONTAINERS_FILE)) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            result => result,
-        }
-    }
-
-    pub fn save_containers(&self, text: &str) -> io::Result<()> {
-        write_atomically(&self.root.join(CONTAINERS_FILE), text.as_bytes())
-    }
-
-    /// Прирученные животные (текст, см. `Mobs::serialize`); пусто, если файла нет.
-    pub fn load_mobs(&self) -> io::Result<String> {
-        match fs::read_to_string(self.root.join(MOBS_FILE)) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            result => result,
-        }
-    }
-
-    pub fn save_mobs(&self, text: &str) -> io::Result<()> {
-        write_atomically(&self.root.join(MOBS_FILE), text.as_bytes())
+        read_world_file(&self.root, &META_FILE, legacy::parse_meta)
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) -> io::Result<()> {
-        let mut text = format!(
-            "seed={}\n{}time={}\nspawn={},{},{}\n",
-            meta.seed,
-            player_text(&meta.player()),
-            meta.world_time,
-            meta.spawn.x,
-            meta.spawn.y,
-            meta.spawn.z,
-        );
-        if let Some(weather) = &meta.weather {
-            text += &format!("weather={}\n", weather.serialize());
-        }
-        if meta.flat {
-            text += "kind=flat\n";
-        }
-        write_atomically(&self.root.join(META_FILE), text.as_bytes())
+        write_world_file(&self.root, &META_FILE, meta)
     }
 
-    fn player_path(&self, name: &str) -> PathBuf {
-        self.root.join(PLAYERS_DIR).join(format!("{name}.meta"))
+    /// Сундуки и печи; пусто, если файла нет.
+    pub fn load_containers(&self) -> io::Result<SavedContainers> {
+        read_world_file(&self.root, &CONTAINERS_FILE, |text| {
+            Ok(legacy::parse_containers(text))
+        })
+        .map(Option::unwrap_or_default)
+    }
+
+    pub fn save_containers(&self, containers: &SavedContainers) -> io::Result<()> {
+        write_world_file(&self.root, &CONTAINERS_FILE, containers)
+    }
+
+    /// Прирученные животные; пусто, если файла нет.
+    pub fn load_mobs(&self) -> io::Result<Vec<SavedMob>> {
+        read_world_file(&self.root, &MOBS_FILE, |text| Ok(legacy::parse_mobs(text)))
+            .map(Option::unwrap_or_default)
+    }
+
+    pub fn save_mobs(&self, mobs: &[SavedMob]) -> io::Result<()> {
+        write_world_file(&self.root, &MOBS_FILE, &mobs)
+    }
+
+    /// Разведанная карта (текст); пусто, если файла нет.
+    pub fn load_exploration(&self) -> io::Result<String> {
+        Ok(read_text(&self.root.join(EXPLORED_FILE))?.unwrap_or_default())
+    }
+
+    pub fn save_exploration(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(EXPLORED_FILE), text.as_bytes())
+    }
+
+    /// Метки карты (текст); пусто, если файла нет.
+    pub fn load_marks(&self) -> io::Result<String> {
+        Ok(read_text(&self.root.join(MARKS_FILE))?.unwrap_or_default())
+    }
+
+    pub fn save_marks(&self, text: &str) -> io::Result<()> {
+        write_atomically(&self.root.join(MARKS_FILE), text.as_bytes())
     }
 
     /// Игрок сервера по имени; `None` — ещё не заходил. Имя проверяет сервер
     /// (`server::valid_name`): только буквы, цифры, `_` и `-`.
     pub fn load_player(&self, name: &str) -> io::Result<Option<PlayerRecord>> {
-        let text = match fs::read_to_string(self.player_path(name)) {
-            Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        parse_fields(&text, false).map(|meta| Some(meta.player()))
+        let dir = self.root.join(PLAYERS_DIR);
+        match read_json(&dir.join(format!("{name}.json")))? {
+            Some(player) => Ok(Some(player)),
+            None => read_text(&dir.join(format!("{name}.meta")))?
+                .map(|text| legacy::parse_player(&text))
+                .transpose(),
+        }
     }
 
     pub fn save_player(&self, name: &str, player: &PlayerRecord) -> io::Result<()> {
-        fs::create_dir_all(self.root.join(PLAYERS_DIR))?;
-        write_atomically(&self.player_path(name), player_text(player).as_bytes())
+        let dir = self.root.join(PLAYERS_DIR);
+        fs::create_dir_all(&dir)?;
+        write_json(&dir.join(format!("{name}.json")), player)?;
+        remove_if_exists(&dir.join(format!("{name}.meta")))
+    }
+}
+
+/// Файл мира: JSON, а если его нет — старый текстовый (`parse_legacy`); `None` — нет ни того,
+/// ни другого.
+fn read_world_file<T: DeserializeOwned>(
+    root: &Path,
+    file: &WorldFile,
+    parse_legacy: impl FnOnce(&str) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match read_json(&root.join(file.json))? {
+        Some(value) => Ok(Some(value)),
+        None => read_text(&root.join(file.legacy))?
+            .map(|text| parse_legacy(&text))
+            .transpose(),
+    }
+}
+
+/// Пишет JSON и удаляет старый текстовый файл: он переехал.
+fn write_world_file<T: Serialize>(root: &Path, file: &WorldFile, value: &T) -> io::Result<()> {
+    write_json(&root.join(file.json), value)?;
+    remove_if_exists(&root.join(file.legacy))
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let Some(bytes) = read_file(path)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {err}", path.display()),
+        )
+    })
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    write_atomically(path, &bytes)
+}
+
+fn read_text(path: &Path) -> io::Result<Option<String>> {
+    read_file(path)?
+        .map(|bytes| {
+            String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        })
+        .transpose()
+}
+
+/// Содержимое файла; `None` — файла нет.
+fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -385,11 +463,11 @@ pub fn list_worlds(saves: &Path) -> Vec<WorldSummary> {
                 return None;
             }
             let dir = entry.path();
-            let meta_path = dir.join(META_FILE);
-            let meta = fs::read_to_string(&meta_path)
+            let meta = read_world_file(&dir, &META_FILE, legacy::parse_meta)
                 .ok()
-                .and_then(|text| parse_meta(&text).ok());
-            let last_played = fs::metadata(&meta_path)
+                .flatten();
+            let last_played = fs::metadata(dir.join(META_FILE.json))
+                .or_else(|_| fs::metadata(dir.join(META_FILE.legacy)))
                 .or_else(|_| fs::metadata(&dir))
                 .and_then(|metadata| metadata.modified())
                 .ok();
@@ -469,112 +547,6 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(&temporary, path)
-}
-
-fn parse_meta(text: &str) -> io::Result<WorldMeta> {
-    parse_fields(text, true)
-}
-
-/// Разбор `world.meta` или файла игрока (`world_file = false`: seed не нужен).
-fn parse_fields(text: &str, world_file: bool) -> io::Result<WorldMeta> {
-    let invalid =
-        |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("world.meta: {what}"));
-
-    let mut seed = None;
-    let mut player_position = Vec3::ZERO;
-    let (mut yaw, mut pitch) = (0.0, 0.0);
-    let mut flying = false;
-    let mut creative = false;
-    let mut selected = 0;
-    let mut inventory_text = None;
-    let mut armor_text = None;
-    let mut world_time = None;
-    let (mut health, mut food) = (20.0, 20.0);
-    let mut spawn = None;
-    let mut bed = None;
-    let mut weather = None;
-    let mut flat = false;
-
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let (key, value) = line.split_once('=').ok_or_else(|| invalid(line))?;
-        let floats = || -> io::Result<Vec<f32>> {
-            value
-                .split(',')
-                .map(|part| part.trim().parse().map_err(|_| invalid(line)))
-                .collect()
-        };
-        match key.trim() {
-            "seed" => seed = Some(value.trim().parse().map_err(|_| invalid(line))?),
-            "player" => match floats()?[..] {
-                [x, y, z] => player_position = Vec3::new(x, y, z),
-                _ => return Err(invalid(line)),
-            },
-            "look" => match floats()?[..] {
-                [y, p] => (yaw, pitch) = (y, p),
-                _ => return Err(invalid(line)),
-            },
-            "flying" => flying = value.trim().parse().map_err(|_| invalid(line))?,
-            "mode" => creative = value.trim() == "creative",
-            "selected" => selected = value.trim().parse().map_err(|_| invalid(line))?,
-            "inventory" => inventory_text = Some(value.trim().to_string()),
-            "armor" => armor_text = Some(value.trim().to_string()),
-            "time" => world_time = Some(value.trim().parse().map_err(|_| invalid(line))?),
-            "health" => health = value.trim().parse().map_err(|_| invalid(line))?,
-            "food" => food = value.trim().parse().map_err(|_| invalid(line))?,
-            "spawn" => match floats()?[..] {
-                [x, y, z] => spawn = Some(Vec3::new(x, y, z)),
-                _ => return Err(invalid(line)),
-            },
-            "bed" => {
-                let parts: Vec<i32> = value
-                    .split(',')
-                    .map(|part| part.trim().parse().map_err(|_| invalid(line)))
-                    .collect::<io::Result<_>>()?;
-                match parts[..] {
-                    [x, y, z] => bed = Some(IVec3::new(x, y, z)),
-                    _ => return Err(invalid(line)),
-                }
-            }
-            "weather" => weather = Some(Weather::parse(value).ok_or_else(|| invalid(line))?),
-            "kind" => flat = value.trim() == "flat",
-            // Неизвестные ключи пропускаются: их могла записать более новая версия.
-            _ => {}
-        }
-    }
-
-    Ok(WorldMeta {
-        seed: match seed {
-            Some(seed) => seed,
-            None if !world_file => 0,
-            None => return Err(invalid("нет seed")),
-        },
-        player_position,
-        yaw,
-        pitch,
-        flying,
-        creative,
-        inventory: {
-            let mut inventory = match inventory_text {
-                Some(text) => {
-                    Inventory::deserialize(&text, selected).ok_or_else(|| invalid("inventory"))?
-                }
-                None => Inventory::default(),
-            };
-            if let Some(text) = armor_text {
-                inventory
-                    .deserialize_armor(&text)
-                    .ok_or_else(|| invalid("armor"))?;
-            }
-            inventory
-        },
-        world_time: world_time.unwrap_or_default(),
-        health,
-        food,
-        spawn: spawn.unwrap_or(player_position),
-        bed,
-        weather,
-        flat,
-    })
 }
 
 #[cfg(test)]
@@ -665,56 +637,146 @@ pub(crate) mod tests {
         assert_eq!(reopened.load_column(column).unwrap(), chunks);
     }
 
+    /// Регион версии 2 (до ключей) читается в текущих ID и при записи становится версией 3
+    /// со своей таблицей ключей.
+    #[test]
+    fn keyless_regions_are_read_and_rewritten_with_keys() {
+        let dir = TempDir::new();
+        let column = IVec2::new(2, 3);
+        let mut chunk = Chunk::default();
+        chunk.set(1, 1, 1, BlockId::PLANKS);
+        let chunks = vec![(ChunkPos(IVec3::new(2, 0, 3)), chunk)];
+        let (region_pos, local) = region_of(column);
+        let mut region = Region::new();
+        region.insert(local, format::compress_column(&chunks).unwrap());
+        fs::create_dir_all(dir.0.join(REGIONS_DIR)).unwrap();
+        let path = dir
+            .0
+            .join(REGIONS_DIR)
+            .join(format!("r.{}.{}.bin", region_pos.x, region_pos.y));
+        fs::write(&path, format::tests::keyless_region_file(&region)).unwrap();
+
+        let storage = WorldStorage::open(&dir.0).unwrap();
+        assert_eq!(storage.load_column(column).unwrap(), chunks);
+        storage.save_columns(&[(column, chunks.clone())]).unwrap();
+        let (_, keys) = format::decode_region(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(keys.as_deref(), Some(BlockId::keys()));
+        assert_eq!(
+            WorldStorage::open(&dir.0)
+                .unwrap()
+                .load_column(column)
+                .unwrap(),
+            chunks
+        );
+    }
+
+    fn sample_meta() -> WorldMeta {
+        WorldMeta {
+            seed: 9_876_543_210,
+            flat: true,
+            world_time: 1234.5,
+            spawn: Vec3::new(0.5, 70.0, 0.5),
+            weather: Some({
+                let mut weather = Weather::new(5);
+                weather.set(crate::simulation::weather::Sky::Thunder);
+                weather
+            }),
+            farms_away: vec![(IVec2::new(3, -4), 600.0)],
+            owner: PlayerRecord {
+                position: Vec3::new(-12.5, 70.25, 3.0),
+                yaw: 1.5,
+                pitch: -0.25,
+                flying: true,
+                creative: true,
+                inventory: {
+                    let mut inventory = Inventory::default();
+                    inventory.add(crate::items::ItemId::PLANKS, 30);
+                    inventory.selected = 3;
+                    let mut boots = crate::items::ItemStack::new(
+                        crate::items::ItemId::armor(
+                            crate::items::ArmorSlot::Feet,
+                            crate::items::ArmorTier::Iron,
+                        ),
+                        1,
+                    );
+                    boots.wear = 40;
+                    inventory.armor[3] = Some(boots);
+                    inventory
+                },
+                health: 13.0,
+                food: 7.5,
+                bed: Some(IVec3::new(-3, 64, 12)),
+                camp: Some(IVec3::new(7, 65, -2)),
+            },
+        }
+    }
+
     #[test]
     fn meta_round_trips_and_is_optional() {
         let dir = TempDir::new();
         let storage = WorldStorage::open(&dir.0).unwrap();
         assert_eq!(storage.load_meta().unwrap(), None);
 
-        let meta = WorldMeta {
-            seed: 9_876_543_210,
-            player_position: Vec3::new(-12.5, 70.25, 3.0),
-            yaw: 1.5,
-            pitch: -0.25,
-            flying: true,
-            creative: true,
-            inventory: {
-                let mut inventory = Inventory::default();
-                inventory.add(crate::items::ItemId::PLANKS, 30);
-                inventory.selected = 3;
-                let mut boots = crate::items::ItemStack::new(
-                    crate::items::ItemId::armor(
-                        crate::items::ArmorSlot::Feet,
-                        crate::items::ArmorTier::Iron,
-                    ),
-                    1,
-                );
-                boots.wear = 40;
-                inventory.armor[3] = Some(boots);
-                inventory
-            },
-            world_time: 1234.5,
-            health: 13.0,
-            food: 7.5,
-            spawn: Vec3::new(0.5, 70.0, 0.5),
-            bed: Some(IVec3::new(-3, 64, 12)),
-            weather: Some({
-                let mut weather = Weather::new(5);
-                weather.set(crate::simulation::weather::Sky::Thunder);
-                weather
-            }),
-            flat: true,
-        };
+        let meta = sample_meta();
         storage.save_meta(&meta).unwrap();
         assert_eq!(storage.load_meta().unwrap(), Some(meta.clone()));
+        // Предметы в JSON — ключами, а не номерами.
+        let text = fs::read_to_string(dir.0.join(META_FILE.json)).unwrap();
+        assert!(
+            text.contains("\"planks\"") && text.contains("\"iron_feet\""),
+            "{text}"
+        );
 
         // Игрок сервера — в своём файле, те же поля.
         assert_eq!(storage.load_player("Друг_1").unwrap(), None);
-        let mut player = meta.player();
+        let mut player = meta.owner.clone();
         player.bed = None;
         player.creative = false;
         storage.save_player("Друг_1", &player).unwrap();
         assert_eq!(storage.load_player("Друг_1").unwrap(), Some(player));
+
+        // Новые поля пишутся с `#[serde(default)]`: файл без них читается.
+        let minimal = r#"{"seed": 7, "spawn": [0, 64, 0], "owner": {"position": [1, 65, 2]}}"#;
+        let meta: WorldMeta = serde_json::from_str(minimal).unwrap();
+        assert_eq!(
+            (meta.owner.health, meta.owner.inventory),
+            (20.0, Inventory::default())
+        );
+    }
+
+    /// Старые текстовые файлы читаются, пока нет JSON, и при записи заменяются им.
+    #[test]
+    fn legacy_text_files_are_read_and_replaced() {
+        let dir = TempDir::new();
+        let storage = WorldStorage::open(&dir.0).unwrap();
+        fs::write(
+            dir.0.join(META_FILE.legacy),
+            "seed=5\nplayer=1,2,3\ntime=10\n",
+        )
+        .unwrap();
+        fs::write(dir.0.join(MOBS_FILE.legacy), "cow 1 2 3 10 0\n").unwrap();
+        fs::create_dir_all(dir.0.join(PLAYERS_DIR)).unwrap();
+        fs::write(dir.0.join(PLAYERS_DIR).join("гость.meta"), "player=4,5,6\n").unwrap();
+
+        let meta = storage.load_meta().unwrap().unwrap();
+        assert_eq!((meta.seed, meta.world_time), (5, 10.0));
+        assert_eq!(meta.owner.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(storage.load_mobs().unwrap().len(), 1);
+        assert_eq!(
+            storage.load_containers().unwrap(),
+            SavedContainers::default()
+        );
+        let guest = storage.load_player("гость").unwrap().unwrap();
+        assert_eq!(guest.position, Vec3::new(4.0, 5.0, 6.0));
+
+        storage.save_meta(&meta).unwrap();
+        storage.save_mobs(&storage.load_mobs().unwrap()).unwrap();
+        storage.save_player("гость", &guest).unwrap();
+        assert!(!dir.0.join(META_FILE.legacy).exists());
+        assert!(!dir.0.join(MOBS_FILE.legacy).exists());
+        assert!(!dir.0.join(PLAYERS_DIR).join("гость.meta").exists());
+        assert_eq!(storage.load_meta().unwrap(), Some(meta));
+        assert_eq!(storage.load_player("гость").unwrap(), Some(guest));
     }
 
     #[test]
@@ -725,19 +787,7 @@ pub(crate) mod tests {
         let storage = WorldStorage::open(saves.0.join("Мир")).unwrap();
         let meta = WorldMeta {
             seed: 7,
-            player_position: Vec3::ZERO,
-            yaw: 0.0,
-            pitch: 0.0,
-            flying: false,
-            creative: true,
-            inventory: Inventory::default(),
-            world_time: 0.0,
-            health: 20.0,
-            food: 20.0,
-            spawn: Vec3::ZERO,
-            bed: None,
-            weather: None,
-            flat: false,
+            ..sample_meta()
         };
         storage.save_meta(&meta).unwrap();
         fs::create_dir_all(saves.0.join("пустой")).unwrap();
@@ -756,10 +806,5 @@ pub(crate) mod tests {
 
         delete_world(&world.dir).unwrap();
         assert_eq!(list_worlds(&saves.0).len(), 1);
-    }
-
-    #[test]
-    fn meta_without_seed_is_rejected() {
-        assert!(parse_meta("player=1,2,3\n").is_err());
     }
 }

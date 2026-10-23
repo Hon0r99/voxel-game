@@ -7,14 +7,18 @@
 
 mod biomes;
 mod features;
+mod scenarios;
 mod structures;
+mod traces;
 mod terrain;
 mod trees;
 
 #[cfg(test)]
 pub use trees::gallery as tree_gallery;
 
-pub use biomes::{Biome, Precipitation, Soundscape};
+pub use biomes::{
+    Biome, Precipitation, Soundscape, TINT_LAYERS, TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL,
+};
 pub use structures::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure};
 use biomes::{BiomeInput, Surface};
 
@@ -398,6 +402,7 @@ impl TerrainGenerator {
         let infos = self.column_infos(&column);
         self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
+        self.place_fossils(&mut column, &infos);
         self.place_structures(&mut column);
         self.place_ground_cover(&mut column, &infos);
         self.place_clutter(&mut column, &infos);
@@ -834,6 +839,7 @@ mod bench {
             phases[1] += lap.elapsed();
             lap = Instant::now();
             generator.place_ores(&mut column);
+            generator.place_fossils(&mut column, &infos);
             generator.place_structures(&mut column);
             phases[2] += lap.elapsed();
             lap = Instant::now();

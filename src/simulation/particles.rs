@@ -17,6 +17,8 @@ use crate::world::{
 pub const MAX_PARTICLES: usize = 4000;
 /// Источники (факелы, печи, лава) ищутся в стольких чанках от камеры.
 const EMITTER_CHUNK_RADIUS: i32 = 2;
+/// Костры видны дальше: их дымовой столб — метка стоянки издалека.
+const CAMPFIRE_CHUNK_RADIUS: i32 = 6;
 /// Как часто перечитываются источники вокруг камеры.
 const EMITTER_PERIOD: Duration = Duration::from_millis(500);
 /// Пыль видна, только когда небесный свет у камеры ниже этого (пещеры, глубокая тень).
@@ -31,6 +33,29 @@ const AMBIENT_RADIUS: f32 = 14.0;
 const LEAF_CHANCE: f32 = 0.06;
 /// Светлячков одновременно не больше.
 const MAX_FIREFLIES: usize = 40;
+/// В ночь светлячков их во столько раз больше.
+const SWARM_FIREFLIES: f32 = 5.0;
+
+/// Метки-столбы видны над флажками не дальше стольких блоков; огоньков в секунду на столб,
+/// их скорость и жизнь (высота столба — скорость × жизнь).
+const BEACON_RANGE: f32 = 384.0;
+const BEACON_RATE: f32 = 6.0;
+const BEACON_SPEED: f32 = 4.0;
+const BEACON_LIFE: f32 = 10.0;
+
+/// Следы держатся столько секунд и их одновременно не больше `MAX_PRINTS`.
+const PRINT_LIFE: f32 = 45.0;
+const MAX_PRINTS: usize = 800;
+
+/// На каком блоке остаются следы: снег (`Some(true)`), песок и ил (`Some(false)`).
+pub fn print_ground(block: BlockId) -> Option<bool> {
+    match block {
+        BlockId::SNOW | BlockId::SNOW_SLAB => Some(true),
+        _ if block.snow_layer_eighths().is_some() => Some(true),
+        BlockId::SAND | BlockId::RED_SAND | BlockId::SAND_SLAB | BlockId::MUD => Some(false),
+        _ => None,
+    }
+}
 
 /// Вид частицы — от него зависят физика и отрисовка.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +82,10 @@ pub enum ParticleKind {
     Hit,
     /// Пузырёк воздуха: всплывает, покачиваясь, и лопается у поверхности воды.
     Bubble,
+    /// Огонёк метки-столба над флажком карты: ровно поднимается и светится сам.
+    Beacon,
+    /// След на снегу (`snow`) или песке и иле: лежит на земле носком в сторону `yaw`.
+    Print { yaw: f32, snow: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +119,7 @@ impl Particle {
             ParticleKind::Heart => (-1.0, 3.0),
             ParticleKind::Hit => (16.0, 0.5),
             ParticleKind::Bubble => (-6.0, 3.0),
+            ParticleKind::Beacon | ParticleKind::Print { .. } => (0.0, 0.0),
         }
     }
 }
@@ -140,7 +170,7 @@ impl Particles {
     }
 
     /// Случайный вектор в кубе [−1, 1]³.
-    fn spread(&mut self) -> Vec3 {
+    pub fn spread(&mut self) -> Vec3 {
         Vec3::new(self.unit(), self.unit(), self.unit()) * 2.0 - 1.0
     }
 
@@ -251,6 +281,33 @@ impl Particles {
                 size,
             });
         }
+    }
+
+    /// След ноги на снегу, песке или иле (`block` под ногами, иначе ничего): `feet` —
+    /// ступни, `yaw` — куда шёл (как у камеры), `side` — левая (−1) или правая (1) нога,
+    /// `size` — половина длины следа.
+    pub fn print(&mut self, feet: Vec3, block: BlockId, yaw: f32, side: f32, size: f32) {
+        let Some(snow) = print_ground(block) else {
+            return;
+        };
+        let prints = self
+            .list
+            .iter()
+            .filter(|p| matches!(p.kind, ParticleKind::Print { .. }))
+            .count();
+        if prints >= MAX_PRINTS {
+            return;
+        }
+        let right = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+        let life = PRINT_LIFE * (0.9 + 0.2 * self.unit());
+        self.push(Particle {
+            kind: ParticleKind::Print { yaw, snow },
+            position: feet + right * side * size * 0.9 + Vec3::Y * 0.02,
+            velocity: Vec3::ZERO,
+            age: 0.0,
+            life,
+            size,
+        });
     }
 
     /// Удар по мобу: красные капельки и маленькое облачко.
@@ -398,6 +455,38 @@ impl Particles {
         }
     }
 
+    /// Метки-столбы: над поверхностью столбцов `flags` (флажки карты) поднимаются огоньки
+    /// столбом в 40 блоков — флажок видно в мире издалека. Вдали огоньки крупнее, чтобы не
+    /// пропадать меньше пикселя. Столбец без света (не загружен) пропускается.
+    pub fn emit_beacons(&mut self, world: &World, camera: Vec3, flags: &[glam::IVec2], dt: f32) {
+        for flag in flags {
+            let center = glam::Vec2::new(flag.x as f32 + 0.5, flag.y as f32 + 0.5);
+            let distance = center.distance(glam::Vec2::new(camera.x, camera.z));
+            if distance > BEACON_RANGE {
+                continue;
+            }
+            let Some(ground) = world.precipitation_height(flag.x, flag.y) else {
+                continue;
+            };
+            let mut debt = BEACON_RATE * dt;
+            while debt > 0.0 {
+                if self.unit() < debt {
+                    let offset = self.spread() * Vec3::new(0.12, 0.0, 0.12);
+                    let life = BEACON_LIFE * (0.8 + 0.2 * self.unit());
+                    self.push(Particle {
+                        kind: ParticleKind::Beacon,
+                        position: Vec3::new(center.x, ground as f32 + 0.2, center.y) + offset,
+                        velocity: Vec3::Y * BEACON_SPEED,
+                        age: 0.0,
+                        life,
+                        size: 0.08 * (distance / 48.0).max(1.0),
+                    });
+                }
+                debt -= 1.0;
+            }
+        }
+    }
+
     /// Частицы на кадр: источники вокруг камеры, пыль, физика и угасание.
     pub fn update(&mut self, world: &World, camera: Vec3, dt: f32) {
         self.read_emitters(world, camera);
@@ -437,7 +526,9 @@ impl Particles {
                 | ParticleKind::Firefly
                 | ParticleKind::Heart
                 | ParticleKind::Hit
-                | ParticleKind::Bubble => {
+                | ParticleKind::Bubble
+                | ParticleKind::Beacon
+                | ParticleKind::Print { .. } => {
                     particle.age = particle.life;
                 }
                 // Лист ложится на землю и тает за пару секунд.
@@ -532,6 +623,39 @@ impl Particles {
                 }
             }
         }
+        // Дальние костры — только ради дымового столба.
+        let far = CAMPFIRE_CHUNK_RADIUS;
+        for dy in -r..=r {
+            let cy = center.0.y + dy;
+            if !(MIN_CHUNK_Y..MAX_CHUNK_Y).contains(&cy) {
+                continue;
+            }
+            for dz in -far..=far {
+                for dx in -far..=far {
+                    if dx.abs() <= r && dz.abs() <= r {
+                        continue;
+                    }
+                    let pos = ChunkPos(IVec3::new(center.0.x + dx, cy, center.0.z + dz));
+                    let Some(chunk) = world.chunk(pos) else {
+                        continue;
+                    };
+                    if !chunk.palette().contains(&BlockId::CAMPFIRE) {
+                        continue;
+                    }
+                    let origin = pos.0 * CHUNK_SIZE as i32;
+                    for y in 0..CHUNK_SIZE {
+                        for z in 0..CHUNK_SIZE {
+                            for x in 0..CHUNK_SIZE {
+                                if chunk.get(x, y, z) == BlockId::CAMPFIRE {
+                                    let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
+                                    self.emitters.push((cell, Emitter::Campfire));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Ближняя лава важнее: дальние искры всё равно почти не видны.
         let camera_block = camera.floor().as_ivec3();
         lava.sort_by_key(|pos| (*pos - camera_block).length_squared());
@@ -587,6 +711,21 @@ impl Particles {
                             size,
                         });
                     }
+                    // Дымовой столб: крупные медленные клубы высоко над стоянкой.
+                    if self.unit() < dt * 0.8 {
+                        let offset = self.spread() * Vec3::new(0.2, 0.0, 0.2);
+                        let velocity = Vec3::Y * (1.4 + self.unit() * 0.4) + self.spread() * 0.1;
+                        let life = 8.0 + self.unit() * 2.0;
+                        let size = 0.3 + self.unit() * 0.1;
+                        self.push(Particle {
+                            kind: ParticleKind::Smoke,
+                            position: center + Vec3::Y * 1.2 + offset,
+                            velocity,
+                            age: 0.0,
+                            life,
+                            size,
+                        });
+                    }
                     if self.unit() < dt * 2.5 {
                         let velocity = Vec3::Y * (1.0 + self.unit()) + self.spread() * 0.4;
                         let life = 0.6 + self.unit() * 0.6;
@@ -636,18 +775,30 @@ impl Particles {
     }
 
     /// Листья с крон и светлячки над травой. `night` — 0 днём, 1 глубокой ночью; `rain` —
-    /// сила дождя у игрока (листья срываются чаще, светлячков нет). Клетки вокруг камеры
+    /// сила дождя у игрока (листья срываются чаще, светлячков нет); `swarm` — ночь светлячков
+    /// (0..1): их до `SWARM_FIREFLIES` раз больше и появляются охотнее. Клетки вокруг камеры
     /// выбираются случайно (`AMBIENT_SAMPLES_PER_SECOND`), источник — то, что нашлось.
-    pub fn emit_ambient(&mut self, world: &World, camera: Vec3, dt: f32, night: f32, rain: f32) {
+    pub fn emit_ambient(
+        &mut self,
+        world: &World,
+        camera: Vec3,
+        dt: f32,
+        night: f32,
+        rain: f32,
+        swarm: f32,
+    ) {
         self.ambient_debt += dt * AMBIENT_SAMPLES_PER_SECOND;
         let fireflies_wanted = night > 0.6 && rain < 0.2;
+        let max_fireflies =
+            (MAX_FIREFLIES as f32 * (1.0 + (SWARM_FIREFLIES - 1.0) * swarm)) as usize;
+        let firefly_chance = 0.25 + 0.75 * swarm;
         let mut fireflies = if fireflies_wanted {
             self.list
                 .iter()
                 .filter(|p| p.kind == ParticleKind::Firefly)
                 .count()
         } else {
-            MAX_FIREFLIES
+            max_fireflies
         };
         while self.ambient_debt >= 1.0 {
             self.ambient_debt -= 1.0;
@@ -684,11 +835,11 @@ impl Particles {
                     life,
                     size: 0.06,
                 });
-            } else if fireflies < MAX_FIREFLIES
+            } else if fireflies < max_fireflies
                 && block == BlockId::GRASS
                 && world.block(cell + IVec3::Y).def().shape != BlockShape::Cube
                 && crate::world::lighting::sky_of(world.light_at(cell + IVec3::Y)) >= 13
-                && self.unit() < 0.25
+                && self.unit() < firefly_chance
             {
                 fireflies += 1;
                 let position =
@@ -764,6 +915,56 @@ mod tests {
     }
 
     #[test]
+    fn footprints_stay_on_snow_and_sand_then_melt_away() {
+        let world = floor_world();
+        let mut particles = Particles::new(4);
+        let feet = Vec3::new(0.5, 61.0, 0.5);
+        particles.print(feet, BlockId::STONE, 0.0, 1.0, 0.13);
+        particles.print(feet, BlockId::GRASS, 0.0, 1.0, 0.13);
+        assert!(particles.list.is_empty(), "на камне и траве следов нет");
+        particles.print(feet, BlockId::SNOW_LAYER, 0.0, -1.0, 0.13);
+        particles.print(feet, BlockId::SAND, 0.0, 1.0, 0.13);
+        assert_eq!(particles.list.len(), 2);
+        // Левая и правая нога — по разные стороны от линии шага (yaw 0 — на −Z, право — +X).
+        assert!(particles.list[0].position.x < feet.x && particles.list[1].position.x > feet.x);
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        for _ in 0..30 * 10 {
+            particles.update(&world, camera, 0.1);
+        }
+        assert_eq!(particles.list.len(), 2, "следы лежат полминуты");
+        assert!(particles.list.iter().all(|p| (p.position.y - 61.02).abs() < 1e-4));
+        for _ in 0..30 * 10 {
+            particles.update(&world, camera, 0.1);
+        }
+        assert!(particles.list.is_empty(), "и тают");
+    }
+
+    #[test]
+    fn flags_rise_as_beacon_columns_above_the_ground() {
+        use crate::world::lighting;
+        let mut world = floor_world();
+        let column = glam::IVec2::ZERO;
+        let light = lighting::compute_column_light(&lighting::LightRegion::gather(&world, column));
+        world.set_column_light(column, light);
+        let mut particles = Particles::new(2);
+        let camera = Vec3::new(0.5, 70.0, 0.5);
+        let flags = [glam::IVec2::new(1, 1), glam::IVec2::new(2000, 0)];
+        for _ in 0..120 {
+            particles.emit_beacons(&world, camera, &flags, 1.0 / 60.0);
+            particles.update(&world, camera, 1.0 / 60.0);
+        }
+        let beacons: Vec<_> = particles
+            .list
+            .iter()
+            .filter(|p| p.kind == ParticleKind::Beacon)
+            .collect();
+        assert!(beacons.len() > 4, "{}", beacons.len());
+        // Только над ближним флажком, выше земли и поднимаются.
+        assert!(beacons.iter().all(|p| (p.position.x - 1.5).abs() < 0.2 && p.position.y > 61.0));
+        assert!(beacons.iter().any(|p| p.position.y > 66.0));
+    }
+
+    #[test]
     fn crumbs_fall_onto_the_floor_and_fade() {
         let world = floor_world();
         let mut particles = Particles::new(1);
@@ -813,7 +1014,7 @@ mod tests {
 
         let mut day = Particles::new(3);
         for _ in 0..300 {
-            day.emit_ambient(&world, camera, 1.0 / 60.0, 0.0, 0.0);
+            day.emit_ambient(&world, camera, 1.0 / 60.0, 0.0, 0.0, 0.0);
             day.update(&world, camera, 1.0 / 60.0);
         }
         assert!(count(&day, is_leaf) > 0, "с кроны должны падать листья");
@@ -829,7 +1030,7 @@ mod tests {
         // поэтому проверяем только предел числа светлячков.
         let mut night = Particles::new(4);
         for _ in 0..600 {
-            night.emit_ambient(&world, camera, 1.0 / 60.0, 1.0, 0.0);
+            night.emit_ambient(&world, camera, 1.0 / 60.0, 1.0, 0.0, 0.0);
             night.update(&world, camera, 1.0 / 60.0);
         }
         assert!(count(&night, is_firefly) <= MAX_FIREFLIES);

@@ -848,6 +848,22 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         let Some(textures) = def.textures else {
             continue;
         };
+        // Лужа — только верх тонкого слоя в полупрозрачном меше вместе с водой.
+        if let (RenderLayer::Translucent, BlockShape::Layer { height }) = (def.layer, def.shape) {
+            let front = cell + IVec3::Y;
+            let corners =
+                std::array::from_fn(|corner| corner_light(neighborhood, front, Face::PosY, corner));
+            let full = u32::from(shape::SUB);
+            mesh.translucent.push_box_face(
+                cell,
+                [0, 0, 0],
+                [full, u32::from(height), full],
+                Face::PosY,
+                textures[Face::PosY.index()].layer(),
+                corners,
+            );
+            continue;
+        }
         let connections = shape::connections(block, cell, |p| neighborhood.get(p));
         for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
             MeshData::push_cuboid(

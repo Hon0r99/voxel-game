@@ -89,10 +89,14 @@ impl State {
                 }
             }
             Screen::Map => {
-                if button == MouseButton::Left
-                    && let Some(point) = self.ui_cursor()
-                {
-                    self.teleport_on_map(point);
+                if let Some(point) = self.ui_cursor() {
+                    match button {
+                        MouseButton::Left if self.gameplay.is_creative() => {
+                            self.teleport_on_map(point);
+                        }
+                        MouseButton::Right => self.toggle_map_flag(point),
+                        _ => {}
+                    }
                 }
             }
             Screen::Chat => {}
@@ -104,13 +108,12 @@ impl State {
                     return Request::None;
                 };
                 let size = self.renderer.ui_begin().size();
-                let creative = self.gameplay.is_creative();
                 let weather = self.weather_hud();
                 let network = self.network_hud();
                 if let Some(action) = hud::pause_action(
                     size,
+                    self.pause_page,
                     &self.settings,
-                    creative,
                     weather.as_ref(),
                     network.as_deref(),
                     point,
@@ -128,7 +131,7 @@ impl State {
             PauseAction::Resume => self.set_screen(Screen::Playing),
             PauseAction::ToMenu => return Request::ToMenu,
             PauseAction::OpenToNetwork => self.open_to_network(),
-            PauseAction::ToggleMode => self.toggle_mode(),
+            PauseAction::Open(page) => self.pause_page = page,
             PauseAction::Weather(change) => self.change_weather(change),
             PauseAction::Setting(change) => {
                 self.settings.change(change);
@@ -144,20 +147,18 @@ impl State {
                     SettingChange::Sensitivity(_) => {
                         self.input.sensitivity = self.settings.sensitivity;
                     }
-                    SettingChange::ToggleSsao => self.renderer.set_ssao(self.settings.ssao),
-                    SettingChange::ToggleClouds => {
-                        self.renderer
-                            .set_volumetric_clouds(self.settings.volumetric_clouds);
+                    SettingChange::Shadows(_) => {
+                        // С дальним каскадом нужны и плитки под чанками.
+                        self.renderer.set_quality(self.settings.render_quality());
+                        self.apply_lod();
                     }
-                    SettingChange::ToggleGrading => {
-                        self.renderer.set_color_grading(self.settings.color_grading);
-                    }
-                    SettingChange::Effects(_) => self.renderer.set_wind(self.settings.wind()),
-                    SettingChange::ToggleAntialiasing => {
-                        self.renderer.set_antialiasing(self.settings.antialiasing);
-                    }
-                    SettingChange::RenderScale(_) => {
-                        self.renderer.apply_render_scale(&self.settings);
+                    SettingChange::ToggleSsao
+                    | SettingChange::ToggleClouds
+                    | SettingChange::ToggleGrading
+                    | SettingChange::Effects(_)
+                    | SettingChange::ToggleAntialiasing
+                    | SettingChange::RenderScale(_) => {
+                        self.renderer.set_quality(self.settings.render_quality());
                     }
                     SettingChange::ToggleVsync => {
                         self.vsync = self.settings.vsync;
@@ -213,9 +214,9 @@ impl State {
                 self.act(Action::Creative(CreativeCommand::CycleWeather));
             }
             KeyCode::KeyL => {
-                self.lod_highlight = !self.lod_highlight;
-                self.renderer.set_lod_highlight(self.lod_highlight);
-                let text = if self.lod_highlight {
+                self.debug.lod_highlight = !self.debug.lod_highlight;
+                self.renderer.set_lod_highlight(self.debug.lod_highlight);
+                let text = if self.debug.lod_highlight {
                     "Уровни дальнего рельефа: подсветка"
                 } else {
                     "Уровни дальнего рельефа: обычный вид"
@@ -231,37 +232,44 @@ impl State {
         if fresh_press {
             match (code, self.screen) {
                 (KeyCode::Escape, Screen::Dead) => return,
+                // Со страницы настроек или погоды Esc возвращает на главную страницу паузы.
+                (KeyCode::Escape, Screen::Paused) if self.pause_page != hud::PausePage::Main => {
+                    self.pause_page = hud::PausePage::Main;
+                    return;
+                }
                 (KeyCode::Escape, Screen::Playing) => return self.set_screen(Screen::Paused),
                 (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),
                 (KeyCode::Enter | KeyCode::NumpadEnter, Screen::Playing) => {
-                    self.chat_input.clear();
+                    self.chat.input.clear();
                     return self.set_screen(Screen::Chat);
                 }
                 (KeyCode::KeyE, Screen::Inventory) => return self.set_screen(Screen::Playing),
                 (KeyCode::F1, _) => {
-                    self.interface_hidden = !self.interface_hidden;
-                    self.renderer.set_crosshair_visible(!self.interface_hidden);
+                    self.debug.interface_hidden = !self.debug.interface_hidden;
+                    self.renderer
+                        .set_crosshair_visible(!self.debug.interface_hidden);
                 }
-                (KeyCode::F3, _) => self.overlay_visible = !self.overlay_visible,
+                (KeyCode::F3, _) => self.debug.overlay_visible = !self.debug.overlay_visible,
                 (KeyCode::F5, _) => {
-                    self.debug_view = self.debug_view.next();
-                    self.renderer.set_debug_view(self.debug_view);
+                    self.debug.view = self.debug.view.next();
+                    self.renderer.set_debug_view(self.debug.view);
                 }
                 (KeyCode::F6, _) => {
-                    self.wireframe = !self.wireframe;
-                    if !self.renderer.set_wireframe(self.wireframe) {
+                    self.debug.wireframe = !self.debug.wireframe;
+                    if !self.renderer.set_wireframe(self.debug.wireframe) {
                         tracing::warn!("Каркас недоступен: GPU не рисует линиями");
-                        self.wireframe = false;
+                        self.debug.wireframe = false;
                     }
                 }
-                (KeyCode::F7, _) => self.chunk_borders = !self.chunk_borders,
-                (KeyCode::F8, _) => self.streaming_paused = !self.streaming_paused,
+                (KeyCode::F7, _) => self.debug.chunk_borders = !self.debug.chunk_borders,
+                (KeyCode::F8, _) => self.debug.streaming_paused = !self.debug.streaming_paused,
                 (KeyCode::KeyM, Screen::Map) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyP, Screen::Map) => return self.save_map(),
-                (KeyCode::KeyM, Screen::Playing) if self.gameplay.is_creative() => {
-                    return self.open_map();
+                (KeyCode::Enter | KeyCode::NumpadEnter, Screen::Map) => {
+                    return self.edit_hovered_flag();
                 }
+                (KeyCode::KeyM, Screen::Playing) => return self.open_map(),
                 _ => {}
             }
         }
@@ -369,6 +377,19 @@ impl State {
                 ..
             } if self.screen == Screen::Chat && code != KeyCode::Escape => {
                 self.chat_key(code, text.as_deref());
+            }
+
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state: ElementState::Pressed,
+                        text,
+                        ..
+                    },
+                ..
+            } if self.screen == Screen::Map && self.map.editing.is_some() => {
+                self.map_label_key(code, text.as_deref());
             }
 
             WindowEvent::KeyboardInput {
