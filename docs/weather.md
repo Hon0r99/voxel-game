@@ -32,7 +32,7 @@
 - Свой `SplitMix64`; всё состояние (с генератором) — `WorldMeta::weather` в `world.json`
   (`serde`; старая строка `weather=` — `Weather::from_legacy_text`). Нет — `Weather::new(seed)` (ясно).
 - Творческий режим: `R` — `cycle()` (ясно → дождь → гроза), сразу, без перехода.
-- Меню паузы в творческом режиме — колонка «Погода» справа (`hud::weather_rows`,
+- Меню паузы в творческом режиме — кнопка «Погода» → страница `PausePage::Weather` (`hud::weather_rows`,
   `WeatherHud`, `PauseAction::Weather(WeatherChange)` → `State::change_weather`): погода
   `cycle_by(±1)`; сила дождя `adjust_strength` (шаг 20 %, от `MIN_STRENGTH` = 20 %, умножает
   цель дождя; применяется сразу); осадки — `WeatherView::cycle_precipitation` (по биому /

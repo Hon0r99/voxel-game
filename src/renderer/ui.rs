@@ -17,6 +17,11 @@ const FONT_LAYER: u32 = u32::MAX;
 
 pub type Color = [f32; 4];
 
+/// Тёмный цвет (яркость sRGB ниже половины) — текст без тени.
+fn is_dark([r, g, b, _]: Color) -> bool {
+    0.3 * r + 0.59 * g + 0.11 * b < 0.5
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct UiVertex {
@@ -124,22 +129,19 @@ impl UiBuilder {
 
     pub const LINE_HEIGHT: f32 = GLYPH_HEIGHT as f32;
 
-    /// Текст с тенью (смещённой на пиксель вниз-вправо) — читается на любом фоне.
+    /// Текст. Светлый — с тенью (смещённой на пиксель вниз-вправо), читается поверх мира;
+    /// тёмный («чернила» на бумаге) — без тени, как напечатанный.
     pub fn text(&mut self, x: f32, y: f32, text: &str, color: Color) {
-        let shadow = [0.0, 0.0, 0.0, color[3] * 0.8];
-        self.glyphs(x + 1.0, y + 1.0, text, shadow);
-        self.glyphs(x, y, text, color);
+        self.text_scaled(x, y, text, color, 1.0);
     }
 
     /// Текст, увеличенный в `scale` раз (заголовки); ширина — `text_width * scale`.
     pub fn text_scaled(&mut self, x: f32, y: f32, text: &str, color: Color, scale: f32) {
-        let shadow = [0.0, 0.0, 0.0, color[3] * 0.8];
-        self.glyphs_scaled(x + scale, y + scale, text, shadow, scale);
+        if !is_dark(color) {
+            let shadow = [0.12, 0.07, 0.04, color[3] * 0.85];
+            self.glyphs_scaled(x + scale, y + scale, text, shadow, scale);
+        }
         self.glyphs_scaled(x, y, text, color, scale);
-    }
-
-    fn glyphs(&mut self, x: f32, y: f32, text: &str, color: Color) {
-        self.glyphs_scaled(x, y, text, color, 1.0);
     }
 
     fn glyphs_scaled(&mut self, x: f32, y: f32, text: &str, color: Color, scale: f32) {
@@ -409,6 +411,13 @@ mod tests {
         // 5 символов без пробела, каждый — тень и сам глиф.
         assert_eq!(ui.vertex_count(), 6 * 5 * 2);
         assert_eq!(UiBuilder::text_width("AB"), 2.0 * CELL_WIDTH as f32 - 1.0);
+    }
+
+    #[test]
+    fn dark_ink_text_has_no_shadow() {
+        let mut ui = builder();
+        ui.text(0.0, 0.0, "FPS 60", [0.2, 0.14, 0.08, 1.0]);
+        assert_eq!(ui.vertex_count(), 6 * 5);
     }
 
     #[test]

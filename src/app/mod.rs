@@ -476,6 +476,8 @@ struct State {
     occluded: bool,
     /// Отладочные переключатели: оверлей F3, скрытый интерфейс F1, F5–F8, подсветка LOD.
     debug: DebugToggles,
+    /// Открытая страница меню паузы.
+    pause_page: hud::PausePage,
     /// Когда повторить кадр, если поверхность была недоступна.
     retry_at: Option<Instant>,
 
@@ -676,6 +678,7 @@ impl State {
             last_jump_press: None,
             generator: generator.clone(),
             occluded,
+            pause_page: hud::PausePage::Main,
             retry_at: None,
             last_frame: Instant::now(),
             streaming: Streaming {
@@ -866,6 +869,9 @@ impl State {
         }
         if screen == Screen::Inventory && self.screen != Screen::Inventory {
             self.audio.play(Sound::InventoryOpen);
+        }
+        if screen == Screen::Paused && self.screen != Screen::Paused {
+            self.pause_page = hud::PausePage::Main;
         }
         self.screen = screen;
         self.sync_pause();
@@ -1809,6 +1815,7 @@ impl State {
             station: self.station_view(),
             weather: self.weather_hud(),
             network: self.network_hud(),
+            pause_page: self.pause_page,
             chat: self.chat_lines(),
             chat_input: (self.screen == Screen::Chat).then_some(self.chat.input.as_str()),
             name_tags: self.name_tags(ui.size()),

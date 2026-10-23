@@ -251,7 +251,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::BedFootEnd
         | TextureId::BedItem => bed(texture, x * 16 / size, y * 16 / size, n),
         TextureId::WoodenHoe | TextureId::StoneHoe | TextureId::IronHoe | TextureId::DiamondHoe => {
-            tool_icon(texture, x as i32, y as i32)
+            hoe_icon(texture, x, y)
         }
         TextureId::Seeds
         | TextureId::Wheat
@@ -998,36 +998,18 @@ fn farm(texture: TextureId, x: u32, y: u32, n: f32) -> [u8; 4] {
             };
             opaque(tint_rgb(tint(dirt(x, y), furrow), wet))
         }
-        TextureId::Seeds => {
-            const SEEDS: [(f32, f32); 6] = [
-                (4.0, 5.0),
-                (9.0, 3.5),
-                (11.5, 8.0),
-                (6.0, 10.0),
-                (3.5, 13.0),
-                (10.0, 12.5),
-            ];
-            let seed = SEEDS
-                .iter()
-                .any(|&(sx, sy)| (x as f32 - sx).powi(2) / 2.2 + (y as f32 - sy).powi(2) < 1.3);
-            if seed {
-                opaque(tint([120, 150, 60], 0.85 + 0.3 * n))
-            } else {
-                CLEAR
-            }
-        }
-        TextureId::Wheat => {
-            // Сноп: три стебля по диагонали, колосья вверху справа.
-            let along = x as i32 + y as i32 - 15;
-            let stalk = along.abs() <= 2 && along % 2 == 0;
-            if stalk && x >= 9 {
-                opaque(tint([200, 160, 60], 0.85 + 0.25 * n))
-            } else if stalk && x >= 2 {
-                opaque(tint([170, 150, 70], 0.9 + 0.1 * n))
-            } else {
-                CLEAR
-            }
-        }
+        TextureId::Seeds => sprite(&SEEDS_SPRITE, x, y, &[
+            ('l', [150, 186, 84]),
+            ('m', [104, 140, 52]),
+            ('d', [62, 88, 32]),
+        ]),
+        TextureId::Wheat => sprite(&WHEAT_SPRITE, x, y, &[
+            ('l', [236, 204, 104]),
+            ('m', [204, 160, 62]),
+            ('d', [140, 98, 36]),
+            ('s', [150, 150, 66]),
+            ('b', [112, 74, 38]),
+        ]),
         TextureId::Bread => {
             // Буханка: вытянутый овал, корка темнее по краю, надрезы сверху.
             let (rx, ry) = (fx + fy * 0.3, fy - fx * 0.15 - 1.0);
@@ -1175,6 +1157,93 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         }
     }
 }
+
+/// Пиксель-спрайт 16×16: символ строки — цвет из `palette`, `.` — прозрачно.
+fn sprite(rows: &[&str; 16], x: u32, y: u32, palette: &[(char, [u8; 3])]) -> [u8; 4] {
+    let c = rows[y as usize].as_bytes()[x as usize] as char;
+    palette
+        .iter()
+        .find(|(key, _)| *key == c)
+        .map_or(CLEAR, |(_, color)| opaque(*color))
+}
+
+/// Мотыга: лезвие с контуром поперёк верхнего конца рукояти, рукоять в два тона — как
+/// инструменты пака. `o` — контур, `l`/`m` — светлая и основная грань навершия, `h`/`d` —
+/// рукоять.
+const HOE_SPRITE: [&str; 16] = [
+    "................",
+    "................",
+    "...oooooooooo...",
+    "..ollllllllllo..",
+    "..ommmmmmmmmmo..",
+    "..omooooooohdo..",
+    "..omo.....hdo...",
+    "...o.....hd.....",
+    "........hd......",
+    ".......hd.......",
+    "......hd........",
+    ".....hd.........",
+    "....hd..........",
+    "...hd...........",
+    "..hd............",
+    ".hd.............",
+];
+
+fn hoe_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
+    let head = match texture.layer() - TextureId::WoodenHoe.layer() {
+        0 => [168, 126, 70],
+        1 => [136, 136, 136],
+        2 => [222, 222, 222],
+        _ => [96, 232, 222],
+    };
+    sprite(&HOE_SPRITE, x, y, &[
+        ('o', tint(head, 0.42)),
+        ('l', tint(head, 1.15)),
+        ('m', tint(head, 0.85)),
+        ('h', [137, 103, 62]),
+        ('d', [86, 63, 37]),
+    ])
+}
+
+/// Горсть семян: зёрна 2×2 со светлым верхом и тёмным низом.
+const SEEDS_SPRITE: [&str; 16] = [
+    "................",
+    "................",
+    ".........lm.....",
+    "....lm...md.....",
+    "....md......lm..",
+    "............md..",
+    ".......lm.......",
+    "..lm...md.......",
+    "..md........lm..",
+    "............md..",
+    ".....lm.........",
+    ".....md...lm....",
+    "..........md....",
+    "...lm...........",
+    "...md...........",
+    "................",
+];
+
+/// Сноп пшеницы: колосья вверху справа, перевязь, стебли к нижнему левому углу.
+const WHEAT_SPRITE: [&str; 16] = [
+    "................",
+    "...........dd...",
+    "..........dlmd..",
+    "........ddmlld..",
+    ".......dlmlmmd..",
+    "......dlmlmld...",
+    ".....dmlmlmd....",
+    "....dlmlmld.....",
+    "....dmlmmd......",
+    "....bbbdd.......",
+    "...sbbs.........",
+    "..s.ss..........",
+    ".s.s.s..........",
+    "s.s.s...........",
+    ".s.s............",
+    "s.s.............",
+];
 
 /// Иконки инструментов: рукоять по диагонали и навершие цвета материала.
 fn tool_icon(texture: TextureId, x: i32, y: i32) -> [u8; 4] {

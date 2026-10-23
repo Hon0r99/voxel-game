@@ -1498,6 +1498,63 @@ fn shaders_and_pipelines_pass_validation() {
     assert!(error.is_none(), "{error:?}");
 }
 
+/// Предметы в своей руке на фоне неба: сетка 4 × 2 кадров (кирка, меч, топор, лопата,
+/// палка, факел, яблоко, земля) — `target/hand-preview.png`; `HAND_SWING=0.4` — кадр замаха.
+/// Запуск: `cargo test hand_preview -- --ignored`.
+#[test]
+#[ignore]
+fn hand_preview() {
+    use crate::items::{ItemId, ToolKind, ToolTier};
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (640, 400);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let swing: f32 = std::env::var("HAND_SWING")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    let items = [
+        ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron),
+        ItemId::tool(ToolKind::Sword, ToolTier::Diamond),
+        ItemId::tool(ToolKind::Axe, ToolTier::Stone),
+        ItemId::tool(ToolKind::Shovel, ToolTier::Wood),
+        ItemId::STICK,
+        ItemId::TORCH,
+        ItemId::APPLE,
+        ItemId::DIRT,
+    ];
+    let camera = Camera::looking_at(Vec3::new(0.0, 80.0, 0.0), Vec3::new(0.0, 79.0, -4.0));
+    let (columns, rows) = (4, 2);
+    let mut sheet = vec![0u8; (width * height * 4) as usize * columns * rows];
+    let sheet_row = width as usize * columns * 4;
+    for (index, item) in items.into_iter().enumerate() {
+        let mut hand = crate::hand::Hand::default();
+        hand.update(1.0, Some(item), 0.0, false);
+        hand.update(1.0, Some(item), 0.0, false);
+        if swing > 0.0 {
+            hand.swing();
+            hand.update(swing * crate::hand::SWING_TIME, Some(item), 0.0, false);
+        }
+        renderer.set_items(Vec::new(), hand.draws(camera.position, camera.forward(), 1.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let (cx, cy) = (index % columns, index / columns);
+        for y in 0..height as usize {
+            let src = &pixels[y * width as usize * 4..(y + 1) * width as usize * 4];
+            let start = (cy * height as usize + y) * sheet_row + cx * width as usize * 4;
+            sheet[start..start + src.len()].copy_from_slice(src);
+        }
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/hand-preview.png");
+    let sheet_width = width * columns as u32;
+    let sheet_height = height * rows as u32;
+    std::fs::write(&path, png::encode_rgba(sheet_width, sheet_height, &sheet)).unwrap();
+    println!("превью: {}", path.display());
+}
+
 /// Превью интерфейса без запуска игры: рисует экраны на GPU без окна и пишет
 /// `target/hud-preview-N.png` (инвентарь, палитра, пауза, игра).
 /// Запуск: `cargo test hud_preview -- --ignored`.
@@ -1509,7 +1566,7 @@ fn hud_preview() {
         return;
     };
     // 10 и дальше — экраны главного меню.
-    for variant in (0..7).filter(|&variant| variant != 5).chain(10..14) {
+    for variant in (0..8).filter(|&variant| variant != 5).chain(10..14) {
         render_hud_preview(&device, &queue, variant);
     }
 }
@@ -1605,12 +1662,12 @@ fn render_hud_preview(device: &wgpu::Device, queue: &wgpu::Queue, variant: usize
         .expect("GPU не завершил работу");
     let pixels = readback.get_mapped_range(..).unwrap().to_vec();
 
-    // Текст должен быть: заметная доля пикселей — белая.
-    let white = pixels
+    // Интерфейс нарисован: заметная доля пикселей — не цвет очистки.
+    let drawn = pixels
         .chunks(4)
-        .filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
+        .filter(|p| p[0].abs_diff(160) > 12 || p[2].abs_diff(243) > 12)
         .count();
-    assert!(white > 1000, "белых пикселей {white}");
+    assert!(drawn > 1000, "нарисованных пикселей {drawn}");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("target/hud-preview-{variant}.png"));
