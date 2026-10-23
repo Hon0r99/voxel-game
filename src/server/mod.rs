@@ -5,6 +5,7 @@
 
 mod actions;
 mod dev;
+mod marks;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +26,7 @@ use glam::{IVec2, IVec3, Vec3};
 use crate::{
     containers::{Container, Containers},
     gameplay::{GameMode, Gameplay},
-    items::{Inventory, ItemStack},
+    items::{ArmorSlot, ItemId, ItemStack},
     net::{
         ClientLink, ConnectionId, ServerInput,
         protocol::{
@@ -45,8 +46,11 @@ use crate::{
         random_ticks::RandomTicks,
         sleep::{self, Sleep},
         snowfall::Snowfall,
+        lightning,
+        phenomena,
+        rainfall::Rainfall,
         time::WorldClock,
-        vitals::{Exposure, Vitals},
+        vitals::{self, Exposure, Vitals},
         weather::{Sky, Weather},
     },
     storage::{PlayerRecord, WorldMeta, WorldStorage, encode_column},
@@ -58,6 +62,7 @@ use crate::{
         World,
         chunk::ChunkPos,
         generation::{TerrainGenerator, WorldOptions},
+        map::{self, Exploration},
         noise::SplitMix64,
     },
 };
@@ -78,6 +83,12 @@ const ITEM_RANGE: f32 = 64.0;
 const EVENT_RANGE: f32 = 32.0;
 /// Погода меняется плавно — её снимок реже, чем тик.
 const WEATHER_PERIOD: u64 = 5;
+/// Удар молнии видят и слышат игроки не дальше стольких блоков.
+const STRIKE_RANGE: f32 = 512.0;
+/// Метеорит видят игроки ближе этого (по горизонтали).
+const METEOR_RANGE: f32 = 1024.0;
+/// Разведка карты вокруг игроков — раз в столько тиков (секунда).
+const EXPLORE_PERIOD: u64 = 20;
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 /// Время одного прохода цикла на встраивание результатов и отправку света.
 const RESULTS_BUDGET: Duration = Duration::from_millis(4);
@@ -211,6 +222,10 @@ struct ServerPlayer {
     vitals: Vitals,
     dead: bool,
     bed: Option<IVec3>,
+    /// Стоянка спальника: возрождение здесь один раз.
+    camp: Option<IVec3>,
+    /// Где игрок умер последний раз (метка на карте, не сохраняется).
+    death: Option<IVec3>,
     sleep: Option<Sleep>,
     open_container: Option<IVec3>,
     /// Верстак, у которого открыта сетка 3×3.
@@ -252,6 +267,8 @@ impl ServerPlayer {
             dead: vitals.is_dead(),
             vitals,
             bed: record.bed,
+            camp: record.camp,
+            death: None,
             sleep: None,
             open_container: None,
             crafting_table: None,
@@ -276,6 +293,7 @@ impl ServerPlayer {
             health: self.vitals.health,
             food: self.vitals.food,
             bed: self.bed,
+            camp: self.camp,
         }
     }
 
@@ -287,10 +305,16 @@ impl ServerPlayer {
             cursor_stack: self.gameplay.cursor_stack,
             craft_grid: self.gameplay.craft_grid,
             craft_size: self.gameplay.craft_size as u8,
+            workshop: self.gameplay.workshop,
             health: self.vitals.health,
             food: self.vitals.food,
             air: self.vitals.air,
+            warmth: self.vitals.warmth,
+            water: self.vitals.water,
             dead: self.dead,
+            bed: self.bed,
+            camp: self.camp,
+            death: self.death,
         }
     }
 
@@ -347,6 +371,8 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
             state.health.ceil() as i32,
             state.food.ceil() as i32,
             state.air.ceil() as i32,
+            state.warmth.ceil() as i32,
+            state.water.ceil() as i32,
         )
     };
     a.ack != b.ack
@@ -356,6 +382,10 @@ fn state_differs(a: &PlayerState, b: &PlayerState) -> bool {
         || a.cursor_stack != b.cursor_stack
         || a.craft_grid != b.craft_grid
         || a.craft_size != b.craft_size
+        || a.workshop != b.workshop
+        || a.bed != b.bed
+        || a.death != b.death
+        || a.camp != b.camp
         || shown(a) != shown(b)
 }
 
@@ -388,6 +418,10 @@ pub struct Server {
     time_frozen: bool,
     weather: Weather,
     containers: Containers,
+    /// Разведанная игроками часть карты — общая.
+    exploration: Exploration,
+    /// Флажки и стоянки на карте — общие.
+    marks: marks::Marks,
     mobs: Mobs,
     entities: Entities,
     falling: Falling,
@@ -399,6 +433,9 @@ pub struct Server {
     farming: Farming,
     random_ticks: RandomTicks,
     snowfall: Snowfall,
+    rainfall: Rainfall,
+    /// Метеориты в полёте: столбец удара и секунды до него.
+    meteors: Vec<(glam::IVec2, f32)>,
     /// Генератор мира — для биома (копится ли снег).
     generator: Arc<TerrainGenerator>,
     rng: SplitMix64,
@@ -433,30 +470,30 @@ impl Server {
             let spawn = generator.spawn_point().as_vec3() + Vec3::new(0.5, 0.0, 0.5);
             WorldMeta {
                 seed,
-                player_position: spawn,
-                yaw: 0.0,
-                pitch: 0.0,
-                flying: false,
-                creative: config.creative,
-                inventory: Inventory::default(),
-                world_time: WorldClock::default().seconds,
-                health: 20.0,
-                food: 20.0,
-                spawn,
-                bed: None,
-                weather: None,
                 flat,
+                world_time: WorldClock::default().seconds,
+                spawn,
+                weather: None,
+                farms_away: Vec::new(),
+                owner: PlayerRecord::new(spawn, config.creative),
             }
         });
-        let containers =
-            Containers::deserialize(&storage.load_containers().unwrap_or_else(|err| {
-                tracing::error!("Не удалось прочитать сундуки и печи: {err}");
-                String::new()
-            }));
-        let mut mobs = Mobs::new(seed);
-        mobs.load(&storage.load_mobs().unwrap_or_else(|err| {
-            tracing::error!("Не удалось прочитать прирученных животных: {err}");
+        let containers = Containers::from_saved(storage.load_containers().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать сундуки и печи: {err}");
+            Default::default()
+        }));
+        let exploration = Exploration::parse(&storage.load_exploration().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать разведанную карту: {err}");
             String::new()
+        }));
+        let marks = marks::Marks::parse(&storage.load_marks().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать метки карты: {err}");
+            String::new()
+        }));
+        let mut mobs = Mobs::new(seed);
+        mobs.load(storage.load_mobs().unwrap_or_else(|err| {
+            tracing::error!("Не удалось прочитать прирученных животных: {err}");
+            Vec::new()
         }));
         let mut world = World::default();
         world.record_changes();
@@ -467,6 +504,8 @@ impl Server {
             restored = saved.is_some(),
             "Сервер открыл мир"
         );
+        let mut farming = Farming::new(seed);
+        farming.away = meta.farms_away.iter().copied().collect();
         let server = Self {
             world,
             world_name,
@@ -486,15 +525,19 @@ impl Server {
             light_scheduler: LightScheduler::default(),
             tasks,
             containers,
+            exploration,
+            marks,
             mobs,
             entities: Entities::default(),
             falling: Falling::default(),
             liquids: Liquids::default(),
             leaf_decay: LeafDecay::new(seed),
             block_updates: Vec::new(),
-            farming: Farming::new(seed),
+            farming,
             random_ticks: RandomTicks::new(seed),
             snowfall: Snowfall::new(seed),
+            rainfall: Rainfall::new(seed),
+            meteors: Vec::new(),
             generator: generator.clone(),
             rng: SplitMix64(seed ^ 0x7365_7276),
             connections: HashMap::new(),
@@ -667,6 +710,11 @@ impl Server {
                     self.send(Target::All, ServerMessage::Chat { from, text });
                 }
             }
+            ClientMessage::LabelMark { column, label } => {
+                if self.marks.label_flag(column, &label) {
+                    self.send_marks();
+                }
+            }
         }
         if let Some(connection) = self.connections.get_mut(&id) {
             connection.player = Some(player);
@@ -717,6 +765,8 @@ impl Server {
             players,
         };
         self.queue_to(id, ServerMessage::Welcome(Box::new(welcome)));
+        self.queue_to(id, ServerMessage::Explored(self.exploration.regions()));
+        self.queue_to(id, ServerMessage::Marks(self.marks.list().to_vec()));
         self.send(
             Target::All,
             ServerMessage::PlayerJoined {
@@ -730,11 +780,11 @@ impl Server {
         }
     }
 
-    /// Данные игрока: хозяин — из `world.meta`, остальные — из `players/`, новые — у точки
+    /// Данные игрока: хозяин — из `world.json`, остальные — из `players/`, новые — у точки
     /// возрождения.
     fn load_record(&self, name: &str) -> PlayerRecord {
         if self.owner.as_deref() == Some(name) {
-            let mut record = self.meta.player();
+            let mut record = self.meta.owner.clone();
             if self.owner_creative {
                 record.creative = true;
             }
@@ -744,17 +794,7 @@ impl Server {
             tracing::error!(%name, "Данные игрока повреждены, он начнёт заново: {err}");
             None
         });
-        stored.unwrap_or_else(|| PlayerRecord {
-            position: self.meta.spawn,
-            yaw: 0.0,
-            pitch: 0.0,
-            flying: false,
-            creative: self.meta.creative,
-            inventory: Inventory::default(),
-            health: 20.0,
-            food: 20.0,
-            bed: None,
-        })
+        stored.unwrap_or_else(|| PlayerRecord::new(self.meta.spawn, self.meta.owner.creative))
     }
 
     fn players(&self) -> impl Iterator<Item = &ServerPlayer> {
@@ -843,7 +883,7 @@ impl Server {
                     Target::Player(player.id),
                     Event::Hurt {
                         knockback: Vec3::ZERO,
-                        sound: Some(crate::audio::Sound::HurtHeavy),
+                        sound: Some(crate::sound::Sound::HurtHeavy),
                     },
                 );
                 self.check_death(player);
@@ -974,14 +1014,21 @@ impl Server {
                 self.clock.advance(dt);
             }
             if let Some(offset) = self.weather.update(dt) {
-                self.event(Target::All, Event::Strike(offset));
+                self.lightning(offset);
             }
+            let rain = self.weather.rain();
+            if let Some(offset) = self.weather.phenomena.update(self.clock.seconds, rain) {
+                self.meteor(offset);
+            }
+            self.update_meteors(dt);
             self.update_containers(dt);
             let centers: Vec<IVec3> = self
                 .players()
                 .map(|player| player.position.floor().as_ivec3())
                 .collect();
-            self.farming.update(&mut self.world, &centers, dt);
+            self.farming
+                .update(&mut self.world, &self.generator, &centers, dt, self.clock.seconds);
+            self.random_ticks.dry = self.weather.rain() < crate::simulation::rainfall::PUDDLE_RAIN;
             self.random_ticks.update(&mut self.world, &centers, dt);
             self.snowfall.update(
                 &mut self.world,
@@ -990,7 +1037,17 @@ impl Server {
                 &centers,
                 dt,
             );
+            self.rainfall.update(
+                &mut self.world,
+                &self.generator,
+                self.weather.rain(),
+                &centers,
+                dt,
+            );
             self.update_players(dt);
+            if self.tick.is_multiple_of(EXPLORE_PERIOD) {
+                self.explore();
+            }
             self.close_far_crafting();
             self.update_blocks(dt);
             self.update_entities(dt);
@@ -1000,6 +1057,142 @@ impl Server {
         self.drop_silent();
         if self.last_autosave.elapsed() >= AUTOSAVE_INTERVAL {
             self.save(false);
+        }
+    }
+
+    /// Молния бьёт на смещении `offset` от случайного игрока вне паузы: меняет мир в точке
+    /// (`lightning::strike`, если столбец загружен), ранит и поджигает мобов рядом; видят
+    /// её игроки ближе `STRIKE_RANGE`.
+    fn lightning(&mut self, offset: glam::Vec2) {
+        let centers: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.paused)
+            .map(|player| player.position)
+            .collect();
+        if centers.is_empty() {
+            return;
+        }
+        let center = centers[(self.rng.next() % centers.len() as u64) as usize];
+        let point = glam::Vec2::new(center.x, center.z) + offset;
+        let column = point.floor().as_ivec2();
+        let loaded = self.loaded(IVec3::new(column.x, 0, column.y));
+        if loaded && let Some(top) = self.world.precipitation_height(column.x, column.y) {
+            let hit = IVec3::new(column.x, top - 1, column.y);
+            let effect = lightning::strike(&mut self.world, hit, &mut self.rng);
+            tracing::debug!(?hit, ?effect, "Молния");
+            let ground = hit.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            for mob in &mut self.mobs.list {
+                if mob.position.distance(ground) <= lightning::MOB_RADIUS {
+                    mob.strike(lightning::MOB_DAMAGE, ground);
+                }
+            }
+        }
+        let near: Vec<PlayerId> = self
+            .players()
+            .filter(|player| {
+                glam::Vec2::new(player.position.x, player.position.z).distance(point)
+                    <= STRIKE_RANGE
+            })
+            .map(|player| player.id)
+            .collect();
+        for id in near {
+            self.event(Target::Player(id), Event::Strike(column));
+        }
+    }
+
+    /// Метеорит появляется в небе на смещении `offset` от случайного игрока вне паузы:
+    /// видят его игроки ближе `METEOR_RANGE`, упадёт он через `METEOR_FALL_SECONDS`.
+    fn meteor(&mut self, offset: glam::Vec2) {
+        let centers: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.paused)
+            .map(|player| player.position)
+            .collect();
+        if centers.is_empty() {
+            return;
+        }
+        let center = centers[(self.rng.next() % centers.len() as u64) as usize];
+        let point = glam::Vec2::new(center.x, center.z) + offset;
+        let column = point.floor().as_ivec2();
+        self.meteors.push((column, phenomena::METEOR_FALL_SECONDS));
+        let near: Vec<PlayerId> = self
+            .players()
+            .filter(|player| {
+                glam::Vec2::new(player.position.x, player.position.z).distance(point)
+                    <= METEOR_RANGE
+            })
+            .map(|player| player.id)
+            .collect();
+        for id in near {
+            self.event(Target::Player(id), Event::Meteor(column));
+        }
+    }
+
+    /// Метеориты долетают: кратер (`phenomena::crater`), если вокруг всё загружено; мобы
+    /// рядом ранены и горят.
+    fn update_meteors(&mut self, dt: f32) {
+        for meteor in &mut self.meteors {
+            meteor.1 -= dt;
+        }
+        let landed: Vec<glam::IVec2> = self
+            .meteors
+            .iter()
+            .filter(|meteor| meteor.1 <= 0.0)
+            .map(|meteor| meteor.0)
+            .collect();
+        self.meteors.retain(|meteor| meteor.1 > 0.0);
+        for column in landed {
+            let reach = 16;
+            let loaded = [(-1, -1), (-1, 1), (1, -1), (1, 1)].iter().all(|&(x, z)| {
+                self.loaded(IVec3::new(column.x + x * reach, 0, column.y + z * reach))
+            });
+            let Some(top) = self.world.precipitation_height(column.x, column.y) else {
+                continue;
+            };
+            if !loaded {
+                continue;
+            }
+            let hit = IVec3::new(column.x, top - 1, column.y);
+            let formed = phenomena::crater(&mut self.world, hit, &mut self.rng);
+            tracing::debug!(?hit, formed, "Метеорит");
+            let ground = hit.as_vec3() + Vec3::new(0.5, 1.0, 0.5);
+            for mob in &mut self.mobs.list {
+                if mob.position.distance(ground) <= phenomena::METEOR_MOB_RADIUS {
+                    mob.strike(phenomena::METEOR_MOB_DAMAGE, ground);
+                }
+            }
+        }
+    }
+
+    /// Все метки карты — всем.
+    fn send_marks(&mut self) {
+        let list = self.marks.list().to_vec();
+        self.send(Target::All, ServerMessage::Marks(list));
+    }
+
+    /// Живые игроки в выживании разведывают карту вокруг себя: чем выше над рельефом, тем
+    /// дальше (`map::explore_radius`); новые области — всем.
+    fn explore(&mut self) {
+        let mut changed: Vec<map::ExploredRegion> = Vec::new();
+        let seen: Vec<Vec3> = self
+            .players()
+            .filter(|player| !player.dead && !player.gameplay.is_creative())
+            .map(|player| player.position)
+            .collect();
+        for feet in seen {
+            let ground = self
+                .generator
+                .surface_level(feet.x.floor() as i32, feet.z.floor() as i32);
+            let Some(radius) = map::explore_radius(feet, ground) else {
+                continue;
+            };
+            for region in self.exploration.reveal(feet.x, feet.z, radius) {
+                changed.retain(|old| old.region != region.region);
+                changed.push(region);
+            }
+        }
+        if !changed.is_empty() {
+            self.send(Target::All, ServerMessage::Explored(changed));
         }
     }
 
@@ -1060,11 +1253,32 @@ impl Server {
                 return;
             }
             let body = player.body();
+            let feet = player.position;
+            let (cold, heat, parch, wet) = vitals::climate(vitals::Climate {
+                world: &server.world,
+                biome: server
+                    .generator
+                    .biome_at(feet.x.floor() as i32, feet.z.floor() as i32),
+                feet,
+                eye: player.eye(),
+                night: server.clock.is_night(),
+                daylight: server.clock.daylight(),
+                rain: server.weather.rain(),
+                armor: &player.gameplay.inventory.armor,
+            });
             let exposure = Exposure {
                 moving: player.moving,
                 sprinting: player.moving && player.sprinting,
                 head_in_water: body.head_in_water(&server.world),
                 contact: body.contact(&server.world),
+                diving: player.gameplay.inventory.armor[ArmorSlot::Head as usize]
+                    .is_some_and(|stack| stack.item == ItemId::DIVING_HELMET),
+                fireproof: player.gameplay.inventory.armor[ArmorSlot::Feet as usize]
+                    .is_some_and(|stack| stack.item == ItemId::OBSIDIAN_BOOTS),
+                cold,
+                heat,
+                parch,
+                wet,
             };
             if player.vitals.tick(dt, exposure) > 0.0 {
                 server.event(
@@ -1091,7 +1305,8 @@ impl Server {
                 .players()
                 .filter_map(|player| player.sleep.map(|sleep| sleep.head))
                 .collect();
-            self.farming.catch_up(&mut self.world, &beds, slept_for);
+            self.farming
+                .catch_up(&mut self.world, &self.generator, &beds, slept_for);
             if self.weather.rain() > 0.0 {
                 self.weather.set(Sky::Clear);
             }
@@ -1149,6 +1364,7 @@ impl Server {
             return;
         }
         player.dead = true;
+        player.death = Some(player.position.floor().as_ivec3());
         self.wake(player, false);
         player.open_container = None;
         player.crafting_table = None;
@@ -1169,6 +1385,9 @@ impl Server {
     /// растекаются, листва без древесины опадает, сыпучие без опоры падают.
     fn update_blocks(&mut self, dt: f32) {
         let changed = std::mem::take(&mut self.block_updates);
+        if self.marks.track_camps(&self.world, &changed) {
+            self.send_marks();
+        }
         self.liquids.notify(&self.world, &changed, self.tick);
         self.leaf_decay.notify(&self.world, &changed, self.tick);
         let streamer = &self.streamer;
@@ -1189,7 +1408,7 @@ impl Server {
                         except: None,
                     };
                     self.event(near, Event::Puff(center));
-                    self.sound_at(crate::audio::Sound::Splash, center, None);
+                    self.sound_at(crate::sound::Sound::Splash, center, None);
                 }
             }
         }
@@ -1215,7 +1434,7 @@ impl Server {
                 Landing::Placed(cell, block) => {
                     if let Some(material) = block.def().material {
                         let center = cell.as_vec3() + Vec3::splat(0.5);
-                        self.sound_at(crate::audio::Sound::Place(material), center, None);
+                        self.sound_at(crate::sound::Sound::Place(material), center, None);
                     }
                 }
                 Landing::Dropped(position, stack) => self.drop_item(position, stack, Vec3::ZERO),
@@ -1255,7 +1474,7 @@ impl Server {
             if leftover < stack.count {
                 self.event(
                     Target::Player(id),
-                    Event::Sound(crate::audio::Sound::Pickup),
+                    Event::Sound(crate::sound::Sound::Pickup),
                 );
             }
         }
@@ -1271,9 +1490,13 @@ impl Server {
                 Some((*id, (player.position, player.targetable())))
             })
             .unzip();
+        let generator = self.generator.clone();
+        let biome = move |x: i32, z: i32| generator.biome_at(x, z);
         let context = MobContext {
             players: &players,
             daylight: self.daylight(),
+            biome: &biome,
+            rain: self.weather.rain(),
         };
         let events = self.mobs.update(&self.world, dt, context);
         for (index, damage, direction) in events.hits {
@@ -1295,7 +1518,7 @@ impl Server {
                 Target::Player(player.id),
                 Event::Hurt {
                     knockback: direction * 6.0 + Vec3::Y * 4.0,
-                    sound: Some(crate::audio::Sound::Hurt),
+                    sound: Some(crate::sound::Sound::Hurt),
                 },
             );
             self.wake(&mut player, false);
@@ -1520,7 +1743,7 @@ impl Server {
     fn store_player(&mut self, player: &ServerPlayer) {
         let record = player.record();
         if self.owner.as_deref() == Some(player.name.as_str()) {
-            self.meta.set_player(&record);
+            self.meta.owner = record;
             self.write_meta();
         } else if let Err(err) = self.storage.save_player(&player.name, &record) {
             tracing::error!(name = %player.name, "Не удалось сохранить игрока: {err}");
@@ -1539,21 +1762,33 @@ impl Server {
         let started = Instant::now();
         self.meta.world_time = self.clock.seconds;
         self.meta.weather = Some(self.weather.clone());
+        self.meta.farms_away = self
+            .farming
+            .away
+            .iter()
+            .map(|(column, left)| (*column, *left))
+            .collect();
         let records: Vec<(String, PlayerRecord)> = self
             .players()
             .map(|player| (player.name.clone(), player.record()))
             .collect();
         for (name, record) in records {
             if self.owner.as_deref() == Some(name.as_str()) {
-                self.meta.set_player(&record);
+                self.meta.owner = record;
             } else if let Err(err) = self.storage.save_player(&name, &record) {
                 tracing::error!(%name, "Не удалось сохранить игрока: {err}");
             }
         }
-        if let Err(err) = self.storage.save_containers(&self.containers.serialize()) {
+        if let Err(err) = self.storage.save_containers(&self.containers.saved()) {
             tracing::error!("Не удалось сохранить сундуки и печи: {err}");
         }
-        if let Err(err) = self.storage.save_mobs(&self.mobs.serialize()) {
+        if let Err(err) = self.storage.save_marks(&self.marks.serialize()) {
+            tracing::error!("Не удалось сохранить метки карты: {err}");
+        }
+        if let Err(err) = self.storage.save_exploration(&self.exploration.serialize()) {
+            tracing::error!("Не удалось сохранить разведанную карту: {err}");
+        }
+        if let Err(err) = self.storage.save_mobs(&self.mobs.saved()) {
             tracing::error!("Не удалось сохранить прирученных животных: {err}");
         }
         self.write_meta();

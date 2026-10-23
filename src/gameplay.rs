@@ -3,18 +3,24 @@
 use glam::{IVec3, Vec3};
 
 use crate::{
+    containers::has_container,
     crafting,
-    hud::InventoryTarget,
     items::{
-        ClickButton, Inventory, ItemId, ItemKind, ItemStack, ToolKind, ToolTier, block_loot,
-        click_slot,
+        ClickButton, Inventory, InventoryTarget, ItemId, ItemKind, ItemStack, ToolKind, ToolTier,
+        block_loot, click_slot,
     },
+    simulation::sleep,
     world::{
         World,
-        block::{BlockId, Lit, Mining},
+        block::{BlockId, Facing, Lit, Mining},
+        fixtures::{self, Door},
         noise::hash2,
     },
 };
+
+/// Дальность, на которой игрок ломает и ставит блоки, бьёт и кормит мобов. Сервер добавляет
+/// к ней запас на задержку и округления.
+pub const REACH: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GameMode {
@@ -136,6 +142,58 @@ pub fn placement(
         .then(|| (target, block.placed_variant(normal, forward)))
 }
 
+/// Мастерская — закрытая комната не больше стольких клеток воздуха.
+pub const WORKSHOP_MAX_AIR: usize = 512;
+
+/// Верстак в мастерской: из клеток рядом с ним воздух комнаты (всё не твёрдое, кроме
+/// дверей и люков, — они стены) обходится до стен и не выходит наружу больше чем на
+/// `WORKSHOP_MAX_AIR` клеток, а у стен комнаты есть печь и сундук или бочка.
+pub fn workshop_at(world: &World, table: IVec3) -> bool {
+    const SIDES: [IVec3; 6] = [
+        IVec3::X,
+        IVec3::NEG_X,
+        IVec3::Y,
+        IVec3::NEG_Y,
+        IVec3::Z,
+        IVec3::NEG_Z,
+    ];
+    let open = |block: BlockId| {
+        let def = block.def();
+        !def.solid
+            && !matches!(
+                def.shape,
+                crate::world::block::BlockShape::Door { .. }
+                    | crate::world::block::BlockShape::Trapdoor { .. }
+            )
+    };
+    let mut seen = std::collections::HashSet::from([table]);
+    let mut queue = std::collections::VecDeque::from([table]);
+    let (mut furnace, mut storage) = (false, false);
+    let mut air = 0;
+    while let Some(cell) = queue.pop_front() {
+        for side in SIDES {
+            let next = cell + side;
+            if !seen.insert(next) {
+                continue;
+            }
+            let block = world.block(next);
+            match block.base() {
+                BlockId::FURNACE | BlockId::FURNACE_LIT => furnace = true,
+                BlockId::CHEST | BlockId::BARREL => storage = true,
+                _ => {}
+            }
+            if open(block) {
+                air += 1;
+                if air > WORKSHOP_MAX_AIR {
+                    return false;
+                }
+                queue.push_back(next);
+            }
+        }
+    }
+    furnace && storage
+}
+
 pub struct Gameplay {
     pub mode: GameMode,
     pub inventory: Inventory,
@@ -145,6 +203,8 @@ pub struct Gameplay {
     pub craft_grid: [Option<ItemStack>; 9],
     /// 2 — в инвентаре, 3 — у верстака.
     pub craft_size: usize,
+    /// Верстак стоит в мастерской (`workshop_at`): в сетке можно чинить.
+    pub workshop: bool,
 }
 
 impl Gameplay {
@@ -155,6 +215,7 @@ impl Gameplay {
             cursor_stack: None,
             craft_grid: [None; 9],
             craft_size: 2,
+            workshop: false,
         }
     }
 
@@ -166,6 +227,12 @@ impl Gameplay {
     /// Что получится из текущей сетки.
     pub fn craft_result(&self) -> Option<ItemStack> {
         let side = self.craft_size;
+        if self.workshop
+            && side == 3
+            && let Some(repaired) = crafting::repair(&self.craft_grid)
+        {
+            return Some(repaired);
+        }
         let grid: Vec<Option<ItemId>> = self.craft_grid[..side * side]
             .iter()
             .map(|stack| stack.map(|stack| stack.item))
@@ -320,6 +387,7 @@ impl Gameplay {
     #[must_use]
     pub fn close_inventory(&mut self) -> Vec<ItemStack> {
         self.craft_size = 2;
+        self.workshop = false;
         let returned: Vec<ItemStack> = self
             .cursor_stack
             .take()
@@ -361,10 +429,93 @@ pub fn campfire_toggle(block: BlockId, held: Option<ItemId>) -> Option<BlockId> 
     }
 }
 
+/// Что делает правая кнопка с блоком под прицелом — раньше, чем предмет в руке (ведро,
+/// мотыга, еда, установка блока).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockUse {
+    /// Дверь открывается или закрывается обеими половинами.
+    Door(Door),
+    /// Люк меняется на `BlockId::trapdoor(facing, !open)`.
+    Trapdoor { facing: Facing, open: bool },
+    /// Костёр тушится или зажигается — становится этим блоком (`campfire_toggle`).
+    Campfire(BlockId),
+    /// Кровать изголовьем `head`: точка возрождения и сон.
+    Bed { head: IVec3, facing: Facing },
+    /// Сундук, бочка или печь — открывается окно хранилища.
+    Container,
+    /// Верстак открывает сетку крафта 3×3 (в творческом режиме — нет: на него ставят блоки).
+    CraftingTable,
+    /// С черничного куста собираются ягоды; он снова зеленеет (`BERRY_BUSH`).
+    PickBerries,
+}
+
+/// Взаимодействие с блоком `pos` правой кнопкой с предметом `held` в режиме `mode`; `None` —
+/// блок не отвечает, и действует предмет в руке. Одна функция для сервера (выполняет) и
+/// клиента (открывает окна сразу, не ставит блок поверх) — так они не расходятся. Порядок
+/// проверок — приоритет: дверь, люк, костёр, кровать, хранилище, спелый куст, верстак.
+pub fn block_use(
+    world: &World,
+    pos: IVec3,
+    held: Option<ItemId>,
+    mode: GameMode,
+) -> Option<BlockUse> {
+    if let Some(door) = fixtures::door_at(world, pos) {
+        return Some(BlockUse::Door(door));
+    }
+    let block = world.block(pos);
+    if let Some((facing, open)) = block.trapdoor_part() {
+        return Some(BlockUse::Trapdoor { facing, open });
+    }
+    if let Some(toggled) = campfire_toggle(block, held) {
+        return Some(BlockUse::Campfire(toggled));
+    }
+    if let Some((head, _, facing)) = sleep::bed_at(world, pos) {
+        return Some(BlockUse::Bed { head, facing });
+    }
+    if has_container(block) {
+        return Some(BlockUse::Container);
+    }
+    if block == BlockId::BERRY_BUSH_RIPE {
+        return Some(BlockUse::PickBerries);
+    }
+    (block == BlockId::CRAFTING_TABLE && mode != GameMode::Creative)
+        .then_some(BlockUse::CraftingTable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::block::WHEAT_STAGES;
+
+    #[test]
+    fn workshop_is_a_closed_room_with_furnace_and_chest() {
+        // Каменная коробка 7×5×7 (внутри 5×3×5), дверь в стене.
+        let mut world = World::default();
+        for x in 0..7 {
+            for y in 0..5 {
+                for z in 0..7 {
+                    let wall = x == 0 || x == 6 || y == 0 || y == 4 || z == 0 || z == 6;
+                    if wall {
+                        world.set_block(IVec3::new(x, y, z), BlockId::STONE);
+                    }
+                }
+            }
+        }
+        crate::world::fixtures::place_door(
+            &mut world,
+            IVec3::new(3, 1, 0),
+            crate::world::block::Facing::South,
+        );
+        let table = IVec3::new(1, 1, 1);
+        world.set_block(table, BlockId::CRAFTING_TABLE);
+        world.set_block(IVec3::new(5, 1, 5), BlockId::FURNACE);
+        assert!(!workshop_at(&world, table), "без сундука — нет");
+        world.set_block(IVec3::new(5, 1, 1), BlockId::CHEST);
+        assert!(workshop_at(&world, table));
+        // Дыра в крыше — комната открыта наружу.
+        world.set_block(IVec3::new(3, 4, 3), BlockId::AIR);
+        assert!(!workshop_at(&world, table));
+    }
 
     #[test]
     fn placement_keeps_torches_and_crops_and_replaces_grass() {
@@ -537,6 +688,61 @@ mod tests {
         creative.inventory.add(sword, 1);
         assert!(!creative.wear_held(1000));
         assert_eq!(creative.inventory.slots[0].map(|stack| stack.wear), Some(0));
+    }
+
+    #[test]
+    fn block_use_follows_priority_and_mode() {
+        let mut world = World::default();
+        let survival = GameMode::Survival;
+        world.set_block(IVec3::ZERO, BlockId::STONE);
+        assert_eq!(block_use(&world, IVec3::ZERO, None, survival), None);
+
+        fixtures::place_door(&mut world, IVec3::new(2, 1, 0), Facing::North);
+        assert!(matches!(
+            block_use(&world, IVec3::new(2, 2, 0), None, survival),
+            Some(BlockUse::Door(door)) if door.lower == IVec3::new(2, 1, 0)
+        ));
+
+        let bed_foot = IVec3::new(4, 1, 0);
+        sleep::place_bed(&mut world, bed_foot, Facing::North);
+        assert!(matches!(
+            block_use(&world, bed_foot, None, survival),
+            Some(BlockUse::Bed {
+                facing: Facing::North,
+                ..
+            })
+        ));
+
+        world.set_block(IVec3::new(6, 1, 0), BlockId::CHEST);
+        assert_eq!(
+            block_use(&world, IVec3::new(6, 1, 0), None, survival),
+            Some(BlockUse::Container)
+        );
+
+        // Костёр отвечает только на лопату или факел, иначе действует предмет в руке.
+        let campfire = IVec3::new(8, 1, 0);
+        world.set_block(campfire, BlockId::CAMPFIRE_OFF);
+        assert_eq!(block_use(&world, campfire, None, survival), None);
+        assert_eq!(
+            block_use(&world, campfire, Some(ItemId::TORCH), survival),
+            Some(BlockUse::Campfire(BlockId::CAMPFIRE))
+        );
+
+        // На верстак в творческом режиме ставят блоки.
+        let table = IVec3::new(10, 1, 0);
+        world.set_block(table, BlockId::CRAFTING_TABLE);
+        assert_eq!(
+            block_use(&world, table, None, survival),
+            Some(BlockUse::CraftingTable)
+        );
+        assert_eq!(block_use(&world, table, None, GameMode::Creative), None);
+
+        // Со спелого куста собирают ягоды; зелёный не отвечает (на него сыплют муку).
+        let bush = IVec3::new(12, 1, 0);
+        world.set_block(bush, BlockId::BERRY_BUSH_RIPE);
+        assert_eq!(block_use(&world, bush, None, survival), Some(BlockUse::PickBerries));
+        world.set_block(bush, BlockId::BERRY_BUSH);
+        assert_eq!(block_use(&world, bush, Some(ItemId::BONE_MEAL), survival), None);
     }
 
     #[test]

@@ -20,7 +20,13 @@ CC BY-SA 4.0.
 Изменённые файлы пака: `door_upper.png` и `door_lower.png` — вырезанные 16×16 лицевые
 половины из развёртки модели двери `doors/doors_door_wood.png` (верхняя с окном — пиксели
 0–15 × 0–15, нижняя — 0–15 × 16–31). Без изменения пикселей: `ladder.png` ←
-`default/default_ladder_wood.png`, `door_item.png` ← `doors/doors_item_wood.png`.
+`default/default_ladder_wood.png`, `door_item.png` ← `doors/doors_item_wood.png`, `bricks.png` ←
+`default/default_brick.png`, `brick.png` ← `default/default_clay_brick.png`, `clay_ball.png` ←
+`default/default_clay_lump.png`, `bone.png` ← `fossils/fossils_bone.png`, `bone_meal.png` ←
+`bonemeal/bonemeal_bonemeal.png`, `bone_block_side.png` ← `fossils/fossils_bone_block.png`,
+`bone_block_top.png` ← `fossils/fossils_bone_block_top.png`, `berry_bush.png` ←
+`default/default_blueberry_bush_leaves.png`, `berry_overlay.png` ← `default/default_blueberry_overlay.png`,
+`blueberries.png` ← `default/default_blueberries.png` (коммит 7935d064fc6f993d1b5038ed5ec17a615600cf0a).
 
 ## Другие источники
 

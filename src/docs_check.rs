@@ -15,6 +15,7 @@ const EXTERNAL: &[&str] = &[
     "RG11B10UFLOAT_RENDERABLE",
     "Rg11b10Ufloat",
     "select_nth_unstable",
+    "skip_serializing_if",
     "EventLoop",
     "mat4",
     "renet",

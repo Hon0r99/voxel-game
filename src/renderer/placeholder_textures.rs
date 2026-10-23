@@ -156,7 +156,11 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => item_icon(texture, x, y),
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison
+        | TextureId::RawDuck
+        | TextureId::CookedDuck => item_icon(texture, x, y),
         TextureId::WoodenPickaxe
         | TextureId::WoodenAxe
         | TextureId::WoodenShovel
@@ -286,6 +290,41 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::WaterBucket => bucket(x * 16 / size, y * 16 / size, Some([50, 95, 210])),
         TextureId::LavaBucket => bucket(x * 16 / size, y * 16 / size, Some([235, 110, 20])),
         TextureId::Leather => leather(x * 16 / size, y * 16 / size),
+        TextureId::Resin => resin(x * 16 / size, y * 16 / size),
+        TextureId::Bedroll => bedroll(x * 16 / size, y * 16 / size),
+        TextureId::DivingHelmet | TextureId::ObsidianBoots => {
+            armor_icon(texture, x * 16 / size, y * 16 / size)
+        }
+        TextureId::Glider => glider(x * 16 / size, y * 16 / size),
+        TextureId::Bricks => {
+            // Ряды кирпичей со сдвигом и светлыми швами.
+            let row = y / 4;
+            let seam = y % 4 == 3 || (x + row * 4) % 8 == 7;
+            opaque(if seam {
+                [175, 165, 155]
+            } else {
+                tint([150, 70, 55], 0.85 + 0.25 * n)
+            })
+        }
+        TextureId::PathTop => opaque(tint_rgb(dirt(x, y), [1.2, 1.08, 0.8])),
+        TextureId::BoneBlockSide | TextureId::BoneBlockTop => {
+            opaque(tint([225, 218, 190], 0.88 + 0.12 * n))
+        }
+        TextureId::BerryBush => leaves([45, 95, 50], x, y, n),
+        TextureId::BerryBushRipe => {
+            if hash(x / 2, y / 2, 3100).is_multiple_of(5) && x.is_multiple_of(2) && y.is_multiple_of(2) {
+                opaque([40, 50, 120])
+            } else {
+                leaves([45, 95, 50], x, y, n)
+            }
+        }
+        TextureId::BrickItem
+        | TextureId::ClayBall
+        | TextureId::Bone
+        | TextureId::BoneMeal
+        | TextureId::Blueberries
+        | TextureId::BerryPie
+        | TextureId::GlowMark => biome_item(texture, x * 16 / size, y * 16 / size),
         TextureId::LeatherHelmet
         | TextureId::LeatherChestplate
         | TextureId::LeatherLeggings
@@ -307,9 +346,6 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
         TextureId::Vine => vine(x * 16 / size, y * 16 / size),
         TextureId::LilyPad => lily_pad(x * 16 / size, y * 16 / size),
-        TextureId::BerryBush => berry_bush(x * 16 / size, y * 16 / size, false),
-        TextureId::BerryBushRipe => berry_bush(x * 16 / size, y * 16 / size, true),
-        TextureId::Berries => berries(x * 16 / size, y * 16 / size),
         TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.08, 0.86, 0.66])),
         TextureId::DripstoneTip | TextureId::DripstoneTipHanging | TextureId::DripstoneMiddle => {
             let (px, py) = (x * 16 / size, y * 16 / size);
@@ -449,6 +485,83 @@ fn leather(x: u32, y: u32) -> [u8; 4] {
     shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2500)
 }
 
+/// Планер: кожаное крыло на палках.
+fn glider(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......####......",
+        ".....######.....",
+        "....########....",
+        "...##########...",
+        "..############..",
+        ".##############.",
+        "##############..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    // Палка-перекладина под крылом.
+    if y == 10 && (3..=12).contains(&x) {
+        return opaque([120, 85, 45]);
+    }
+    shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2800)
+}
+
+/// Спальник: скатанный зелёный рулон с ремнями.
+fn bedroll(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "....########....",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "....########....",
+        "................",
+        "................",
+        "................",
+    ];
+    // Два кожаных ремня поперёк.
+    if (x == 4 || x == 11) && ROWS[y as usize].as_bytes()[x as usize] == b'#' {
+        return shaded_mask(&ROWS, x, y, ArmorTier::Leather.color(), 2700);
+    }
+    shaded_mask(&ROWS, x, y, [70, 115, 60], 2700)
+}
+
+/// Смола: янтарная капля.
+fn resin(x: u32, y: u32) -> [u8; 4] {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        ".......##.......",
+        "......###.......",
+        "......####......",
+        ".....######.....",
+        ".....######.....",
+        "....########....",
+        "....########....",
+        "...##########...",
+        "...##########...",
+        "...##########...",
+        "....########....",
+        ".....######.....",
+        "................",
+        "................",
+    ];
+    shaded_mask(&ROWS, x, y, [215, 135, 35], 2600)
+}
+
 /// Иконка части брони: силуэт по виду (шлем, нагрудник, поножи, ботинки) и цвет материала.
 fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
     const HELMET: [&str; 16] = [
@@ -523,15 +636,26 @@ fn armor_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         "................",
         "................",
     ];
-    let index = texture.layer() - TextureId::LeatherHelmet.layer();
+    // Особое снаряжение — свой цвет (`ItemId::armor_color`), силуэт обычной части.
+    let (index, color) = match texture {
+        TextureId::DivingHelmet => (0, crate::items::ItemId::DIVING_HELMET.armor_color()),
+        TextureId::ObsidianBoots => (3, crate::items::ItemId::OBSIDIAN_BOOTS.armor_color()),
+        _ => {
+            let index = texture.layer() - TextureId::LeatherHelmet.layer();
+            (index, ArmorTier::ALL[(index / 4) as usize].color())
+        }
+    };
     let rows = match index % 4 {
         0 => &HELMET,
         1 => &CHESTPLATE,
         2 => &LEGGINGS,
         _ => &BOOTS,
     };
-    let tier = ArmorTier::ALL[(index / 4) as usize];
-    shaded_mask(rows, x, y, tier.color(), 2600)
+    // У водолазного шлема — стеклянное окошко.
+    if texture == TextureId::DivingHelmet && (6..=9).contains(&x) && (6..=8).contains(&y) {
+        return opaque([150, 210, 230]);
+    }
+    shaded_mask(rows, x, y, color, 2600)
 }
 
 /// Силуэт по маске 16×16 (`#` — закрашено): блик у верхнего левого края, тень у нижнего
@@ -554,6 +678,138 @@ fn shaded_mask(rows: &[&str; 16], x: u32, y: u32, color: [u8; 3], seed: u32) -> 
         0.92 + 0.12 * noise(x, y, seed)
     };
     opaque(tint(color, shade))
+}
+
+/// Иконки ресурсов биомов: силуэт по маске и цвет предмета. Черничный пирог в паке не
+/// найден — его рисует только эта функция.
+fn biome_item(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
+    const BRICK: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    const LUMP: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "......####......",
+        "....########....",
+        "...##########...",
+        "...##########...",
+        "..############..",
+        "..############..",
+        "..############..",
+        "...##########...",
+        "....########....",
+        "......####......",
+        "................",
+        "................",
+        "................",
+    ];
+    const BONE: [&str; 16] = [
+        "................",
+        "............##..",
+        "...........####.",
+        "..........#####.",
+        ".........####...",
+        "........###.....",
+        ".......###......",
+        "......###.......",
+        ".....###........",
+        "....###.........",
+        "...####.........",
+        ".#####..........",
+        ".####...........",
+        "..##............",
+        "................",
+        "................",
+    ];
+    const PILE: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        ".......##.......",
+        "......####......",
+        ".....######.....",
+        "....########....",
+        "...##########...",
+        "..############..",
+        "................",
+        "................",
+        "................",
+    ];
+    const BERRIES: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        ".....##..##.....",
+        "....####.###....",
+        "....####.###....",
+        ".....##...#.....",
+        "...##..##.......",
+        "..####.###......",
+        "..####.###......",
+        "...##...#.......",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    const PIE: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "....########....",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "....########....",
+        "................",
+        "................",
+        "................",
+        "................",
+    ];
+    let (rows, color) = match texture {
+        TextureId::BrickItem => (&BRICK, [170, 85, 60]),
+        TextureId::ClayBall => (&LUMP, [160, 166, 180]),
+        TextureId::Bone => (&BONE, [225, 215, 185]),
+        TextureId::BoneMeal => (&PILE, [235, 235, 225]),
+        TextureId::Blueberries => (&BERRIES, [55, 65, 150]),
+        TextureId::GlowMark => (&LUMP, [250, 200, 80]),
+        _ => {
+            // Пирог: корка по краю, черничная начинка сверху.
+            let crust = shaded_mask(&PIE, x, y, [200, 140, 70], 3200);
+            let inside = (3..=12).contains(&x) && (6..=9).contains(&y);
+            return if crust[3] > 0 && inside {
+                opaque(tint([70, 45, 110], 0.85 + 0.25 * noise(x, y, 3300)))
+            } else {
+                crust
+            };
+        }
+    };
+    shaded_mask(rows, x, y, color, 3000 + texture.layer())
 }
 
 fn stone(x: u32, y: u32) -> [u8; 3] {
@@ -874,7 +1130,11 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
         | TextureId::CookedBeef
         | TextureId::RawMutton
         | TextureId::CookedMutton
-        | TextureId::RottenFlesh => {
+        | TextureId::RottenFlesh
+        | TextureId::RawVenison
+        | TextureId::CookedVenison
+        | TextureId::RawDuck
+        | TextureId::CookedDuck => {
             // Кусок мяса: овал с полосой жира и косточкой; цвет — по виду и прожарке.
             let (meat_color, fat_color) = match texture {
                 TextureId::RawPorkchop => ([230, 120, 125], [250, 220, 215]),
@@ -883,6 +1143,10 @@ fn item_icon(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
                 TextureId::RawMutton => ([200, 70, 75], [235, 225, 205]),
                 TextureId::CookedMutton => ([125, 70, 40], [215, 175, 125]),
                 TextureId::RottenFlesh => ([120, 95, 55], [95, 120, 60]),
+                TextureId::RawVenison => ([150, 35, 45], [220, 190, 180]),
+                TextureId::CookedVenison => ([90, 45, 30], [180, 130, 90]),
+                TextureId::RawDuck => ([225, 140, 130], [245, 225, 210]),
+                TextureId::CookedDuck => ([170, 100, 50], [225, 185, 130]),
                 _ => ([150, 85, 45], [225, 180, 120]),
             };
             let (rx, ry) = (fx + fy * 0.4, fy - fx * 0.3);
@@ -1069,48 +1333,6 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
-}
-
-/// Ягода 2×2 цвета `BERRY` со светлым бликом, если `(x, y)` в ней (угол — `(bx, by)`).
-fn berry_pixel(x: u32, y: u32, bx: u32, by: u32) -> Option<[u8; 4]> {
-    ((bx..bx + 2).contains(&x) && (by..by + 2).contains(&y)).then(|| {
-        let shine = x == bx && y == by;
-        opaque(if shine { [235, 120, 130] } else { BERRY })
-    })
-}
-
-const BERRY: [u8; 3] = [185, 28, 48];
-
-/// Куст: ком листвы на коротких стеблях; спелый — с красными ягодами.
-fn berry_bush(x: u32, y: u32, ripe: bool) -> [u8; 4] {
-    if ripe {
-        for (bx, by) in [(3, 6), (9, 4), (11, 9), (5, 10), (8, 7)] {
-            if let Some(pixel) = berry_pixel(x, y, bx, by) {
-                return pixel;
-            }
-        }
-    }
-    let (dx, dy) = (x as f32 - 7.5, y as f32 - 8.5);
-    if dx * dx / 56.0 + dy * dy / 42.0 < 1.0 && y < 14 {
-        return leaves([50, 110, 40], x, y, noise(x, y, 6800));
-    }
-    let stem = y >= 13 && (x == 6 || x == 9);
-    if stem {
-        opaque(tint(BARK, 0.8))
-    } else {
-        CLEAR
-    }
-}
-
-/// Иконка ягод: горсть из пяти ягод с листиком.
-fn berries(x: u32, y: u32) -> [u8; 4] {
-    for (bx, by) in [(4, 8), (7, 9), (10, 8), (6, 11), (9, 12)] {
-        if let Some(pixel) = berry_pixel(x, y, bx, by) {
-            return pixel;
-        }
-    }
-    let leaf = (6..=9).contains(&x) && (5..=6).contains(&y) || (x == 8 && y == 7);
-    if leaf { opaque([60, 130, 45]) } else { CLEAR }
 }
 
 /// Кувшинка сверху: круглый лист с вырезом-клином к центру и прожилками.

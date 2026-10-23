@@ -5,6 +5,8 @@
 //! ```text
 //! magic    4 байта  "VXRG"
 //! version  u16      FORMAT_VERSION
+//! keys     u16      число ключей блоков, затем ключи (u8 длина + UTF-8) по порядку ID:
+//!                   ID блоков в столбцах региона — индексы в этой таблице
 //! count    u16      число столбцов
 //! столбец × count (по возрастанию z, затем x):
 //!   x, z   u8, u8   координаты столбца внутри региона
@@ -28,6 +30,9 @@
 //! длинные серии воздуха, камня и воды встречаются постоянно; zstd поверх RLE убирает
 //! повторы между сериями и чанками.
 //!
+//! Версия 2 — то же без таблицы ключей: ID блоков — по `legacy::BLOCK_KEYS`.
+//! При чтении регион с другой таблицей переводится на текущие ID (`BlockRemap`).
+//!
 //! Версия 1 — файл на каждый столбец (`columns/<cx>_<cz>.bin`): magic "VXCL", version u16,
 //! затем чанки столбца без сжатия. Такие файлы читаются и переезжают в регион при записи.
 
@@ -45,7 +50,9 @@ use crate::world::{
 };
 
 const REGION_MAGIC: &[u8; 4] = b"VXRG";
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
+/// Регион без своей таблицы ключей блоков.
+const KEYLESS_VERSION: u16 = 2;
 
 const LEGACY_MAGIC: &[u8; 4] = b"VXCL";
 const LEGACY_VERSION: u16 = 1;
@@ -61,6 +68,49 @@ const MAX_COLUMN_BYTES: usize = 2 + (MAX_CHUNK_Y - MIN_CHUNK_Y) as usize * (8 + 
 
 /// Сжатые столбцы одного региона по координатам внутри него `(x, z)`.
 pub type Region = BTreeMap<(u8, u8), Vec<u8>>;
+
+/// Перевод ID блоков, сохранённых по другой таблице ключей, в текущие.
+pub struct BlockRemap(Vec<BlockId>);
+
+impl BlockRemap {
+    /// По таблице ключей сохранения; `None` — она совпадает с текущей, переводить нечего.
+    /// Ключа больше нет — блок становится воздухом (с предупреждением в логе).
+    pub fn new(keys: &[impl AsRef<str>]) -> Option<Self> {
+        let current = BlockId::keys();
+        if keys.len() == current.len() && keys.iter().zip(current).all(|(a, b)| a.as_ref() == b) {
+            return None;
+        }
+        let mut lost = Vec::new();
+        let ids = keys
+            .iter()
+            .map(|key| {
+                BlockId::from_key(key.as_ref()).unwrap_or_else(|| {
+                    lost.push(key.as_ref().to_string());
+                    BlockId::AIR
+                })
+            })
+            .collect();
+        if !lost.is_empty() {
+            tracing::warn!(
+                ?lost,
+                "Таких блоков больше нет — в сохранении они станут воздухом"
+            );
+        }
+        Some(Self(ids))
+    }
+
+    fn get(&self, raw: u16) -> Option<BlockId> {
+        self.0.get(usize::from(raw)).copied()
+    }
+}
+
+/// Как читать ID блоков: текущие или по таблице сохранения.
+fn block_of(remap: Option<&BlockRemap>, raw: u16) -> Option<BlockId> {
+    match remap {
+        Some(remap) => remap.get(raw),
+        None => BlockId::from_raw(raw),
+    }
+}
 
 /// Регион столбца и координаты столбца внутри него.
 pub fn region_of(column: IVec2) -> (IVec2, (u8, u8)) {
@@ -80,6 +130,19 @@ pub fn compress_column(chunks: &[(ChunkPos, Chunk)]) -> io::Result<Vec<u8>> {
 }
 
 pub fn decompress_column(column: IVec2, compressed: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+    decompress_column_with(column, compressed, None)
+}
+
+/// Сжатый столбец, записанный по другой таблице ключей, — в текущих ID.
+pub fn remap_column(column: IVec2, compressed: &[u8], remap: &BlockRemap) -> io::Result<Vec<u8>> {
+    compress_column(&decompress_column_with(column, compressed, Some(remap))?)
+}
+
+fn decompress_column_with(
+    column: IVec2,
+    compressed: &[u8],
+    remap: Option<&BlockRemap>,
+) -> io::Result<Vec<(ChunkPos, Chunk)>> {
     let mut raw = Vec::new();
     zstd::Decoder::new(compressed)?
         .take(MAX_COLUMN_BYTES as u64 + 1)
@@ -89,15 +152,25 @@ pub fn decompress_column(column: IVec2, compressed: &[u8]) -> io::Result<Vec<(Ch
         return Err(invalid("слишком большой столбец"));
     }
     let mut reader = Reader { bytes: &raw };
-    let chunks = decode_chunks(&mut reader, column)?;
+    let chunks = decode_chunks(&mut reader, column, remap)?;
     reader.finish()?;
     Ok(chunks)
 }
 
+/// Регион в текущих ID блоков: таблица ключей — `BlockId::keys`.
 pub fn encode_region(region: &Region) -> Vec<u8> {
+    encode_region_with_keys(region, BlockId::keys())
+}
+
+fn encode_region_with_keys(region: &Region, keys: &[String]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(REGION_MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&(keys.len() as u16).to_le_bytes());
+    for key in keys {
+        out.push(key.len() as u8);
+        out.extend_from_slice(key.as_bytes());
+    }
     out.extend_from_slice(&(region.len() as u16).to_le_bytes());
     for (&(x, z), data) in region {
         out.extend_from_slice(&[x, z]);
@@ -107,17 +180,33 @@ pub fn encode_region(region: &Region) -> Vec<u8> {
     out
 }
 
-pub fn decode_region(bytes: &[u8]) -> io::Result<Region> {
+/// Регион и таблица ключей, по которой записаны ID блоков в нём (`None` — версия 2 без
+/// таблицы).
+pub fn decode_region(bytes: &[u8]) -> io::Result<(Region, Option<Vec<String>>)> {
     let mut reader = Reader { bytes };
     if reader.take(4)? != REGION_MAGIC {
         return Err(invalid("неверная сигнатура региона"));
     }
     let version = reader.u16()?;
-    if version != FORMAT_VERSION {
-        return Err(invalid(&format!(
-            "неподдерживаемая версия региона {version}"
-        )));
-    }
+    let keys = match version {
+        FORMAT_VERSION => {
+            let count = reader.u16()?;
+            let mut keys = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                let [length] = reader.array()?;
+                let key = std::str::from_utf8(reader.take(usize::from(length))?)
+                    .map_err(|_| invalid("ключ блока не UTF-8"))?;
+                keys.push(key.to_string());
+            }
+            Some(keys)
+        }
+        KEYLESS_VERSION => None,
+        _ => {
+            return Err(invalid(&format!(
+                "неподдерживаемая версия региона {version}"
+            )));
+        }
+    };
 
     let count = reader.u16()?;
     let mut region = Region::new();
@@ -133,11 +222,15 @@ pub fn decode_region(bytes: &[u8]) -> io::Result<Region> {
         }
     }
     reader.finish()?;
-    Ok(region)
+    Ok((region, keys))
 }
 
-/// Старый файл одного столбца (версия 1).
-pub fn decode_legacy_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+/// Старый файл одного столбца (версия 1); `remap` — если таблица мира не текущая.
+pub fn decode_legacy_column(
+    column: IVec2,
+    bytes: &[u8],
+    remap: Option<&BlockRemap>,
+) -> io::Result<Vec<(ChunkPos, Chunk)>> {
     let mut reader = Reader { bytes };
     if reader.take(4)? != LEGACY_MAGIC {
         return Err(invalid("неверная сигнатура"));
@@ -146,7 +239,7 @@ pub fn decode_legacy_column(column: IVec2, bytes: &[u8]) -> io::Result<Vec<(Chun
     if version != LEGACY_VERSION {
         return Err(invalid(&format!("неподдерживаемая версия {version}")));
     }
-    let chunks = decode_chunks(&mut reader, column)?;
+    let chunks = decode_chunks(&mut reader, column, remap)?;
     reader.finish()?;
     Ok(chunks)
 }
@@ -173,7 +266,11 @@ fn encode_chunks(out: &mut Vec<u8>, chunks: &[(ChunkPos, Chunk)]) {
     }
 }
 
-fn decode_chunks(reader: &mut Reader, column: IVec2) -> io::Result<Vec<(ChunkPos, Chunk)>> {
+fn decode_chunks(
+    reader: &mut Reader,
+    column: IVec2,
+    remap: Option<&BlockRemap>,
+) -> io::Result<Vec<(ChunkPos, Chunk)>> {
     let count = reader.u16()?;
     let mut chunks = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -187,7 +284,7 @@ fn decode_chunks(reader: &mut Reader, column: IVec2) -> io::Result<Vec<(ChunkPos
         for _ in 0..runs {
             let length = reader.u16()? as usize;
             let block =
-                BlockId::from_raw(reader.u16()?).ok_or_else(|| invalid("неизвестный ID блока"))?;
+                block_of(remap, reader.u16()?).ok_or_else(|| invalid("неизвестный ID блока"))?;
             if length == 0 || blocks.len() + length > CHUNK_VOLUME {
                 return Err(invalid("неверная длина серии"));
             }
@@ -286,6 +383,20 @@ pub(super) mod tests {
         (column, chunks)
     }
 
+    /// Регион версии 2 (без таблицы ключей) — так его писала прежняя версия игры.
+    pub fn keyless_region_file(region: &Region) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(REGION_MAGIC);
+        out.extend_from_slice(&KEYLESS_VERSION.to_le_bytes());
+        out.extend_from_slice(&(region.len() as u16).to_le_bytes());
+        for (&(x, z), data) in region {
+            out.extend_from_slice(&[x, z]);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
     /// Файл столбца в формате версии 1 — так его писала прежняя версия игры.
     pub fn legacy_column_file(chunks: &[(ChunkPos, Chunk)]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -306,7 +417,7 @@ pub(super) mod tests {
     fn reads_legacy_column_files() {
         let (column, chunks) = sample();
         let bytes = legacy_column_file(&chunks);
-        assert_eq!(decode_legacy_column(column, &bytes).unwrap(), chunks);
+        assert_eq!(decode_legacy_column(column, &bytes, None).unwrap(), chunks);
         // Первые байты файла версии 1 не меняются: заголовок и число чанков.
         assert_eq!(&bytes[..8], b"VXCL\x01\x00\x03\x00");
     }
@@ -359,9 +470,42 @@ pub(super) mod tests {
         let mut region = Region::new();
         region.insert(local, compress_column(&chunks).unwrap());
         region.insert((0, 0), compress_column(&[]).unwrap());
-        let decoded = decode_region(&encode_region(&region)).unwrap();
+        let (decoded, keys) = decode_region(&encode_region(&region)).unwrap();
         assert_eq!(decoded, region);
+        assert_eq!(keys.as_deref(), Some(BlockId::keys()));
         assert_eq!(decompress_column(column, &decoded[&local]).unwrap(), chunks);
+    }
+
+    /// Регион, записанный при другом порядке блоков, читается в текущих ID; блок, которого
+    /// больше нет, становится воздухом.
+    #[test]
+    fn regions_from_another_block_table_are_remapped() {
+        let column = IVec2::new(1, 1);
+        let mut keys: Vec<String> = BlockId::keys().iter().rev().cloned().collect();
+        let saved = |block: BlockId| BlockId((keys.len() - 1 - usize::from(block.0)) as u16);
+        // Порядок блоков в чанке — `Chunk::iter`: первые три — x = 0, 1, 2 при y = z = 0.
+        let mut blocks = vec![saved(BlockId::AIR); CHUNK_VOLUME];
+        blocks[0] = saved(BlockId::STONE);
+        blocks[1] = saved(BlockId::OAK_LOG);
+        blocks[2] = saved(BlockId::GLASS);
+        let pos = ChunkPos(IVec3::new(1, 0, 1));
+        let stored = vec![(pos, Chunk::from_blocks(&blocks))];
+        let glass = keys.len() - 1 - usize::from(BlockId::GLASS.0);
+        keys[glass] = "стекло, которого больше нет".into();
+
+        let mut region = Region::new();
+        region.insert(region_of(column).1, compress_column(&stored).unwrap());
+        let bytes = encode_region_with_keys(&region, &keys);
+        let (decoded, saved_keys) = decode_region(&bytes).unwrap();
+        let remap = BlockRemap::new(&saved_keys.unwrap()).expect("таблица другая");
+        let data = remap_column(column, &decoded[&region_of(column).1], &remap).unwrap();
+        let chunks = decompress_column(column, &data).unwrap();
+        let chunk = &chunks[0].1;
+        assert_eq!(chunk.get(0, 0, 0), BlockId::STONE);
+        assert_eq!(chunk.get(1, 0, 0), BlockId::OAK_LOG);
+        assert_eq!(chunk.get(2, 0, 0), BlockId::AIR);
+        assert_eq!(chunk.get(3, 0, 0), BlockId::AIR);
+        assert!(BlockRemap::new(BlockId::keys()).is_none());
     }
 
     #[test]
@@ -386,12 +530,12 @@ pub(super) mod tests {
         assert!(decode_region(&trailing).is_err());
 
         let legacy = legacy_column_file(&chunks);
-        assert!(decode_legacy_column(column, &legacy[..legacy.len() - 3]).is_err());
+        assert!(decode_legacy_column(column, &legacy[..legacy.len() - 3], None).is_err());
         let outside = legacy_column_file(&[(ChunkPos(IVec3::Y * MAX_CHUNK_Y), Chunk::default())]);
-        assert!(decode_legacy_column(column, &outside).is_err());
+        assert!(decode_legacy_column(column, &outside, None).is_err());
         let mut unknown_block = legacy_column_file(&[(ChunkPos(IVec3::ZERO), Chunk::default())]);
         let last = unknown_block.len();
         unknown_block[last - 2..].copy_from_slice(&999u16.to_le_bytes());
-        assert!(decode_legacy_column(column, &unknown_block).is_err());
+        assert!(decode_legacy_column(column, &unknown_block, None).is_err());
     }
 }

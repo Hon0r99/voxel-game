@@ -1,12 +1,16 @@
-//! Пользовательские настройки, общие для всех миров: `settings.cfg` в рабочем каталоге.
+//! Пользовательские настройки, общие для всех миров: `settings.cfg` в рабочем каталоге —
+//! строки `ключ=значение` (имена полей `Settings`), файл можно править руками.
 
 use std::{fs, io, path::Path};
 
-use crate::world::lod::LodRings;
+use crate::{renderer::RenderQuality, world::lod::LodRings};
 
 pub const SETTINGS_FILE: &str = "settings.cfg";
 
-#[derive(Clone, Debug, PartialEq)]
+/// Новая настройка — поле с значением в `Default` (и диапазоном в `clamp`): запись и чтение
+/// `settings.cfg` идут через `serde` по именам полей.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Радиус загрузки мира в столбцах чанков.
     pub view_distance: i32,
@@ -23,6 +27,9 @@ pub struct Settings {
     pub lod_blend: i32,
     /// Затенение углов (SSAO) и контактные тени.
     pub ssao: bool,
+    /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
+    /// 3 — высокие (до километра, `SHADOW_CASCADES`).
+    pub shadows: i32,
     /// Объёмные облака с тенями на земле; иначе — плоский слой.
     pub volumetric_clouds: bool,
     /// Цветокоррекция кадра по времени суток.
@@ -57,6 +64,7 @@ impl Default for Settings {
             lod_detail: 2,
             lod_blend: 2,
             ssao: true,
+            shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -82,6 +90,7 @@ pub enum SettingChange {
     LodDetail(i32),
     LodBlend(i32),
     ToggleSsao,
+    Shadows(i32),
     Effects(i32),
     ToggleClouds,
     ToggleGrading,
@@ -99,6 +108,8 @@ impl Settings {
     pub const LOD_BLEND_RANGE: (i32, i32) = (0, 4);
     pub const RENDER_SCALE_RANGE: (i32, i32) = (50, 100);
     pub const RENDER_SCALE_STEP: i32 = 10;
+    /// Каскадов теней на каждой ступени настройки «Тени».
+    pub const SHADOW_CASCADES: [usize; 4] = [0, 2, 3, 4];
 
     /// Кольца уровней дальнего рельефа; `None` — он выключен. Кольцо нулевого уровня
     /// (клетка в блок) — 8/16/24 столбца, каждое следующее вдвое шире с вдвое большей клеткой.
@@ -129,114 +140,48 @@ impl Settings {
         }
     }
 
+    /// Строки `ключ=значение` из полей (`serde`): новое поле пишется само.
     fn serialize(&self) -> String {
-        format!(
-            "view_distance={}\nfov={}\nsensitivity={}\nvsync={}\n\
-             lod_horizon={}\nlod_detail={}\nlod_blend={}\nssao={}\nvolumetric_clouds={}\n\
-             color_grading={}\nantialiasing={}\neffects={}\nrender_scale={}\n\
-             auto_render_scale={}\nplayer_name={}\nserver_address={}\n",
-            self.view_distance,
-            self.fov,
-            self.sensitivity,
-            self.vsync,
-            self.lod_horizon,
-            self.lod_detail,
-            self.lod_blend,
-            self.ssao,
-            self.volumetric_clouds,
-            self.color_grading,
-            self.antialiasing,
-            self.effects,
-            self.render_scale,
-            self.auto_render_scale,
-            self.player_name,
-            self.server_address,
-        )
+        let serde_json::Value::Object(fields) =
+            serde_json::to_value(self).expect("настройки сериализуются")
+        else {
+            unreachable!("настройки — структура");
+        };
+        fields
+            .iter()
+            .map(|(key, value)| match value {
+                serde_json::Value::String(text) => format!("{key}={text}\n"),
+                other => format!("{key}={other}\n"),
+            })
+            .collect()
     }
 
+    /// Обратное к `serialize`: неизвестные ключи и значения не того типа пропускаются,
+    /// недостающие — по умолчанию, затем `clamp`.
     fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
+        let mut fields = serde_json::to_value(Self::default()).expect("настройки сериализуются");
         for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else {
+            let Some((key, raw)) = line.split_once('=') else {
                 continue;
             };
-            let value = value.trim();
-            match key.trim() {
-                "view_distance" => {
-                    if let Ok(v) = value.parse() {
-                        settings.view_distance = v;
-                    }
+            let Some(field) = fields.get_mut(key.trim()) else {
+                continue;
+            };
+            let raw = raw.trim();
+            let value = if field.is_string() {
+                serde_json::Value::String(raw.to_string())
+            } else {
+                match serde_json::from_str(raw) {
+                    Ok(value) => value,
+                    Err(_) => continue,
                 }
-                "fov" => {
-                    if let Ok(v) = value.parse() {
-                        settings.fov = v;
-                    }
-                }
-                "sensitivity" => {
-                    if let Ok(v) = value.parse() {
-                        settings.sensitivity = v;
-                    }
-                }
-                "vsync" => {
-                    if let Ok(v) = value.parse() {
-                        settings.vsync = v;
-                    }
-                }
-                "lod_horizon" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_horizon = v;
-                    }
-                }
-                "lod_detail" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_detail = v;
-                    }
-                }
-                "lod_blend" => {
-                    if let Ok(v) = value.parse() {
-                        settings.lod_blend = v;
-                    }
-                }
-                "ssao" => {
-                    if let Ok(v) = value.parse() {
-                        settings.ssao = v;
-                    }
-                }
-                "volumetric_clouds" => {
-                    if let Ok(v) = value.parse() {
-                        settings.volumetric_clouds = v;
-                    }
-                }
-                "color_grading" => {
-                    if let Ok(v) = value.parse() {
-                        settings.color_grading = v;
-                    }
-                }
-                "antialiasing" => {
-                    if let Ok(v) = value.parse() {
-                        settings.antialiasing = v;
-                    }
-                }
-                "effects" => {
-                    if let Ok(v) = value.parse() {
-                        settings.effects = v;
-                    }
-                }
-                "render_scale" => {
-                    if let Ok(v) = value.parse() {
-                        settings.render_scale = v;
-                    }
-                }
-                "auto_render_scale" => {
-                    if let Ok(v) = value.parse() {
-                        settings.auto_render_scale = v;
-                    }
-                }
-                "player_name" => settings.player_name = value.to_string(),
-                "server_address" => settings.server_address = value.to_string(),
-                _ => {}
+            };
+            let previous = std::mem::replace(field, value);
+            if serde_json::from_value::<Self>(fields.clone()).is_err() {
+                fields[key.trim()] = previous;
             }
         }
+        let mut settings: Self = serde_json::from_value(fields).unwrap_or_default();
         settings.clamp();
         settings
     }
@@ -260,6 +205,7 @@ impl Settings {
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
+            SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
@@ -303,6 +249,9 @@ impl Settings {
         let (min, max) = Self::RENDER_SCALE_RANGE;
         self.render_scale = self.render_scale.clamp(min, max);
         self.effects = self.effects.clamp(0, 2);
+        self.shadows = self
+            .shadows
+            .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
         if !crate::server::valid_name(&self.player_name) {
             self.player_name = DEFAULT_PLAYER_NAME.to_string();
         }
@@ -318,9 +267,17 @@ impl Settings {
         self.effects > 0
     }
 
-    /// Доля разрешения экрана для кадра мира (`Renderer::set_render_scale`).
-    pub fn render_scale_fraction(&self) -> f32 {
-        self.render_scale as f32 / 100.0
+    /// Что из настроек касается качества кадра — для `Renderer::set_quality`.
+    pub fn render_quality(&self) -> RenderQuality {
+        RenderQuality {
+            ssao: self.ssao,
+            volumetric_clouds: self.volumetric_clouds,
+            color_grading: self.color_grading,
+            antialiasing: self.antialiasing,
+            wind: self.wind(),
+            render_scale: (!self.auto_render_scale).then(|| self.render_scale as f32 / 100.0),
+            shadow_cascades: Self::SHADOW_CASCADES[self.shadows as usize],
+        }
     }
 }
 
@@ -339,6 +296,7 @@ mod tests {
             lod_detail: 3,
             lod_blend: 0,
             ssao: false,
+            shadows: 3,
             volumetric_clouds: false,
             color_grading: false,
             antialiasing: false,
@@ -355,8 +313,10 @@ mod tests {
 ",
         );
         assert_eq!(scaled.render_scale, 50);
+        assert_eq!(Settings::parse("shadows=9").render_quality().shadow_cascades, 4);
+        assert_eq!(Settings::parse("shadows=0").render_quality().shadow_cascades, 0);
         scaled.change(SettingChange::RenderScale(1));
-        assert_eq!(scaled.render_scale_fraction(), 0.6);
+        assert_eq!(scaled.render_quality().render_scale, Some(0.6));
         for _ in 0..4 {
             scaled.change(SettingChange::RenderScale(1));
         }
@@ -375,6 +335,20 @@ mod tests {
         assert_eq!(wild.view_distance, 32);
         assert_eq!(wild.fov, 50);
         assert_eq!(wild.sensitivity, 1.0);
+
+        // Файл прежней версии (ручная запись) читается так же; значение не того типа
+        // пропускается, строковое поле остаётся строкой, даже если похоже на число.
+        let old = Settings::parse(
+            "view_distance=20\nfov=90\nsensitivity=1.5\nvsync=false\nlod_horizon=8\n\
+             lod_detail=3\nlod_blend=0\nssao=false\nvolumetric_clouds=false\n\
+             color_grading=false\nantialiasing=false\neffects=1\nrender_scale=70\n\
+             auto_render_scale=true\nplayer_name=Друг-2\nserver_address=192.168.1.5:24680\n",
+        );
+        assert_eq!(old, settings);
+        let typed = Settings::parse("vsync=может быть\nplayer_name= 123 \nfov=80.5\n");
+        assert!(typed.vsync);
+        assert_eq!(typed.player_name, "123");
+        assert_eq!(typed.fov, Settings::default().fov);
 
         let lod = Settings::parse("lod_horizon=3\nlod_detail=9\nlod_blend=-1\n");
         assert_eq!((lod.lod_horizon, lod.lod_detail, lod.lod_blend), (4, 3, 0));

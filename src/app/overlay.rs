@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Отладочные переключатели: оверлей F3, скрытый интерфейс F1, F5–F8, подсветка LOD.
+pub(super) struct DebugToggles {
+    /// Отладочный оверлей со статистикой (переключается клавишей F3).
+    pub(super) overlay_visible: bool,
+    /// F1: интерфейс, прицел и рука спрятаны (для снимков экрана).
+    pub(super) interface_hidden: bool,
+    /// Отладка: режим отображения (F5), каркас (F6), границы чанков (F7), пауза загрузки
+    /// мира (F8) — смотреть отсечение и LOD со стороны.
+    pub(super) view: DebugView,
+    pub(super) wireframe: bool,
+    pub(super) chunk_borders: bool,
+    pub(super) streaming_paused: bool,
+    /// Плитки дальнего рельефа окрашены по уровню детализации (творческий режим, L).
+    pub(super) lod_highlight: bool,
+}
+
+/// Замеры кадра для оверлея и `--log-frames`.
+pub(super) struct FrameTiming {
+    pub(super) frames: FrameStats,
+    pub(super) summary: Option<FrameSummary>,
+    /// Память мира — обновляется вместе со сводкой кадров, раз в секунду.
+    pub(super) world_memory: WorldMemory,
+    /// Время последнего обхода отсечения пещер.
+    pub(super) occlusion_time: Duration,
+    pub(super) log_frames: bool,
+    /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
+    pub(super) phases: [Duration; 4],
+    pub(super) phase_frames: u32,
+    pub(super) render_stats: RenderStats,
+}
+
 impl State {
     /// Строки отладочного оверлея. Статистика кадра обновляется раз в секунду,
     /// остальное — каждый кадр.
@@ -10,12 +41,12 @@ impl State {
             "{WINDOW_TITLE}  мир {}  seed {}  игроков {}",
             self.name,
             self.seed,
-            self.others.len() + 1
+            self.net.others.len() + 1
         )];
         let feet = self.player.position.floor().as_ivec3();
         lines.push(self.generator.describe(feet.x, feet.z));
 
-        match self.frame_summary {
+        match self.stats.summary {
             Some(
                 summary @ FrameSummary {
                     fps,
@@ -50,26 +81,26 @@ impl State {
             occluded_chunks,
             triangles,
             ..
-        } = self.render_stats;
+        } = self.stats.render_stats;
         lines.push(format!(
             "чанки {visible_chunks}/{total_chunks}  скрыто пещер {occluded_chunks} (обход {:.2} мс)  треуг. {:.1}k",
-            self.occlusion_time.as_secs_f32() * 1000.0,
+            self.stats.occlusion_time.as_secs_f32() * 1000.0,
             triangles as f32 / 1000.0
         ));
         lines.push(format!(
             "столбцы {}  в очереди {}  дальний рельеф {}",
-            self.streamer.loaded_columns(),
-            self.streamer.pending_columns(),
-            self.lod.loaded_tiles()
+            self.streaming.streamer.loaded_columns(),
+            self.streaming.streamer.pending_columns(),
+            self.streaming.lod.loaded_tiles()
         ));
         let megabytes = |bytes: usize| bytes as f32 / (1024.0 * 1024.0);
         lines.push(format!(
             "память: блоки {:.0} МБ ({} чанков), свет {:.0} МБ",
-            megabytes(self.world_memory.blocks),
+            megabytes(self.stats.world_memory.blocks),
             self.world.chunk_count(),
-            megabytes(self.world_memory.light),
+            megabytes(self.stats.world_memory.light),
         ));
-        let mesh = self.render_stats.mesh_memory;
+        let mesh = self.stats.render_stats.mesh_memory;
         lines.push(format!(
             "меши GPU {:.0}/{:.0} МБ  дыр {}  фрагментация {:.0}%",
             megabytes(mesh.used_bytes as usize),
@@ -78,18 +109,18 @@ impl State {
             mesh.fragmentation * 100.0
         ));
 
-        if self.debug_view != DebugView::Normal
-            || self.wireframe
-            || self.chunk_borders
-            || self.streaming_paused
+        if self.debug.view != DebugView::Normal
+            || self.debug.wireframe
+            || self.debug.chunk_borders
+            || self.debug.streaming_paused
         {
             let on = |flag: bool| if flag { "вкл" } else { "выкл" };
             lines.push(format!(
                 "отладка: F5 вид {}  F6 каркас {}  F7 чанки {}  F8 пауза загрузки {}",
-                self.debug_view.name(),
-                on(self.wireframe),
-                on(self.chunk_borders),
-                on(self.streaming_paused)
+                self.debug.view.name(),
+                on(self.debug.wireframe),
+                on(self.debug.chunk_borders),
+                on(self.debug.streaming_paused)
             ));
         }
 

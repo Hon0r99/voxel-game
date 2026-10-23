@@ -6,14 +6,7 @@
 
 use glam::IVec2;
 
-/// Сторона карты в текселях.
-pub const TINT_MAP_SIZE: u32 = 256;
-/// Блоков на тексель: карта покрывает 1024 × 1024 блока — весь загруженный мир.
-pub const TINT_TEXEL: i32 = 4;
-/// Множитель цвета хранится как `значение / 2` в RGBA8: оттенки до 2.0.
-pub const TINT_SCALE: f32 = 2.0;
-/// Слои карты: трава, листва, вода — по порядку `climate_tints`.
-pub const TINT_LAYERS: u32 = 3;
+use crate::world::generation::{TINT_LAYERS, TINT_MAP_SIZE, TINT_TEXEL};
 
 pub struct BiomeTint {
     texture: wgpu::Texture,
