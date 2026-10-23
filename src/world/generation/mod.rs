@@ -6,6 +6,7 @@
 //! а всё, от чего они зависят (высота, биом, пещеры), — чистые функции координат.
 
 mod biomes;
+mod cave_biomes;
 mod features;
 mod scenarios;
 mod structures;
@@ -85,6 +86,7 @@ pub struct TerrainGenerator {
     cave_cheese: Perlin,
     cave_tunnel_a: Perlin,
     cave_tunnel_b: Perlin,
+    cave_biomes: Perlin,
 }
 
 /// Поверхность столбца, см. `TerrainGenerator::surface_sample`.
@@ -160,6 +162,7 @@ impl TerrainGenerator {
             cave_cheese: layer(9),
             cave_tunnel_a: layer(10),
             cave_tunnel_b: layer(11),
+            cave_biomes: layer(25),
         }
     }
 
@@ -254,8 +257,9 @@ impl TerrainGenerator {
         let info = self.column_info(x, z);
         let climate = self.climate(x, z);
         format!(
-            "биом: {}  высота {}  вода {}  конт. {:.2}  эроз. {:.2}  хребты {:.2}  река {:.3}  темп. {:.2}  влаж. {:.2}",
+            "биом: {}  пещеры: {}  высота {}  вода {}  конт. {:.2}  эроз. {:.2}  хребты {:.2}  река {:.3}  темп. {:.2}  влаж. {:.2}",
             info.biome.name(),
+            self.cave_biome(x, z).name(),
             info.height as f32 + if info.slab { 0.5 } else { 0.0 },
             info.water,
             climate.continentalness,
@@ -403,8 +407,10 @@ impl TerrainGenerator {
             return column.finish();
         }
         let infos = self.column_infos(&column);
-        self.fill_terrain(&mut column, &infos);
+        let caves = self.fill_terrain(&mut column, &infos);
         self.place_ores(&mut column);
+        self.place_geodes(&mut column);
+        self.decorate_caves(&mut column, &caves);
         self.place_fossils(&mut column, &infos);
         self.place_structures(&mut column);
         self.place_ground_cover(&mut column, &infos);
@@ -455,8 +461,13 @@ impl TerrainGenerator {
     /// Камень, почва, вода и бедрок с вырезанными пещерами; полублоки поверх рельефа.
     /// Столбец идёт сверху вниз: твёрдость — по высоте рельефа, а в зонах навесов — по
     /// трёхмерной плотности около неё; почва кладётся от каждого воздуха над камнем,
-    /// поэтому у полок и арок тоже есть верх из травы или песка.
-    fn fill_terrain(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
+    /// поэтому у полок и арок тоже есть верх из травы или песка. Возвращает полы и потолки
+    /// пещер необычного вида (их украшает `decorate_caves`).
+    fn fill_terrain(
+        &self,
+        column: &mut ColumnBuilder,
+        infos: &[ColumnInfo],
+    ) -> Vec<cave_biomes::CaveSurface> {
         let origin = column.origin;
         let band = |info: &ColumnInfo| (OVERHANG_BAND as f32 * info.overhang).ceil() as i32;
         let top = infos
@@ -468,6 +479,8 @@ impl TerrainGenerator {
         let max = IVec3::new(origin.x + 15, top, origin.z + 15);
         let field = features::CaveField::new(self, origin, max, overhangs);
         let lakes = self.cave_lakes_near(origin, max);
+        let cave_kinds = self.cave_biomes_of(origin);
+        let mut surfaces = Vec::new();
 
         for (i, &info) in infos.iter().enumerate() {
             let (lx, lz) = (i as i32 % 16, i as i32 / 16);
@@ -477,6 +490,11 @@ impl TerrainGenerator {
             let band = band(&info);
             // Сколько твёрдых блоков подряд над текущим (−1 — над ним воздух или вода).
             let mut depth = -1;
+            let cave_kind = cave_kinds[i];
+            let decorated = cave_kind != cave_biomes::CaveBiome::Plain;
+            let deep = info.height - cave_biomes::CAVE_DECOR_DEPTH;
+            // Что над текущей клеткой: вырезанный воздух пещеры или нетронутая порода.
+            let (mut above_cave, mut above_rock) = (false, false);
             for y in (WORLD_MIN_Y..=(info.height + band).max(info.water)).rev() {
                 let pos = IVec3::new(x, y, z);
                 if y <= self.bedrock_top(x, z, y) {
@@ -491,6 +509,7 @@ impl TerrainGenerator {
                 };
                 if !solid {
                     depth = -1;
+                    (above_cave, above_rock) = (false, false);
                     if y == info.water && info.frozen {
                         column.set_local(lx, y, lz, BlockId::ICE);
                     } else if y <= info.water {
@@ -499,13 +518,30 @@ impl TerrainGenerator {
                     continue;
                 }
                 depth += 1;
-                let block = self
-                    .carve(&site, y, info)
-                    .unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
+                let carved = self.carve(&site, y, info);
+                let block = carved.unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
                 column.set_local(lx, y, lz, block);
+                let cave = carved == Some(BlockId::AIR);
+                if decorated && y < deep {
+                    if cave && above_rock {
+                        surfaces.push(cave_biomes::CaveSurface {
+                            pos: pos + IVec3::Y,
+                            ceiling: true,
+                            biome: cave_kind,
+                        });
+                    } else if carved.is_none() && above_cave {
+                        surfaces.push(cave_biomes::CaveSurface {
+                            pos,
+                            ceiling: false,
+                            biome: cave_kind,
+                        });
+                    }
+                }
+                (above_cave, above_rock) = (cave, carved.is_none());
             }
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
+        surfaces
     }
 }
 
@@ -840,10 +876,12 @@ mod bench {
             let infos = generator.column_infos(&column);
             phases[0] += lap.elapsed();
             lap = Instant::now();
-            generator.fill_terrain(&mut column, &infos);
+            let caves = generator.fill_terrain(&mut column, &infos);
             phases[1] += lap.elapsed();
             lap = Instant::now();
             generator.place_ores(&mut column);
+            generator.place_geodes(&mut column);
+            generator.decorate_caves(&mut column, &caves);
             generator.place_fossils(&mut column, &infos);
             generator.place_structures(&mut column);
             phases[2] += lap.elapsed();

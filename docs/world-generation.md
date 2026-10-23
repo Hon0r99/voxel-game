@@ -10,6 +10,7 @@
 [`features.rs`](../src/world/generation/features.rs) (пещеры, руды, трава, декор, деревья, `tree_boxes`) ·
 [`trees.rs`](../src/world/generation/trees.rs) (чертежи пород деревьев) ·
 [`waterfalls.rs`](../src/world/generation/waterfalls.rs) (водопады на обрывах и в пещерах) ·
+[`cave_biomes.rs`](../src/world/generation/cave_biomes.rs) (живые и натёчные пещеры, жеоды) ·
 [`structures.rs`](../src/world/generation/structures.rs) (постройки из шаблонов, [structures.md](structures.md)) ·
 [`src/world/noise.rs`](../src/world/noise.rs) (Перлин, fBm, хеши) ·
 [`src/world/map.rs`](../src/world/map.rs) (карта мира из генератора)
@@ -42,7 +43,7 @@
 | `climate_tint_maps(origin, size, texel, scale)` | `WorldJob::FoliageTint` | Три RGBA8 карты оттенков подряд: трава, листва, вода |
 | `spawn_point()` | новый мир | Ближайшая к (0, 0) суша не в горах (кольцами с шагом 16) |
 | `surface_level(x, z)` | телепорт по карте | Верх рельефа или воды |
-| `describe(x, z)` | F3, карта | Строка: биом, высота, вода, климат |
+| `describe(x, z)` | F3, карта | Строка: биом, вид пещер, высота, вода, климат |
 | `structure_boxes(min, max)` | LOD | Коробки построек на поверхности с углом в прямоугольнике |
 | `structure_in_cell`, `locate_structure`, `structure_template`, `structure_loot` | дев-режим, сервер, тесты | Постройка клетки сетки, ближайшая постройка вида, шаблон вида в повороте, добыча сундука ([structures.md](structures.md)) |
 
@@ -55,8 +56,11 @@
 ```
 ColumnBuilder::new(cx, cz)            плоские массивы по секциям (секция заводится при первом не-воздухе)
 column_infos     рельеф сеткой 20×20 (рамка 2 — для уклона) → ColumnInfo 16×16
-fill_terrain     сверху вниз: бедрок, твёрдое/вода/лёд, пещеры (carve), почва по глубине; полублок сверху
+fill_terrain     сверху вниз: бедрок, твёрдое/вода/лёд, пещеры (carve), почва по глубине; полублок сверху;
+                 запоминает полы и потолки пещер необычного вида (CaveSurface)
 place_ores       линзы пород, затем руды — в столбце и 8 соседях
+place_geodes     жеоды из клеток сетки вокруг столбца
+decorate_caves   мох, лианы, натёчный камень и шипы на полах и потолках пещер
 place_fossils    окаменелость: скелет из костяных блоков под пустыней (целиком в столбце)
 place_structures постройки из шаблонов: срез рельефа, фундамент, блоки шаблона (structures.md)
 place_ground_cover  трава, папоротники, цветы, сухие кусты, низкая трава
@@ -150,6 +154,25 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 - `is_cave(x, y, z, info)` — точечный запрос (деревья соседних столбцов проверяют, есть ли
   под ними земля). **Обязан совпадать с `carve` по решётке** (тест `point_cave_query_matches_column_field`).
 - Подземные озёра — по клеткам `CAVE_LAKE_CELL` = 112 (шанс 35 %).
+
+## Подземные биомы (`cave_biomes.rs`)
+
+- Вид пещер `CaveBiome` (`Plain`, `Lush`, `Dripstone`; `cave_biome(x, z)`, в F3 — `describe`)
+  — по своему шуму `cave_biomes` масштаба `CAVE_BIOME_SCALE` = 220, одинаков в клетке
+  `CAVE_BIOME_STEP` = 4 (шум — 16 раз на столбец, `cave_biomes_of`); выше
+  `CAVE_BIOME_THRESHOLD` = 0.22 — живые, ниже минус порога — натёчные.
+- `fill_terrain` по ходу сверху вниз отмечает `CaveSurface`: потолок — порода над вырезанным
+  воздухом, пол — порода под ним; только у пещер необычного вида и глубже
+  `CAVE_DECOR_DEPTH` = 8 под поверхностью. Отдельного прохода по высоте нет.
+- `decorate_caves` заменяет только простую породу (камень, сланец, гранит, диорит, андезит):
+  живые (не глубже `LUSH_MIN_Y` = −16) — пол мхом (85 %), на мху трава и папоротник, потолок
+  мхом (60 %), с 14 % потолка свисает пещерная лиана в 1–5 блоков, каждый четвёртый блок — с
+  ягодами (светят); натёчные — пол и потолок натёчным камнем (70 %), сталактиты (14 %) и
+  сталагмиты (9 %), иногда в два блока. Всё внутри столбца.
+- Жеоды — по клеткам `GEODE_CELL` = 96 (шанс `GEODE_CHANCE` = 35 %), радиус 4–6, центр от
+  дна над лавой до −6: снаружи базальт, кальцит, аметист, внутри пусто, на аметисте пола —
+  друзы (30 %). Оболочка ставится только в твёрдую породу (пещера вскрывает жеоду), полость
+  не режет жидкости. `place_geodes` берёт жеоды соседних клеток — чистая функция.
 
 ## Руды и линзы пород
 
@@ -270,7 +293,7 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 - **Новый блок поверхности**: `ground_block`/`Surface`; для полублоков — `place_surface_slab`.
 - **Тюнинг рельефа**: смотреть `relief_map`, `terrain_histogram`, `landscape_preview`,
   `terrain_zones` ([testing-and-tools.md](testing-and-tools.md)); держать бенчмарк
-  `bench_generation` (≤ 0.7 мс на столбец).
+  `bench_generation` (≤ 0.7 мс на столбец; сейчас ≈ 0.64 мс).
 
 ## Тесты и инструменты
 
@@ -280,7 +303,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 озёр замкнута (`cave_lake_water_is_enclosed`), кроны через границу столбцов совпадают,
 деревья не выходят за `MAX_REACH`, древесина связна, лиана держится за бревно; водопады
 собраны как течение (`waterfalls_flow_from_a_spring_into_a_pool`), пещерные водопады есть
-(`cave_falls_stay_inside_the_column`); карта: туман скрывает неразведанное
+(`cave_falls_stay_inside_the_column`); есть все виды пещер с украшениями
+(`cave_biomes_are_decorated`), в жеоде аметист и кальцит (`geodes_have_amethyst_inside`); карта: туман скрывает неразведанное
 (`fogged_map_hides_unexplored_and_shows_explored`), разведка по радиусу и высоте, текст
 разведки. Инструменты — `relief_map`,
 `terrain_histogram`, `terrain_zones` (`BIOME_SPOTS=1`), `world_map`, `trees_preview`,
