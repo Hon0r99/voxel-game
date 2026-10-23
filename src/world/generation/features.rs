@@ -8,7 +8,7 @@ use super::{
 };
 use crate::world::{
     WORLD_MIN_Y,
-    block::{BlockId, BlockShape},
+    block::{BlockId, BlockShape, Facing},
     chunk::CHUNK_SIZE,
     noise::{SplitMix64, derive_seed, hash2},
 };
@@ -30,6 +30,47 @@ pub struct TreeBox {
     pub trunk: (IVec3, IVec3),
     pub wood: BlockId,
     pub crown: Option<(IVec3, IVec3, BlockId)>,
+}
+
+/// Доля листьев кроны, с которых свисает лиана.
+const VINE_SHARE: u64 = 9;
+/// Самая длинная лиана.
+const MAX_VINE: u64 = 8;
+
+/// Лианы с края кроны: с части листьев в свободную соседнюю клетку сбоку свисает плеть
+/// до земли или до `MAX_VINE` блоков. Лиана — в одной вертикали, решает только её столбец;
+/// лиана не дальше `MAX_REACH` от ствола — соседние столбцы видят то же дерево.
+fn hang_vines(column: &mut ColumnBuilder, tree: &Tree, blueprint: &Blueprint) {
+    const SIDES: [(IVec3, Facing); 4] = [
+        (IVec3::X, Facing::East),
+        (IVec3::NEG_X, Facing::West),
+        (IVec3::Z, Facing::South),
+        (IVec3::NEG_Z, Facing::North),
+    ];
+    for &(leaf, leaves) in &blueprint.leaves {
+        let hash = hash2(tree.seed ^ leaf.y as u64, leaf.x, leaf.z);
+        if hash % 100 >= VINE_SHARE {
+            continue;
+        }
+        let (side, facing) = SIDES[(hash >> 8) as usize % 4];
+        let start = leaf + side;
+        let offset = start - tree.base;
+        if offset.x.abs() > MAX_REACH || offset.z.abs() > MAX_REACH {
+            continue;
+        }
+        // Лист в этом столбце должен стоять на месте; в соседнем — по чертежу.
+        if column.get(leaf).is_some_and(|block| block != leaves) {
+            continue;
+        }
+        let length = 2 + (hash >> 16) % (MAX_VINE - 1);
+        for i in 0..length as i32 {
+            let cell = start - IVec3::Y * i;
+            if column.get(cell) != Some(BlockId::AIR) {
+                break;
+            }
+            column.set(cell, BlockId::vine(facing));
+        }
+    }
 }
 
 /// Ком (листвы или камня) с неровным краем: эллипсоид с радиусами `rx`, `ry`.
@@ -693,6 +734,7 @@ impl TerrainGenerator {
         // Сначала мелкий декор (кусты, валуны, поваленные стволы), потом деревья: древесина
         // деревьев ставится последней и перекрывает декор.
         let mut blueprints = Vec::new();
+        let mut vines = Vec::new();
         for cell_z in min.z.div_euclid(DECOR_CELL)..=max.z.div_euclid(DECOR_CELL) {
             for cell_x in min.x.div_euclid(DECOR_CELL)..=max.x.div_euclid(DECOR_CELL) {
                 if let Some(decor) = self.decor_in_cell(cell_x, cell_z) {
@@ -703,6 +745,9 @@ impl TerrainGenerator {
         for cell_z in min.z.div_euclid(TREE_CELL)..=max.z.div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=max.x.div_euclid(TREE_CELL) {
                 if let Some(tree) = self.tree_in_cell(cell_x, cell_z) {
+                    if tree.vines {
+                        vines.push((tree, blueprints.len()));
+                    }
                     blueprints.push(tree.grow());
                 }
             }
@@ -721,6 +766,9 @@ impl TerrainGenerator {
             for &(pos, wood) in &blueprint.wood {
                 column.set(pos, wood);
             }
+        }
+        for (tree, index) in vines {
+            hang_vines(column, &tree, &blueprints[index]);
         }
     }
 
@@ -1013,6 +1061,8 @@ impl TerrainGenerator {
             base: IVec3::new(x, info.height + 1, z),
             kind,
             seed: hash,
+            vines: matches!(kind, TreeKind::Jungle | TreeKind::GiantJungle)
+                || info.biome == Biome::Swamp,
         })
     }
 

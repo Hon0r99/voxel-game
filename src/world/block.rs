@@ -251,11 +251,12 @@ pub enum TextureId {
     DripstoneMiddle,
     Icicle,
     GlowMushroom,
+    Vine,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 175] = [
+    pub const ALL: [TextureId; 176] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -431,6 +432,7 @@ impl TextureId {
         TextureId::DripstoneMiddle,
         TextureId::Icicle,
         TextureId::GlowMushroom,
+        TextureId::Vine,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -460,7 +462,7 @@ impl TextureId {
         match self {
             GrassTop | Clover | TallGrass | Fern => Tint::Whole,
             GrassSide => Tint::Masked,
-            Leaves | JungleLeaves | DarkOakLeaves => Tint::Foliage,
+            Leaves | JungleLeaves | DarkOakLeaves | Vine => Tint::Foliage,
             Water => Tint::Water,
             _ => Tint::None,
         }
@@ -514,6 +516,7 @@ impl TextureId {
                 | DripstoneMiddle
                 | Icicle
                 | GlowMushroom
+                | Vine
         )
     }
 }
@@ -695,6 +698,9 @@ impl BlockId {
     pub const ICICLE: Self = Self(193);
     /// Светящийся гриб сырых пещер.
     pub const GLOW_MUSHROOM: Self = Self(194);
+    /// Лиана лицом на север (висит на стене или листве с юга); остальные — `BlockId::vine`.
+    /// Лазят по ней, как по лестнице.
+    pub const VINE: Self = Self(195);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -753,6 +759,11 @@ impl BlockId {
     /// Лестница лицом в сторону `facing` (стена — с противоположной стороны).
     pub fn ladder(facing: Facing) -> Self {
         Self::LADDER.with(facing)
+    }
+
+    /// Лиана лицом в `facing`: опора — с обратной стороны.
+    pub fn vine(facing: Facing) -> Self {
+        Self::VINE.with(facing)
     }
 
     /// Половина двери: `upper` — верхняя, `facing` — куда смотрел игрок, ставя её.
@@ -1203,6 +1214,12 @@ const LADDER_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::LADDER,
     props: &[(Prop::Facing, 4)],
     states: &LADDER_STATES,
+};
+const VINE_STATES: [BlockId; 4] = consecutive(195);
+const VINE_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::VINE,
+    props: &[(Prop::Facing, 4)],
+    states: &VINE_STATES,
 };
 const DOOR_STATES: [BlockId; 16] = consecutive(106);
 const DOOR_FAMILY: BlockFamily = BlockFamily {
@@ -1735,6 +1752,16 @@ impl BlockDef {
         def
     }
 
+    /// Лиана — та же пластина, что лестница: сквозь неё проходят и по ней лезут; качается.
+    const fn vine(facing: Facing) -> Self {
+        let mut def = Self::ladder(facing)
+            .of(Material::Plant, by_hand(0.2))
+            .family(&VINE_FAMILY);
+        def.name = "Лиана";
+        def.textures = Some([TextureId::Vine; 6]);
+        def
+    }
+
     /// Половина двери: на широких сторонах пластины — дверь, на торцах — доски.
     const fn door(upper: bool, facing: Facing, open: bool) -> Self {
         let face = if upper {
@@ -2028,7 +2055,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 195] = [
+static BLOCKS: [BlockDef; 199] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2413,6 +2440,10 @@ static BLOCKS: [BlockDef; 195] = [
         .of(Material::Glass, by_hand(0.1))
         .drops(Loot::Nothing),
     BlockDef::glow_mushroom(),
+    BlockDef::vine(Facing::North),
+    BlockDef::vine(Facing::South),
+    BlockDef::vine(Facing::West),
+    BlockDef::vine(Facing::East),
 ];
 
 /// Фонарь на полу: корпус и крышка.
@@ -2531,7 +2562,7 @@ mod tests {
                 BlockShape::Trapdoor { facing, open } => {
                     assert_eq!(block.trapdoor_part(), Some((facing, open)))
                 }
-                BlockShape::Ladder { facing } => assert_eq!(block, BlockId::ladder(facing)),
+                BlockShape::Ladder { facing } => assert_eq!(block, block.base().with(facing)),
                 BlockShape::Layer { height } => {
                     assert_eq!(block, BlockId::snow_layer(height / 2))
                 }

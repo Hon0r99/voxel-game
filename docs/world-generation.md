@@ -197,6 +197,9 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   (наклон, развилка, зонтики), `DarkOak` (2×2, купол), `Jungle`, `GiantJungle` (2×2 до 20 блоков),
   `Palm`. `Tree::grow()` → `Blueprint { wood, leaves }` — полностью задан seed клетки.
   Тонкие стволы и ветви — брусья (`*_TRUNK`, `*_BRANCH`, соединяются сами — `shape.rs`).
+- Лианы (`hang_vines`): у деревьев джунглей и болот (`Tree::vines`) с `VINE_SHARE` % листьев
+  в свободную клетку сбоку свисает плеть до `MAX_VINE` блоков. Плеть — в одной вертикали и не
+  дальше `MAX_REACH` от ствола: её столбец решает сам, соседи видят то же дерево.
 - `MAX_REACH` = 9 — дальше дерево не выступает от основания: столько столбцов вокруг чанка
   проверяется.
 - Вулканическое нагорье: лавовые озёра и пруды (берег — тоже `Volcanic`, дно — базальт),
@@ -243,7 +246,8 @@ octaves)` (октавы со сдвигом, нормировано). `SplitMix6
 (`lake_and_river_water_does_not_hang`), спавн на суше, `is_cave` = `carve`, вода подземных
 озёр замкнута (`cave_lake_water_is_enclosed`), лавовые пруды есть и держатся берегами
 (`lava_lakes_exist_and_do_not_hang`), в горах — слои пород и осыпи
-(`mountains_have_rock_strata_and_scree`), убранство пещер всех зон держится за породу
+(`mountains_have_rock_strata_and_scree`), лианы джунглей держатся за листву
+(`jungle_vines_hang_from_leaves`), убранство пещер всех зон держится за породу
 (`caves_get_zone_decor_attached_to_rock`), кроны через границу столбцов совпадают,
 деревья не выходят за `MAX_REACH` и древесина связна. Инструменты — `relief_map`,
 `terrain_histogram`, `terrain_zones` (`BIOME_SPOTS=1`), `world_map`, `trees_preview`,

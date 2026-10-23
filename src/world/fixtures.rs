@@ -55,9 +55,10 @@ pub fn toggle_door(world: &mut World, door: Door) -> bool {
     open
 }
 
-/// Лестница в `cell` на стене `wall` (клетка, к которой прицелились) и лицом от неё:
-/// стена — непрозрачный куб, сбоку от него свободно. `None` — поставить нельзя.
-pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
+/// Лестница или лиана (`block` — основа семейства) в `cell` на стене `wall` (клетка, к
+/// которой прицелились) и лицом от неё: стена — непрозрачный куб (лиане хватит и листвы),
+/// сбоку от него свободно. `None` — поставить нельзя.
+pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3, block: BlockId) -> Option<BlockId> {
     let offset = cell - wall;
     let facing = Facing::from_face(
         super::block::Face::ALL
@@ -65,18 +66,20 @@ pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
             .find(|face| IVec3::from(face.normal()) == offset)?,
     )?;
     let support = world.block(wall);
-    let wall_ok = support.is_opaque() && support.def().shape == BlockShape::Cube;
-    (wall_ok && world.block(cell).is_replaceable()).then_some(BlockId::ladder(facing))
+    let wall_ok = support.def().shape == BlockShape::Cube
+        && (support.is_opaque() || (block == BlockId::VINE && support.is_solid()));
+    (wall_ok && world.block(cell).is_replaceable()).then_some(block.with(facing))
 }
 
-/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках,
+/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы и лианы на его боках,
+/// лиана под ним,
 /// дверь, фонарь и капельник, стоящие на нём, подвесной фонарь, цепь, капельник и
 /// сосулька под ним.
 pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
         let cell = pos + IVec3::from(facing.face().normal());
-        if world.block(cell) == BlockId::ladder(facing) {
+        if world.block(cell).def().shape == (BlockShape::Ladder { facing }) {
             cells.push(cell);
         }
     }
@@ -99,7 +102,8 @@ pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
             | BlockId::STALACTITE
             | BlockId::DRIPSTONE_COLUMN_HANGING
             | BlockId::ICICLE
-    ) {
+    ) || world.block(below).base() == BlockId::VINE
+    {
         cells.push(below);
     }
     cells
@@ -166,14 +170,14 @@ mod tests {
         let wall = IVec3::new(0, 70, 0);
         world.set_block(wall, BlockId::STONE);
         assert_eq!(
-            ladder_for(&world, wall, wall + IVec3::X),
+            ladder_for(&world, wall, wall + IVec3::X, BlockId::LADDER),
             Some(BlockId::ladder(Facing::East))
         );
         // На верх стены и на стекло лестницу не ставят.
-        assert_eq!(ladder_for(&world, wall, wall + IVec3::Y), None);
+        assert_eq!(ladder_for(&world, wall, wall + IVec3::Y, BlockId::LADDER), None);
         world.set_block(wall + IVec3::Z, BlockId::GLASS);
         assert_eq!(
-            ladder_for(&world, wall + IVec3::Z, wall + IVec3::new(1, 0, 1)),
+            ladder_for(&world, wall + IVec3::Z, wall + IVec3::new(1, 0, 1), BlockId::LADDER),
             None
         );
 

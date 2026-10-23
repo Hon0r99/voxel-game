@@ -301,6 +301,7 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
         TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
+        TextureId::Vine => vine(x * 16 / size, y * 16 / size),
         TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.08, 0.86, 0.66])),
         TextureId::DripstoneTip | TextureId::DripstoneTipHanging | TextureId::DripstoneMiddle => {
             let (px, py) = (x * 16 / size, y * 16 / size);
@@ -1060,6 +1061,21 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Лиана: несколько свисающих плетей с листочками по бокам, между ними — просветы.
+fn vine(x: u32, y: u32) -> [u8; 4] {
+    for strand in [2u32, 7, 12] {
+        let sway = (noise(strand, y / 3, 6300) * 2.0) as u32;
+        let center = strand + sway;
+        let on_stem = x == center;
+        let leaf = x.abs_diff(center) <= 2 && hash(x, y / 2 + strand, 6400).is_multiple_of(2);
+        if on_stem || leaf {
+            let shade = if on_stem { 0.7 } else { 0.85 + 0.3 * noise(x, y, 6500) };
+            return opaque(tint([62, 124, 38], shade));
+        }
+    }
+    CLEAR
 }
 
 /// Конус острием к краю текстуры: `from_tip` — сколько пикселей до острия (0–15),

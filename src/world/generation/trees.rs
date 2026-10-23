@@ -41,6 +41,8 @@ pub(super) struct Tree {
     pub kind: TreeKind,
     /// Случайность формы дерева.
     pub seed: u64,
+    /// С кроны свисают лианы (джунгли, болото).
+    pub vines: bool,
 }
 
 /// Блоки дерева. Древесина ставится поверх всего (кроме уже стоящей), листва — только в воздух.
@@ -486,6 +488,7 @@ pub fn gallery(base: IVec3) -> Vec<(IVec3, BlockId)> {
             base: base + IVec3::X * (index as i32 * 16),
             kind,
             seed: 1000 + index as u64 * 31,
+            vines: false,
         };
         let blueprint = tree.grow();
         blocks.extend(blueprint.leaves);
@@ -521,6 +524,7 @@ mod tests {
                 base,
                 kind,
                 seed: index as u64 * 7919,
+                vines: false,
             };
             let blueprint = tree.grow();
             for (pos, _) in blueprint.wood.iter().chain(&blueprint.leaves) {

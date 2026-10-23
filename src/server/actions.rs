@@ -476,7 +476,7 @@ impl Server {
         match block.def().shape {
             BlockShape::Bed { .. } => return self.place_bed(player, cell, forward),
             BlockShape::Door { .. } => return self.place_door(player, cell, forward),
-            BlockShape::Ladder { .. } => return self.place_ladder(player, wall, cell),
+            BlockShape::Ladder { .. } => return self.place_ladder(player, wall, cell, block),
             _ => {}
         }
         let Some((target, block)) = gameplay::placement(&self.world, pos, normal, block, forward)
@@ -538,16 +538,23 @@ impl Server {
         self.sound_at(Sound::Place(Material::Wood), lower.as_vec3(), None);
     }
 
-    /// Лестница ставится на бок стены `wall`, в клетку `cell` перед ним.
-    fn place_ladder(&mut self, player: &mut ServerPlayer, wall: IVec3, cell: IVec3) {
-        let ladder = fixtures::ladder_for(&self.world, wall, cell).filter(|_| self.loaded(cell));
-        let Some(ladder) = ladder else {
-            self.notify(player, "Лестницу ставят на бок сплошного блока");
+    /// Лестница или лиана (`block`) ставится на бок стены `wall`, в клетку `cell` перед ним.
+    fn place_ladder(&mut self, player: &mut ServerPlayer, wall: IVec3, cell: IVec3, block: BlockId) {
+        let placed = fixtures::ladder_for(&self.world, wall, cell, block.base())
+            .filter(|_| self.loaded(cell));
+        let Some(placed) = placed else {
+            let message = if block.base() == BlockId::VINE {
+                "Лиану вешают на бок сплошного блока или листвы"
+            } else {
+                "Лестницу ставят на бок сплошного блока"
+            };
+            self.notify(player, message);
             return;
         };
-        self.world.set_block(cell, ladder);
+        self.world.set_block(cell, placed);
         player.gameplay.consume_placed();
-        self.sound_at(Sound::Place(Material::Wood), cell.as_vec3(), None);
+        let material = placed.def().material.unwrap_or(Material::Wood);
+        self.sound_at(Sound::Place(material), cell.as_vec3(), None);
     }
 
     /// Моб с номером `id`, если он в досягаемости игрока.

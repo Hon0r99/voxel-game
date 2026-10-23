@@ -785,6 +785,58 @@ mod tests {
         }
     }
 
+    /// В джунглях с крон свисают лианы; каждая держится за опору сзади или за лиану над ней.
+    #[test]
+    fn jungle_vines_hang_from_leaves() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-6000..6000)
+            .step_by(64)
+            .flat_map(|x| (-6000..6000).step_by(64).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (40, 0), (0, 40), (-40, 0), (0, -40)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::Jungle)
+            })
+            .expect("джунгли в квадрате 12 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let chunks: HashMap<ChunkPos, Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (cx + dx, cz + dz)))
+            .flat_map(|(x, z)| generator.generate_column(x, z))
+            .collect();
+        let block_at = |pos: IVec3| {
+            let (chunk, local) = ChunkPos::split(pos);
+            chunks
+                .get(&chunk)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        let mut vines = 0;
+        for (&pos, chunk) in &chunks {
+            if (pos.0.x - cx).abs() + (pos.0.z - cz).abs() > 0 {
+                continue;
+            }
+            for (index, block) in chunk.iter().enumerate() {
+                if block.base() != BlockId::VINE {
+                    continue;
+                }
+                vines += 1;
+                let local = IVec3::new(
+                    (index % 16) as i32,
+                    (index / 256) as i32,
+                    (index / 16 % 16) as i32,
+                );
+                let at = pos.origin() + local;
+                let facing = block.get::<crate::world::block::Facing>().unwrap();
+                let behind = block_at(at + IVec3::from(facing.opposite().face().normal()));
+                let above = block_at(at + IVec3::Y);
+                assert!(
+                    behind.is_solid() || above == block,
+                    "лиана в {at} без опоры: сзади {behind:?}, сверху {above:?}"
+                );
+            }
+        }
+        assert!(vines > 10, "{vines}");
+    }
+
     #[test]
     fn different_seeds_generate_different_terrain() {
         let a = TerrainGenerator::new(1);

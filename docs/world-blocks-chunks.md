@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 195]`. Константы `BlockId::STONE` и т. д.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 199]`. Константы `BlockId::STONE` и т. д.
   **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
   границу при чтении.
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
@@ -48,7 +48,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 175]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 176]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -69,6 +69,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 |-----------|--------|----------|----|
 | кровать | `BED` | `Facing`, `Head` | 34, 84–90 |
 | лестница | `LADDER` | `Facing` | 102–105 |
+| лиана | `VINE` | `Facing` | 195–198 |
 | дверь | `DOOR` | `Facing`, `Open`, `Upper` | 106–121 |
 | люк | `TRAPDOOR` | `Facing`, `Open` | 140–147 |
 | пшеница | `WHEAT_SEEDLING` | `Stage` (`WHEAT_STAGES` = 8) | 93–100 |
@@ -155,6 +156,9 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 предмет «Капельник» (ставится острием, под потолок — висящим, `placed_variant`); `ICICLE`
 (сосулька, ничего не роняет); `GLOW_MUSHROOM` — гриб со светом 10 и светящейся текстурой.
 
+Лиана (`BlockId::vine(facing)`, ID 195–198) — форма `Ladder` с текстурой `Vine` (окраска как
+у листвы): по ней лазят, как по лестнице; ломается рукой, роняет себя.
+
 Слои снега — ID 130–136 (`BlockId::snow_layer(eighths)`: 1–7 восьмых, 8 — целый `SNOW`;
 `snow_layer_eighths`). Твёрдые (игрок заходит, как на ступеньку), свет не задерживают; тонкий
 `SNOW_LAYER` вытесняется при установке блока. `BlockId::stack_onto` — слой на слой (и
@@ -181,9 +185,9 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 `door_at(world, cell)` → `Door { lower, facing, open }` по любой половине (без пары — `None`),
 `can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
-(обе половины). `ladder_for(world, wall, cell)` — какая лестница встанет в `cell` у бока
-`wall` (стена — непрозрачный куб, сверху/снизу нельзя). `supported_by(world, pos)` —
-лестницы на боках `pos`, дверь, фонарь и капельник на нём, подвесной фонарь, цепь,
+(обе половины). `ladder_for(world, wall, cell, block)` — какая лестница или лиана (`block` —
+основа) встанет в `cell` у бока `wall` (стена — непрозрачный куб, лиане — и листва; сверху/снизу
+нельзя). `supported_by(world, pos)` — лестницы и лианы на боках `pos`, лиана под ним, дверь, фонарь и капельник на нём, подвесной фонарь, цепь,
 капельник и сосулька под ним: ломаются
 вместе с ним (`Server::break_unsupported`, рекурсивно — цепь из звеньев падает целиком).
 

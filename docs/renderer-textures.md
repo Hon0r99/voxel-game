@@ -18,7 +18,7 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 175 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 176 слоёв).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
   на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`
@@ -75,7 +75,7 @@
 - Окраска задаётся у текстуры (`TextureId::tint` → `Tint`): `Whole` — вся текстура по карте
   травы (`GrassTop`, `Clover`, `TallGrass`, `Fern`; флаг `LAYER_TINTED`); `Masked` — только
   пиксели накладки (`GrassSide`: трава поверх земли; флаг `LAYER_TINT_MASK`); `Foliage` — по
-  карте листвы (`Leaves`, `JungleLeaves`, `DarkOakLeaves`; `LAYER_TINT_FOLIAGE`); `Water` — по
+  карте листвы (`Leaves`, `JungleLeaves`, `DarkOakLeaves`, `Vine`; `LAYER_TINT_FOLIAGE`); `Water` — по
   карте воды (`Water`; `LAYER_TINT_WATER`): окрашенная текстура входит и в цвет толщи воды
   `body` (`water_scene`). Слой карты по флагам выбирает `tint_layer` в шейдерах.
   У `Masked` текстура сплошная, а альфа — маска окраски: загрузчик кладёт в неё альфу накладки

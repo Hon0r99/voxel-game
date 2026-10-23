@@ -231,6 +231,8 @@ fn source(texture: TextureId) -> Option<Source> {
         // светящийся гриб — процедурные.
         DripstoneBlock => tinted("stone.png", [1.08, 0.86, 0.66]),
         DripstoneTip | DripstoneTipHanging | DripstoneMiddle | Icicle | GlowMushroom => None,
+        // Лианы в наборе файлов пака нет — процедурная, окрашивается как листва.
+        Vine => None,
         // Кожи и брони в наборе файлов пака нет — процедурные.
         Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings | LeatherBoots
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
