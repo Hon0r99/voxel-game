@@ -20,6 +20,9 @@ use crate::{
 };
 use actions::Action;
 pub use animator::{ANIM_DETAIL_RANGE, Around, MobAnimator};
+pub use player::PlayerAnimator;
+#[cfg(test)]
+pub use player::{PLAYER_SHEET_COLUMNS, player_sheet};
 #[cfg(test)]
 pub use animator::{SHEET_COLUMNS, sheet};
 use rig::{BoneTransform, MAX_BONES, Pose, RIGHT_ARM, Role};
@@ -141,6 +144,9 @@ pub struct Shape {
     arm_raise: f32,
     arm_sway: f32,
     arm_strike: f32,
+    /// Руки игрока: обе вперёд-вверх (падение, гребки) и в стороны (в воздухе).
+    arms_lift: f32,
+    arms_spread: f32,
 }
 
 impl Shape {
@@ -164,6 +170,8 @@ impl Shape {
         arm_raise: 0.0,
         arm_sway: 0.0,
         arm_strike: 0.0,
+        arms_lift: 0.0,
+        arms_spread: 0.0,
     };
 }
 
@@ -204,8 +212,18 @@ fn pose(bones: &[rig::Bone], shape: Shape) -> Pose {
                 transform.rotation.x =
                     FRAC_PI_2 + swing * phase * 0.15 + shape.arm_sway * phase + shape.arm_strike;
             }
-            Role::SwingArm(phase) => transform.rotation.x = swing * phase,
-            Role::RightArm => transform.rotation.x = swing * 0.8 + shape.arm_raise,
+            // Левая рука игрока.
+            Role::SwingArm(phase) => {
+                transform.rotation =
+                    Vec3::new(swing * phase + shape.arms_lift, 0.0, -shape.arms_spread);
+            }
+            Role::RightArm => {
+                transform.rotation = Vec3::new(
+                    swing * 0.8 + shape.arm_raise + shape.arms_lift,
+                    0.0,
+                    shape.arms_spread,
+                );
+            }
             Role::Tail { hanging } => {
                 transform.rotation = if hanging {
                     Vec3::new(-shape.tail.x, 0.0, shape.tail.y)
@@ -261,44 +279,34 @@ pub fn mob_boxes(mob: &MobView, shape: Shape, brightness: f32, out: &mut Vec<Mod
     rig::emit_boxes(boxes, &matrices, brightness, hurt, out);
 }
 
-/// Кости другого игрока в мире; `swing` — доля его замаха (`None` — не машет).
-fn player_matrices(player: &PlayerView, swing: Option<f32>) -> [Mat4; MAX_BONES] {
-    let holding = if player.held.is_some() { 0.3 } else { 0.0 };
-    let swing = swing.map_or(0.0, |t| 1.6 * (t * std::f32::consts::PI).sin());
-    let motion = Shape {
-        walk_phase: player.walk_phase,
-        stride: animator::STRIDE,
-        head_rotation: Vec3::X * player.pitch,
-        arm_raise: holding + swing,
-        ..Shape::REST
-    };
+/// Кости другого игрока в мире в позе `shape` (её ведёт `PlayerAnimator`).
+fn player_matrices(player: &PlayerView, shape: Shape) -> [Mat4; MAX_BONES] {
     let bones = &player::PLAYER_BONES;
-    let root = placement(player.position, player.yaw, 0.0, 1.0);
-    rig::bone_matrices(bones, &pose(bones, motion), root)
+    let root = if player.sleeping {
+        player::sleeping_placement(player)
+    } else {
+        placement(player.position, player.yaw + shape.yaw_lag, 0.0, 1.0)
+    };
+    rig::bone_matrices(bones, &pose(bones, shape), root)
 }
 
 /// Параллелепипеды другого игрока с надетой бронёй.
-pub fn player_boxes(
-    player: &PlayerView,
-    swing: Option<f32>,
-    brightness: f32,
-    out: &mut Vec<ModelBox>,
-) {
+pub fn player_boxes(player: &PlayerView, shape: Shape, brightness: f32, out: &mut Vec<ModelBox>) {
     let shirt = player::SHIRTS[player.id as usize % player::SHIRTS.len()];
-    let matrices = player_matrices(player, swing);
+    let matrices = player_matrices(player, shape);
     let mut parts = player::player_parts(shirt).to_vec();
     player::armor_parts(player, &mut parts);
     rig::emit_boxes(&parts, &matrices, brightness, 0.0, out);
 }
 
 /// Предмет в правой руке другого игрока: у кисти, иконка — вдоль взгляда, блок — кубиком.
-pub fn player_item(player: &PlayerView, swing: Option<f32>, brightness: f32) -> Option<ItemDraw> {
+pub fn player_item(player: &PlayerView, shape: Shape, brightness: f32) -> Option<ItemDraw> {
     let item = player.held?;
     let (center, size) = player::RIGHT_ARM_BOX;
     let (center, size) = (Vec3::from_array(center), Vec3::from_array(size));
     let wrist = center - Vec3::Y * (size.y * 0.5 - 0.05);
-    let shape = hand::item_shape(item);
-    let held = match shape {
+    let item_shape = hand::item_shape(item);
+    let held = match item_shape {
         ItemShape::Block { .. } => {
             Mat4::from_translation(Vec3::new(0.0, -0.08, -0.1)) * Mat4::from_scale(Vec3::splat(0.25))
         }
@@ -311,8 +319,8 @@ pub fn player_item(player: &PlayerView, swing: Option<f32>, brightness: f32) -> 
         }
     };
     Some(ItemDraw {
-        shape,
-        transform: player_matrices(player, swing)[RIGHT_ARM] * Mat4::from_translation(wrist) * held,
+        shape: item_shape,
+        transform: player_matrices(player, shape)[RIGHT_ARM] * Mat4::from_translation(wrist) * held,
         brightness,
     })
 }

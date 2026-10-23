@@ -334,11 +334,20 @@ impl ServerPlayer {
         Vec3::new(sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch)
     }
 
+    /// Как другие видят игрока. Спящий — в кровати: позиция — верх изголовья, `yaw` — от
+    /// изголовья к изножью (клиент укладывает модель).
     fn view(&self) -> PlayerView {
+        let (position, yaw) = match &self.sleep {
+            Some(sleep) => {
+                let along = -sleep::step(sleep.facing).as_vec3();
+                (sleep::bed_top(sleep.head), along.x.atan2(-along.z))
+            }
+            None => (self.position, self.yaw),
+        };
         PlayerView {
             id: self.id,
-            position: self.position,
-            yaw: self.yaw,
+            position,
+            yaw,
             pitch: self.pitch,
             sleeping: self.sleep.is_some(),
             walk_phase: self.walk_phase,

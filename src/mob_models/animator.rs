@@ -531,7 +531,7 @@ impl MobAnimator {
 }
 
 /// Угол в `[−π, π]`.
-fn wrap_angle(angle: f32) -> f32 {
+pub fn wrap_angle(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
 }
 

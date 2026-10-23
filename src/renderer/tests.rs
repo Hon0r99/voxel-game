@@ -902,6 +902,31 @@ fn animation_preview() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview.png");
     std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
     println!("превью: {}", path.display());
+
+    // Второй лист: другой игрок в ряд по `PLAYER_SHEET_COLUMNS`.
+    let mut boxes = Vec::new();
+    let mut items = Vec::new();
+    for (column, (mut view, shape)) in crate::mob_models::player_sheet().into_iter().enumerate() {
+        view.position += Vec3::new(column as f32 * 1.8, 0.0, 0.0);
+        if view.sleeping {
+            // Лежит головой к своему столбцу, ногами — к соседнему (`yaw` = π/2, к +X).
+            view.position += Vec3::new(-0.8, 0.6, 0.0);
+        } else {
+            view.yaw = std::f32::consts::PI - 0.9;
+            items.extend(crate::mob_models::player_item(&view, shape, 1.0));
+        }
+        crate::mob_models::player_boxes(&view, shape, 1.0, &mut boxes);
+    }
+    renderer.set_models(boxes);
+    renderer.set_items(items, Vec::new());
+    let columns = crate::mob_models::PLAYER_SHEET_COLUMNS.len() as f32;
+    let center = Vec3::new((columns - 1.0) * 1.8 * 0.5, 1.0, 0.0);
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 2.0, 10.5), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview-2.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
 }
 
 /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
@@ -1196,10 +1221,20 @@ fn world_preview() {
             )),
         ],
     };
+    // Замах: счётчик вырос, прошло 0.35 замаха.
+    let mut animator = crate::mob_models::PlayerAnimator::new(&other);
+    let other = crate::net::protocol::PlayerView { swings: 1, ..other };
+    let around = crate::mob_models::Around {
+        distance: 3.0,
+        ..Default::default()
+    };
+    animator.update(&other, &around, 0.0);
+    animator.update(&other, &around, 0.35 * crate::hand::SWING_TIME);
+    let shape = animator.shape();
     let mut boxes = Vec::new();
-    crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);
+    crate::mob_models::player_boxes(&other, shape, 1.0, &mut boxes);
     renderer.set_models(boxes);
-    let mut held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
+    let mut held = crate::mob_models::player_item(&other, shape, 1.0)
         .into_iter()
         .collect::<Vec<_>>();
     // Выпавшие предметы на траве перед камерой: блок, стопка блоков, инструмент, яблоко.

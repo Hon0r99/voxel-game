@@ -329,9 +329,17 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
 (`MobView::death > 0`) весь красный и опрокидывается на бок вокруг продольной оси
 (`placement`, `death_fall`: `√t` за `FALL_TIME` = 0.5 с до 90°); прицел клиента (`aimed_mob`) его
 не видит. Риг и повадки вида — строка `MODELS` по порядку `MobKind` (`MobModel`);
-`player_boxes(&PlayerView, …)` — другой игрок: человечек с рубашкой цвета по номеру игрока
-(`SHIRTS`), голова наклоняется по `pitch` (своего аниматора у игрока пока нет); доля замаха — по счётчику `PlayerView::swings`
-(`Effects::remote_swings`); предмет в руке — `player_item` у кисти кости `RIGHT_ARM`
+`player_boxes(&PlayerView, Shape, …)` — другой игрок: человечек с рубашкой цвета по номеру
+игрока (`SHIRTS`), голова наклоняется по `pitch`. Позу ведёт `PlayerAnimator` (`player.rs`, по
+`id` в `Effects::player_animators`, обновляет `State::update_hands`): замах — по счётчику
+`PlayerView::swings` (`PlayerAnimator::swing`) с поворотом корпуса, добыча
+(`PlayerView::mining`) — рука машет раз в `hand::SWING_TIME`; размах шага по скорости (на
+остановке ноги приходят в покой); тело отстаёт от взгляда и кренится в повороте, голова
+смотрит по `yaw`; на бегу наклон вперёд; дыхание, моргание; в воздухе руки разведены
+(`Shape::arms_spread`), при падении быстрее `FALLING_SPEED` вскинуты (`Shape::arms_lift`),
+приземление — присед; в воде — гребки руками (в воде ли — по блоку в точке игрока); спящий
+лежит на спине вдоль кровати с закрытыми глазами (`sleeping_placement`). Ближе
+`ANIM_DETAIL_RANGE` — все слои, дальше — шаг, замах и добыча. Предмет в руке — `player_item` у кисти кости `RIGHT_ARM`
 (объёмная модель, [renderer.md](renderer.md#как-сделать)). Надетая броня
 (`PlayerView::armor`) — коробки цвета материала чуть больше частей тела на их же костях
 (`armor_parts`): шлем с открытым лицом, нагрудник с наплечниками, поножи с поясом, ботинки.
@@ -395,7 +403,11 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
   дальние анимируются меньше (`far_mobs_animate_less`); направление удара с сервера важнее
   ближайшего игрока (`hit_direction_from_server_wins`); замах зомби и паника
   (`zombie_strikes_and_animals_panic_with_head_up`); гибель (`dying_mob_kicks_and_closes_eyes`).
-  `mobs.rs`: действие в снимке — решение `think` (`snapshot_action_follows_think`). Глазами — лист кадров
+  `mobs.rs`: действие в снимке — решение `think` (`snapshot_action_follows_think`).
+  `player.rs` (другие игроки): позы по состоянию (`player_poses_follow_state`, по листу
+  `player_sheet`), добыча — повторные взмахи (`mining_arm_swings_repeatedly`), голова раньше
+  тела (`head_turns_before_body`), спящий лежит вдоль кровати
+  (`sleeping_player_lies_along_the_bed`). Глазами — лист кадров
   `animation_preview` (`sheet`, `SHEET_COLUMNS`; [testing-and-tools.md](testing-and-tools.md)).
 - `sleep.rs`: две половины находятся по любой, у каждой половины свой блок, место и пол для
   кровати, выход рядом или на кровать, монстры рядом, засыпание после затемнения.

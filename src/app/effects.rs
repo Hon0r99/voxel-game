@@ -17,8 +17,8 @@ pub(super) struct Effects {
     pub(super) stride: f32,
     /// Камера была под водой в прошлом кадре — для всплеска при погружении.
     pub(super) was_underwater: bool,
-    /// Замахи других игроков: последний счётчик и сколько секунд прошло с начала замаха.
-    pub(super) remote_swings: HashMap<PlayerId, (u16, f32)>,
+    /// Анимация других игроков (замах, добыча, поза в воздухе и в воде) — по `id`.
+    pub(super) player_animators: HashMap<PlayerId, PlayerAnimator>,
     /// Фаза шага других игроков с прошлого кадра — крошки из-под ног бегущих.
     pub(super) remote_steps: HashMap<PlayerId, f32>,
     /// Вспышка удара мобов с прошлого кадра — новый удар даёт частицы.
@@ -79,28 +79,33 @@ impl State {
 
         let players = &self.entities.players;
         self.effects
-            .remote_swings
+            .player_animators
             .retain(|id, _| players.iter().any(|player| player.id == *id));
+        let time = (self.clock.seconds % 3600.0) as f32;
         for player in players {
-            let entry = self
-                .effects
-                .remote_swings
+            let around = Around {
+                time,
+                player: None,
+                distance: player.position.distance(self.camera.position),
+                in_water: self
+                    .world
+                    .liquid_at(player.position + Vec3::Y * 0.9)
+                    .is_some_and(BlockId::is_water),
+            };
+            self.effects
+                .player_animators
                 .entry(player.id)
-                .or_insert((player.swings, f32::INFINITY));
-            if entry.0 != player.swings {
-                *entry = (player.swings, 0.0);
-            } else {
-                entry.1 += dt;
-            }
+                .or_insert_with(|| PlayerAnimator::new(player))
+                .update(player, &around, dt);
         }
     }
 
-    /// Доля замаха другого игрока.
-    pub(super) fn remote_swing(&self, id: PlayerId) -> Option<f32> {
+    /// Поза другого игрока.
+    fn player_shape(&self, player: &crate::net::protocol::PlayerView) -> Shape {
         self.effects
-            .remote_swings
-            .get(&id)
-            .and_then(|&(_, elapsed)| hand::swing_progress(elapsed))
+            .player_animators
+            .get(&player.id)
+            .map_or_else(|| PlayerAnimator::new(player).shape(), PlayerAnimator::shape)
     }
 
     /// Предметы в руках других игроков.
@@ -111,7 +116,7 @@ impl State {
             .filter(|player| !player.sleeping)
             .filter_map(|player| {
                 let brightness = self.brightness_at(player.position + Vec3::Y * 1.0);
-                player_item(player, self.remote_swing(player.id), brightness)
+                player_item(player, self.player_shape(player), brightness)
             })
             .collect()
     }
@@ -143,7 +148,7 @@ impl State {
         }
         for player in &self.entities.players {
             let brightness = self.brightness_at(player.position + Vec3::Y * 1.5);
-            player_boxes(player, self.remote_swing(player.id), brightness, &mut boxes);
+            player_boxes(player, self.player_shape(player), brightness, &mut boxes);
         }
         boxes
     }

@@ -45,7 +45,10 @@ use crate::{
     input::InputState,
     items::{ClickButton, InventoryTarget, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
-    mob_models::{ANIM_DETAIL_RANGE, Around, MobAnimator, mob_boxes, player_boxes, player_item},
+    mob_models::{
+        ANIM_DETAIL_RANGE, Around, MobAnimator, PlayerAnimator, Shape, mob_boxes, player_boxes,
+        player_item,
+    },
     net::{
         ClientLink,
         protocol::{
@@ -728,7 +731,7 @@ impl State {
                 damage_flash: 0.0,
                 stride: 0.0,
                 was_underwater: false,
-                remote_swings: HashMap::new(),
+                player_animators: HashMap::new(),
                 remote_steps: HashMap::new(),
                 mob_hurt: HashMap::new(),
                 mob_animators: HashMap::new(),
