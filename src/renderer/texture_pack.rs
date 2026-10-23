@@ -233,6 +233,10 @@ fn source(texture: TextureId) -> Option<Source> {
         JungleLogSide => tinted("log_side.png", [1.15, 1.0, 0.7]),
         JungleLeaves => tinted("leaves.png", [0.85, 1.25, 0.7]),
         PalmLeaves => tinted("leaves.png", [1.1, 1.35, 0.8]),
+        // Осенней листвы в паке нет — сильно тонированная зелёная.
+        RedLeaves => tinted("leaves.png", [3.5, 0.5, 0.6]),
+        OrangeLeaves => tinted("leaves.png", [4.1, 1.08, 0.6]),
+        YellowLeaves => tinted("leaves.png", [4.2, 1.75, 1.0]),
         MossyCobblestone => tinted("cobblestone.png", [0.85, 1.12, 0.78]),
         Fern => tinted("tall_grass.png", [0.75, 1.0, 0.8]),
         DeadBush => file("dead_bush.png"),

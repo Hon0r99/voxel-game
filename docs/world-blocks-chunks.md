@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS` (276 блоков): строки `BASE_BLOCKS`, за ними формы
+- `BlockId(pub u16)` — индекс в `static BLOCKS` (282 блока): строки `BASE_BLOCKS`, за ними формы
   строительных материалов (см. ниже). Константы `BlockId::STONE` и т. д.
   На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
   свойствами, у форм материалов — ключ целого блока с формой, `granite_stairs[facing=1]`,
@@ -51,7 +51,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 202]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 205]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -72,7 +72,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 |-----------|--------|----------|----|
 | кровать | `BED` | `Facing`, `Head` | 34, 84–90 |
 | лестница | `LADDER` | `Facing` | 102–105 |
-| лиана | `VINE` | `Facing` (`BlockId::vine`) | 197–200 |
+| лиана | `VINE` | `Facing` (`BlockId::vine`) | 203–206 |
 | дверь | `DOOR` | `Facing`, `Open`, `Upper` | 106–121 |
 | люк | `TRAPDOOR` | `Facing`, `Open` | 140–147 |
 | пшеница | `WHEAT_SEEDLING` | `Stage` (`WHEAT_STAGES` = 8) | 93–100 |
@@ -80,13 +80,14 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | печь | `FURNACE` | `Lit` | 30, 31 |
 | костёр | `CAMPFIRE` | `Lit` | 129, 128 |
 | фонарь | `LANTERN` | `Hanging` | 137, 138 |
-| натёчный шип | `STALAGMITE` | `Hanging` (`STALACTITE` — под потолком) | 204, 205 |
+| натёчный шип | `STALAGMITE` | `Hanging` (`STALACTITE` — под потолком) | 210, 211 |
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
 | черничный куст | `BERRY_BUSH` | `Stage` (0 — зелёный, 1 — с ягодами, `BERRY_BUSH_RIPE`) | 191, 192 |
-| ступеньки (12 материалов) | `BuildingForms::stairs` | `Facing` (ступень — в сторону взгляда) | 228–275, по 4 подряд |
+| ступеньки (12 материалов) | `BuildingForms::stairs` | `Facing` (ступень — в сторону взгляда) | 234–281, по 4 подряд |
 | листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
+| осенняя листва | `RED_LEAVES`, `ORANGE_LEAVES`, `YELLOW_LEAVES` | `Persistent` | 196–198, 199–201 |
 
 Новое семейство: ID в `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и
@@ -165,9 +166,9 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `BUILDING_FORMS` — таблица «материал → формы» (`BuildingForms { full, slab, post, stairs,
 names }`): камень, булыжник, замшелый булыжник, доски, песчаник, гранит, диорит, андезит,
 глубинный сланец, базальт, терракота, кирпич. У каждого — полублок (`Slab`; у камня,
-булыжника, досок, песчаника и кирпича — свои константы, у остальных — 209–215), брус (`Post`
-радиуса `BUILDING_POST_RADIUS` = 4, 216–227) и ступеньки (`Stairs`, семейство по `Facing`,
-228–275). Ключи сохранений — от ключа целого блока: `granite_slab`, `granite_post`,
+булыжника, досок, песчаника и кирпича — свои константы, у остальных — 215–221), брус (`Post`
+радиуса `BUILDING_POST_RADIUS` = 4, 222–233) и ступеньки (`Stairs`, семейство по `Facing`,
+234–281). Ключи сохранений — от ключа целого блока: `granite_slab`, `granite_post`,
 `granite_stairs[facing=..]`.
 Строки форм не пишутся руками: `with_building_forms` (при компиляции) копирует строку целого
 блока (`BlockDef::form`) — те же текстуры, звук и инструмент; свет проходит, соседей не
@@ -197,7 +198,7 @@ names }`): камень, булыжник, замшелый булыжник, д
 
 ### Блоки старой тайги и подземных биомов
 
-ID 196–208, генерация — [world-generation.md](world-generation.md): `MOSS_BLOCK` (мох, лопата);
+ID 202–214, генерация — [world-generation.md](world-generation.md): `MOSS_BLOCK` (мох, лопата);
 `VINE` — лиана формы `Ladder` (по ней лазят, ставится на бок куба как лестница, ломается со
 стеной; текстура окрашивается как листва); `CAVE_VINE`, `CAVE_VINE_BERRIES` — свисающие
 «крестики», с ягодами светят на `CAVE_BERRY_LIGHT` = 14 и роняют светящиеся ягоды (еда);

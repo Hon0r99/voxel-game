@@ -215,6 +215,8 @@ fn base_color(sample: &SurfaceSample) -> [f32; 3] {
     if let Some(leaves) = sample.canopy {
         return match leaves {
             BlockId::SPRUCE_LEAVES => [40.0, 78.0, 55.0],
+            BlockId::RED_LEAVES | BlockId::ORANGE_LEAVES => [150.0, 58.0, 38.0],
+            BlockId::YELLOW_LEAVES => [186.0, 156.0, 48.0],
             _ => [48.0, 100.0, 38.0],
         };
     }

@@ -112,7 +112,7 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 
 ## Биомы и поверхность (`biomes.rs`)
 
-`biome(x, z, BiomeInput)` — 27 вариантов `Biome` (`name()` — для F3):
+`biome(x, z, BiomeInput)` — 28 вариантов `Biome` (`name()` — для F3):
 
 1. Вода моря → `River` / `FrozenOcean` / `DeepOcean` / `Ocean`.
 2. Берег (высота до воды +1 ± дрожь, не река) → `StonyShore` / `SnowyBeach` / `Beach`.
@@ -120,8 +120,14 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 4. Высокогорье (`MOUNTAIN_LEVEL` = 125 + дрожь): `FrozenPeaks`, `SnowySlopes`, `StonyPeaks`,
    горный `Forest`/`Taiga`, `AlpineMeadow`.
 5. Равнины по температуре и влажности: `SnowyTaiga`, `SnowyPlains`, `Taiga` (в ней массивами
-   по своему шуму, где посырее, — `OldGrowthTaiga`, старая тайга), `Savanna`, `Jungle`, `Swamp`,
-   `DarkForest`, `BirchForest`/`Forest`, `FlowerMeadow`, `Plains`.
+   по своему шуму, где посырее, — `OldGrowthTaiga`, старая тайга),
+   `AutumnForest` (прохладная полоса между тайгой и лесом: температура до
+   `AUTUMN_MAX_TEMPERATURE`, влажность от `AUTUMN_MIN_HUMIDITY`), `Savanna`, `Jungle`,
+   `Swamp`, `DarkForest`, `BirchForest`/`Forest`, `FlowerMeadow`, `Plains`.
+
+Осенний лес (`AutumnForest`): подзол пятнами (опавшая листва), осенние дубы с красной или
+оранжевой кроной, жёлтые берёзы, изредка ели; кусты оранжевые; трава по карте оттенков
+желтеет (вес `autumn` в `climate_tints`); тёплая дымка.
 
 Температура и влажность для выбора слегка дрожат мелким шумом (`jittered`) — границы
 биомов размыты полосой в несколько блоков.
@@ -137,7 +143,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   `MOSS_BLOCK`, подзол и трава пятнами); ниже — `stone(pos)`: глубинный сланец ниже 0
   (с разбросом 8 блоков).
 - `climate_tints(x, z)` — множители цвета травы, листвы и воды по климату (плавно, без границ
-  биомов; в болоте вода мутно-зелёная — `swamp_water_is_murky_green`).
+  биомов; в болоте вода мутно-зелёная — `swamp_water_is_murky_green`; в полосе осеннего леса
+  трава и листва желтеют).
 
 ## Пещеры (`features.rs`)
 
@@ -205,7 +212,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   (11–16, узкий конус), `Cactus`, `Acacia` (наклон, развилка, зонтики), `DarkOak` (2×2, купол),
   `Jungle`, `GiantJungle` (2×2, 18–26), `Palm`, `GiantSpruce` (2×2, 24–32 и тонкая макушка,
   голая нижняя треть с сухими сучьями, конус хвои — `conifer`), `GiantOak` (2×2, 11–14, длинные
-  толстые ветви с отдельными шапками, корни по земле). Высоты — для дерева обычного возраста:
+  толстые ветви с отдельными шапками, корни по земле), `AutumnOak` (форма дуба, крона
+  `RED_LEAVES` или `ORANGE_LEAVES` по seed), `AutumnBirch` (форма берёзы, `YELLOW_LEAVES`). Высоты — для дерева обычного возраста:
   возраст (`age` от seed) — множитель высоты 0.7 / 1.0 / 1.25 (четверть деревьев молодые, пятая
   часть старые), в одном лесу рядом стоят деревья разного роста. Ствол 2×2 уходит на
   `THICK_TRUNK_ROOTS` = 2 блока в землю (на склоне без щели).

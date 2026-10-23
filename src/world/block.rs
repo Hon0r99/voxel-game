@@ -272,6 +272,10 @@ pub enum TextureId {
     RawDuck,
     CookedDuck,
     GlowMark,
+    // Осенняя листва.
+    RedLeaves,
+    OrangeLeaves,
+    YellowLeaves,
     // Старая тайга, лианы и подземные биомы.
     MossBlock,
     Vine,
@@ -288,7 +292,7 @@ pub enum TextureId {
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 202] = [
+    pub const ALL: [TextureId; 205] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -480,6 +484,9 @@ impl TextureId {
         TextureId::RawDuck,
         TextureId::CookedDuck,
         TextureId::GlowMark,
+        TextureId::RedLeaves,
+        TextureId::OrangeLeaves,
+        TextureId::YellowLeaves,
         TextureId::MossBlock,
         TextureId::Vine,
         TextureId::CaveVine,
@@ -552,6 +559,9 @@ impl TextureId {
                 | DarkOakLeaves
                 | JungleLeaves
                 | PalmLeaves
+                | RedLeaves
+                | OrangeLeaves
+                | YellowLeaves
                 | TallGrass
                 | YellowFlower
                 | RedFlower
@@ -758,21 +768,25 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     PUDDLE = 194,
     /// Светящаяся метка: комочек на полу — отметить путь в шахте.
     GLOW_MARK = 195,
+    /// Осенняя листва (осенний лес): не окрашивается по климату.
+    RED_LEAVES = 196,
+    ORANGE_LEAVES = 197,
+    YELLOW_LEAVES = 198,
     /// Мох: подстилка старой тайги и живых пещер.
-    MOSS_BLOCK = 196,
+    MOSS_BLOCK = 202,
     /// Лиана лицом на север (на стене с юга), по ней лазят; остальные стороны — `BlockId::vine`.
-    VINE = 197,
+    VINE = 203,
     /// Пещерная лиана свисает с потолка; с ягодами — светится.
-    CAVE_VINE = 201,
-    CAVE_VINE_BERRIES = 202,
-    DRIPSTONE_BLOCK = 203,
+    CAVE_VINE = 207,
+    CAVE_VINE_BERRIES = 208,
+    DRIPSTONE_BLOCK = 209,
     /// Сталагмит растёт с пола; `STALACTITE` (`Hanging(true)`) свисает с потолка.
-    STALAGMITE = 204,
-    STALACTITE = 205,
-    CALCITE = 206,
-    AMETHYST_BLOCK = 207,
+    STALAGMITE = 210,
+    STALACTITE = 211,
+    CALCITE = 212,
+    AMETHYST_BLOCK = 213,
     /// Друза аметиста — кристаллы в жеоде, слабо светятся.
-    AMETHYST_CLUSTER = 208,
+    AMETHYST_CLUSTER = 214,
 });
 
 impl BlockId {
@@ -1370,7 +1384,7 @@ const LADDER_FAMILY: BlockFamily = BlockFamily {
     props: &[(Prop::Facing, 4)],
     states: &LADDER_STATES,
 };
-const VINE_STATES: [BlockId; 4] = consecutive(197);
+const VINE_STATES: [BlockId; 4] = consecutive(203);
 const VINE_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::VINE,
     props: &[(Prop::Facing, 4)],
@@ -1510,7 +1524,7 @@ pub struct BuildingForms {
 
 /// Первый ID форм строительных материалов (= число строк `BASE_BLOCKS`): новые полублоки,
 /// затем брусья, затем ступеньки.
-pub const FIRST_FORM: u16 = 209;
+pub const FIRST_FORM: u16 = 215;
 /// Полублоков, добавленных вместе с формами (у камня, булыжника, досок, песчаника и
 /// кирпича они были раньше).
 pub const NEW_SLABS: usize = 7;
@@ -1648,6 +1662,9 @@ leaves_families!(
     DARK_OAK_LEAVES_FAMILY: DARK_OAK_LEAVES = 185,
     JUNGLE_LEAVES_FAMILY: JUNGLE_LEAVES = 186,
     PALM_LEAVES_FAMILY: PALM_LEAVES = 187,
+    RED_LEAVES_FAMILY: RED_LEAVES = 199,
+    ORANGE_LEAVES_FAMILY: ORANGE_LEAVES = 200,
+    YELLOW_LEAVES_FAMILY: YELLOW_LEAVES = 201,
 );
 
 const BERRY_BUSH_FAMILY: BlockFamily = BlockFamily {
@@ -2835,6 +2852,12 @@ const BASE_BLOCKS: [BlockDef; FIRST_FORM as usize] = [
         .surface(1.0, ROAD_SPEED),
     BlockDef::puddle(),
     BlockDef::glow_mark(),
+    BlockDef::foliage("Красная листва", TextureId::RedLeaves).family(&RED_LEAVES_FAMILY),
+    BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
+    BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
+    BlockDef::foliage("Красная листва", TextureId::RedLeaves).family(&RED_LEAVES_FAMILY),
+    BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
+    BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
     BlockDef::uniform("Мох", TextureId::MossBlock).of(Material::Grass, MINE_GRASS),
     BlockDef::vine(Facing::North),
     BlockDef::vine(Facing::South),

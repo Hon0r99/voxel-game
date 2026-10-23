@@ -95,6 +95,7 @@ impl Rainfall {
                 Biome::Forest
                     | Biome::BirchForest
                     | Biome::DarkForest
+                    | Biome::AutumnForest
                     | Biome::Taiga
                     | Biome::OldGrowthTaiga
                     | Biome::Jungle

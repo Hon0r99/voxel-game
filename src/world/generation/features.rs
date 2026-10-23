@@ -582,6 +582,7 @@ impl TerrainGenerator {
                 Biome::FlowerMeadow => (0.2, 0.3, BlockId::TALL_GRASS, 0.75),
                 Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS, 0.6),
                 Biome::DarkForest => (0.1, 0.0, BlockId::FERN, 0.45),
+                Biome::AutumnForest => (0.1, 0.02, BlockId::TALL_GRASS, 0.5),
                 Biome::Jungle => (0.4, 0.0, BlockId::FERN, 0.5),
                 Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS, 0.6),
                 Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS, 0.6),
@@ -733,6 +734,7 @@ impl TerrainGenerator {
                 Biome::Forest | Biome::BirchForest => (0.015, 0.004, 0.01, 0.003),
                 Biome::DarkForest | Biome::Taiga => (0.02, 0.012, 0.0, 0.003),
                 Biome::OldGrowthTaiga => (0.03, 0.025, 0.0, 0.002),
+                Biome::AutumnForest => (0.03, 0.012, 0.0, 0.003),
                 Biome::Jungle => (0.02, 0.004, 0.0, 0.0),
                 Biome::Swamp => (0.005, 0.015, 0.0, 0.0),
                 Biome::Plains | Biome::FlowerMeadow | Biome::AlpineMeadow => {
@@ -841,6 +843,7 @@ impl TerrainGenerator {
                 BlockId::DARK_OAK_LEAVES,
                 BlockId::DARK_OAK_TRUNK,
             ),
+            Biome::AutumnForest => (0.15, 0.04, 0.1, BlockId::ORANGE_LEAVES, BlockId::OAK_TRUNK),
             Biome::Jungle => (
                 0.5,
                 0.0,
@@ -918,6 +921,7 @@ impl TerrainGenerator {
                     | Biome::SnowyTaiga
                     | Biome::DarkForest
                     | Biome::Forest
+                    | Biome::AutumnForest
             );
             let block = match rng.next() % 3 {
                 0 if mossy => BlockId::MOSSY_COBBLESTONE,
@@ -1079,6 +1083,15 @@ impl TerrainGenerator {
             Biome::FlowerMeadow => (0.03, if birch { TreeKind::Birch } else { oak }),
             Biome::Forest => (leafy, if birch { TreeKind::Birch } else { oak }),
             Biome::BirchForest => (0.5, TreeKind::Birch),
+            // Осенний лес: красные и оранжевые дубы, четверть — жёлтые берёзы, редкие ели.
+            Biome::AutumnForest => (
+                0.5,
+                match (hash >> 40) % 8 {
+                    0 => TreeKind::Spruce,
+                    1 | 2 => TreeKind::AutumnBirch,
+                    _ => TreeKind::AutumnOak,
+                },
+            ),
             // Тёмный лес — густой: тёмные дубы, среди них старые и гигантские дубы.
             Biome::DarkForest => (
                 0.7,

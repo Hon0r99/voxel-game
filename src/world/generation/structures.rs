@@ -216,6 +216,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
             Biome::Plains,
             Biome::Forest,
             Biome::BirchForest,
+            Biome::AutumnForest,
             Biome::FlowerMeadow,
             Biome::Taiga,
             Biome::SnowyPlains,
@@ -255,6 +256,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
         biomes: &[
             Biome::Forest,
             Biome::DarkForest,
+            Biome::AutumnForest,
             Biome::Taiga,
             Biome::SnowyTaiga,
             Biome::Jungle,
@@ -351,6 +353,7 @@ pub const STRUCTURE_KINDS: &[StructureKind] = &[
             Biome::Forest,
             Biome::BirchForest,
             Biome::DarkForest,
+            Biome::AutumnForest,
             Biome::Taiga,
             Biome::AlpineMeadow,
             Biome::OldGrowthTaiga,

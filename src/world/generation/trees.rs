@@ -37,12 +37,16 @@ pub(super) enum TreeKind {
     GiantSpruce,
     /// Гигантский дуб: ствол 2×2, длинные толстые ветви с отдельными шапками листвы, корни.
     GiantOak,
+    /// Осенний дуб: форма дуба, крона красная или оранжевая (по seed).
+    AutumnOak,
+    /// Осенняя берёза: форма берёзы, жёлтая крона.
+    AutumnBirch,
 }
 
 impl TreeKind {
     /// Все породы — для превью и тестов.
     #[cfg(test)]
-    pub const ALL: [TreeKind; 12] = [
+    pub const ALL: [TreeKind; 14] = [
         TreeKind::Oak,
         TreeKind::OldOak,
         TreeKind::Birch,
@@ -55,6 +59,8 @@ impl TreeKind {
         TreeKind::GiantSpruce,
         TreeKind::GiantOak,
         TreeKind::Cactus,
+        TreeKind::AutumnOak,
+        TreeKind::AutumnBirch,
     ];
 }
 
@@ -230,9 +236,18 @@ impl Tree {
             blueprint: Blueprint::default(),
         };
         match self.kind {
-            TreeKind::Oak => oak(&mut grower, self.base),
+            TreeKind::Oak => oak(&mut grower, self.base, BlockId::OAK_LEAVES),
             TreeKind::OldOak => old_oak(&mut grower, self.base),
-            TreeKind::Birch => birch(&mut grower, self.base),
+            TreeKind::Birch => birch(&mut grower, self.base, BlockId::BIRCH_LEAVES),
+            TreeKind::AutumnOak => {
+                let leaves = if (self.seed >> 20) & 1 == 0 {
+                    BlockId::RED_LEAVES
+                } else {
+                    BlockId::ORANGE_LEAVES
+                };
+                oak(&mut grower, self.base, leaves);
+            }
+            TreeKind::AutumnBirch => birch(&mut grower, self.base, BlockId::YELLOW_LEAVES),
             TreeKind::Spruce => spruce(&mut grower, self.base),
             TreeKind::Cactus => {
                 let height = grower.range(1, 3);
@@ -280,7 +295,7 @@ fn bent_trunk(grower: &mut Grower, base: IVec3, height: i32, block: BlockId) -> 
     cells
 }
 
-fn oak(grower: &mut Grower, base: IVec3) {
+fn oak(grower: &mut Grower, base: IVec3, leaves: BlockId) {
     let height = grower.height(6, 8, 4);
     let trunk = bent_trunk(grower, base, height, BlockId::OAK_TRUNK);
     let top = *trunk.last().expect("ствол не пуст");
@@ -297,10 +312,10 @@ fn oak(grower: &mut Grower, base: IVec3) {
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_BRANCH);
         // Крона прямо на конце ветви: конец прячется в листве.
         let (rx, ry) = (1.9 + 0.6 * grower.unit(), 1.5 + 0.4 * grower.unit());
-        grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
+        grower.crown(end, rx, ry, leaves);
     }
     let rx = 2.1 + 0.7 * grower.unit();
-    grower.crown(top + IVec3::Y, rx, 2.1, BlockId::OAK_LEAVES);
+    grower.crown(top + IVec3::Y, rx, 2.1, leaves);
 }
 
 fn old_oak(grower: &mut Grower, base: IVec3) {
@@ -328,7 +343,7 @@ fn old_oak(grower: &mut Grower, base: IVec3) {
     grower.crown(top + IVec3::Y * 2, 3.5, 2.6, BlockId::OAK_LEAVES);
 }
 
-fn birch(grower: &mut Grower, base: IVec3) {
+fn birch(grower: &mut Grower, base: IVec3, leaves: BlockId) {
     let height = grower.height(7, 11, 5);
     for y in 0..height {
         grower.wood(base + IVec3::Y * y, BlockId::BIRCH_TRUNK);
@@ -340,12 +355,12 @@ fn birch(grower: &mut Grower, base: IVec3) {
         let direction = grower.direction();
         let length = grower.range(1, 2);
         let end = grower.branch(from, direction, length, 1, BlockId::BIRCH_BRANCH);
-        grower.crown(end, 1.6, 1.5, BlockId::BIRCH_LEAVES);
+        grower.crown(end, 1.6, 1.5, leaves);
     }
     // Узкая вытянутая крона.
     let rx = 2.0 + 0.4 * grower.unit();
     let ry = 3.0 + 0.6 * grower.unit();
-    grower.crown(top, rx, ry, BlockId::BIRCH_LEAVES);
+    grower.crown(top, rx, ry, leaves);
 }
 
 fn spruce(grower: &mut Grower, base: IVec3) {

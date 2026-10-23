@@ -297,6 +297,7 @@ impl TerrainGenerator {
         let canopy = match info.biome {
             Biome::Forest => Some(BlockId::OAK_LEAVES),
             Biome::DarkForest => Some(BlockId::DARK_OAK_LEAVES),
+            Biome::AutumnForest => Some(BlockId::ORANGE_LEAVES),
             Biome::Jungle => Some(BlockId::JUNGLE_LEAVES),
             Biome::BirchForest => Some(BlockId::BIRCH_LEAVES),
             Biome::Taiga | Biome::OldGrowthTaiga | Biome::SnowyTaiga => {
