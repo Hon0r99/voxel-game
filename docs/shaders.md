@@ -65,7 +65,9 @@
   `BlockVertex` и передаёт в общий `block_vertex`/`shadow_vertex`.
 - `lod.wgsl`: `position: vec3<f32>`, `data: u32` (слой, сторона, уровень — `LodVertex`);
   UV считаются по мировым координатам (`face_uv`).
-- `models.wgsl`: позиция и уже освещённый цвет (CPU).
+- `models.wgsl`: инстанс коробки (`ModelInstance`) — столбцы матрицы (location 0–3) и уже
+  освещённый цвет (4); вершину куба по `vertex_index` строит `cube_corner`, затенение граней —
+  в шейдере.
 - `cracks.wgsl`: позиция, UV, слой трещины (`TextureId::crack`).
 - `items.wgsl`: позиция, UV, слой (`NO_TEXTURE` = `u32::MAX` — только цвет), освещённый цвет.
 

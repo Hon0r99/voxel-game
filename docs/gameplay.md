@@ -166,7 +166,7 @@
   кладёт только подходящую часть), или ПКМ с бронёй в руке (`Gameplay::equip_selected`:
   надетая встаёт на её место; сервер в `use_item`, клиент предсказывает со звуком `Pickup`).
 - Сохраняется ключом `armor` ([storage.md](storage.md)); другие игроки видят броню на модели
-  ([simulation.md](simulation.md#модели-мобов-mob_modelsrs--renderermodelsrs)).
+  ([simulation.md](simulation.md#модели-мобов-mob_models--renderermodelsrs)).
 
 ## Крафт (`crafting.rs`)
 

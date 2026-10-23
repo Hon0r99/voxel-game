@@ -10,7 +10,7 @@ winit (ввод приходит как `MovementInput`).
 [`entities.rs`](../src/simulation/entities.rs) · [`mobs.rs`](../src/simulation/mobs.rs) ·
 [`pathfinding.rs`](../src/simulation/pathfinding.rs) ·
 [`farming.rs`](../src/simulation/farming.rs) (рост пшеницы, см. [gameplay.md](gameplay.md#фермерство-simulationfarmingrs)) ·
-[`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models.rs`](../src/mob_models.rs) ·
+[`sleep.rs`](../src/simulation/sleep.rs) (кровать и сон, см. [gameplay.md](gameplay.md#кровать-и-сон-simulationsleeprs)) · [`src/mob_models/`](../src/mob_models/mod.rs) ([`rig.rs`](../src/mob_models/rig.rs), [`mobs.rs`](../src/mob_models/mobs.rs), [`player.rs`](../src/mob_models/player.rs)) ·
 отрисовка — [`renderer/models.rs`](../src/renderer/models.rs), [`renderer/items.rs`](../src/renderer/items.rs)
 
 **Связано:** [app.md](app.md#stateredraw--один-кадр) · [gameplay.md](gameplay.md) ·
@@ -267,34 +267,42 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
 достигнутой клетке. Таблицы — `CoordMap`; устаревшие записи кучи (клетку уже достали дешевле)
 пропускаются и в `max_nodes` не считаются.
 
-## Модели мобов (`mob_models.rs` → `renderer/models.rs`)
+## Модели мобов (`mob_models/` → `renderer/models.rs`)
 
-Моб — набор цветных параллелепипедов (`Part`: центр, размер, цвет, качание `Swing`: ноги,
-вытянутые руки зомби, голова за взглядом).
+Модель — риг: кости (`rig::Bone`: опора — центр поворота в координатах модели, родитель —
+кость раньше по списку, роль `Role`) и цветные коробки на костях (`BoneBox`). Кости всех ригов
+начинаются с `BODY` (корень) и `HEAD`; у четвероногих дальше ноги `FRONT_LEFT`…`BACK_RIGHT` и
+`TAIL`, у человечков и утки — `LEFT_LEG`, `RIGHT_LEG`, `LEFT_ARM`, `RIGHT_ARM` (у утки — крылья)
+и `DUCK_TAIL`; не больше `MAX_BONES`. Риги мобов — `mobs.rs` (`quadruped` строит скелет
+четвероногого), игрока и брони — `player.rs`. Поза (`rig::Pose`) — `BoneTransform` каждой кости
+(поворот по X, Y, Z, сдвиг опоры, масштаб у опоры); `bone_matrices` переводит её в мировые
+матрицы (родитель × сдвиг к опоре × поворот × обратно), `emit_boxes` — коробки в `ModelBox`.
+Поза ставится по ролям (`pose`, `Motion`): ноги (`Role::Leg`) качаются по `walk_phase` со
+знаком фазы (четвероногие — по диагонали), руки зомби вытянуты (`ReachArm`), руки игрока
+качаются навстречу ногам (`SwingArm`), правая (`RightArm`) с предметом вынесена вперёд и машет,
+голова (`Role::Head`) поворачивается и наклоняется вокруг шеи — опоры кости.
+
 `mob_boxes(&MobView, brightness, Idle, &mut Vec<ModelBox>)` — коробки с освещением и вспышкой
 удара. Погибший (`MobView::death > 0`) весь красный и опрокидывается на бок вокруг продольной
-оси (`Pose::fall`, `death_fall`: `√t` за `FALL_TIME` = 0.5 с до 90°); прицел клиента
-(`aimed_mob`) его не видит. Модель вида — строка `MODELS` по порядку `MobKind` (`MobModel`: части, шея, `Graze`).
-Голова (`Swing::Head`) поворачивается вокруг шеи модели (`PIG_NECK`, `SHEEP_NECK`,
-`COW_NECK`, `ZOMBIE_NECK`): на месте (`Idle::still` — секунд без шага, считает
-`State::entity_effects` по `walk_phase`) моб оглядывается, овца и корова каждые ~10 с на 2–3 с
-опускают голову пастись (`Graze::Grass`), свинья роется (`Graze::Root`; `idle_head`, фаза по
-`id`, только у клиента);
+оси (`placement`, `death_fall`: `√t` за `FALL_TIME` = 0.5 с до 90°); прицел клиента
+(`aimed_mob`) его не видит. Риг вида — строка `MODELS` по порядку `MobKind` (`MobModel`: кости,
+коробки, `Graze`). На месте (`Idle::still` — секунд без шага, считает `State::entity_effects`
+по `walk_phase`) моб оглядывается, овца и корова каждые ~10 с на 2–3 с опускают голову
+пастись (`Graze::Grass`), свинья роется (`Graze::Root`; `idle_head`, фаза по `id`, только у
+клиента);
 `player_boxes(&PlayerView, …)` — другой игрок: человечек с рубашкой цвета по номеру игрока
-(`SHIRTS`), голова наклоняется по `pitch` вокруг шеи (`NECK`), руки качаются навстречу ногам;
-правая (`Swing::RightArm`) с предметом чуть вынесена вперёд и машет при замахе (доля замаха —
-по счётчику `PlayerView::swings`, `Effects::remote_swings`); предмет в ней —
-`player_item` (объёмная модель, [renderer.md](renderer.md#как-сделать)). Надетая броня
-(`PlayerView::armor`) — коробки цвета материала чуть больше частей тела (`armor_parts`): шлем
-с открытым лицом, нагрудник с наплечниками, поножи с поясом, ботинки; наплечники, поножи и
-ботинки качаются вокруг оси руки или ноги (`Part::hinge`, `SHOULDER`, `HIP`);
-`ModelRenderer` собирает геометрию на CPU каждый кадр (мобов немного), рисует в проходе мира
-и в ближние каскады теней (`MODEL_CASCADES`).
+(`SHIRTS`), голова наклоняется по `pitch`; доля замаха — по счётчику `PlayerView::swings`
+(`Effects::remote_swings`); предмет в руке — `player_item` у кисти кости `RIGHT_ARM`
+(объёмная модель, [renderer.md](renderer.md#как-сделать)). Надетая броня
+(`PlayerView::armor`) — коробки цвета материала чуть больше частей тела на их же костях
+(`armor_parts`): шлем с открытым лицом, нагрудник с наплечниками, поножи с поясом, ботинки.
+`ModelRenderer` рисует коробку инстансом (`ModelInstance`: матрица и цвет; куб из 36 вершин
+разворачивает `models.wgsl`) в проходе мира и в ближних каскадах теней (`MODEL_CASCADES`).
 
 ## Как сделать
 
 - **Новый моб**: вариант `MobKind` и в `MobKind::ALL`, строка `MOBS` (размер, здоровье,
-  скорость, `Behavior`, добыча) и строка `MODELS` с частями в `mob_models.rs` — на тех же
+  скорость, `Behavior`, добыча) и строка `MODELS` с ригом (кости и коробки в `mob_models/mobs.rs`) — на тех же
   местах. Существующее поведение (`Animal`, `Hostile`) подхватывается само: появление,
   ИИ, кормление; животному — ещё биомы в `animals_of` и земля в `grazes_on`. Новое
   поведение — вариант `Behavior` и его ветка в `think` и `try_spawn`.
@@ -333,5 +341,8 @@ contact, diving, fireproof }) -> урон`: усталость (покой/хо�
   высыхание без воды, холод замедляет, стеклянная крыша ускоряет
   (`cold_slows_wheat_and_a_glass_roof_speeds_it_up`), оставленное поле созревает к возвращению
   (`left_field_catches_up_when_the_player_returns`).
+- `mob_models/mod.rs`: погибший опрокидывается (`dead_mob_falls_on_its_side`), голова
+  пасётся только на месте (`idle_heads_graze_only_when_standing`), в ригах родитель раньше
+  ребёнка и коробки на существующих костях (`rigs_are_ordered`).
 - `sleep.rs`: две половины находятся по любой, у каждой половины свой блок, место и пол для
   кровати, выход рядом или на кровать, монстры рядом, засыпание после затемнения.
