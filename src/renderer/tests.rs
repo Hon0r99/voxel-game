@@ -1,5 +1,8 @@
 use super::*;
-use crate::world::lod;
+use crate::world::{
+    generation::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL},
+    lod,
+};
 
 #[test]
 fn water_layer_in_shader_matches_texture_table() {
@@ -130,6 +133,8 @@ fn shadow_constants_in_shader_match_cascades() {
     assert!(SHADER.contains(&count), "{count}");
     assert!(SHADER.contains(&size), "{size}");
     assert!(SHADER.contains(&format!("array<mat4x4<f32>, {CASCADE_COUNT}>")));
+    let blend = format!("smoothstep({:.2}, 1.0, point.w)", shadows::CASCADE_BLEND_START);
+    assert!(SHADER.contains(&blend), "{blend}");
 }
 
 /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
@@ -430,6 +435,11 @@ fn occlusion_culling_keeps_the_image() {
     for (index, &(eye, target)) in views.iter().enumerate() {
         let camera = Camera::looking_at(eye, target);
         renderer.hzb.force(Some(false));
+        // Дальние каскады теней после переезда камеры перерисовываются по одному за кадр:
+        // сравниваются кадры, когда они уже на месте.
+        for _ in 0..3 {
+            renderer.render_to_pixels(&camera);
+        }
         let plain = renderer.render_to_pixels(&camera);
         renderer.hzb.force(Some(true));
         let culled = renderer.render_to_pixels(&camera);
@@ -463,8 +473,11 @@ pub(super) fn load_preview_lod(
 ) -> Vec<LodTile> {
     let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
     renderer.set_lod_clip(middle, edge, blend);
-    let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
-    let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, rings)
+    // Как `State::apply_lod`: с дальним каскадом теней — и плитки под чанками.
+    let shadow_tiles = renderer.quality.shadow_tiles();
+    renderer.set_shadow_tiles(shadow_tiles);
+    let reach = crate::streaming::LodReach::new(edge, blend, shadow_tiles);
+    let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, reach, rings)
         .into_iter()
         .filter(|tile| (tile.level as usize) < levels)
         .collect();
@@ -984,7 +997,15 @@ fn world_preview() {
     // Мобы перед камерой: проверка моделей.
     use crate::simulation::mobs::{Mob, MobKind};
     let mut boxes = Vec::new();
-    for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+    for (index, kind) in [
+        MobKind::Pig,
+        MobKind::Sheep,
+        MobKind::Cow,
+        MobKind::Zombie,
+        MobKind::Deer,
+        MobKind::Goat,
+        MobKind::Duck,
+    ]
         .into_iter()
         .enumerate()
     {
@@ -1170,13 +1191,17 @@ fn world_preview() {
     renderer.set_items(Vec::new(), Vec::new());
     renderer.set_models(Vec::new());
 
-    // Пятый кадр: открытый экран карты мира поверх игры.
+    // Пятый кадр: открытый экран карты мира поверх игры; разведана полоса пути.
     let view = crate::world::map::MapView {
         center: glam::IVec2::new(8, 8),
         scale: 4,
         size: MAP_SIZE,
     };
-    renderer.set_map_image(&crate::world::map::render(&generator, view));
+    let mut fog = crate::world::map::Exploration::default();
+    for step in 0..12 {
+        fog.reveal(step as f32 * 60.0 - 300.0, step as f32 * 25.0 - 150.0, 150.0);
+    }
+    renderer.set_map_image(&crate::world::map::render(&generator, view, Some(&fog)));
     let mut ui = renderer.ui_begin();
     renderer.set_map_rect(Some(crate::hud::map_rect(ui.size())));
     crate::hud::draw_preview(&mut ui, 5);

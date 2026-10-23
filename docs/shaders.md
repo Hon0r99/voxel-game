@@ -49,7 +49,7 @@
 
 Добавляя поле: дописать в конец `FrameUniform` (с выравниванием WGSL — `vec4`/`mat4`
 удобнее всего), в `struct Frame` тех шейдеров, которым оно нужно (и всех полей до него), и
-заполнить в `encode_frame`. `min_binding_size` раскладки равен размеру `FrameUniform`.
+заполнить в `prepare_frame` (`frame.rs`). `min_binding_size` раскладки равен размеру `FrameUniform`.
 
 Свои uniform-структуры, которые должны совпадать с Rust: `Sky` ↔ `SkyUniform` (sky.rs),
 `Shafts` (shafts.rs), `Settings` (post.rs), `Screen` (ui.rs).

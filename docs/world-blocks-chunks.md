@@ -22,9 +22,10 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 188]`. Константы `BlockId::STONE` и т. д.
-  **Новые блоки — только в конец таблицы** (ID сохраняются на диске); `from_raw` проверяет
-  границу при чтении.
+- `BlockId(pub u16)` — индекс в `static BLOCKS: [BlockDef; 196]`. Константы `BlockId::STONE` и т. д.
+  На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
+  свойствами, [storage.md](storage.md#ключи-блоков-и-предметов-registryrs)): порядок таблицы
+  можно менять, константы не переименовываются. `from_raw` проверяет границу (сеть).
 - `BlockDef`: `shape`, `name` (русское, для F3/интерфейса), `opaque` (закрывает грани соседей),
   `solid` (коллизии), `targetable` (прицел), `light_filter` (ослабление света сверх 1 за шаг;
   ≥ 15 — непроницаем), `light_emission` (0–15), `layer` (`Opaque`/`Translucent`),
@@ -79,9 +80,10 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | пашня | `FARMLAND` | `Wet` | 91, 92 |
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
+| черничный куст | `BERRY_BUSH` | `Stage` (0 — зелёный, 1 — с ягодами, `BERRY_BUSH_RIPE`) | 191, 192 |
 | листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
 
-Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
+Новое семейство: ID в `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и
 тип `State`. Тест `families_round_trip_and_match_shapes` проверяет число состояний, обратимость
 `with` и совпадение со свойствами формы (`BlockShape::Door { .. }` и т. п.).
@@ -100,7 +102,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | `replaceable: bool` | `.replaceable()` | Установка вытесняет: воздух, высокая и низкая трава, папоротник, сухой куст, тонкий снег, вода, лава | `gameplay::placement`, кровать, дверь, лестница |
 | `contact: Option<Contact>` | `.contact(damage, interval, fire)` | Урон касанием: лава 4 за 0.5 с, горящий костёр 1 за 1 с (огонь — жарит добычу мобов), кактус 1 за 0.5 с (вплотную) | `body_contact` → `Vitals`, мобы |
 | `spread: Option<Spread>` | `.spreads_on_dirt()` | Покров: разрастается на `onto` при свете, гибнет в `decays_to` под непрозрачным или водой (трава, сухая трава) | `simulation::random_ticks` |
-| `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6) | физика игрока |
+| `friction`, `walk_speed: f32` | `.surface(friction, walk_speed)` | Поверхность под ногами: множитель разгона и торможения (лёд, плотный лёд — `ICE_FRICTION` = 0.125, скользят) и скорости ходьбы (ил — 0.6; дорога — гравий, булыжник, замшелый булыжник, полублоки гравия и булыжника, тропа `DIRT_PATH` — `ROAD_SPEED` = 1.3) | физика игрока |
 | `falls: bool` | `.falls()` | Сыпучий: без опоры падает (песок, красный песок, гравий) | `simulation::falling` |
 | `liquid: Option<&LiquidDef>` | шаблоны `water`, `lava` | Жидкость: в ней плавают, она растекается | `is_water`, `is_lava`, `World::liquid_at`, физика |
 
@@ -250,10 +252,10 @@ pub struct World {
 
 ## Как сделать
 
-- **Новый блок**: строка в конец `BLOCKS` (размер массива +1) со свойствами
-  (`.of(материал, добыча)`, при нужде `.drops`, `.replaceable`, `.contact`), константа
-  `BlockId::X = Self(N)`, текстуры (возможно новые `TextureId`), предмет в `items.rs` (в конец
-  `ITEMS`). Забытое свойство ловит тест `every_visible_block_has_sound_mining_and_loot`. Светящийся — 
+- **Новый блок**: строка в `BLOCKS` (размер массива +1; в конец — не сдвигать константы) со
+  свойствами (`.of(материал, добыча)`, при нужде `.drops`, `.replaceable`, `.contact`),
+  константа `X = N` в `named_ids!` (имя — ключ в сохранениях), текстуры (возможно новые
+  `TextureId`), предмет в `items.rs`. Забытое свойство ловит тест `every_visible_block_has_sound_mining_and_loot`. Светящийся — 
   `light_emission`; светящаяся текстура — `EMISSIVE_TEXTURES` в renderer/mod.rs.
 - **Новая форма**: вариант `BlockShape`, ветки в `shape::cuboids`/`covers`, мешинг
   (`build_chunk_mesh` — какой цикл её строит), коллизии и прицел работают через `shape`.

@@ -17,7 +17,10 @@ use rodio::{
     buffer::SamplesBuffer,
 };
 
-use crate::world::{block::Material, noise::SplitMix64};
+use crate::{
+    sound::Sound,
+    world::{block::Material, noise::SplitMix64},
+};
 
 const SAMPLE_RATE: u32 = 44_100;
 /// Сколько вариантов каждого синтезированного звука: повторы одного семпла режут слух.
@@ -83,35 +86,6 @@ impl Material {
             Self::Wool => "player.step.wool",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Sound {
-    Step(Material),
-    Break(Material),
-    Place(Material),
-    /// Удар по блоку во время добычи.
-    Hit(Material),
-    Splash,
-    Pickup,
-    /// Удар по мобу или по игроку.
-    Hurt,
-    /// Сильный удар: урон от падения.
-    HurtHeavy,
-    /// Прыжок и приземление звучат шагом по материалу под ногами, приземление — громче.
-    Jump(Material),
-    Land(Material),
-    /// Предмет выброшен.
-    Throw,
-    Eat,
-    /// Кнопка интерфейса.
-    Click,
-    InventoryOpen,
-    InventoryClose,
-    /// Выбор слота панели быстрого доступа.
-    SlotSwitch,
-    /// Инструмент сломался от износа.
-    ToolBreak,
 }
 
 /// Параметры синтеза одного звука.

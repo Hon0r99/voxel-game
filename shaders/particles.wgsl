@@ -84,7 +84,13 @@ fn vs_main(@builtin(vertex_index) index: u32, particle: ParticleInput) -> Vertex
         right = vec3<f32>(1.0, 0.0, 0.0);
     }
     right = normalize(right);
-    let up = cross(to_camera, right);
+    var up = cross(to_camera, right);
+    // След лежит на земле носком по направлению шага (`uv.z` — угол, как yaw камеры).
+    if particle.layer.x == 0xffffffffu && particle.layer.w == SHAPE_PRINT {
+        let yaw = particle.uv.z;
+        up = vec3<f32>(sin(yaw), 0.0, -cos(yaw));
+        right = vec3<f32>(cos(yaw), 0.0, sin(yaw));
+    }
     let world_position = center + (right * corner.x + up * corner.y) * particle.center.w;
 
     var output: VertexOutput;
@@ -151,6 +157,7 @@ fn fs_solid(input: VertexOutput) -> @location(0) vec4<f32> {
 const SHAPE_BLOB: u32 = 0u;
 const SHAPE_HEART: u32 = 1u;
 const SHAPE_RING: u32 = 2u;
+const SHAPE_PRINT: u32 = 3u;
 
 // Сердечко 7×7, строки сверху вниз, бит x — столбец.
 var<private> HEART: array<u32, 7> = array<u32, 7>(
@@ -185,6 +192,10 @@ fn fs_pixel(input: VertexOutput) -> @location(0) vec4<f32> {
         let edge = cell.x == 0u || cell.y == 0u || cell.x == last || cell.y == last;
         let corner = (cell.x == 0u || cell.x == last) && (cell.y == 0u || cell.y == last);
         keep = edge && !corner;
+    } else if shape == SHAPE_PRINT {
+        // След: вытянутый овал вдоль шага, у каждого свой неровный край.
+        let foot = offset / vec2<f32>(0.5, 0.95);
+        keep = dot(foot, foot) < 1.0 + 0.25 * (cell_hash(cell, seed) - 0.5);
     } else if cells > 2u {
         // Неровный круг: край клеток у каждой частицы свой.
         keep = length(offset) < 0.95 + 0.3 * (cell_hash(cell, seed) - 0.5);

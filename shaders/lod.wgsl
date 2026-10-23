@@ -148,9 +148,14 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return output;
 }
 
-// Проход теней: только глубина из положения светила.
+// Проход теней: только глубина из положения светила. Вода тени не отбрасывает (вблизи она
+// полупрозрачна и в карты не попадает, иначе затенила бы дно): её треугольники вырождаются в
+// точку и не дают пикселей.
 @vertex
 fn vs_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
+    if (input.data & 0xffu) == WATER_LAYER {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     return frame.shadow_view_proj * vec4<f32>(input.position, 1.0);
 }
 

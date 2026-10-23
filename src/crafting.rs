@@ -61,6 +61,8 @@ fn recipes() -> &'static [Recipe] {
         use Ingredient::{AnyLog, Item};
         let planks = Item(ItemId::PLANKS);
         let stick = Item(ItemId::STICK);
+        let glass = Item(ItemId::GLASS);
+        let obsidian = Item(ItemId::OBSIDIAN);
 
         let mut recipes = vec![
             shapeless(&[AnyLog], ItemId::PLANKS, 4),
@@ -71,6 +73,62 @@ fn recipes() -> &'static [Recipe] {
                 &[('C', Item(ItemId::COAL)), ('S', stick)],
                 ItemId::TORCH,
                 4,
+            ),
+            // Снаряжение, открывающее новые места: водолазный шлем (железо и стекло),
+            // обсидиановые сапоги, планер (кожаное крыло на палках).
+            shaped(
+                &["III", "IGI"],
+                &[('I', Item(ItemId::IRON_INGOT)), ('G', glass)],
+                ItemId::DIVING_HELMET,
+                1,
+            ),
+            shaped(
+                &["O O", "O O"],
+                &[('O', obsidian)],
+                ItemId::OBSIDIAN_BOOTS,
+                1,
+            ),
+            shaped(
+                &["LLL", "S S"],
+                &[('L', Item(ItemId::LEATHER)), ('S', stick)],
+                ItemId::GLIDER,
+                1,
+            ),
+            // Спальник для походов: шерсть на коже.
+            shaped(
+                &["WW", "LL"],
+                &[('W', Item(ItemId::WOOL)), ('L', Item(ItemId::LEATHER))],
+                ItemId::BEDROLL,
+                1,
+            ),
+            // Смола тайги — факелы без угля.
+            shaped(
+                &["R", "S"],
+                &[('R', Item(ItemId::RESIN)), ('S', stick)],
+                ItemId::TORCH,
+                4,
+            ),
+            // Светящиеся метки для шахт: смола или костная мука с углём.
+            shapeless(&[Item(ItemId::RESIN), Item(ItemId::COAL)], ItemId::GLOW_MARK, 4),
+            shapeless(&[Item(ItemId::BONE_MEAL), Item(ItemId::COAL)], ItemId::GLOW_MARK, 2),
+            // Глина болот и рек: комки — обратно в блок, обожжённые — кирпичи.
+            shaped(&["CC", "CC"], &[('C', Item(ItemId::CLAY_BALL))], ItemId::CLAY, 1),
+            shaped(&["BB", "BB"], &[('B', Item(ItemId::BRICK))], ItemId::BRICKS, 1),
+            // Кости: мука для роста, блок из муки и обратно.
+            shapeless(&[Item(ItemId::BONE)], ItemId::BONE_MEAL, 3),
+            shaped(
+                &["MMM", "MMM", "MMM"],
+                &[('M', Item(ItemId::BONE_MEAL))],
+                ItemId::BONE_BLOCK,
+                1,
+            ),
+            shapeless(&[Item(ItemId::BONE_BLOCK)], ItemId::BONE_MEAL, 9),
+            // Черника тайги: пирог сытнее хлеба.
+            shaped(
+                &["BBB", "WWW"],
+                &[('B', Item(ItemId::BLUEBERRIES)), ('W', Item(ItemId::WHEAT))],
+                ItemId::BERRY_PIE,
+                1,
             ),
             shaped(&["PPP", "P P", "PPP"], &[('P', planks)], ItemId::CHEST, 1),
             shaped(
@@ -131,6 +189,7 @@ fn recipes() -> &'static [Recipe] {
             (ItemId::PLANKS, ItemId::PLANKS_SLAB),
             (ItemId::SANDSTONE, ItemId::SANDSTONE_SLAB),
             (ItemId::SNOW, ItemId::SNOW_SLAB),
+            (ItemId::BRICKS, ItemId::BRICK_SLAB),
         ] {
             recipes.push(shaped(&["MMM"], &[('M', Item(block))], slab, 6));
         }
@@ -171,6 +230,28 @@ fn recipes() -> &'static [Recipe] {
 }
 
 /// Результат крафта для квадратной сетки `side × side` (построчно).
+/// Ремонт в мастерской даёт сверх суммы прочностей такую долю полной прочности.
+pub const REPAIR_BONUS: f32 = 0.1;
+
+/// Ремонт в мастерской: в сетке ровно два одинаковых предмета с прочностью (инструменты,
+/// броня), хотя бы один изношен, — один предмет с их общей прочностью плюс `REPAIR_BONUS`.
+pub fn repair(grid: &[Option<ItemStack>]) -> Option<ItemStack> {
+    let mut filled = grid.iter().flatten();
+    let (a, b) = (filled.next()?, filled.next()?);
+    if filled.next().is_some() || a.item != b.item || a.count != 1 || b.count != 1 {
+        return None;
+    }
+    let max = a.item.def().durability()?;
+    if a.wear == 0 && b.wear == 0 {
+        return None;
+    }
+    let left = u32::from(max - a.wear.min(max)) + u32::from(max - b.wear.min(max))
+        + (f32::from(max) * REPAIR_BONUS) as u32;
+    let mut repaired = ItemStack::new(a.item, 1);
+    repaired.wear = max - left.min(u32::from(max)) as u16;
+    Some(repaired)
+}
+
 pub fn craft(grid: &[Option<ItemId>], side: usize) -> Option<ItemStack> {
     debug_assert_eq!(grid.len(), side * side);
     let filled: Vec<(usize, usize, ItemId)> = (0..side * side)
@@ -261,6 +342,134 @@ mod tests {
     const S: Option<ItemId> = Some(ItemId::STICK);
     const C: Option<ItemId> = Some(ItemId::COBBLESTONE);
     const N: Option<ItemId> = None;
+
+    #[test]
+    fn workshop_repairs_two_worn_tools_with_a_bonus() {
+        let pickaxe = ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron);
+        let max = pickaxe.def().durability().unwrap();
+        let worn = |wear: u16| {
+            let mut stack = ItemStack::new(pickaxe, 1);
+            stack.wear = wear;
+            Some(stack)
+        };
+        let mut grid = [None; 9];
+        grid[0] = worn(200);
+        grid[7] = worn(150);
+        let repaired = repair(&grid).unwrap();
+        let expected = (max - 200) + (max - 150) + (f32::from(max) * REPAIR_BONUS) as u16;
+        assert_eq!(repaired.wear, max - expected);
+        // Почти новые — не больше полной прочности.
+        grid[0] = worn(5);
+        grid[7] = worn(0);
+        assert_eq!(repair(&grid).unwrap().wear, 0);
+        // Оба новые, разные предметы, третий предмет — не ремонт.
+        grid[0] = worn(0);
+        assert_eq!(repair(&grid), None);
+        grid[0] = Some(ItemStack::new(ItemId::tool(ToolKind::Axe, ToolTier::Iron), 1));
+        assert_eq!(repair(&grid), None);
+        grid[0] = worn(10);
+        grid[4] = Some(ItemStack::new(ItemId::STICK, 1));
+        assert_eq!(repair(&grid), None);
+    }
+
+    #[test]
+    fn gear_for_new_places_is_craftable() {
+        let i = Some(ItemId::IRON_INGOT);
+        let g = Some(ItemId::GLASS);
+        let o = Some(ItemId::OBSIDIAN);
+        let l = Some(ItemId::LEATHER);
+        assert_eq!(
+            grid3([i, i, i, i, g, i, N, N, N]).map(|s| s.item),
+            Some(ItemId::DIVING_HELMET)
+        );
+        assert_eq!(
+            grid3([o, N, o, o, N, o, N, N, N]).map(|s| s.item),
+            Some(ItemId::OBSIDIAN_BOOTS)
+        );
+        assert_eq!(
+            grid3([l, l, l, S, N, S, N, N, N]).map(|s| s.item),
+            Some(ItemId::GLIDER)
+        );
+        assert_eq!(
+            ItemId::DIVING_HELMET.def().kind,
+            crate::items::ItemKind::Armor(ArmorSlot::Head, ArmorTier::Iron)
+        );
+    }
+
+    #[test]
+    fn taiga_resin_makes_torches_burns_and_venison_cooks() {
+        assert_eq!(
+            grid3([N, Some(ItemId::RESIN), N, N, S, N, N, N, N]),
+            Some(ItemStack::new(ItemId::TORCH, 4))
+        );
+        assert!(crate::containers::fuel_time(ItemId::RESIN).is_some());
+        assert_eq!(
+            crate::containers::smelting_result(ItemId::RAW_VENISON),
+            Some(ItemId::COOKED_VENISON)
+        );
+        // Смолу роняет ствол сгенерированной ели, а не бревно игрока.
+        let resin = |block: crate::world::block::BlockId| {
+            (0..64u64).any(|roll| {
+                crate::items::block_loot(block, roll.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                    .any(|(item, _)| item == ItemId::RESIN)
+            })
+        };
+        assert!(resin(crate::world::block::BlockId::SPRUCE_TRUNK));
+        assert!(!resin(crate::world::block::BlockId::SPRUCE_LOG));
+    }
+
+    #[test]
+    fn clay_bones_and_berries_have_several_uses() {
+        use crate::containers::smelting_result;
+        let clay = Some(ItemId::CLAY_BALL);
+        // Глина роняет комки; комок обжигается в кирпич, четыре кирпича — блок.
+        let loot: Vec<_> = crate::items::block_loot(crate::world::block::BlockId::CLAY, 0).collect();
+        assert_eq!(loot, vec![(ItemId::CLAY_BALL, 4)]);
+        assert_eq!(grid3([clay, clay, N, clay, clay, N, N, N, N]), Some(ItemStack::new(ItemId::CLAY, 1)));
+        assert_eq!(smelting_result(ItemId::CLAY_BALL), Some(ItemId::BRICK));
+        let brick = Some(ItemId::BRICK);
+        assert_eq!(
+            grid3([brick, brick, N, brick, brick, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BRICKS, 1))
+        );
+        let bricks = Some(ItemId::BRICKS);
+        assert_eq!(
+            grid3([bricks, bricks, bricks, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BRICK_SLAB, 6))
+        );
+        // Кость — мука, мука — блок и обратно.
+        assert_eq!(
+            grid3([Some(ItemId::BONE), N, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BONE_MEAL, 3))
+        );
+        assert_eq!(
+            grid3([Some(ItemId::BONE_MEAL); 9]),
+            Some(ItemStack::new(ItemId::BONE_BLOCK, 1))
+        );
+        assert_eq!(
+            grid3([Some(ItemId::BONE_BLOCK), N, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::BONE_MEAL, 9))
+        );
+        // Светящиеся метки: смола или мука с углём; метка светит, но слабее факела.
+        let coal = Some(ItemId::COAL);
+        assert_eq!(
+            grid3([Some(ItemId::RESIN), coal, N, N, N, N, N, N, N]),
+            Some(ItemStack::new(ItemId::GLOW_MARK, 4))
+        );
+        assert_eq!(
+            grid3([N, N, N, coal, Some(ItemId::BONE_MEAL), N, N, N, N]),
+            Some(ItemStack::new(ItemId::GLOW_MARK, 2))
+        );
+        let mark = crate::world::block::BlockId::GLOW_MARK.def();
+        assert!(mark.light_emission > 0 && mark.light_emission < 14);
+        // Черника — еда и пирог.
+        let berry = Some(ItemId::BLUEBERRIES);
+        let wheat = Some(ItemId::WHEAT);
+        assert_eq!(
+            grid3([berry, berry, berry, wheat, wheat, wheat, N, N, N]),
+            Some(ItemStack::new(ItemId::BERRY_PIE, 1))
+        );
+    }
 
     #[test]
     fn log_becomes_planks_anywhere_in_grid() {

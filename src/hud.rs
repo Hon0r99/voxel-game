@@ -5,9 +5,13 @@
 
 use crate::{
     containers::{CHEST_SLOTS, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT},
-    items::{ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, ItemId, ItemStack},
+    items::{
+        ARMOR_SLOTS, ArmorSlot, HOTBAR_SLOTS, INVENTORY_SLOTS, Inventory, InventoryTarget, ItemId,
+        ItemStack,
+    },
     renderer::{Color, UiBuilder},
     settings::{SettingChange, Settings},
+    simulation::weather::WeatherChange,
 };
 
 const SLOT: f32 = 20.0;
@@ -194,6 +198,22 @@ const SHIELD: [&str; 6] = [
     ".offfo.",
     "..ooo..",
 ];
+const DROP: [&str; 6] = [
+    "..o...",
+    ".ofo..",
+    "ohffo.",
+    "offfo.",
+    "offfo.",
+    ".ooo..",
+];
+const FLAME_ICON: [&str; 6] = [
+    "..o...",
+    ".ofo..",
+    ".offo.",
+    "ohffo.",
+    "offffo",
+    ".oooo.",
+];
 const BUBBLE: [&str; 6] = [
     ".oooo.",
     "ohhffo",
@@ -237,6 +257,9 @@ pub struct HudView<'a> {
     pub vitals: Option<(u8, u8)>,
     /// Пузырьки воздуха (0–10) под водой; `None` — над водой.
     pub air: Option<u8>,
+    /// Тепло и вода, если не полные (холод и жажда в походе).
+    pub warmth: Option<u8>,
+    pub water: Option<u8>,
     /// Непрозрачность красной вспышки после урона.
     pub damage_flash: f32,
     /// Затемнение экрана во сне и после пробуждения (0–1).
@@ -300,6 +323,36 @@ pub struct MapHud<'a> {
     pub building: bool,
     /// Описание точки под курсором.
     pub hover: Option<&'a str>,
+    /// Творческий режим: клик — телепорт.
+    pub creative: bool,
+    /// Метки в пикселях картинки карты (`0..MAP_SIZE`).
+    pub marks: &'a [(f32, f32, MapMark)],
+    /// Подписи флажков там же; набираемая — с курсором.
+    pub labels: &'a [MapLabel],
+}
+
+/// Подпись флажка на карте: точка флажка в пикселях картинки, текст, набирается ли.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapLabel {
+    pub px: f32,
+    pub py: f32,
+    pub text: String,
+    pub editing: bool,
+}
+
+/// Метка на карте.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMark {
+    /// Кровать — точка возрождения.
+    Bed,
+    /// Где игрок умер последний раз (вещи лежат там).
+    Death,
+    /// Флажок игрока.
+    Flag,
+    /// Костёр — стоянка.
+    Camp,
+    /// Стоянка спальника.
+    Bedroll,
 }
 
 /// Квадрат картинки карты: по центру экрана, с местом под заголовок и подсказки.
@@ -362,11 +415,82 @@ fn draw_map(ui: &mut UiBuilder, size: (f32, f32), map: MapHud) {
             INK_RED,
         );
     }
+    // Метки: кровать — синий квадрат, смерть — крест.
+    let picture = crate::renderer::MAP_SIZE as f32;
+    for &(px, py, mark) in map.marks {
+        let mx = (x + px / picture * w).floor();
+        let my = (y + py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        match mark {
+            MapMark::Bed => {
+                ui.rect(mx - 3.0, my - 3.0, 7.0, 7.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx - 2.0, my - 2.0, 5.0, 5.0, [0.3, 0.55, 1.0, 1.0]);
+            }
+            MapMark::Flag => {
+                // Древко и красное полотнище, низ древка — точка метки.
+                ui.rect(mx - 1.0, my - 8.0, 3.0, 10.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx, my - 7.0, 1.0, 8.0, [0.9, 0.85, 0.75, 1.0]);
+                ui.rect(mx + 1.0, my - 8.0, 6.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx + 1.0, my - 7.0, 5.0, 3.0, [0.9, 0.2, 0.15, 1.0]);
+            }
+            MapMark::Camp => {
+                // Огонёк: оранжевый треугольник в тёмной обводке.
+                for row in 0..4 {
+                    let r = row as f32;
+                    ui.rect(mx - r - 1.0, my - 3.0 + r, 2.0 * r + 3.0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+                    ui.rect(mx - r, my - 3.0 + r, 2.0 * r + 1.0, 1.0, [1.0, 0.6, 0.15, 1.0]);
+                }
+                ui.rect(mx - 4.0, my + 1.0, 9.0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+            }
+            MapMark::Bedroll => {
+                ui.rect(mx - 3.0, my - 2.0, 7.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
+                ui.rect(mx - 2.0, my - 1.0, 5.0, 3.0, [0.3, 0.6, 0.25, 1.0]);
+            }
+            MapMark::Death => {
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d - 1.0, my + d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                    ui.rect(mx + d - 1.0, my - d - 1.0, 3.0, 3.0, [0.0, 0.0, 0.0, 1.0]);
+                }
+                for d in -2..=2 {
+                    let d = d as f32;
+                    ui.rect(mx + d, my + d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                    ui.rect(mx + d, my - d, 1.0, 1.0, [0.95, 0.85, 0.8, 1.0]);
+                }
+            }
+        }
+    }
+    // Подписи флажков — справа от полотнища, на тёмной плашке; набираемая — жёлтая с курсором.
+    for label in map.labels {
+        let mx = (x + label.px / picture * w).floor();
+        let my = (y + label.py / picture * h).floor();
+        if mx < x || my < y || mx >= x + w || my >= y + h {
+            continue;
+        }
+        let text = if label.editing {
+            format!("{}_", label.text)
+        } else {
+            label.text.clone()
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let (tx, ty) = (mx + 9.0, my - 10.0);
+        let width = UiBuilder::text_width(&text);
+        ui.rect(tx - 2.0, ty - 1.0, width + 4.0, UiBuilder::LINE_HEIGHT + 2.0, [0.0, 0.0, 0.0, 0.6]);
+        ui.text(tx, ty, &text, if label.editing { YELLOW } else { WHITE });
+    }
     // Игрок — в центре карты.
     let (cx, cy) = ((x + w / 2.0).floor(), (y + h / 2.0).floor());
     ui.rect(cx - 2.0, cy - 2.0, 5.0, 5.0, [0.0, 0.0, 0.0, 1.0]);
     ui.rect(cx - 1.0, cy - 1.0, 3.0, 3.0, [1.0, 0.2, 0.2, 1.0]);
-    let hint = "Колесо - масштаб  Клик - телепорт  P - сохранить PNG  M - закрыть";
+    let hint = if map.creative {
+        "Колесо - масштаб  Клик - телепорт  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
+    } else {
+        "Колесо - масштаб  ПКМ - флажок  Enter - подпись  P - PNG  M - закрыть"
+    };
     let lines = [Some(hint), map.hover];
     let width = lines
         .iter()
@@ -396,25 +520,6 @@ pub struct CraftingView {
     pub output: Option<ItemStack>,
 }
 
-/// На что указывает курсор в окне инвентаря.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum InventoryTarget {
-    Slot(usize),
-    /// Предмет из палитры творческого режима.
-    Palette(ItemId),
-    /// Клетка сетки крафта.
-    CraftGrid(usize),
-    /// Слот результата крафта.
-    CraftOutput,
-    /// Слот сундука или печи.
-    Container(usize),
-    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
-    Armor(usize),
-    /// Внутри окна, но не на слоте.
-    Panel,
-    Outside,
-}
-
 /// Страница меню паузы.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PausePage {
@@ -437,23 +542,6 @@ pub enum PauseAction {
     ToMenu,
     /// Пустить друзей: встроенный сервер начинает принимать подключения по сети.
     OpenToNetwork,
-}
-
-/// Изменение погоды из меню паузы творческого режима.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum WeatherChange {
-    /// Предыдущая (−1) или следующая (+1) погода.
-    Sky(i32),
-    /// Сила дождя на шаг.
-    Strength(i32),
-    /// Время до смены погоды на минуту.
-    Duration(i32),
-    /// Запретить или разрешить смену погоды.
-    ToggleLock,
-    /// Осадки: по биому, дождь, снег, без осадков.
-    Precipitation(i32),
-    /// Молния рядом с игроком.
-    Strike,
 }
 
 /// Погода для меню паузы творческого режима.
@@ -502,8 +590,18 @@ pub fn draw(ui: &mut UiBuilder, view: &HudView) {
     if let Some(vitals) = view.vitals.filter(|_| bars) {
         draw_vitals(ui, size, vitals);
         draw_defense(ui, size, view.inventory.defense());
-        if let Some(air) = view.air {
-            draw_air(ui, size, air);
+        // Над сытостью — неполные запасы снизу вверх: воздух, вода, тепло.
+        let needs: [(Option<u8>, &[&str], Color); 3] = [
+            (view.air, &BUBBLE, [0.45, 0.68, 0.95, 1.0]),
+            (view.water, &DROP, [0.2, 0.42, 0.9, 1.0]),
+            (view.warmth, &FLAME_ICON, [0.95, 0.58, 0.18, 1.0]),
+        ];
+        let mut row = 0;
+        for (value, mask, color) in needs {
+            if let Some(value) = value {
+                draw_need(ui, size, row, value, mask, color);
+                row += 1;
+            }
         }
     }
     // На экране карты хотбар не нужен и мешал бы подписям.
@@ -663,10 +761,15 @@ fn draw_hotbar(ui: &mut UiBuilder, size: (f32, f32), view: &HudView) {
     {
         let width = UiBuilder::text_width(name);
         let x = ((size.0 - width) / 2.0).floor();
+        // Рядов значков над хотбаром: слева сердца и броня, справа сытость и запасы.
         let bars = match view.vitals {
             None => 0.0,
-            Some(_) if view.inventory.defense() > 0 || view.air.is_some() => 18.0,
-            Some(_) => 9.0,
+            Some(_) => {
+                let left = 1 + usize::from(view.inventory.defense() > 0);
+                let needs = [view.air, view.water, view.warmth];
+                let right = 1 + needs.iter().flatten().count();
+                left.max(right) as f32 * 9.0
+            }
         };
         let y = selected.y - 17.0 - bars;
         // Ярлычок из бумаги с названием предмета.
@@ -707,13 +810,14 @@ fn draw_defense(ui: &mut UiBuilder, size: (f32, f32), defense: u8) {
     }
 }
 
-/// Пузырьки воздуха над полосой сытости.
-fn draw_air(ui: &mut UiBuilder, size: (f32, f32), air: u8) {
+/// Запас над полосой сытости (`row` — ряд снизу): по значку на единицу, пустые — тёмные,
+/// чтобы было видно, сколько осталось.
+fn draw_need(ui: &mut UiBuilder, size: (f32, f32), row: usize, value: u8, mask: &[&str], color: Color) {
     let last = hotbar_slot(size, HOTBAR_SLOTS - 1);
-    let y = last.y - 21.0;
-    for index in 0..air.min(10) {
+    let y = last.y - 21.0 - row as f32 * 9.0;
+    for index in 0..10u8 {
         let x = last.x + last.w - 4.0 - index as f32 * 8.0;
-        draw_mask(ui, (x, y), &BUBBLE, |_| Some([0.45, 0.68, 0.95, 1.0]));
+        draw_mask(ui, (x, y), mask, |_| (index < value).then_some(color));
     }
 }
 
@@ -1397,6 +1501,17 @@ pub fn settings_rows<A>(
         ),
         (
             format!(
+                "Тени: {}",
+                ["выкл", "низкие", "средние", "высокие"][settings.shadows.clamp(0, 3) as usize]
+            ),
+            Some((
+                wrap(SettingChange::Shadows(-1)),
+                wrap(SettingChange::Shadows(1)),
+            )),
+            None,
+        ),
+        (
+            format!(
                 "Облака: {}",
                 if settings.volumetric_clouds {
                     "объёмные"
@@ -1720,6 +1835,20 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         7 => (Screen::Paused, false, (size.0 / 2.0 - 100.0, size.1 / 2.0)),
         _ => (Screen::Playing, false, (0.0, 0.0)),
     };
+    let labels = [
+        MapLabel {
+            px: 330.0,
+            py: 260.0,
+            text: "Шахта у озера".into(),
+            editing: false,
+        },
+        MapLabel {
+            px: 360.0,
+            py: 300.0,
+            text: "Дом".into(),
+            editing: true,
+        },
+    ];
     let view = HudView {
         screen,
         creative,
@@ -1731,12 +1860,23 @@ pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
         selection_label: 1.0,
         notice: None,
         map: (variant == 5).then_some(MapHud {
+            creative: true,
+            marks: &[
+                (300.0, 200.0, MapMark::Bed),
+                (200.0, 300.0, MapMark::Death),
+                (330.0, 260.0, MapMark::Flag),
+                (240.0, 220.0, MapMark::Camp),
+                (280.0, 300.0, MapMark::Bedroll),
+            ],
+            labels: &labels,
             scale: 4,
             building: false,
             hover: Some("120 -64  биом Forest высота 70.5  конт. 0.31  темп. 0.10  влаж. 0.22"),
         }),
         vitals: (!creative).then_some((17, 12)),
         air: (variant == 3).then_some(6),
+        warmth: (variant == 3).then_some(3),
+        water: (variant == 3).then_some(7),
         damage_flash: 0.0,
         sleep_fade: 0.0,
         weather: (variant == 6).then_some(WeatherHud {
