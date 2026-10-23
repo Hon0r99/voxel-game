@@ -64,7 +64,7 @@ fn smoothstep(start: f32, end: f32, x: f32) -> f32 {
 }
 
 /// Горбик: 0 вне `[start, end]`, 1 в середине.
-fn bump(x: f32, start: f32, end: f32) -> f32 {
+pub fn bump(x: f32, start: f32, end: f32) -> f32 {
     if x <= start || x >= end {
         return 0.0;
     }

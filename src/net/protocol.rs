@@ -2,7 +2,7 @@
 //! каналам как есть, по сети — кадрами `postcard` (см. `encode_frame`). Устройство — в
 //! docs/multiplayer.md.
 
-use glam::{IVec2, IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     gameplay::GameMode,
     items::{ARMOR_SLOTS, ClickButton, Inventory, InventoryTarget, ItemId, ItemStack},
     simulation::{
-        mobs::MobKind,
+        mobs::{MobAction, MobKind},
         weather::{Weather, WeatherChange},
     },
     sound::Sound,
@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -287,6 +287,11 @@ pub struct MobView {
     pub death: f32,
     pub baby: bool,
     pub love: bool,
+    /// Чем занят: клиент показывает панику, преследование, замах.
+    pub action: MobAction,
+    /// Откуда пришёл последний удар (направление от моба по горизонтали; ноль — неизвестно):
+    /// клиент отдёргивает модель прочь.
+    pub hit_from: Vec2,
 }
 
 impl MobView {

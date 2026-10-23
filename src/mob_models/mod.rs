@@ -136,9 +136,11 @@ pub struct Shape {
     lids: f32,
     /// Крылья в стороны.
     wings: f32,
-    /// Правая рука игрока вперёд сверх качания (предмет, замах); покачивание рук зомби.
+    /// Правая рука игрока вперёд сверх качания (предмет, замах); покачивание и замах рук
+    /// зомби.
     arm_raise: f32,
     arm_sway: f32,
+    arm_strike: f32,
 }
 
 impl Shape {
@@ -161,6 +163,7 @@ impl Shape {
         wings: 0.0,
         arm_raise: 0.0,
         arm_sway: 0.0,
+        arm_strike: 0.0,
     };
 }
 
@@ -199,7 +202,7 @@ fn pose(bones: &[rig::Bone], shape: Shape) -> Pose {
             }
             Role::ReachArm(phase) => {
                 transform.rotation.x =
-                    FRAC_PI_2 + swing * phase * 0.15 + shape.arm_sway * phase;
+                    FRAC_PI_2 + swing * phase * 0.15 + shape.arm_sway * phase + shape.arm_strike;
             }
             Role::SwingArm(phase) => transform.rotation.x = swing * phase,
             Role::RightArm => transform.rotation.x = swing * 0.8 + shape.arm_raise,

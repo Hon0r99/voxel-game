@@ -8,12 +8,12 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use glam::Vec3;
 
 use super::{
-    Shape,
-    actions::{Action, Gesture},
-    model,
+    FALL_TIME, Shape,
+    actions::{Action, Gesture, bump},
+    death_fall, model,
     rig::{FRONT_LEFT, Role},
 };
-use crate::{net::protocol::MobView, world::noise::SplitMix64};
+use crate::{net::protocol::MobView, simulation::mobs::MobAction, world::noise::SplitMix64};
 
 /// Самый большой шаг времени пружины: после свёрнутого окна она не «взрывается».
 const MAX_DT: f32 = 0.1;
@@ -61,6 +61,8 @@ const PEACEFUL_LOOK: f32 = 8.0;
 const HOSTILE_LOOK: f32 = 16.0;
 /// Предел поворота шеи, радианы.
 const NECK_LIMIT: f32 = 1.2;
+/// Сколько длится замах руками зомби (`MobAction::Attack`), секунды.
+const STRIKE_TIME: f32 = 0.4;
 
 /// Что аниматор знает о мире вокруг моба.
 #[derive(Clone, Copy, Debug, Default)]
@@ -120,6 +122,10 @@ pub struct MobAnimator {
     action: Option<(Action, f32)>,
     next_look: f32,
     look: f32,
+    /// Чем моб был занят в прошлом кадре, сколько секунд с начала замаха, доля паники.
+    action_seen: MobAction,
+    strike: f32,
+    panic: Spring,
     /// Поза этого кадра.
     shape: Shape,
 }
@@ -171,6 +177,9 @@ impl MobAnimator {
             action: None,
             next_look,
             look: 0.0,
+            action_seen: mob.action,
+            strike: f32::INFINITY,
+            panic: Spring::default(),
             shape: Shape {
                 walk_phase: mob.walk_phase,
                 ..Shape::REST
@@ -219,6 +228,14 @@ impl MobAnimator {
         self.walk_phase = mob.walk_phase;
         let hit = mob.hurt > self.hurt + 0.05 && alive;
         self.hurt = mob.hurt;
+        if mob.action == MobAction::Attack && self.action_seen != MobAction::Attack {
+            self.strike = 0.0;
+        }
+        self.action_seen = mob.action;
+        self.strike += dt;
+        let fleeing = mob.action == MobAction::Flee && alive;
+        self.panic.step(if fleeing { 1.0 } else { 0.0 }, 1.5, 1.0, dt);
+        let panic = self.panic.value.clamp(0.0, 1.0);
 
         let speed = self.velocity.with_y(0.0).length();
         let relative = speed / mob.kind.def().speed;
@@ -361,14 +378,21 @@ impl MobAnimator {
         self.yaw_lag.step(0.0, 1.8, 0.75, dt);
         shape.yaw_lag = self.yaw_lag.value;
         let roll = (-self.yaw_rate * speed * 0.06).clamp(-0.3, 0.3);
-        let pitch = -0.14 * gallop - (self.acceleration * 0.04).clamp(-0.12, 0.12);
-        // 9. Удар: отдёргивание от того, кто ударил (ближайший игрок).
+        let chase = if mob.action == MobAction::Chase { 0.08 } else { 0.0 };
+        let pitch = -0.14 * gallop - chase - (self.acceleration * 0.04).clamp(-0.12, 0.12);
+        // 9. Удар: отдёргивание прочь от того, кто ударил (направление с сервера, иначе —
+        // от ближайшего игрока).
         if hit {
             let forward = Vec3::new(mob.yaw.sin(), 0.0, -mob.yaw.cos());
             let right = Vec3::new(mob.yaw.cos(), 0.0, mob.yaw.sin());
-            let push = around
-                .player
-                .map(|eye| (mob.position - eye).with_y(0.0).normalize_or_zero())
+            let from = Vec3::new(mob.hit_from.x, 0.0, mob.hit_from.y);
+            let push = Some(-from)
+                .filter(|push| *push != Vec3::ZERO)
+                .or_else(|| {
+                    around
+                        .player
+                        .map(|eye| (mob.position - eye).with_y(0.0).normalize_or_zero())
+                })
                 .filter(|push| *push != Vec3::ZERO)
                 .unwrap_or(-forward);
             self.lean_pitch.velocity -= push.dot(forward) * 5.0;
@@ -382,7 +406,9 @@ impl MobAnimator {
         self.lean_roll.step(roll, 2.5, 0.5, dt);
         shape.body_rotation += Vec3::new(self.lean_pitch.value, 0.0, self.lean_roll.value);
 
-        self.head_pitch.step(look_pitch + gesture.head.x, 2.2, 0.6, dt);
+        // В панике бежит с поднятой головой.
+        self.head_pitch
+            .step(look_pitch + gesture.head.x + 0.3 * panic, 2.2, 0.6, dt);
         self.head_yaw.step(look_yaw + gesture.head.y, 1.8, 0.65, dt);
         shape.head_rotation += Vec3::new(
             self.head_pitch.value,
@@ -399,6 +425,12 @@ impl MobAnimator {
             shape.body_rotation.z += 0.05 * (time * 0.8).sin();
             shape.head_rotation.z += 0.12 * (time * 0.5).sin();
             shape.arm_sway = 0.06 * (time * 1.3).sin();
+        }
+        // Замах руками: вверх, затем рывком вниз, корпус подаётся вперёд.
+        if self.strike < STRIKE_TIME && alive {
+            let t = self.strike / STRIKE_TIME;
+            shape.arm_strike = 0.8 * (TAU * t).sin() * (1.0 - t);
+            shape.body_rotation.x -= 0.15 * (PI * t).sin();
         }
 
         // 4. Уши: тянутся за разворотом и прыжком, хлопают, подёргиваются; на бегу прижаты.
@@ -420,7 +452,7 @@ impl MobAnimator {
             .step((-self.yaw_rate * 0.15).clamp(-0.5, 0.5), 4.0, 0.4, dt);
         for (side, ear) in shape.ears.iter_mut().enumerate() {
             *ear = Vec3::new(
-                gesture.ear_pitch - 0.6 * gallop,
+                gesture.ear_pitch - 0.6 * gallop.max(panic),
                 self.ear_sway.value,
                 self.ear_flap[side].value,
             );
@@ -442,7 +474,11 @@ impl MobAnimator {
         };
         self.tail
             .step((-self.yaw_rate * 0.3).clamp(-0.6, 0.6), 3.0, 0.3, dt);
-        shape.tail = Vec3::new(0.5 * gallop + 0.1 * step, self.tail.value + swish, 0.0);
+        shape.tail = Vec3::new(
+            0.5 * gallop.max(panic) + 0.1 * step,
+            self.tail.value + swish,
+            0.0,
+        );
 
         // 8. Прыжок и приземление: в воздухе ноги поджаты, после падения тело приседает.
         let vertical = self.velocity.y;
@@ -472,6 +508,16 @@ impl MobAnimator {
                 .map_or(0.0, |bone| bone.pivot[1]);
             shape.fold = lie;
             shape.body_offset.y -= leg * 0.8 * lie;
+        }
+
+        // Гибель: ноги дрыгаются, пока тело валится на бок, у земли оно подскакивает.
+        if !alive {
+            let kick = 0.6 * (mob.death * 30.0).sin() * (1.0 - mob.death).max(0.0);
+            shape.legs = [kick, -kick, -kick, kick];
+            let fall = death_fall(mob.death);
+            let bounce = 0.08 * bump(mob.death, FALL_TIME, FALL_TIME + 0.25);
+            // Вверх в мире — в осях лежащего тела.
+            shape.body_offset += Vec3::new(fall.sin(), fall.cos(), 0.0) * bounce;
         }
 
         // На воде покачивается на волне.
@@ -591,7 +637,7 @@ pub fn sheet(kind: crate::simulation::mobs::MobKind, baby: bool) -> Vec<(MobView
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::mobs::{Mob, MobKind};
+    use crate::simulation::mobs::{Mob, MobAction, MobKind};
 
     /// Пружина приходит к цели, перехлёст не больше заданного затуханием.
     #[test]
@@ -770,6 +816,71 @@ mod tests {
             peak = peak.max(animator.shape().body_rotation.x);
         }
         assert!(peak > 0.1, "наклон назад {peak}");
+    }
+
+    /// Удар с сервера пришёл справа — тело кренится влево, хотя ближайший игрок спереди.
+    #[test]
+    fn hit_direction_from_server_wins() {
+        let mut mob = Mob::new(MobKind::Pig, Vec3::new(0.0, 70.0, 0.0));
+        mob.yaw = 0.0;
+        let mut animator = MobAnimator::new(&mob.view());
+        let around = Around {
+            player: Some(Vec3::new(0.0, 71.6, -2.0)),
+            ..near()
+        };
+        animator.update(&mob.view(), &around, DT);
+        mob.hurt = 0.5;
+        let mut view = mob.view();
+        view.hit_from = glam::Vec2::X;
+        let mut peak = 0.0f32;
+        for _ in 0..30 {
+            animator.update(&view, &around, DT);
+            peak = peak.max(animator.shape().body_rotation.z);
+        }
+        // Толчок влево (−X): верх тела уходит влево — поворот по Z больше нуля.
+        assert!(peak > 0.1, "крен {peak}");
+    }
+
+    /// Ударивший зомби вскидывает руки и бьёт; панике — голова вверх.
+    #[test]
+    fn zombie_strikes_and_animals_panic_with_head_up() {
+        let mut mob = Mob::new(MobKind::Zombie, Vec3::new(0.0, 70.0, 0.0));
+        let mut view = mob.view();
+        let mut animator = MobAnimator::new(&view);
+        animator.update(&view, &near(), DT);
+        view.action = MobAction::Attack;
+        let (mut up, mut down) = (0.0f32, 0.0f32);
+        for _ in 0..30 {
+            animator.update(&view, &near(), DT);
+            up = up.max(animator.shape().arm_strike);
+            down = down.min(animator.shape().arm_strike);
+        }
+        assert!(up > 0.3 && down < -0.1, "замах {up} {down}");
+
+        mob = Mob::new(MobKind::Sheep, Vec3::new(0.0, 70.0, 0.0));
+        view = mob.view();
+        view.action = MobAction::Flee;
+        let mut animator = MobAnimator::new(&view);
+        for _ in 0..120 {
+            animator.update(&view, &near(), DT);
+        }
+        assert!(animator.shape().head_rotation.x > 0.2);
+    }
+
+    /// Погибший дрыгает ногами, пока валится, и закрывает глаза.
+    #[test]
+    fn dying_mob_kicks_and_closes_eyes() {
+        let mob = Mob::new(MobKind::Pig, Vec3::new(0.0, 70.0, 0.0));
+        let mut view = mob.view();
+        let mut animator = MobAnimator::new(&view);
+        let mut kicked = 0.0f32;
+        for frame in 1..30 {
+            view.death = frame as f32 * DT;
+            animator.update(&view, &near(), DT);
+            kicked = kicked.max(animator.shape().legs[0].abs());
+        }
+        assert!(kicked > 0.3);
+        assert_eq!(animator.shape().lids, 1.0);
     }
 
     /// Корова после долгого покоя ложится: ноги подгибаются, тело ниже.

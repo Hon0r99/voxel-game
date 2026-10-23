@@ -29,6 +29,8 @@ const HURT_TIME: f32 = 0.5;
 /// Сколько секунд погибший моб лежит на боку, прежде чем исчезнуть облачком.
 pub const DEATH_TIME: f32 = 1.0;
 const ATTACK_COOLDOWN: f32 = 1.0;
+/// Сколько секунд после удара враждебного моба клиент видит замах (`MobAction::Attack`).
+const ATTACK_SWING: f32 = 0.4;
 /// Дальше этого расстояния от игрока мобы исчезают.
 const DESPAWN_DISTANCE: f32 = 96.0;
 /// Мирных животных всех видов вместе.
@@ -295,6 +297,19 @@ pub struct SavedMob {
     pub age: f32,
 }
 
+/// Чем занят моб — для анимации у клиента (решает `think`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MobAction {
+    #[default]
+    Idle,
+    /// Убегает в панике.
+    Flee,
+    /// Преследует игрока.
+    Chase,
+    /// Только что ударил.
+    Attack,
+}
+
 #[derive(Clone, Debug)]
 pub struct Mob {
     /// Номер для клиентов сервера; выдаёт `Mobs`.
@@ -317,6 +332,10 @@ pub struct Mob {
     repath: f32,
     idle: f32,
     attack_cooldown: f32,
+    /// Видит цель и идёт к ней (враждебный).
+    chasing: bool,
+    /// Откуда пришёл последний удар: направление от моба по горизонтали.
+    hit_from: Vec2,
     /// Пока больше нуля, свинья убегает.
     panic: f32,
     /// Возраст: меньше нуля — детёныш (столько секунд до взросления).
@@ -347,6 +366,8 @@ impl Mob {
             repath: 0.0,
             idle: 0.0,
             attack_cooldown: 0.0,
+            chasing: false,
+            hit_from: Vec2::ZERO,
             panic: 0.0,
             age: 0.0,
             love: 0.0,
@@ -404,6 +425,21 @@ impl Mob {
             death: self.death,
             baby: self.is_baby(),
             love: self.love > 0.0,
+            action: self.action(),
+            hit_from: self.hit_from,
+        }
+    }
+
+    /// Чем занят: паника важнее замаха, замах — преследования.
+    pub fn action(&self) -> MobAction {
+        if self.panic > 0.0 {
+            MobAction::Flee
+        } else if self.attack_cooldown > ATTACK_COOLDOWN - ATTACK_SWING {
+            MobAction::Attack
+        } else if self.chasing {
+            MobAction::Chase
+        } else {
+            MobAction::Idle
         }
     }
 
@@ -425,6 +461,7 @@ impl Mob {
         self.health -= damage;
         self.hurt = HURT_TIME;
         let away = (self.position - from).with_y(0.0).normalize_or_zero();
+        self.hit_from = -Vec2::new(away.x, away.z);
         self.velocity += away * 6.0 + Vec3::Y * 5.0;
         if self.kind.is_passive() {
             self.panic = 5.0;
@@ -939,6 +976,7 @@ fn think(
             let target = context
                 .target_near(mob.position)
                 .filter(|(_, target)| target.distance(mob.position) < sight);
+            mob.chasing = target.is_some();
             if let Some((player, target)) = target {
                 let distance = target.with_y(0.0).distance(mob.position.with_y(0.0));
                 if distance < reach
@@ -1521,6 +1559,44 @@ mod tests {
         assert!(mobs.list[0].position.distance(player) < 2.0);
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|(index, _, _)| *index == 1));
+    }
+
+    /// Действие в снимке — решение `think`: зомби преследует и бьёт, ударенная свинья
+    /// убегает и знает, откуда пришёл удар.
+    #[test]
+    fn snapshot_action_follows_think() {
+        let world = floor_world();
+        let mut mobs = Mobs::new(1);
+        mobs.spawn_timer = f32::MAX;
+        mobs.list
+            .push(Mob::new(MobKind::Zombie, Vec3::new(-5.5, 11.0, 0.5)));
+        mobs.list.push(Mob::new(MobKind::Pig, Vec3::new(20.5, 11.0, 20.5)));
+        let players = [(Vec3::new(4.5, 11.0, 0.5), true)];
+        let context = MobContext {
+            players: &players,
+            daylight: 0.2,
+            biome: &plains,
+            rain: 0.0,
+        };
+        assert_eq!(mobs.list[0].view().action, MobAction::Idle);
+        mobs.update(&world, 1.0 / 60.0, context);
+        assert_eq!(mobs.list[0].view().action, MobAction::Chase);
+        let mut attacked = false;
+        for _ in 0..(8 * 60) {
+            let hits = mobs.update(&world, 1.0 / 60.0, context).hits;
+            if !hits.is_empty() {
+                attacked = true;
+                assert_eq!(mobs.list[0].view().action, MobAction::Attack);
+            }
+        }
+        assert!(attacked);
+
+        let pig = &mut mobs.list[1];
+        assert_eq!(pig.view().action, MobAction::Idle);
+        assert!(pig.hurt(1.0, pig.position + Vec3::new(2.0, 1.0, 0.0)));
+        let view = pig.view();
+        assert_eq!(view.action, MobAction::Flee);
+        assert!(view.hit_from.distance(Vec2::X) < 1e-4);
     }
 
     #[test]
