@@ -59,6 +59,10 @@ fn terrace(height: f32, step: f32) -> f32 {
     SEA_LEVEL as f32 + (floor + smoothstep(0.75, 1.0, level - floor)) * step
 }
 
+/// Генерировать ли плато-месы (биом `Badlands`). Временно выключено: на их месте —
+/// обычный рельеф и пустыня.
+const MESA_ENABLED: bool = false;
+
 /// Клетка сетки озёр и её возможное озеро.
 const LAKE_CELL: i32 = 320;
 const LAKE_CHANCE: f64 = 0.25;
@@ -263,7 +267,11 @@ impl TerrainGenerator {
     }
 
     /// Насколько точка — в зоне плато-мес (жарко, сухо, глубь суши): 0..1.
+    /// Пока `MESA_ENABLED` выключен — всегда 0: нет ни плато, ни биома `Badlands`.
     pub(super) fn mesa_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
+        if !MESA_ENABLED {
+            return 0.0;
+        }
         let patches = self.plateaus.fbm2(x as f32 / 900.0, z as f32 / 900.0, 2);
         climate.aridity()
             * smoothstep(0.0, 0.2, climate.continentalness)
