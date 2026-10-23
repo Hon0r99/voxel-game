@@ -22,6 +22,8 @@ enum Shape {
     Heart = 1,
     /// Кольцо по краю сетки — пузырёк.
     Ring = 2,
+    /// Овал следа, лежащий на земле (повёрнут по `uv[2]`).
+    Print = 3,
 }
 
 /// Одна частица для GPU (instance).
@@ -75,6 +77,13 @@ impl ParticleInstance {
             uv: [dissolve.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
             layer: [NO_TEXTURE, cells.max(1), seed, shape as u32],
         }
+    }
+
+    /// След на земле: пиксельный овал, лежащий плашмя носком в сторону `yaw`.
+    fn print(center: Vec3, half_size: f32, color: [f32; 4], yaw: f32, seed: u32, dissolve: f32) -> Self {
+        let mut instance = Self::pixel(center, half_size, color, 6, seed, dissolve, Shape::Print);
+        instance.uv[2] = yaw;
+        instance
     }
 
     /// Квадратик в одну клетку: искра, капля, пылинка.
@@ -179,6 +188,23 @@ impl ParticleInstance {
                 0.25,
                 light,
             ),
+            // След: темнее снега или песка, тает клетками в последней трети жизни.
+            ParticleKind::Print { yaw, snow } => {
+                let color = if snow { [0.55, 0.62, 0.75] } else { [0.55, 0.45, 0.32] };
+                Self::print(
+                    position,
+                    particle.size,
+                    [color[0] * light, color[1] * light, color[2] * light, 0.55],
+                    yaw,
+                    seed,
+                    (t - 0.65) / 0.35,
+                )
+            }
+            // Огонёк метки-столба: золотистый, светится сам, проявляется и тает на концах.
+            ParticleKind::Beacon => {
+                let alpha = (t * 8.0).min(1.0) * (fade * 3.0).min(1.0);
+                Self::dot(position, particle.size, [2.6, 2.0, 0.7, alpha])
+            }
             // Светлячок светится сам и мигает: вспышка раз в ~2 с со своей фазой.
             ParticleKind::Firefly => {
                 let phase = particle.age * 3.1 + position.x * 7.0 + position.z * 3.0;

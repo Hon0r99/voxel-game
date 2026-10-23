@@ -62,6 +62,15 @@ impl WeatherStrip {
             params: [WeatherKind::Lightning as u32 as f32, 0.0, 1.0, 0.0],
         }
     }
+
+    /// Отрезок следа метеорита: как молния, но цвета раскалённого камня (`params.w` = 1).
+    pub fn meteor(start: Vec3, end: Vec3, half_width: f32, brightness: f32) -> Self {
+        Self {
+            start: start.extend(half_width).to_array(),
+            end: end.extend(brightness).to_array(),
+            params: [WeatherKind::Lightning as u32 as f32, 0.0, 1.0, 1.0],
+        }
+    }
 }
 
 pub struct WeatherRenderer {

@@ -23,7 +23,7 @@ struct Frame {
     // и полуширины их областей в блоках.
     shadow_cascades: array<mat4x4<f32>, 4>,
     shadow_radii: vec4<f32>,
-    // x — уровень света предмета в руке у камеры (0 — нет).
+    // x — уровень света предмета в руке у камеры (0 — нет), y — ослабление за блок.
     held_light: vec4<f32>,
     // x = 1 — плитки дальнего рельефа окрашены по уровню детализации (lod.wgsl).
     lod_view: vec4<f32>,
@@ -610,7 +610,8 @@ fn wet_surface(rgb: vec3<f32>, position: vec3<f32>, face: u32, openness: f32) ->
     return result;
 }
 
-// Свет предмета в руке: уровень падает на единицу за блок от камеры, как у блоков. Стен
+// Свет предмета в руке: уровень падает на `held_light.y` за блок от камеры (у факела 1,
+// как у блоков; фонарь светит дальше). Стен
 // он не учитывает, поэтому грани, отвёрнутые от камеры, не освещаются — свет не пробивает
 // стену в соседнюю пещеру.
 fn held_light(position: vec3<f32>, normal: vec3<f32>, face: u32) -> f32 {
@@ -620,7 +621,7 @@ fn held_light(position: vec3<f32>, normal: vec3<f32>, face: u32) -> f32 {
     }
     let to_camera = frame.camera_position.xyz - position;
     let distance = length(to_camera);
-    let level = source - distance;
+    let level = source - distance * frame.held_light.y;
     if level <= 0.0 {
         return 0.0;
     }

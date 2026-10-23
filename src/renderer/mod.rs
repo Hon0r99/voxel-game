@@ -34,7 +34,6 @@ mod water;
 mod weather;
 
 use biome_tint::BiomeTint;
-pub use biome_tint::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL};
 pub use camera::Camera;
 use camera::{Cull, Frustum};
 pub use chunk_pool::PoolMemory;
@@ -84,10 +83,10 @@ use pipelines::{
     frame_bind_group,
 };
 use post::{GradeInput, HDR_FORMAT, PostProcess};
-use shadows::{CASCADE_COUNT, CASCADE_RADII, ShadowMap};
+use shadows::{CASCADE_COUNT, CASCADE_RADII, RING_CASCADE, SHADOW_TILES_FROM, ShadowMap};
 use sky::SkyRenderer;
 use ssao::Ssao;
-use terrain_lod::LodRenderer;
+use terrain_lod::{LodFrame, LodRenderer};
 use texture::{BlockTextures, DEPTH_FORMAT, DepthTexture};
 use ui::UiRenderer;
 pub use ui::{Color, UiBuilder};
@@ -127,6 +126,9 @@ pub struct Atmosphere {
     /// Свет предмета в руке игрока (уровень 0–15, как у блока): факел освещает пещеру
     /// вокруг камеры.
     pub held_light: u8,
+    /// На сколько уровней свет в руке слабеет за блок: 1 — как у блоков, у фонаря меньше —
+    /// он светит дальше факела.
+    pub held_falloff: f32,
     /// Облачность непогоды (0 — ясно, 1 — ливень): гасит прямой свет, солнце и звёзды,
     /// сгущает облака.
     pub overcast: f32,
@@ -149,6 +151,7 @@ impl Default for Atmosphere {
             water_surface: 0.0,
             haze_density: 1.0,
             held_light: 0,
+            held_falloff: 1.0,
             overcast: 0.0,
             wetness: 0.0,
             rain: 0.0,
@@ -263,12 +266,13 @@ impl DebugView {
 
 /// Текстуры, которые светятся сами: не темнеют ночью, а их яркие пиксели (огонь, лава)
 /// выходят за порог свечения bloom.
-const EMISSIVE_TEXTURES: [TextureId; 5] = [
+const EMISSIVE_TEXTURES: [TextureId; 6] = [
     TextureId::Lava,
     TextureId::Torch,
     TextureId::FurnaceFrontLit,
     TextureId::CampfireFlame,
     TextureId::Lantern,
+    TextureId::GlowMark,
 ];
 
 /// Направление на солнце: дуга с восхода на +X через зенит, с наклоном по Z, чтобы тени
@@ -382,6 +386,12 @@ impl GpuChunkMesh {
             })
     }
 
+    /// Расстояние по горизонтали от точки (x, z) до ближайшей точки столбца чанка.
+    fn horizontal_nearest(&self, point: glam::Vec2) -> f32 {
+        let min = glam::Vec2::new(self.origin.x, self.origin.z);
+        point.clamp(min, min + CHUNK_SIZE as f32).distance(point)
+    }
+
     /// Квадрат расстояния от `eye` до ближайшей точки чанка.
     fn nearest_distance_squared(&self, eye: Vec3) -> f32 {
         let min = self.origin;
@@ -456,6 +466,49 @@ pub struct RenderStats {
     pub mesh_memory: PoolMemory,
 }
 
+/// Качество кадра — всё, что меняют настройки графики. Собирает `Settings::render_quality`,
+/// применяет `Renderer::set_quality`: новая настройка графики — поле здесь и строка там.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderQuality {
+    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
+    pub ssao: bool,
+    /// Объёмные облака с тенями на земле или плоский слой `clouds`.
+    pub volumetric_clouds: bool,
+    /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
+    pub color_grading: bool,
+    /// Сглаживание краёв FXAA после тональной кривой (до интерфейса).
+    pub antialiasing: bool,
+    /// Растительность качается на ветру.
+    pub wind: bool,
+    /// Доля разрешения 3D (0.5–1, `set_render_scale`); `None` — «авто» по времени GPU.
+    pub render_scale: Option<f32>,
+    /// Сколько каскадов теней рисуется (0 — тени выключены, `CASCADE_COUNT` — все).
+    pub shadow_cascades: usize,
+}
+
+impl Default for RenderQuality {
+    fn default() -> Self {
+        Self {
+            ssao: true,
+            volumetric_clouds: true,
+            color_grading: true,
+            antialiasing: false,
+            wind: true,
+            render_scale: Some(1.0),
+            shadow_cascades: CASCADE_COUNT,
+        }
+    }
+}
+
+impl RenderQuality {
+    /// С какого радиуса дальний каскад теней берёт рельеф плитками (`SHADOW_TILES_FROM`):
+    /// только когда он рисуется. Плитки под чанками заказывает приложение
+    /// (`streaming::LodReach`), рендерер узнаёт радиус через `set_shadow_tiles`.
+    pub fn shadow_tiles(&self) -> Option<f32> {
+        (self.shadow_cascades > RING_CASCADE).then_some(SHADOW_TILES_FROM)
+    }
+}
+
 /// Окно и его поверхность. Без них (в тестах) рендерер рисует в текстуру.
 struct Presentation {
     window: Arc<Window>,
@@ -484,18 +537,14 @@ pub struct Renderer {
     ssao: Ssao,
     /// Отсечение перекрытого по глубине прохода глубины.
     hzb: Hzb,
-    ssao_enabled: bool,
+    /// Что включено настройками графики (`set_quality`).
+    quality: RenderQuality,
     /// Доля разрешения экрана для кадра мира (`set_render_scale`).
     render_scale: f32,
     /// «Разрешение 3D: авто» — доля подбирается по времени GPU (`set_auto_render_scale`).
     dynamic_resolution: Option<DynamicResolution>,
     /// Объёмные облака; без них — плоский слой `clouds`.
     cloud_volume: CloudVolume,
-    volumetric_clouds: bool,
-    /// Цветокоррекция в финальном проходе.
-    color_grading: bool,
-    /// Растительность качается на ветру (`set_wind`).
-    wind: bool,
     crosshair: Crosshair,
     /// Прицел рисуется только в мире, в главном меню его нет.
     crosshair_visible: bool,
@@ -544,6 +593,9 @@ pub struct Renderer {
     lod: LodRenderer,
     lod_clip: [f32; 4],
     lod_highlight: bool,
+    /// Дальше этого радиуса от центра дальнего рельефа чанки в дальний каскад теней не
+    /// рисуются — там плитки (`set_shadow_tiles`).
+    shadow_tiles: Option<f32>,
 }
 
 /// Флаги wgpu: по умолчанию, но без проверки аргументов непрямых отрисовок
@@ -764,13 +816,10 @@ impl Renderer {
             scene,
             ssao,
             hzb,
-            ssao_enabled: true,
+            quality: RenderQuality::default(),
             render_scale: 1.0,
             dynamic_resolution: None,
             cloud_volume,
-            volumetric_clouds: true,
-            color_grading: true,
-            wind: true,
             crosshair,
             crosshair_visible: true,
             ui,
@@ -808,6 +857,7 @@ impl Renderer {
             lod,
             lod_clip: [0.0; 4],
             lod_highlight: false,
+            shadow_tiles: None,
         }
     }
 
@@ -840,11 +890,13 @@ impl Renderer {
         }
     }
 
-    /// «Разрешение 3D» из настроек: ручная доля или «авто».
-    pub fn apply_render_scale(&mut self, settings: &crate::settings::Settings) {
-        self.set_auto_render_scale(settings.auto_render_scale);
-        if !settings.auto_render_scale {
-            self.set_render_scale(settings.render_scale_fraction());
+    /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
+    pub fn set_quality(&mut self, quality: RenderQuality) {
+        self.quality = quality;
+        self.post.antialiasing = quality.antialiasing;
+        self.set_auto_render_scale(quality.render_scale.is_none());
+        if let Some(scale) = quality.render_scale {
+            self.set_render_scale(scale);
         }
     }
 
@@ -1005,31 +1057,6 @@ impl Renderer {
         }
     }
 
-    /// Качание растительности на ветру (настройка «Эффекты»).
-    pub fn set_wind(&mut self, enabled: bool) {
-        self.wind = enabled;
-    }
-
-    /// Объёмные облака с тенями на земле или прежний плоский слой.
-    pub fn set_volumetric_clouds(&mut self, enabled: bool) {
-        self.volumetric_clouds = enabled;
-    }
-
-    /// Сглаживание краёв FXAA после тональной кривой (до интерфейса).
-    pub fn set_antialiasing(&mut self, enabled: bool) {
-        self.post.antialiasing = enabled;
-    }
-
-    /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
-    pub fn set_color_grading(&mut self, enabled: bool) {
-        self.color_grading = enabled;
-    }
-
-    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
-    pub fn set_ssao(&mut self, enabled: bool) {
-        self.ssao_enabled = enabled;
-    }
-
     pub fn set_vsync(&mut self, vsync: bool) {
         self.config.present_mode = if vsync {
             wgpu::PresentMode::AutoVsync
@@ -1093,6 +1120,18 @@ impl Renderer {
     /// в полосе шириной `blend` перед краем чанки растворяются в нём.
     pub fn set_lod_clip(&mut self, center: glam::Vec2, edge: f32, blend: f32) {
         self.lod_clip = [center.x, center.y, edge, blend];
+    }
+
+    /// Плитки дальнего рельефа загружены и под чанками дальше `from` блоков от центра
+    /// (`set_lod_clip`): там дальний каскад теней берёт рельеф ими (`RenderQuality::shadow_tiles`);
+    /// `None` — плиток под чанками нет.
+    pub fn set_shadow_tiles(&mut self, from: Option<f32>) {
+        if from != self.shadow_tiles {
+            self.shadow_tiles = from;
+            self.pipelines
+                .shadows
+                .invalidate(Vec3::splat(-1.0e9), Vec3::splat(1.0e9));
+        }
     }
 
     /// Окрашивать плитки дальнего рельефа по уровню детализации.

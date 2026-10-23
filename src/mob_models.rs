@@ -79,10 +79,10 @@ const SHOULDER: f32 = 1.33;
 fn armor_parts(player: &PlayerView) -> Vec<Part> {
     let mut parts = Vec::new();
     for (slot, item) in ArmorSlot::ALL.into_iter().zip(player.armor) {
-        let Some(ItemKind::Armor(_, tier)) = item.map(|item| item.def().kind) else {
+        let Some(item) = item.filter(|item| matches!(item.def().kind, ItemKind::Armor(..))) else {
             continue;
         };
-        let c = tier.color();
+        let c = item.armor_color();
         match slot {
             ArmorSlot::Head => parts.extend([
                 part([0.0, 1.735, 0.0], [0.52, 0.17, 0.52], c, Swing::Head),
@@ -254,6 +254,74 @@ const COW_PARTS: [Part; 12] = [
     ),
 ];
 
+const DEER_HIDE: [u8; 3] = [150, 98, 58];
+const DEER_BELLY: [u8; 3] = [225, 205, 175];
+const ANTLER: [u8; 3] = [205, 185, 150];
+const DEER_NOSE: [u8; 3] = [55, 40, 32];
+
+const DEER_PARTS: [Part; 16] = [
+    part([0.0, 1.02, 0.05], [0.5, 0.48, 1.0], DEER_HIDE, Swing::None),
+    // Светлое брюхо и хвост.
+    part([0.0, 0.8, 0.05], [0.44, 0.06, 0.8], DEER_BELLY, Swing::None),
+    part([0.0, 1.14, 0.58], [0.14, 0.18, 0.08], DEER_BELLY, Swing::None),
+    // Шея и голова.
+    part([0.0, 1.3, -0.48], [0.2, 0.4, 0.2], DEER_HIDE, Swing::Head),
+    part([0.0, 1.5, -0.66], [0.3, 0.3, 0.42], DEER_HIDE, Swing::Head),
+    part([0.0, 1.44, -0.89], [0.16, 0.12, 0.06], DEER_NOSE, Swing::Head),
+    part([-0.1, 1.56, -0.875], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([0.1, 1.56, -0.875], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    // Рога: стойки и отростки в стороны.
+    part([-0.11, 1.78, -0.6], [0.06, 0.28, 0.06], ANTLER, Swing::Head),
+    part([0.11, 1.78, -0.6], [0.06, 0.28, 0.06], ANTLER, Swing::Head),
+    part([-0.22, 1.9, -0.6], [0.22, 0.06, 0.06], ANTLER, Swing::Head),
+    part([0.22, 1.9, -0.6], [0.22, 0.06, 0.06], ANTLER, Swing::Head),
+    part([-0.16, 0.39, -0.32], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(1.0)),
+    part([0.16, 0.39, -0.32], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(-1.0)),
+    part([-0.16, 0.39, 0.4], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(-1.0)),
+    part([0.16, 0.39, 0.4], [0.13, 0.78, 0.13], DEER_HIDE, Swing::Leg(1.0)),
+];
+
+const GOAT_FUR: [u8; 3] = [212, 206, 194];
+const GOAT_BEARD: [u8; 3] = [150, 140, 125];
+const GOAT_HORN: [u8; 3] = [120, 105, 90];
+
+const GOAT_PARTS: [Part; 13] = [
+    part([0.0, 0.8, 0.05], [0.52, 0.5, 0.86], GOAT_FUR, Swing::None),
+    part([0.0, 1.08, -0.54], [0.3, 0.34, 0.4], GOAT_FUR, Swing::Head),
+    // Бородка и рога, загнутые назад.
+    part([0.0, 0.86, -0.7], [0.1, 0.16, 0.06], GOAT_BEARD, Swing::Head),
+    part([-0.1, 1.32, -0.48], [0.08, 0.2, 0.08], GOAT_HORN, Swing::Head),
+    part([0.1, 1.32, -0.48], [0.08, 0.2, 0.08], GOAT_HORN, Swing::Head),
+    part([-0.1, 1.4, -0.36], [0.08, 0.08, 0.18], GOAT_HORN, Swing::Head),
+    part([0.1, 1.4, -0.36], [0.08, 0.08, 0.18], GOAT_HORN, Swing::Head),
+    part([-0.09, 1.14, -0.745], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([0.09, 1.14, -0.745], [0.06, 0.06, 0.02], EYE, Swing::Head),
+    part([-0.16, 0.27, -0.25], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(1.0)),
+    part([0.16, 0.27, -0.25], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(-1.0)),
+    part([-0.16, 0.27, 0.34], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(-1.0)),
+    part([0.16, 0.27, 0.34], [0.17, 0.54, 0.17], GOAT_FUR, Swing::Leg(1.0)),
+];
+
+const DUCK_BODY: [u8; 3] = [150, 120, 90];
+const DUCK_HEAD: [u8; 3] = [40, 110, 60];
+const DUCK_WING: [u8; 3] = [110, 85, 60];
+const DUCK_BEAK: [u8; 3] = [235, 160, 40];
+
+/// Утка: тело-лодочка, зелёная голова, оранжевый клюв и лапы.
+const DUCK_PARTS: [Part; 11] = [
+    part([0.0, 0.3, 0.02], [0.36, 0.28, 0.56], DUCK_BODY, Swing::None),
+    part([0.0, 0.36, 0.33], [0.2, 0.1, 0.12], DUCK_WING, Swing::None),
+    part([-0.19, 0.33, 0.04], [0.04, 0.18, 0.38], DUCK_WING, Swing::None),
+    part([0.19, 0.33, 0.04], [0.04, 0.18, 0.38], DUCK_WING, Swing::None),
+    part([0.0, 0.5, -0.2], [0.14, 0.18, 0.12], DUCK_HEAD, Swing::Head),
+    part([0.0, 0.64, -0.26], [0.22, 0.22, 0.24], DUCK_HEAD, Swing::Head),
+    part([0.0, 0.6, -0.43], [0.12, 0.06, 0.12], DUCK_BEAK, Swing::Head),
+    part([-0.08, 0.68, -0.385], [0.04, 0.04, 0.02], EYE, Swing::Head),
+    part([0.08, 0.68, -0.385], [0.04, 0.04, 0.02], EYE, Swing::Head),
+    part([-0.08, 0.08, 0.0], [0.06, 0.16, 0.08], DUCK_BEAK, Swing::Leg(1.0)),
+    part([0.08, 0.08, 0.0], [0.06, 0.16, 0.08], DUCK_BEAK, Swing::Leg(-1.0)),
+];
+
 const ZOMBIE_PARTS: [Part; 8] = [
     part([0.0, 1.66, 0.0], [0.48, 0.48, 0.48], SKIN, Swing::Head),
     part([-0.1, 1.7, -0.245], [0.08, 0.06, 0.02], EYE, Swing::Head),
@@ -345,12 +413,76 @@ const PIG_NECK: [f32; 3] = [0.0, 0.62, -0.38];
 const SHEEP_NECK: [f32; 3] = [0.0, 0.92, -0.4];
 const COW_NECK: [f32; 3] = [0.0, 1.0, -0.55];
 const ZOMBIE_NECK: [f32; 3] = [0.0, 1.42, 0.0];
+const DEER_NECK: [f32; 3] = [0.0, 1.12, -0.42];
+const GOAT_NECK: [f32; 3] = [0.0, 0.92, -0.34];
+const DUCK_NECK: [f32; 3] = [0.0, 0.45, -0.2];
 
 /// Как живёт моб на месте: `time` — часы клиента, `still` — сколько секунд он не идёт.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Idle {
     pub time: f32,
     pub still: f32,
+}
+
+/// Что делает голова моба на месте, когда опущена.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Graze {
+    /// Пасётся: голова к траве.
+    Grass,
+    /// Роется: голова ниже и покачивается.
+    Root,
+    /// Не опускает голову.
+    Never,
+}
+
+/// Модель вида: части, шея (центр поворота головы), как пасётся.
+struct MobModel {
+    parts: &'static [Part],
+    neck: [f32; 3],
+    graze: Graze,
+}
+
+/// Модели видов по порядку `MobKind` (как `MOBS` в `simulation::mobs`).
+static MODELS: [MobModel; MobKind::ALL.len()] = [
+    MobModel {
+        parts: &PIG_PARTS,
+        neck: PIG_NECK,
+        graze: Graze::Root,
+    },
+    MobModel {
+        parts: &SHEEP_PARTS,
+        neck: SHEEP_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &COW_PARTS,
+        neck: COW_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &ZOMBIE_PARTS,
+        neck: ZOMBIE_NECK,
+        graze: Graze::Never,
+    },
+    MobModel {
+        parts: &DEER_PARTS,
+        neck: DEER_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &GOAT_PARTS,
+        neck: GOAT_NECK,
+        graze: Graze::Grass,
+    },
+    MobModel {
+        parts: &DUCK_PARTS,
+        neck: DUCK_NECK,
+        graze: Graze::Root,
+    },
+];
+
+fn model(kind: MobKind) -> &'static MobModel {
+    &MODELS[kind as usize]
 }
 
 /// Голова моба на месте (наклон, поворот): оглядывается; овца и корова пасутся, свинья
@@ -367,11 +499,10 @@ fn idle_head(kind: MobKind, id: u32, idle: Idle) -> (f32, f32) {
     // Доля цикла 10 с, в которой голова опущена (с плавными краями).
     let cycle = (t / 10.0).fract();
     let down = smooth_window(cycle, 0.6, 0.9);
-    let pitch = match kind {
-        MobKind::Sheep | MobKind::Cow => -0.85 * down,
-        // Свинья роется: голова ниже и покачивается.
-        MobKind::Pig => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
-        MobKind::Zombie => 0.0,
+    let pitch = match model(kind).graze {
+        Graze::Grass => -0.85 * down,
+        Graze::Root => (-0.45 + 0.12 * (t * 9.0).sin()) * down,
+        Graze::Never => 0.0,
     };
     (pitch * calm, look * (1.0 - down) * calm)
 }
@@ -385,12 +516,7 @@ fn smooth_window(x: f32, start: f32, end: f32) -> f32 {
 
 /// Параллелепипеды моба в мире с освещением `brightness`; `idle` — анимация на месте.
 pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<ModelBox>) {
-    let (parts, neck): (&[Part], [f32; 3]) = match mob.kind {
-        MobKind::Pig => (&PIG_PARTS, PIG_NECK),
-        MobKind::Sheep => (&SHEEP_PARTS, SHEEP_NECK),
-        MobKind::Cow => (&COW_PARTS, COW_NECK),
-        MobKind::Zombie => (&ZOMBIE_PARTS, ZOMBIE_NECK),
-    };
+    let MobModel { parts, neck, .. } = model(mob.kind);
     let (pitch, head_yaw) = idle_head(mob.kind, mob.id, idle);
     let pose = Pose {
         position: mob.position,
@@ -399,7 +525,7 @@ pub fn mob_boxes(mob: &MobView, brightness: f32, idle: Idle, out: &mut Vec<Model
         scale: mob.scale(),
         walk_phase: mob.walk_phase,
         arm_raise: 0.0,
-        neck: Vec3::from_array(neck),
+        neck: Vec3::from_array(*neck),
         head_yaw,
         fall: death_fall(mob.death),
     };

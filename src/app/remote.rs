@@ -2,6 +2,7 @@
 //! отправка движения. Правила игры — на сервере (`server/`), здесь только их отражение.
 
 use std::{
+    collections::HashMap,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
@@ -10,21 +11,45 @@ use glam::{IVec3, Vec3};
 
 use super::{State, crack_stage};
 use crate::{
-    audio::Sound,
     gameplay::GameMode,
     hud::Screen,
     net::{
         ClientLink,
         protocol::{
-            Action, ClientMessage, Event, PROTOCOL_VERSION, PlayerMove, PlayerState, ServerMessage,
-            Welcome,
+            Action, ClientMessage, Event, PROTOCOL_VERSION, PlayerId, PlayerMove, PlayerState,
+            ServerMessage, Welcome,
         },
     },
     simulation::sleep::Sleep,
+    sound::Sound,
     storage::decode_column,
     streaming::column_of,
     world::{block::BlockId, chunk::ChunkPos},
 };
+
+/// Связь с сервером: подключение, игроки, номера действий и предсказания, переносы.
+pub(super) struct NetSession {
+    pub(super) link: ClientLink,
+    /// Свой номер на сервере и имена других игроков.
+    pub(super) player_id: PlayerId,
+    pub(super) others: HashMap<PlayerId, String>,
+    /// Номер последнего отправленного действия, последнего подтверждённого и клетки,
+    /// изменённые до подтверждения.
+    pub(super) seq: u32,
+    pub(super) acked: u32,
+    pub(super) predicted: HashMap<IVec3, u32>,
+    /// Последний принятый перенос с сервера.
+    pub(super) teleport: u32,
+    pub(super) last_move: Instant,
+    /// Когда сервер присылал что-нибудь последний раз.
+    pub(super) last_heard: Instant,
+    /// Падение, о котором сервер ещё не знает.
+    pub(super) pending_fall: Option<f32>,
+    /// Пауза, о которой знает сервер.
+    pub(super) paused_sent: bool,
+    /// Сервер закрыл подключение — выйти в меню.
+    pub(super) disconnected: Option<String>,
+}
 
 /// Как часто клиент сообщает своё положение.
 const MOVE_PERIOD: Duration = Duration::from_millis(50);
@@ -92,12 +117,12 @@ impl PendingJoin {
 impl State {
     /// Отправить действие; возвращает его номер.
     pub(super) fn act(&mut self, action: Action) -> u32 {
-        self.seq = self.seq.wrapping_add(1);
-        self.link.send(ClientMessage::Action {
-            seq: self.seq,
+        self.net.seq = self.net.seq.wrapping_add(1);
+        self.net.link.send(ClientMessage::Action {
+            seq: self.net.seq,
             action,
         });
-        self.seq
+        self.net.seq
     }
 
     /// Изменить блок у себя до ответа сервера: пока действие `seq` не подтверждено,
@@ -105,27 +130,29 @@ impl State {
     pub(super) fn predict(&mut self, pos: IVec3, block: BlockId, seq: u32) {
         if self.column_loaded(pos) {
             self.world.set_block(pos, block);
-            self.predicted.insert(pos, seq);
+            self.net.predicted.insert(pos, seq);
         }
     }
 
     fn column_loaded(&self, pos: IVec3) -> bool {
-        self.streamer.is_loaded(column_of(ChunkPos::split(pos).0))
+        self.streaming
+            .streamer
+            .is_loaded(column_of(ChunkPos::split(pos).0))
     }
 
     /// Положение игрока — не чаще `MOVE_PERIOD`, сразу после переноса и при падении.
     pub(super) fn send_move_if_due(&mut self) {
-        if self.last_move.elapsed() >= MOVE_PERIOD || self.pending_fall.is_some() {
+        if self.net.last_move.elapsed() >= MOVE_PERIOD || self.net.pending_fall.is_some() {
             self.send_move();
         }
     }
 
     pub(super) fn send_move(&mut self) {
-        self.last_move = Instant::now();
+        self.net.last_move = Instant::now();
         let movement = self.input.movement();
         let moving =
             self.screen == Screen::Playing && (movement.forward != 0.0 || movement.strafe != 0.0);
-        self.link.send(ClientMessage::Move(PlayerMove {
+        self.net.link.send(ClientMessage::Move(PlayerMove {
             position: self.player.position,
             velocity: self.player.velocity,
             yaw: self.camera.yaw,
@@ -134,42 +161,46 @@ impl State {
             flying: self.player.flying,
             moving,
             sprinting: moving && movement.sprint,
-            fall: self.pending_fall.take(),
-            teleport: self.teleport,
-            mining: self.mining.map(|(pos, progress)| (pos, crack_stage(progress))),
+            fall: self.net.pending_fall.take(),
+            teleport: self.net.teleport,
+            mining: self
+                .mining
+                .map(|(pos, progress)| (pos, crack_stage(progress))),
             swings: self.hand.swings,
         }));
     }
 
     /// Просьбы о столбцах, которые клиент сгенерировал или выгрузил.
     pub(super) fn send_column_requests(&mut self) {
-        for column in self.streamer.take_requests() {
-            self.link.send(ClientMessage::RequestColumn(column));
+        for column in self.streaming.streamer.take_requests() {
+            self.net.link.send(ClientMessage::RequestColumn(column));
         }
-        for column in self.streamer.take_forgotten() {
-            self.link.send(ClientMessage::ForgetColumn(column));
+        for column in self.streaming.streamer.take_forgotten() {
+            self.net.link.send(ClientMessage::ForgetColumn(column));
         }
     }
 
     /// Всё, что прислал сервер с прошлого кадра.
     pub(super) fn poll_server(&mut self) {
         loop {
-            match self.link.try_recv() {
+            match self.net.link.try_recv() {
                 Ok(Some(message)) => {
-                    self.last_heard = Instant::now();
+                    self.net.last_heard = Instant::now();
                     self.handle_message(message);
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    self.disconnected
+                    self.net
+                        .disconnected
                         .get_or_insert_with(|| "Соединение с сервером потеряно".into());
                     break;
                 }
             }
         }
         // Сервер шлёт время каждый тик: тишина — значит, он завис или сеть пропала.
-        if self.last_heard.elapsed() > SERVER_SILENCE {
-            self.disconnected
+        if self.net.last_heard.elapsed() > SERVER_SILENCE {
+            self.net
+                .disconnected
                 .get_or_insert_with(|| "Сервер не отвечает".into());
         }
         self.entities = self.snapshots.sample();
@@ -185,9 +216,9 @@ impl State {
     /// сетевая — нет (сервер стоит, только когда в паузе все).
     pub(super) fn sync_pause(&mut self) {
         let paused = self.screen == Screen::Paused || self.occluded;
-        if paused != self.paused_sent {
-            self.paused_sent = paused;
-            self.link.send(ClientMessage::Pause(paused));
+        if paused != self.net.paused_sent {
+            self.net.paused_sent = paused;
+            self.net.link.send(ClientMessage::Pause(paused));
         }
     }
 
@@ -196,7 +227,7 @@ impl State {
             ServerMessage::Welcome(_) => {}
             ServerMessage::Disconnect { reason } => {
                 tracing::warn!(%reason, "Сервер закрыл соединение");
-                self.disconnected = Some(reason);
+                self.net.disconnected = Some(reason);
             }
             ServerMessage::Column { column, data } => {
                 let stored = if data.is_empty() {
@@ -207,21 +238,22 @@ impl State {
                         Vec::new()
                     })
                 };
-                self.streamer
+                self.streaming
+                    .streamer
                     .on_remote_column(&mut self.world, column, stored);
             }
             ServerMessage::BlockChanges(changes) => {
                 for (pos, block) in changes {
-                    if !self.predicted.contains_key(&pos) && self.column_loaded(pos) {
+                    if !self.net.predicted.contains_key(&pos) && self.column_loaded(pos) {
                         self.world.set_block(pos, block);
                     }
                 }
             }
             ServerMessage::Ack { seq, blocks } => {
-                self.acked = seq;
-                self.predicted.retain(|_, pending| *pending > seq);
+                self.net.acked = seq;
+                self.net.predicted.retain(|_, pending| *pending > seq);
                 for (pos, block) in blocks {
-                    if !self.predicted.contains_key(&pos) && self.column_loaded(pos) {
+                    if !self.net.predicted.contains_key(&pos) && self.column_loaded(pos) {
                         self.world.set_block(pos, block);
                     }
                 }
@@ -250,7 +282,7 @@ impl State {
             }
             ServerMessage::Weather(weather) => self.weather = *weather,
             ServerMessage::Teleport { id, position } => {
-                self.teleport = id;
+                self.net.teleport = id;
                 self.player.teleport(position);
                 self.send_move();
             }
@@ -263,38 +295,48 @@ impl State {
             }
             ServerMessage::Woke { slept: _ } => {
                 if let Some(sleep) = self.sleep.take() {
-                    self.wake_fade = sleep.fade();
+                    self.effects.wake_fade = sleep.fade();
                 }
                 self.leaving_bed = false;
             }
             ServerMessage::Event(event) => self.handle_event(event),
             ServerMessage::PlayerJoined { id, name } => {
                 self.push_chat(format!("{name} в игре"));
-                if id != self.player_id {
-                    self.others.insert(id, name);
+                if id != self.net.player_id {
+                    self.net.others.insert(id, name);
                 }
             }
             ServerMessage::PlayerLeft(id) => {
-                if let Some(name) = self.others.remove(&id) {
+                if let Some(name) = self.net.others.remove(&id) {
                     self.push_chat(format!("{name} вышел"));
                 }
             }
             ServerMessage::Chat { from, text } if from.is_empty() => self.push_chat(text),
             ServerMessage::Chat { from, text } => self.push_chat(format!("<{from}> {text}")),
             ServerMessage::Selection(selection) => self.renderer.set_selection(selection),
+            ServerMessage::Marks(marks) => self.map.marks = marks,
+            ServerMessage::Explored(regions) => {
+                self.map.exploration.merge(&regions);
+                if self.screen == Screen::Map && !self.gameplay.is_creative() {
+                    self.map.stale = true;
+                }
+            }
         }
     }
 
     /// Есть действия, которые сервер ещё не подтвердил.
     fn predicted_actions(&self) -> bool {
-        self.acked != self.seq
+        self.net.acked != self.net.seq
     }
 
     /// Состояние игрока с сервера. Пока не подтверждены все отправленные действия, оно
     /// старее предсказанного — тогда ждём следующего.
     fn apply_state(&mut self, state: PlayerState) {
-        self.acked = state.ack;
-        if state.ack != self.seq {
+        self.net.acked = state.ack;
+        self.map.bed = state.bed;
+        self.map.death = state.death;
+        self.map.camp = state.camp;
+        if state.ack != self.net.seq {
             return;
         }
         if state.mode != self.gameplay.mode && state.mode == GameMode::Survival {
@@ -313,9 +355,12 @@ impl State {
         self.gameplay.cursor_stack = state.cursor_stack;
         self.gameplay.craft_grid = state.craft_grid;
         self.gameplay.craft_size = usize::from(state.craft_size).clamp(2, 3);
+        self.gameplay.workshop = state.workshop;
         self.vitals.health = state.health;
         self.vitals.food = state.food;
         self.vitals.air = state.air;
+        self.vitals.warmth = state.warmth;
+        self.vitals.water = state.water;
         if table_closed {
             self.set_screen(Screen::Playing);
         }
@@ -349,13 +394,17 @@ impl State {
             }
             Event::Puff(position) => self.particles.puff(position),
             Event::Hurt { knockback, sound } => {
-                self.damage_flash = 0.35;
+                self.effects.damage_flash = 0.35;
                 self.player.velocity += knockback;
                 if let Some(sound) = sound {
                     self.audio.play(sound);
                 }
             }
             Event::Strike(offset) => self.strike = Some(offset),
+            Event::Meteor(column) => {
+                let camera = self.player.eye_position();
+                self.weather_view.meteor(column, &self.world, camera);
+            }
             Event::ToolBroke => {
                 self.audio.play(Sound::ToolBreak);
                 self.selection_changed = Instant::now();
@@ -400,7 +449,10 @@ mod tests {
             if let Some(result) = pending.poll() {
                 break result;
             }
-            assert!(started.elapsed() < Duration::from_secs(5), "нет итога подключения");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "нет итога подключения"
+            );
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(result.err().as_deref(), Some("мест нет"));

@@ -1,6 +1,6 @@
-//! Постройки из шаблонов в генерации: сетка клеток, как у деревьев, — в клетке не больше
-//! одной постройки, вид, поворот и место заданы хешем клетки, а пригодность места (биом,
-//! уклон, суша) — рельефом. Всё — чистые функции seed и координат. Устройство —
+//! Постройки из шаблонов в генерации: сетка клеток, как у деревьев, — в клетке одна
+//! основная постройка (и связанные с ней части сценария — `scenarios.rs`), вид, поворот и
+//! место заданы хешем клетки, а пригодность места (биом, уклон, суша) — рельефом. Всё — чистые функции seed и координат. Устройство —
 //! docs/structures.md.
 
 use glam::{IVec2, IVec3};
@@ -21,11 +21,13 @@ use crate::{
 pub const STRUCTURE_CELL: i32 = 128;
 /// Отступ постройки от края клетки: в нём не растут деревья и декор этой постройки, и
 /// полоса целиком лежит в своей клетке — столбцу хватает проверить одну клетку.
-const CLEARANCE: i32 = MAX_REACH + 1;
+pub(super) const CLEARANCE: i32 = MAX_REACH + 1;
 /// Доля клеток, в которых выбирается постройка (дальше её место ещё проверяется).
 const STRUCTURE_CHANCE: f32 = 0.85;
 /// Доля таких клеток с подземной постройкой; в остальных — наземная по биому.
 const UNDERGROUND_SHARE: f32 = 0.2;
+/// Ячеек в кэше вида клетки (`KindCache`).
+const KIND_CACHE_SIZE: usize = 4096;
 /// Выше пола рельеф в следе постройки срезается на столько блоков, ниже нижнего слоя —
 /// фундамент до земли не глубже стольких.
 const MAX_CUT: i32 = 16;
@@ -104,6 +106,17 @@ const WATCHTOWER_LOOT: &[LootEntry] = &[
     loot(ItemId::LEATHER, 0.4, 1, 3),
     loot(ItemId::armor(ArmorSlot::Head, ArmorTier::Iron), 0.1, 1, 1),
 ];
+const DUNGEON_LOOT: &[LootEntry] = &[
+    loot(ItemId::IRON_INGOT, 0.6, 1, 4),
+    loot(ItemId::GOLD_INGOT, 0.4, 1, 4),
+    loot(ItemId::COAL, 0.5, 3, 8),
+    loot(ItemId::BREAD, 0.4, 1, 3),
+    loot(ItemId::BUCKET, 0.2, 1, 1),
+    loot(ItemId::DIAMOND, 0.15, 1, 2),
+    loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.15, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
+    loot(ItemId::BONE, 0.5, 1, 4),
+];
 const DESERT_TEMPLE_LOOT: &[LootEntry] = &[
     loot(ItemId::GOLD_INGOT, 0.6, 2, 6),
     loot(ItemId::IRON_INGOT, 0.5, 1, 4),
@@ -174,15 +187,23 @@ const RUINED_PORTAL_LOOT: &[LootEntry] = &[
     loot(ItemId::LAVA_BUCKET, 0.08, 1, 1),
     loot(ItemId::armor(ArmorSlot::Legs, ArmorTier::Gold), 0.1, 1, 1),
 ];
-const DUNGEON_LOOT: &[LootEntry] = &[
-    loot(ItemId::IRON_INGOT, 0.6, 1, 4),
-    loot(ItemId::GOLD_INGOT, 0.4, 1, 4),
-    loot(ItemId::COAL, 0.5, 3, 8),
-    loot(ItemId::BREAD, 0.4, 1, 3),
+/// Подвал под развалинами: за ним ныряют (в болоте он затоплен).
+const CELLAR_LOOT: &[LootEntry] = &[
+    loot(ItemId::GOLD_INGOT, 0.6, 2, 5),
+    loot(ItemId::IRON_INGOT, 0.5, 2, 4),
+    loot(ItemId::DIAMOND, 0.3, 1, 2),
     loot(ItemId::BUCKET, 0.2, 1, 1),
-    loot(ItemId::DIAMOND, 0.15, 1, 2),
-    loot(ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron), 0.15, 1, 1),
-    loot(ItemId::armor(ArmorSlot::Chest, ArmorTier::Iron), 0.08, 1, 1),
+    loot(ItemId::armor(ArmorSlot::Legs, ArmorTier::Gold), 0.15, 1, 1),
+];
+/// Бочка у старого кострища.
+const CAMP_LOOT: &[LootEntry] = &[
+    loot(ItemId::TORCH, 0.6, 2, 5),
+    loot(ItemId::BREAD, 0.5, 1, 2),
+    loot(ItemId::COAL, 0.4, 1, 4),
+    loot(ItemId::LEATHER, 0.3, 1, 2),
+    loot(ItemId::RESIN, 0.3, 1, 3),
+    loot(ItemId::BEDROLL, 0.08, 1, 1),
+    loot(ItemId::BLUEBERRIES, 0.3, 2, 5),
 ];
 
 /// Виды построек. Новый — строка здесь и файл `assets/structures/<name>.vxs`; порядок
@@ -372,6 +393,51 @@ pub(super) struct Structures {
     boxes: Vec<[Vec<StructureBox>; 4]>,
     /// Наибольшая сторона следа среди всех видов: место в клетке выбирается до вида.
     max_side: i32,
+    /// Вид наземной постройки клетки по биому — запомненный (`structure_site`).
+    kinds: KindCache,
+}
+
+/// Кэш вида наземной постройки клетки: биом в середине места считается по рельефу, а
+/// `structure_site` зовут для каждого дерева и пучка травы. Ячейка — `AtomicU64` с
+/// клеткой и ответом; значение — чистая функция seed и клетки, поэтому гонки потоков
+/// безвредны (в худшем случае посчитают дважды).
+struct KindCache(Box<[std::sync::atomic::AtomicU64]>);
+
+impl KindCache {
+    fn new() -> Self {
+        Self(
+            (0..KIND_CACHE_SIZE)
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        )
+    }
+
+    /// Ключ клетки над младшим байтом ответа: по 25 бит на координату (клетка 128 блоков —
+    /// весь диапазон `i32`) и бит «занято» — пустая ячейка ни с чем не совпадает.
+    fn key(cell: IVec2) -> u64 {
+        const MASK: u64 = (1 << 25) - 1;
+        1 << 58 | (cell.x as u64 & MASK) << 33 | (cell.y as u64 & MASK) << 8
+    }
+
+    fn slot(&self, cell: IVec2) -> &std::sync::atomic::AtomicU64 {
+        let index = hash2(0x5eed, cell.x, cell.y) as usize % self.0.len();
+        &self.0[index]
+    }
+
+    /// Вид клетки (`u8::MAX` — нет вида) или `compute`, если клетки нет в кэше.
+    fn get_or(&self, cell: IVec2, compute: impl FnOnce() -> Option<usize>) -> Option<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let key = Self::key(cell);
+        let slot = self.slot(cell);
+        let stored = slot.load(Relaxed);
+        if stored & !0xff == key {
+            let kind = stored & 0xff;
+            return (kind != 0xff).then_some(kind as usize);
+        }
+        let kind = compute();
+        slot.store(key | kind.map_or(0xff, |kind| kind as u64), Relaxed);
+        kind
+    }
 }
 
 /// Постройка вдали — коробками по карте высот шаблона над полом (`structure_boxes`).
@@ -473,10 +539,11 @@ impl Structures {
             rotations,
             boxes,
             max_side,
+            kinds: KindCache::new(),
         }
     }
 
-    fn template(&self, kind: usize, rotation: Rotation) -> &Template {
+    pub(super) fn template(&self, kind: usize, rotation: Rotation) -> &Template {
         &self.rotations[kind][usize::from(rotation.quarters())]
     }
 
@@ -516,35 +583,19 @@ pub struct Placement {
     pub origin: IVec3,
 }
 
-impl Placement {
-    /// След постройки по X, Z: `[min, max)`.
-    fn footprint(&self, generator: &TerrainGenerator) -> (IVec2, IVec2) {
-        let size = generator
-            .structures
-            .template(self.kind, self.rotation)
-            .size();
-        let min = IVec2::new(self.origin.x, self.origin.z);
-        (min, min + IVec2::new(size.x, size.z))
-    }
-}
-
-/// Место постройки клетки по одному хешу — до проверки рельефа и выбора вида.
-struct Site {
-    /// Подземная ли постройка: вид выбирается среди подземных, иначе — среди наземных
-    /// видов биома в середине места.
-    underground: bool,
-    rotation: Rotation,
-    /// Число для выбора вида по весам.
-    pick: u32,
-    /// Угол места (он же угол шаблона) и сторона квадрата, в который помещается след
-    /// любого вида.
-    corner: IVec2,
-    size: IVec2,
+/// Место постройки клетки по одному хешу — до проверки рельефа.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Site {
+    pub(super) kind: usize,
+    pub(super) rotation: Rotation,
+    /// Угол следа и его размер по X, Z.
+    pub(super) corner: IVec2,
+    pub(super) size: IVec2,
 }
 
 impl Site {
     /// След, раздвинутый на `margin`, содержит точку.
-    fn covers(&self, x: i32, z: i32, margin: i32) -> bool {
+    pub(super) fn covers(&self, x: i32, z: i32, margin: i32) -> bool {
         let min = self.corner - IVec2::splat(margin);
         let max = self.corner + self.size + IVec2::splat(margin);
         (min.x..max.x).contains(&x) && (min.y..max.y).contains(&z)
@@ -645,10 +696,16 @@ fn pick_kind(candidates: impl Iterator<Item = usize> + Clone, pick: u32) -> Opti
     })
 }
 
+fn is_underground(kind: usize) -> bool {
+    matches!(STRUCTURE_KINDS[kind].siting, Siting::Underground { .. })
+}
+
 impl TerrainGenerator {
-    /// Подземная ли, поворот и место постройки клетки — только по хешу, без рельефа
-    /// (дёшево). Место — квадрат под наибольший след; шаблон ставится в его угол.
-    fn structure_site(&self, cell_x: i32, cell_z: i32) -> Option<Site> {
+    /// Вид, поворот и след постройки клетки. По хешу — есть ли постройка, подземная ли,
+    /// поворот и место: квадрат под наибольший след, шаблон ставится в его угол. Подземный
+    /// вид — по весам среди подземных; наземный — среди видов биома в середине квадрата
+    /// (биом — по рельефу, ответ запомнен в `KindCache`).
+    pub(super) fn structure_site(&self, cell_x: i32, cell_z: i32) -> Option<Site> {
         if self.options.flat {
             return None;
         }
@@ -658,86 +715,99 @@ impl TerrainGenerator {
         }
         let underground = ((hash >> 16) & 0xff) as f32 / 255.0 < UNDERGROUND_SHARE;
         let rotation = Rotation(((hash >> 24) & 3) as u8);
-        let size = IVec2::splat(self.structures.max_side);
-        let span = IVec2::splat(STRUCTURE_CELL - 2 * CLEARANCE) - size + IVec2::ONE;
+        let side = self.structures.max_side;
+        let span = STRUCTURE_CELL - 2 * CLEARANCE - side + 1;
         let offset = IVec2::new(
-            ((hash >> 26) % span.x as u64) as i32,
-            ((hash >> 34) % span.y as u64) as i32,
+            ((hash >> 26) % span as u64) as i32,
+            ((hash >> 34) % span as u64) as i32,
         );
+        let corner = IVec2::new(cell_x, cell_z) * STRUCTURE_CELL + IVec2::splat(CLEARANCE) + offset;
+        let pick = (hash >> 42) as u32;
+        let kinds = 0..STRUCTURE_KINDS.len();
+        let kind = if underground {
+            pick_kind(kinds.filter(|&kind| is_underground(kind)), pick)?
+        } else {
+            self.structures
+                .kinds
+                .get_or(IVec2::new(cell_x, cell_z), || {
+                    let center = corner + IVec2::splat(side / 2);
+                    let biome = self.biome_at(center.x, center.y);
+                    pick_kind(
+                        kinds.filter(|&kind| {
+                            !is_underground(kind) && STRUCTURE_KINDS[kind].biomes.contains(&biome)
+                        }),
+                        pick,
+                    )
+                })?
+        };
+        let size = self.structures.template(kind, rotation).size();
         Some(Site {
-            underground,
+            kind,
             rotation,
-            pick: (hash >> 42) as u32,
-            corner: IVec2::new(cell_x, cell_z) * STRUCTURE_CELL + IVec2::splat(CLEARANCE) + offset,
-            size,
+            corner,
+            size: IVec2::new(size.x, size.z),
         })
     }
 
-    /// Постройка клетки, если место ей подходит. Подземная — вид по весам среди
-    /// подземных, глубина по хешу. Наземная — вид по весам среди видов биома в середине
-    /// места, затем суша и перепад высот по углам и середине следа.
-    pub fn structure_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<Placement> {
-        let site = self.structure_site(cell_x, cell_z)?;
-        let underground =
-            |index: &usize| matches!(STRUCTURE_KINDS[*index].siting, Siting::Underground { .. });
-        let kind = if site.underground {
-            pick_kind((0..STRUCTURE_KINDS.len()).filter(underground), site.pick)?
-        } else {
-            let center = site.corner + site.size / 2;
-            let relief = self.relief(center.x, center.y);
-            if relief.overhang > 0.0 {
-                return None;
-            }
-            let biome = self.info_from(center.x, center.y, relief, 0.0).biome;
-            pick_kind(
-                (0..STRUCTURE_KINDS.len())
-                    .filter(|index| !underground(index))
-                    .filter(|&index| STRUCTURE_KINDS[index].biomes.contains(&biome)),
-                site.pick,
-            )?
-        };
-        let template = self.structures.template(kind, site.rotation);
-        let size = IVec2::new(template.size().x, template.size().z);
-        let center = site.corner + size / 2;
-        let far = site.corner + size - IVec2::ONE;
-        let probes = [
+    /// Пол постройки на поверхности в следе `site`: середина и углы — суша без навесов,
+    /// перепад высот не больше `max_drop`; пол — средняя высота.
+    pub(super) fn surface_floor(&self, site: &Site, max_drop: i32) -> Option<i32> {
+        let center = site.corner + site.size / 2;
+        let far = site.corner + site.size - IVec2::ONE;
+        let mut heights = Vec::with_capacity(5);
+        for (x, z) in [
             (center.x, center.y),
             (site.corner.x, site.corner.y),
             (far.x, site.corner.y),
             (site.corner.x, far.y),
             (far.x, far.y),
-        ];
-        let y = match STRUCTURE_KINDS[kind].siting {
-            Siting::Surface { max_drop } => {
-                let mut heights = Vec::with_capacity(probes.len());
-                for (x, z) in probes {
-                    let (height, _, water) = self.terrain(x, z);
-                    if height < water || self.relief(x, z).overhang > 0.0 {
-                        return None;
-                    }
-                    heights.push(height);
-                }
-                let low = *heights.iter().min()?;
-                let high = *heights.iter().max()?;
-                if high - low > max_drop {
-                    return None;
-                }
-                let floor = (heights.iter().sum::<i32>() as f32 / heights.len() as f32).round();
-                floor as i32 - template.ground
+        ] {
+            let (height, _, water) = self.terrain(x, z);
+            if height < water || self.relief(x, z).overhang > 0.0 {
+                return None;
             }
+            heights.push(height);
+        }
+        let low = *heights.iter().min()?;
+        let high = *heights.iter().max()?;
+        if high - low > max_drop {
+            return None;
+        }
+        Some((heights.iter().sum::<i32>() as f32 / heights.len() as f32).round() as i32)
+    }
+
+    /// Постройка клетки, если место ей подходит: на поверхности — суша и перепад высот
+    /// по углам и середине следа (биом проверен при выборе вида), под землёй — глубина:
+    /// постройка целиком ниже рельефа в середине и по углам.
+    pub fn structure_in_cell(&self, cell_x: i32, cell_z: i32) -> Option<Placement> {
+        let site = self.structure_site(cell_x, cell_z)?;
+        let template = self.structures.template(site.kind, site.rotation);
+        let y = match STRUCTURE_KINDS[site.kind].siting {
+            Siting::Surface { max_drop } => self.surface_floor(&site, max_drop)? - template.ground,
             Siting::Underground { min_y, max_y } => {
                 let hash = hash2(derive_seed(self.seed, 601), cell_x, cell_z);
                 let y = min_y + (hash % (max_y - min_y).max(1) as u64) as i32;
-                // Целиком ниже рельефа — и в середине, и по углам (длинные коридоры).
                 let top = y + template.size().y + 4;
-                if probes.iter().any(|&(x, z)| top > self.terrain(x, z).0) {
+                let center = site.corner + site.size / 2;
+                let far = site.corner + site.size - IVec2::ONE;
+                let probes = [
+                    center,
+                    site.corner,
+                    IVec2::new(far.x, site.corner.y),
+                    IVec2::new(site.corner.x, far.y),
+                    far,
+                ];
+                if probes
+                    .iter()
+                    .any(|probe| top > self.terrain(probe.x, probe.y).0)
+                {
                     return None;
                 }
                 y
             }
         };
         Some(Placement {
-            kind,
+            kind: site.kind,
             rotation: site.rotation,
             origin: IVec3::new(site.corner.x, y, site.corner.y),
         })
@@ -755,46 +825,51 @@ impl TerrainGenerator {
                 };
                 let touches =
                     site.corner.cmplt(max).all() && (site.corner + site.size).cmpgt(min).all();
-                if !touches {
+                let layout = self.scenario_layout(&site, IVec2::new(cell_x, cell_z));
+                if !touches && !layout.is_some_and(|layout| layout.touches(min, max)) {
                     continue;
                 }
-                let Some(placement) = self.structure_in_cell(cell_x, cell_z) else {
+                let Some(plan) = self.cell_plan(cell_x, cell_z) else {
                     continue;
                 };
-                let kind = &STRUCTURE_KINDS[placement.kind];
-                let footprint = placement.footprint(self);
-                let touches = footprint.0.cmplt(max).all() && footprint.1.cmpgt(min).all();
-                if !touches {
-                    continue;
+                for placement in &plan.parts {
+                    let kind = &STRUCTURE_KINDS[placement.kind];
+                    build_structure(
+                        self.structures.template(placement.kind, placement.rotation),
+                        kind.siting,
+                        kind.foundation,
+                        placement.origin,
+                        (min, max),
+                        column,
+                    );
                 }
-                build_structure(
-                    self.structures.template(placement.kind, placement.rotation),
-                    kind.siting,
-                    kind.foundation,
-                    placement.origin,
-                    (min, max),
-                    column,
-                );
+                self.build_features(&plan, (min, max), column);
             }
         }
+        self.place_traces((min, max), column);
     }
 
     /// Точка у постройки на поверхности (в её следе с полосой `CLEARANCE`): деревья и декор
     /// здесь не растут.
     pub(super) fn near_surface_structure(&self, x: i32, z: i32) -> bool {
         let (cell_x, cell_z) = (x.div_euclid(STRUCTURE_CELL), z.div_euclid(STRUCTURE_CELL));
+        if self.near_trace(x, z) {
+            return true;
+        }
         let Some(site) = self.structure_site(cell_x, cell_z) else {
             return false;
         };
-        if site.underground || !site.covers(x, z, CLEARANCE) {
-            return false;
+        let primary = matches!(STRUCTURE_KINDS[site.kind].siting, Siting::Surface { .. })
+            && site.covers(x, z, CLEARANCE);
+        if primary {
+            return self.structure_in_cell(cell_x, cell_z).is_some();
         }
-        self.structure_in_cell(cell_x, cell_z)
-            .is_some_and(|placement| {
-                let (min, max) = placement.footprint(self);
-                let (min, max) = (min - IVec2::splat(CLEARANCE), max + IVec2::splat(CLEARANCE));
-                (min.x..max.x).contains(&x) && (min.y..max.y).contains(&z)
-            })
+        // Части сценария: сначала раскладка по хешу, рельеф — только если точка рядом.
+        self.scenario_layout(&site, IVec2::new(cell_x, cell_z))
+            .is_some_and(|layout| layout.near_surface(x, z))
+            && self
+                .cell_plan(cell_x, cell_z)
+                .is_some_and(|plan| self.near_scenario(&plan, x, z))
     }
 
     /// Ближайшая к `near` постройка вида `name` не дальше `radius` клеток: угол шаблона.
@@ -809,10 +884,11 @@ impl TerrainGenerator {
                         continue;
                     }
                     let cell = center + IVec2::new(dx, dz);
-                    let Some(placement) = self
-                        .structure_in_cell(cell.x, cell.y)
-                        .filter(|placement| placement.kind == kind)
-                    else {
+                    let Some(placement) = self.cell_plan(cell.x, cell.y).and_then(|plan| {
+                        plan.parts
+                            .into_iter()
+                            .find(|placement| placement.kind == kind)
+                    }) else {
                         continue;
                     };
                     let offset = placement.origin - near;
@@ -830,16 +906,7 @@ impl TerrainGenerator {
     /// клетке шаблона нет хранилища. Хотя бы один предмет есть всегда (если у вида есть
     /// добыча).
     pub fn structure_loot(&self, pos: IVec3) -> Option<Vec<ItemStack>> {
-        let placement = self.structure_in_cell(
-            pos.x.div_euclid(STRUCTURE_CELL),
-            pos.z.div_euclid(STRUCTURE_CELL),
-        )?;
-        let template = self.structures.template(placement.kind, placement.rotation);
-        let block = template.get(pos - placement.origin)?;
-        if !matches!(block, BlockId::CHEST | BlockId::BARREL) {
-            return None;
-        }
-        let table = STRUCTURE_KINDS[placement.kind].loot;
+        let table = self.loot_table(pos)?;
         let salt = hash2(derive_seed(self.seed, 602), pos.x, pos.z);
         let mut rng = SplitMix64(derive_seed(salt, pos.y as u64));
         let mut stacks = Vec::new();
@@ -858,6 +925,41 @@ impl TerrainGenerator {
         Some(stacks)
     }
 
+    /// Таблица добычи хранилища в `pos`: часть-шаблон постройки, подвал или след прошлого.
+    fn loot_table(&self, pos: IVec3) -> Option<&'static [LootEntry]> {
+        if let Some(placement) = self.storage_part(pos) {
+            return Some(STRUCTURE_KINDS[placement.kind].loot);
+        }
+        let cell = (
+            pos.x.div_euclid(STRUCTURE_CELL),
+            pos.z.div_euclid(STRUCTURE_CELL),
+        );
+        if let Some(plan) = self.cell_plan(cell.0, cell.1)
+            && plan
+                .features
+                .iter()
+                .any(|feature| feature.chest() == Some(pos))
+        {
+            return Some(CELLAR_LOOT);
+        }
+        self.trace_storage(pos).then_some(CAMP_LOOT)
+    }
+
+    /// Часть постройки, у которой в `pos` сундук или бочка.
+    pub(super) fn storage_part(&self, pos: IVec3) -> Option<Placement> {
+        let plan = self.cell_plan(
+            pos.x.div_euclid(STRUCTURE_CELL),
+            pos.z.div_euclid(STRUCTURE_CELL),
+        )?;
+        plan.parts.into_iter().find(|placement| {
+            let template = self.structures.template(placement.kind, placement.rotation);
+            matches!(
+                template.get(pos - placement.origin),
+                Some(BlockId::CHEST | BlockId::BARREL)
+            )
+        })
+    }
+
     /// Постройки на поверхности с углом в прямоугольнике `[min, max)` (блоки x, z) — для
     /// дальнего рельефа: коробки по карте высот шаблона в мире.
     pub fn structure_boxes(&self, min: IVec2, max: IVec2) -> Vec<StructureBox> {
@@ -870,26 +972,66 @@ impl TerrainGenerator {
                 let Some(site) = self.structure_site(cell_x, cell_z) else {
                     continue;
                 };
-                let inside = site.corner.cmpge(min).all() && site.corner.cmplt(max).all();
-                if !inside || site.underground {
+                let inside = |corner: IVec2| corner.cmpge(min).all() && corner.cmplt(max).all();
+                let layout = self.scenario_layout(&site, IVec2::new(cell_x, cell_z));
+                if !inside(site.corner)
+                    && !layout.is_some_and(|layout| layout.parts_inside(&inside))
+                {
                     continue;
                 }
-                let Some(placement) = self.structure_in_cell(cell_x, cell_z) else {
+                let Some(plan) = self.cell_plan(cell_x, cell_z) else {
                     continue;
                 };
-                let rotation = usize::from(placement.rotation.quarters());
-                boxes.extend(
-                    self.structures.boxes[placement.kind][rotation]
-                        .iter()
-                        .map(|part| StructureBox {
+                for placement in plan.parts {
+                    let surface = matches!(
+                        STRUCTURE_KINDS[placement.kind].siting,
+                        Siting::Surface { .. }
+                    );
+                    if !surface || !inside(IVec2::new(placement.origin.x, placement.origin.z)) {
+                        continue;
+                    }
+                    let rotation = usize::from(placement.rotation.quarters());
+                    boxes.extend(self.structures.boxes[placement.kind][rotation].iter().map(
+                        |part| StructureBox {
                             min: placement.origin + part.min,
                             max: placement.origin + part.max,
                             block: part.block,
-                        }),
-                );
+                        },
+                    ));
+                }
             }
         }
         boxes
+    }
+
+    /// Середины построек на поверхности (вид, x, z), чьи клетки сетки задевают
+    /// прямоугольник `[min, max)` — значки на карте.
+    pub fn structure_marks(&self, min: IVec2, max: IVec2) -> Vec<(usize, IVec2)> {
+        let cells = |low: i32, high: i32| {
+            low.div_euclid(STRUCTURE_CELL)..=(high - 1).div_euclid(STRUCTURE_CELL)
+        };
+        let mut marks = Vec::new();
+        for cell_z in cells(min.y, max.y) {
+            for cell_x in cells(min.x, max.x) {
+                let Some(plan) = self.cell_plan(cell_x, cell_z) else {
+                    continue;
+                };
+                for placement in plan.parts {
+                    if matches!(
+                        STRUCTURE_KINDS[placement.kind].siting,
+                        Siting::Surface { .. }
+                    ) {
+                        let size = self
+                            .structures
+                            .template(placement.kind, placement.rotation)
+                            .size();
+                        let corner = IVec2::new(placement.origin.x, placement.origin.z);
+                        marks.push((placement.kind, corner + IVec2::new(size.x, size.z) / 2));
+                    }
+                }
+            }
+        }
+        marks
     }
 
     /// Шаблон вида постройки в повороте — для дев-режима.
@@ -923,6 +1065,23 @@ mod tests {
                     .count(),
                 1
             );
+        }
+    }
+
+    /// Кэш вида отдаёт то же, что посчитано, и не путает клетки, попавшие в одну ячейку.
+    #[test]
+    fn kind_cache_keeps_cells_apart() {
+        let cache = KindCache::new();
+        let answer = |cell: IVec2| (cell.x * 7 + cell.y).rem_euclid(5) as usize;
+        let answer = |cell: IVec2| (answer(cell) != 4).then(|| answer(cell));
+        for round in 0..2 {
+            for z in -60..60 {
+                for x in -60..60 {
+                    let cell = IVec2::new(x * 1_000_003, z);
+                    let got = cache.get_or(cell, || answer(cell));
+                    assert_eq!(got, answer(cell), "клетка {cell}, круг {round}");
+                }
+            }
         }
     }
 
@@ -988,8 +1147,10 @@ mod tests {
                 let covered = block == BlockId::AIR
                     && (world.def().shape.is_ground_cover()
                         || world.snow_layer_eighths().is_some());
+                // Лаз в подвал развалин пробит в полу.
+                let hatch = world.base() == BlockId::LADDER;
                 assert!(
-                    world == block || covered,
+                    world == block || covered || hatch,
                     "{}: {:?} вместо {block:?} в {}",
                     STRUCTURE_KINDS[placement.kind].name,
                     world,

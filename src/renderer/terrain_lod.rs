@@ -4,13 +4,13 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::{
     camera::Frustum,
     chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange},
     hzb::{Bounds, CullTarget},
-    shadows::{self, CASCADE_COUNT},
+    shadows::{self, CASCADE_COUNT, RingCover},
     texture::DEPTH_FORMAT,
 };
 use crate::world::{
@@ -27,6 +27,8 @@ const SHADER: &str = concat!(
 
 struct GpuTile {
     range: MeshRange,
+    /// Площадь плитки по x, z (без крон, выступающих за край).
+    area: [Vec2; 2],
     /// Концы порций сторон (`SIDE_ORDER`) в индексах меша.
     side_ends: [u32; 6],
     /// Коробка вершин плитки (с кронами деревьев, выступающими за плитку).
@@ -45,6 +47,34 @@ impl GpuTile {
         let dx = (min.x - x).max(x - max.x).max(0.0);
         let dz = (min.z - z).max(z - max.z).max(0.0);
         dx.hypot(dz)
+    }
+
+    /// Плитка с кронами целиком ближе полосы перехода — там рисуют чанки: она нужна только
+    /// дальнему каскаду теней (`LodFrame::shadow_tiles`).
+    fn under_chunks(&self, lod_clip: [f32; 4]) -> bool {
+        let [x, z, edge, blend] = lod_clip;
+        let dx = (self.min.x - x).abs().max((self.max.x - x).abs());
+        let dz = (self.min.z - z).abs().max((self.max.z - z).abs());
+        dx.hypot(dz) < edge - blend
+    }
+
+    /// Рисуется ли плитка в каскад `cascade` (`cascade_frustum` — его коробка).
+    fn casts_into(&self, frame: &LodFrame<'_>, cascade: usize, cascade_frustum: &Frustum) -> bool {
+        if !self.is_visible(cascade_frustum) {
+            return false;
+        }
+        if !self.under_chunks(frame.lod_clip) {
+            return cascade != shadows::RING_CASCADE || !frame.ring.covers(self.min, self.max);
+        }
+        // Под чанками — только в дальний каскад и только там, где чанков в нём нет: площадь
+        // плитки нулевого уровня совпадает со столбцом чанков.
+        let center = Vec2::new(frame.lod_clip[0], frame.lod_clip[1]);
+        let [min, max] = self.area;
+        cascade == shadows::RING_CASCADE
+            && frame
+                .shadow_tiles
+                .is_some_and(|from| center.clamp(min, max).distance(center) >= from)
+            && !frame.ring.covers(self.min, self.max)
     }
 
     /// Отрисовки сторон плитки, отмеченных в `sides` (`SIDE_ORDER`); `index` — номер
@@ -69,6 +99,23 @@ impl GpuTile {
             mask | (seen as u32) << part
         })
     }
+}
+
+/// Что нужно `LodRenderer::prepare` от кадра.
+pub struct LodFrame<'a> {
+    pub frustum: &'a Frustum,
+    pub eye: Vec3,
+    /// Как в `Renderer::set_lod_clip`: плитки целиком за краем чанков рисуются без
+    /// отбрасывания пикселей, целиком ближе полосы перехода — только в тени.
+    pub lod_clip: [f32; 4],
+    /// Коробки перерисовываемых каскадов (`None` — каскад в этом кадре не рисуется).
+    pub cascades: &'a [Option<Frustum>; CASCADE_COUNT],
+    /// Стороны к светилу (`SIDE_ORDER`).
+    pub light_sides: u32,
+    /// Что не рисовать в каскад `RING_CASCADE`.
+    pub ring: RingCover,
+    /// Дальше этого радиуса от центра дальний каскад берёт рельеф плитками и под чанками.
+    pub shadow_tiles: Option<f32>,
 }
 
 pub struct LodRenderer {
@@ -193,15 +240,23 @@ impl LodRenderer {
                 (min.min(position), max.max(position))
             },
         );
+        let origin = tile.origin().as_vec2();
         self.tiles.insert(
             tile,
             GpuTile {
                 range,
+                area: [origin, origin + tile.blocks() as f32],
                 side_ends: mesh.side_ends,
                 min,
                 max,
             },
         );
+    }
+
+    /// Занятость буферов плиток.
+    #[cfg(test)]
+    pub fn memory(&self) -> super::PoolMemory {
+        self.pool.memory()
     }
 
     /// Убирает все плитки (выход из мира).
@@ -217,27 +272,28 @@ impl LodRenderer {
         }
     }
 
-    /// Отбирает видимые плитки и плитки в коробках обновляемых каскадов теней (`cascades`,
-    /// `None` — каскад в этом кадре не рисуется) и пишет аргументы отрисовки (до начала
-    /// проходов): в основной проход — стороны, видимые из `eye`, в тени — `light_sides`
-    /// (стороны к светилу, `SIDE_ORDER`). `lod_clip` — как в `Renderer::set_lod_clip`: плитки
-    /// целиком за краем чанков рисуются без отбрасывания пикселей. Возвращает число
-    /// треугольников видимых плиток.
-    #[allow(clippy::too_many_arguments)]
+    /// Отбирает видимые плитки и плитки в коробках обновляемых каскадов теней и пишет
+    /// аргументы отрисовки (до начала проходов): в основной проход — стороны, видимые из
+    /// `eye`, в тени — `light_sides`. Плитки под чанками идут только в дальний каскад
+    /// (`GpuTile::casts_into`). Возвращает число треугольников видимых плиток.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        frustum: &Frustum,
-        eye: Vec3,
-        lod_clip: [f32; 4],
-        cascades: &[Option<Frustum>; CASCADE_COUNT],
-        light_sides: u32,
+        frame: &LodFrame<'_>,
     ) -> u32 {
+        let LodFrame {
+            frustum,
+            eye,
+            lod_clip,
+            cascades,
+            light_sides,
+            ..
+        } = *frame;
         let mut visible: Vec<(&GpuTile, f32)> = self
             .tiles
             .values()
-            .filter(|tile| tile.is_visible(frustum))
+            .filter(|tile| tile.is_visible(frustum) && !tile.under_chunks(lod_clip))
             .map(|tile| (tile, tile.nearest_distance(eye.x, eye.z)))
             .collect();
         // От ближних к дальним: перекрытое дальше отсекается тестом глубины до шейдера.
@@ -275,7 +331,11 @@ impl LodRenderer {
             if let Some(cascade) = cascade
                 && index >= shadows::FIRST_LOD_CASCADE
             {
-                for tile in self.tiles.values().filter(|tile| tile.is_visible(cascade)) {
+                for tile in self
+                    .tiles
+                    .values()
+                    .filter(|tile| tile.casts_into(frame, index, cascade))
+                {
                     tile.push_parts(&mut draws, light_sides, 0);
                 }
             }

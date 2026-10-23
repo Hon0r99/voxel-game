@@ -79,8 +79,10 @@
 - Высота мира: циклы — только через `WORLD_MIN_Y..WORLD_MAX_Y` и `MIN_CHUNK_Y..MAX_CHUNK_Y`.
 - Блоки меняются только через `World::set_block` / `insert_chunk` / `insert_modified_chunk`.
 - Свет и мешинг отправляют только `LightScheduler` / `MeshScheduler`; принимается последняя ревизия.
-- Новые блоки, текстуры, предметы — только в конец таблиц; изменение формата столбца — новая
-  `FORMAT_VERSION` и тест ([docs/storage.md](docs/storage.md)).
+- В сохранения идут ключи блоков и предметов — имена констант `BlockId` / `ItemId`: их не
+  переименовывать; новые текстуры — только в конец `TextureId`; изменение формата региона —
+  новая `FORMAT_VERSION` и тест; новое поле в JSON мира — с `#[serde(default)]`
+  ([docs/storage.md](docs/storage.md)).
 - Флаги слоёв текстур — в `layer_flags`, не в `FrameUniform`; `FrameUniform` растёт только
   дописыванием в конец; упаковка `BlockVertex` и `PackedQuad` совпадает с `block.wgsl`
   ([docs/shaders.md](docs/shaders.md)).
