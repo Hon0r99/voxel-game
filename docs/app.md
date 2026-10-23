@@ -295,7 +295,8 @@ R — следующая погода — команды серверу (`Action
 Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `Shadows` (ещё и `apply_lod`), `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
-`apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.
+`apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`, страница
+настроек в две колонки «Игра»/«Графика» — `hud::settings_page` (общая для паузы и меню).
 
 ## Отладочный оверлей (F3)
 

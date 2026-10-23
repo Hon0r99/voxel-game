@@ -108,13 +108,12 @@ impl State {
                     return Request::None;
                 };
                 let size = self.renderer.ui_begin().size();
-                let creative = self.gameplay.is_creative();
                 let weather = self.weather_hud();
                 let network = self.network_hud();
                 if let Some(action) = hud::pause_action(
                     size,
+                    self.pause_page,
                     &self.settings,
-                    creative,
                     weather.as_ref(),
                     network.as_deref(),
                     point,
@@ -132,7 +131,7 @@ impl State {
             PauseAction::Resume => self.set_screen(Screen::Playing),
             PauseAction::ToMenu => return Request::ToMenu,
             PauseAction::OpenToNetwork => self.open_to_network(),
-            PauseAction::ToggleMode => self.toggle_mode(),
+            PauseAction::Open(page) => self.pause_page = page,
             PauseAction::Weather(change) => self.change_weather(change),
             PauseAction::Setting(change) => {
                 self.settings.change(change);
@@ -233,6 +232,11 @@ impl State {
         if fresh_press {
             match (code, self.screen) {
                 (KeyCode::Escape, Screen::Dead) => return,
+                // Со страницы настроек или погоды Esc возвращает на главную страницу паузы.
+                (KeyCode::Escape, Screen::Paused) if self.pause_page != hud::PausePage::Main => {
+                    self.pause_page = hud::PausePage::Main;
+                    return;
+                }
                 (KeyCode::Escape, Screen::Playing) => return self.set_screen(Screen::Paused),
                 (KeyCode::Escape, _) => return self.set_screen(Screen::Playing),
                 (KeyCode::KeyE, Screen::Playing) => return self.set_screen(Screen::Inventory),

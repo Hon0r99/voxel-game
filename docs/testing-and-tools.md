@@ -100,7 +100,8 @@ cargo test --release bench_render -- --ignored --nocapture
 | `LANDSCAPE=x,z LANDSCAPE_SUN=0.3 LANDSCAPE_DISTANCE=1 cargo test --release landscape_preview -- --ignored` | `target/landscape-preview.png`: чанки радиусом 16 + все уровни LOD с кольцами по умолчанию (по умолчанию x,z = 224,1024, солнце 0.9) |
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png`, `-2.png` — все породы деревьев |
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
-| `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-6` — пауза с погодой, `-10..-13` — меню) |
+| `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
+| `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
 | `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур |
 | `cargo test --release relief_map -- --ignored` (`MAP_SCALE=n`, по умолчанию 8) | `target/relief-map.png` — гипсометрическая карта 1024² |
 | `cargo test --release world_map -- --ignored` (`MAP_CENTER=x,z`, `MAP_SCALE=n`) | `target/world-map.png` — карта мира как в игре |

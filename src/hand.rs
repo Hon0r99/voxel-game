@@ -1,7 +1,7 @@
 //! Предмет в руке: как выглядит предмет (`item_shape`) и рука от первого лица — поза,
 //! покачивание при ходьбе, замах, смена слота (`Hand`). Только для вида.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::{
     items::{ItemId, ItemKind},
@@ -54,6 +54,56 @@ pub fn falling_block(view: &FallingView, brightness: f32) -> Option<ItemDraw> {
         transform: Mat4::from_translation(view.position + Vec3::Y * 0.5),
         brightness,
     })
+}
+
+/// Как иконка держится в руке.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    /// Инструмент или палка: рукоять идёт из нижнего левого угла иконки к навершию в
+    /// верхнем правом — хват у нижнего конца рукояти.
+    Handle,
+    /// Остальное (еда, материалы, факел): меньше, хват под серединой иконки.
+    Item,
+}
+
+fn grip(item: ItemId) -> Grip {
+    match item.def().kind {
+        ItemKind::Tool(..) => Grip::Handle,
+        _ if item == ItemId::STICK => Grip::Handle,
+        _ => Grip::Item,
+    }
+}
+
+/// Точка хвата на иконке предмета (в её единичном квадрате).
+pub fn icon_grip(item: ItemId) -> Vec3 {
+    grip_point(grip(item))
+}
+
+fn grip_point(grip: Grip) -> Vec3 {
+    match grip {
+        Grip::Handle => Vec3::new(-0.3, -0.3, 0.0),
+        Grip::Item => Vec3::new(0.0, -0.3, 0.0),
+    }
+}
+
+/// Где в пространстве вида держится предмет: правый нижний угол экрана.
+const HAND_POINT: Vec3 = Vec3::new(0.5, -0.46, -0.62);
+
+/// Иконка в своей руке: хват у правого нижнего края экрана, навершие — вперёд, вверх и
+/// к центру; плоскость иконки повёрнута наискось к взгляду (видна под углом), поэтому
+/// инструмент не заслоняет экран. Начало координат позы — точка хвата: вокруг неё идёт
+/// замах.
+fn held_icon_pose(grip: Grip) -> Mat4 {
+    let (lift, yaw, scale) = match grip {
+        Grip::Handle => (Vec3::new(0.02, -0.02, 0.0), 2.25, 0.5),
+        Grip::Item => (Vec3::new(-0.08, 0.14, 0.0), 2.6, 0.4),
+    };
+    Mat4::from_translation(lift)
+        * Mat4::from_rotation_y(yaw)
+        * Mat4::from_rotation_x(-0.15)
+        * Mat4::from_rotation_z(0.12)
+        * Mat4::from_scale(Vec3::splat(scale))
+        * Mat4::from_translation(-grip_point(grip))
 }
 
 /// Блок держится кубиком, остальное — иконкой.
@@ -139,9 +189,12 @@ impl Hand {
             0.0,
         );
         let lower = Vec3::new(0.0, -0.6 * (1.0 - self.equip), 0.0);
+        // Поворот замаха — вокруг точки хвата.
         let motion = Mat4::from_translation(swing_offset + bob + lower)
+            * Mat4::from_translation(HAND_POINT)
             * Mat4::from_rotation_y(twist)
-            * Mat4::from_rotation_x(chop);
+            * Mat4::from_rotation_x(chop)
+            * Mat4::from_translation(-HAND_POINT);
 
         let (shape, pose) = match self.shown {
             None => (
@@ -154,16 +207,13 @@ impl Hand {
             Some(item) => {
                 let shape = item_shape(item);
                 let pose = if is_block(shape) {
-                    Mat4::from_translation(Vec3::new(0.4, -0.34, -0.72))
-                        * Mat4::from_rotation_x(0.15)
-                        * Mat4::from_rotation_y(0.8)
-                        * Mat4::from_scale(Vec3::splat(0.26))
+                    // Кубик справа внизу, повёрнут углом к центру экрана.
+                    Mat4::from_translation(HAND_POINT + Vec3::new(-0.06, 0.12, 0.0))
+                        * Mat4::from_rotation_x(0.12)
+                        * Mat4::from_rotation_y(0.78)
+                        * Mat4::from_scale(Vec3::splat(0.22))
                 } else {
-                    // Иконка развёрнута вдоль взгляда: рукоять у руки, голова — вперёд и вверх.
-                    Mat4::from_translation(Vec3::new(0.4, -0.28, -0.7))
-                        * Mat4::from_quat(Quat::from_rotation_y(0.75))
-                        * Mat4::from_rotation_z(0.1)
-                        * Mat4::from_scale(Vec3::splat(0.55))
+                    Mat4::from_translation(HAND_POINT) * held_icon_pose(grip(item))
                 };
                 (shape, pose)
             }
