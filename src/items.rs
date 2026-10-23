@@ -316,6 +316,10 @@ impl ItemId {
     pub const GLOW_MUSHROOM: Self = Self(139);
     pub const VINE: Self = Self(140);
     pub const LILY_PAD: Self = Self(141);
+    pub const CORNFLOWER: Self = Self(142);
+    pub const DAISY: Self = Self(143);
+    pub const BELLFLOWER: Self = Self(144);
+    pub const TULIP: Self = Self(145);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
@@ -379,7 +383,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 142] = [
+static ITEMS: [ItemDef; 146] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -702,6 +706,10 @@ static ITEMS: [ItemDef; 142] = [
     ItemDef::block("Светящийся гриб", BlockId::GLOW_MUSHROOM),
     ItemDef::block("Лиана", BlockId::VINE),
     ItemDef::block("Кувшинка", BlockId::LILY_PAD),
+    ItemDef::block("Василёк", BlockId::CORNFLOWER),
+    ItemDef::block("Ромашка", BlockId::DAISY),
+    ItemDef::block("Колокольчик", BlockId::BELLFLOWER),
+    ItemDef::block("Тюльпан", BlockId::TULIP),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

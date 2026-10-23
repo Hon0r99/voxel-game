@@ -114,6 +114,10 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::TallGrass => plant_stalks(x, y, size, None),
         TextureId::YellowFlower => plant_stalks(x, y, size, Some([250, 220, 40])),
         TextureId::RedFlower => plant_stalks(x, y, size, Some([220, 40, 30])),
+        TextureId::Cornflower => plant_stalks(x, y, size, Some([70, 105, 225])),
+        TextureId::Daisy => plant_stalks(x, y, size, Some([238, 236, 226])),
+        TextureId::Bellflower => plant_stalks(x, y, size, Some([140, 85, 205])),
+        TextureId::Tulip => plant_stalks(x, y, size, Some([240, 125, 40])),
         TextureId::Cobblestone => {
             // Неровные камни с тёмными швами.
             let seam = noise(x / 3, y / 3, 1700) > 0.5

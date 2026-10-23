@@ -882,6 +882,40 @@ mod tests {
         assert!(lilies > 5 && mud > 10, "кувшинок {lilies}, ила {mud}");
     }
 
+    /// На цветочном лугу растут все виды цветов, и одного вида — куртинами.
+    #[test]
+    fn flower_meadow_has_every_flower() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-8000..8000)
+            .step_by(48)
+            .flat_map(|x| (-8000..8000).step_by(48).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (24, 0), (0, 24), (-24, 0), (0, -24)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::FlowerMeadow)
+            })
+            .expect("цветочный луг в квадрате 16 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let mut counts: HashMap<BlockId, usize> = HashMap::new();
+        for (cx, cz) in (-2..=2).flat_map(|dz| (-2..=2).map(move |dx| (cx + dx, cz + dz))) {
+            for (_, chunk) in generator.generate_column(cx, cz) {
+                for block in chunk.iter() {
+                    *counts.entry(block).or_default() += 1;
+                }
+            }
+        }
+        for flower in [
+            BlockId::YELLOW_FLOWER,
+            BlockId::RED_FLOWER,
+            BlockId::CORNFLOWER,
+            BlockId::DAISY,
+            BlockId::BELLFLOWER,
+            BlockId::TULIP,
+        ] {
+            assert!(counts.get(&flower).copied().unwrap_or(0) > 5, "{flower:?}: {counts:?}");
+        }
+    }
+
     #[test]
     fn different_seeds_generate_different_terrain() {
         let a = TerrainGenerator::new(1);

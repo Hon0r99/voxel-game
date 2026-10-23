@@ -579,8 +579,8 @@ impl TerrainGenerator {
                 Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS, 0.6),
                 Biome::DarkForest => (0.1, 0.0, BlockId::FERN, 0.45),
                 Biome::Jungle => (0.4, 0.0, BlockId::FERN, 0.5),
-                Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS, 0.6),
-                Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS, 0.6),
+                Biome::Swamp => (0.3, 0.01, BlockId::TALL_GRASS, 0.6),
+                Biome::Savanna => (0.45, 0.015, BlockId::TALL_GRASS, 0.6),
                 Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN, 0.45),
                 Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS, 0.65),
                 Biome::Crags => (0.05, 0.0, BlockId::TALL_GRASS, 0.35),
@@ -609,11 +609,7 @@ impl TerrainGenerator {
             let hash = hash2(salt, x, z);
             let roll = (hash & 0xffff) as f32 / 65535.0;
             let plant = if roll < flowers {
-                if hash & 0x10000 == 0 {
-                    BlockId::YELLOW_FLOWER
-                } else {
-                    BlockId::RED_FLOWER
-                }
+                self.flower(info.biome, x, z)
             } else if roll < flowers + grass {
                 // В джунглях и тёмном лесу папоротник вперемешку с травой.
                 if herb == BlockId::FERN && hash & 0x20000 == 0 {
@@ -785,6 +781,34 @@ impl TerrainGenerator {
         for (tree, index) in vines {
             hang_vines(column, &tree, &blueprints[index]);
         }
+    }
+
+    /// Цветок в `(x, z)`: у каждого биома свой набор, вид меняется пятнами — куртинами.
+    fn flower(&self, biome: Biome, x: i32, z: i32) -> BlockId {
+        use BlockId as B;
+        let palette: &[BlockId] = match biome {
+            Biome::Plains => &[B::YELLOW_FLOWER, B::RED_FLOWER, B::DAISY, B::CORNFLOWER],
+            Biome::FlowerMeadow => &[
+                B::YELLOW_FLOWER,
+                B::RED_FLOWER,
+                B::DAISY,
+                B::CORNFLOWER,
+                B::BELLFLOWER,
+                B::TULIP,
+            ],
+            Biome::Forest | Biome::BirchForest => {
+                &[B::YELLOW_FLOWER, B::RED_FLOWER, B::BELLFLOWER, B::DAISY]
+            }
+            Biome::AlpineMeadow => &[B::CORNFLOWER, B::BELLFLOWER, B::DAISY, B::YELLOW_FLOWER],
+            Biome::Savanna => &[B::TULIP, B::YELLOW_FLOWER],
+            Biome::Swamp => &[B::BELLFLOWER, B::CORNFLOWER],
+            _ => &[B::YELLOW_FLOWER, B::RED_FLOWER],
+        };
+        let patch = self
+            .details
+            .noise2(x as f32 / 11.0 + 500.0, z as f32 / 11.0 - 200.0);
+        let index = ((patch + 1.0) * palette.len() as f32) as usize % palette.len();
+        palette[index]
     }
 
     /// Декор в клетке своей сетки: куст, валун или поваленный ствол — по биому.

@@ -18,7 +18,7 @@
 
 ## Texture array (`BlockTextures`)
 
-- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 177 слоёв).
+- Слой = `TextureId::layer()` (порядок вариантов enum; `TextureId::ALL` — 181 слой).
   В вершине блока под слой 8 бит — не больше `MAX_LAYERS` = 256 слоёв.
 - Флаги слоёв `layer_flags()` — uniform-буфер рядом с массивом (группа 1, binding 2), по слову
   на слой: `LAYER_TINTED` и `LAYER_TINT_MASK` (по `TextureId::tint`), `LAYER_EMISSIVE`
@@ -48,6 +48,7 @@
 | `tinted("x.png", [r, g, b])` | Тонирование (новые блоки фазы D/E получены так — своих файлов в паке нет) |
 | `tinted_over(...)` | Накладка + тонирование |
 | `tinted_at_least(..., min_alpha)`, `opaque_at_least(..., min_alpha)` | С минимальной альфой (вода) |
+| `recolored("x.png", [r, g, b])` | Лепестки цветка (красного больше зелёного) — в другой цвет со светотенью (`recolor_petals`): василёк, ромашка, колокольчик, тюльпан |
 
 `load(dir, texture, size)` — RGBA; нет файла → `placeholder_textures::generate(texture, size)`.
 
@@ -112,6 +113,6 @@
 
 ## Тесты и превью
 
-`every_listed_texture_file_loads`, `overlay_keeps_opaque_pixels_and_fills_holes`;
+`every_listed_texture_file_loads`, `overlay_keeps_opaque_pixels_and_fills_holes`, `recolored_flower_keeps_stem_and_shading`;
 `layer_flags_in_shaders_match_textures` (флаги окраски травы, листвы и воды в четырёх шейдерах);
 `cargo test textures_preview -- --ignored` → `target/textures-preview.png` (все слои).

@@ -253,11 +253,16 @@ pub enum TextureId {
     GlowMushroom,
     Vine,
     LilyPad,
+    // Цветы.
+    Cornflower,
+    Daisy,
+    Bellflower,
+    Tulip,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 177] = [
+    pub const ALL: [TextureId; 181] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -435,6 +440,10 @@ impl TextureId {
         TextureId::GlowMushroom,
         TextureId::Vine,
         TextureId::LilyPad,
+        TextureId::Cornflower,
+        TextureId::Daisy,
+        TextureId::Bellflower,
+        TextureId::Tulip,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -520,6 +529,10 @@ impl TextureId {
                 | GlowMushroom
                 | Vine
                 | LilyPad
+                | Cornflower
+                | Daisy
+                | Bellflower
+                | Tulip
         )
     }
 }
@@ -706,6 +719,10 @@ impl BlockId {
     pub const VINE: Self = Self(195);
     /// Кувшинка на воде болота.
     pub const LILY_PAD: Self = Self(199);
+    pub const CORNFLOWER: Self = Self(200);
+    pub const DAISY: Self = Self(201);
+    pub const BELLFLOWER: Self = Self(202);
+    pub const TULIP: Self = Self(203);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -2060,7 +2077,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 200] = [
+static BLOCKS: [BlockDef; 204] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2450,6 +2467,10 @@ static BLOCKS: [BlockDef; 200] = [
     BlockDef::vine(Facing::West),
     BlockDef::vine(Facing::East),
     BlockDef::ground_parts("Кувшинка", TextureId::LilyPad, &CLOVER_PARTS),
+    BlockDef::plant("Василёк", TextureId::Cornflower),
+    BlockDef::plant("Ромашка", TextureId::Daisy),
+    BlockDef::plant("Колокольчик", TextureId::Bellflower),
+    BlockDef::plant("Тюльпан", TextureId::Tulip),
 ];
 
 /// Фонарь на полу: корпус и крышка.
