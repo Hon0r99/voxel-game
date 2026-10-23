@@ -31,13 +31,54 @@ const DEEP_LEVEL: i32 = -36;
 /// Самый длинный сталактит или сталагмит.
 const MAX_DRIPSTONE: i32 = 3;
 
+/// Шумы зон пещер в углах столбца чанков: шумы плавные (масштаб 140–180 блоков), внутри
+/// столбца — билинейно, а не два шума на каждую вертикаль.
+pub(super) struct CaveZoneNoise {
+    origin: (i32, i32),
+    /// `[patches, damp]` в углах (x0z0, x1z0, x0z1, x1z1).
+    corners: [[f32; 2]; 4],
+}
+
+impl CaveZoneNoise {
+    fn at(&self, x: i32, z: i32) -> [f32; 2] {
+        let (tx, tz) = (
+            (x - self.origin.0) as f32 / 16.0,
+            (z - self.origin.1) as f32 / 16.0,
+        );
+        let [a, b, c, d] = self.corners;
+        std::array::from_fn(|k| {
+            let near = a[k] + (b[k] - a[k]) * tx;
+            let far = c[k] + (d[k] - c[k]) * tx;
+            near + (far - near) * tz
+        })
+    }
+}
+
 impl TerrainGenerator {
+    /// Шумы зон пещер для столбца чанков с углом `(x, z)`.
+    pub(super) fn cave_zone_noise(&self, x: i32, z: i32) -> CaveZoneNoise {
+        let corner = |x: i32, z: i32| {
+            let (fx, fz) = (x as f32, z as f32);
+            [
+                self.cave_zones.noise2(fx / 180.0, fz / 180.0),
+                self.cave_zones.noise2(fx / 140.0 + 71.0, fz / 140.0 - 33.0),
+            ]
+        };
+        CaveZoneNoise {
+            origin: (x, z),
+            corners: [
+                corner(x, z),
+                corner(x + 16, z),
+                corner(x, z + 16),
+                corner(x + 16, z + 16),
+            ],
+        }
+    }
+
     /// Зона пещер под столбцом: морозная — под холодом, грибная — чаще под сырым теплом,
     /// капельниковая и голая — пятнами по шуму.
-    pub(super) fn cave_zone(&self, x: i32, z: i32, info: &ColumnInfo) -> CaveZone {
-        let (fx, fz) = (x as f32, z as f32);
-        let patches = self.cave_zones.noise2(fx / 180.0, fz / 180.0);
-        let damp = self.cave_zones.noise2(fx / 140.0 + 71.0, fz / 140.0 - 33.0);
+    pub(super) fn cave_zone(&self, noise: [f32; 2], info: &ColumnInfo) -> CaveZone {
+        let [patches, damp] = noise;
         if (info.biome.freezes() || info.temperature < -0.3) && patches > -0.35 {
             CaveZone::Frozen
         } else if (info.humidity > 0.12 && info.temperature > -0.05 && damp > 0.1) || damp < -0.5 {
@@ -53,15 +94,15 @@ impl TerrainGenerator {
     pub(super) fn decorate_caves(
         &self,
         column: &mut ColumnBuilder,
-        x: i32,
-        z: i32,
+        (x, z): (i32, i32),
         info: ColumnInfo,
         carved: &[i32],
+        zones: &CaveZoneNoise,
     ) {
         let Some(&first) = carved.first() else {
             return;
         };
-        let zone = self.cave_zone(x, z, &info);
+        let zone = self.cave_zone(zones.at(x, z), &info);
         let (mut top, mut bottom) = (first, first);
         for &y in &carved[1..] {
             if y == bottom - 1 {

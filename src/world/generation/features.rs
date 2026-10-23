@@ -874,6 +874,14 @@ impl TerrainGenerator {
                 (0.0, 0.1, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
             }
             Biome::SnowyPlains => (0.0, 0.05, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            // Плавник на пляже, валуны на дне океана, в пустыне и бесплодных землях.
+            Biome::Beach => (0.0, 0.03, 0.12, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            Biome::Ocean | Biome::DeepOcean => {
+                (0.0, 0.08, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
+            Biome::Desert | Biome::Badlands => {
+                (0.0, 0.06, 0.04, BlockId::OAK_LEAVES, BlockId::ACACIA_TRUNK)
+            }
             _ => return None,
         };
         if roll >= bush + boulder + log {
@@ -882,9 +890,17 @@ impl TerrainGenerator {
         let info = self.column_info_with(x, z, relief);
         let rocky = matches!(
             info.surface,
-            Surface::Rock | Surface::Gravel | Surface::Snow
+            Surface::Rock
+                | Surface::Gravel
+                | Surface::Snow
+                | Surface::Sand
+                | Surface::Desert
+                | Surface::RedSand
         );
-        if !(info.surface.is_soil() || rocky) || info.height < info.water {
+        let seabed = matches!(biome, Biome::Ocean | Biome::DeepOcean);
+        if !(info.surface.is_soil() || rocky || seabed)
+            || (info.height < info.water && !seabed)
+        {
             return None;
         }
         let ground = IVec3::new(x, info.height, z);
@@ -911,9 +927,14 @@ impl TerrainGenerator {
                 biome,
                 Biome::Taiga | Biome::SnowyTaiga | Biome::DarkForest | Biome::Forest
             );
-            let block = match rng.next() % 3 {
-                // На ледяных пиках — глыбы плотного льда.
+            let pick = rng.next() % 3;
+            let block = match pick {
+                // На ледяных пиках — глыбы плотного льда, в пустыне — песчаник, в
+                // бесплодных землях — терракота.
                 _ if biome == Biome::FrozenPeaks => BlockId::PACKED_ICE,
+                _ if biome == Biome::Desert => BlockId::SANDSTONE,
+                0 if biome == Biome::Badlands => BlockId::RED_TERRACOTTA,
+                _ if biome == Biome::Badlands => BlockId::TERRACOTTA,
                 0 if mossy => BlockId::MOSSY_COBBLESTONE,
                 0 => BlockId::COBBLESTONE,
                 1 => BlockId::ANDESITE,
@@ -928,9 +949,26 @@ impl TerrainGenerator {
                 block,
                 hash,
             );
+        } else if matches!(biome, Biome::Desert | Biome::Badlands) {
+            // Сухое дерево: голый ствол акации и пара сучьев.
+            const SIDES: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+            let tall = 3 + (rng.next() % 3) as i32;
+            for dy in 1..=tall {
+                blueprint.wood.push((ground + IVec3::Y * dy, wood));
+            }
+            let top = ground + IVec3::Y * tall;
+            let (low, high) = (
+                SIDES[(rng.next() % 4) as usize],
+                SIDES[(rng.next() % 4) as usize],
+            );
+            for pos in [top - IVec3::Y + low, top + high, top + high + IVec3::Y] {
+                blueprint.wood.push((pos, BlockId::ACACIA_BRANCH));
+            }
         } else {
-            // Поваленный ствол вдоль X или Z — пока земля под ним на одной высоте.
-            if !info.surface.is_soil() {
+            // Поваленный ствол вдоль X или Z — пока земля под ним на одной высоте; на пляже —
+            // плавник на песке.
+            let driftwood = biome == Biome::Beach && info.surface == Surface::Sand;
+            if !info.surface.is_soil() && !driftwood {
                 return None;
             }
             let step = if hash & (1 << 40) == 0 {
@@ -1256,5 +1294,42 @@ mod tests {
         // Там листва этого дерева — или древесина соседнего, она ставится поверх.
         assert!(block == leaves || block.def().wood, "{block:?}");
     }
-}
 
+    /// Декор берегов, океана и пустынь: плавник на пляже, валуны на дне, сухие деревья и
+    /// песчаниковые валуны в пустыне, терракотовые — в бесплодных землях.
+    #[test]
+    fn shores_seas_and_deserts_get_decor() {
+        let generator = TerrainGenerator::new(42);
+        let mut found: Vec<(Biome, BlockId)> = Vec::new();
+        for cell_z in -300..300 {
+            for cell_x in -300..300 {
+                let hash = hash2(derive_seed(generator.seed, 404), cell_x, cell_z);
+                let x = cell_x * DECOR_CELL + (hash % DECOR_CELL as u64) as i32;
+                let z = cell_z * DECOR_CELL + ((hash >> 8) % DECOR_CELL as u64) as i32;
+                let biome = generator.biome_at(x, z);
+                if !matches!(
+                    biome,
+                    Biome::Beach | Biome::Ocean | Biome::Desert | Biome::Badlands
+                ) {
+                    continue;
+                }
+                if let Some(decor) = generator.decor_in_cell(cell_x, cell_z) {
+                    for (_, block) in decor.wood {
+                        if !found.contains(&(biome, block)) {
+                            found.push((biome, block));
+                        }
+                    }
+                }
+            }
+        }
+        for wanted in [
+            (Biome::Beach, BlockId::OAK_TRUNK),
+            (Biome::Ocean, BlockId::STONE),
+            (Biome::Desert, BlockId::SANDSTONE),
+            (Biome::Desert, BlockId::ACACIA_TRUNK),
+            (Biome::Badlands, BlockId::TERRACOTTA),
+        ] {
+            assert!(found.contains(&wanted), "{wanted:?}");
+        }
+    }
+}

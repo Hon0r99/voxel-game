@@ -479,6 +479,7 @@ impl TerrainGenerator {
         let lakes = self.cave_lakes_near(origin, max);
         // Вырезанные пещерой высоты вертикали (сверху вниз) — по ним её украшают.
         let mut carved = Vec::new();
+        let zones = self.cave_zone_noise(origin.x, origin.z);
 
         for (i, &info) in infos.iter().enumerate() {
             let (lx, lz) = (i as i32 % 16, i as i32 / 16);
@@ -523,7 +524,7 @@ impl TerrainGenerator {
                 let block = cave.unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
                 column.set_local(lx, y, lz, block);
             }
-            self.decorate_caves(column, x, z, info, &carved);
+            self.decorate_caves(column, (x, z), info, &carved, &zones);
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
     }

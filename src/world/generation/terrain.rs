@@ -110,6 +110,8 @@ struct Lake {
 const LAKE_MAX_LEVEL: i32 = 140;
 /// С такой силы вулканической зоны в центре озеро — лавовое.
 const LAVA_LAKE_ZONE: f32 = 0.5;
+/// Ниже такой климатической части зоны в точке лавовых прудов рядом нет.
+const VOLCANIC_POOL_CLIMATE: f32 = 0.3;
 
 /// Шаг решётки климата в блоках: между узлами — билинейная интерполяция. Все шумы
 /// климата плавные (масштабы 350–1600 блоков), а считать их в каждой точке было
@@ -222,7 +224,7 @@ impl TerrainGenerator {
         let land = self.land_height(x, z, &climate);
         let height = self.carve_river(land, &climate);
         let overhang = self.overhang(x, z, &climate);
-        match self.lake_at(x, z) {
+        match self.lake_at(x, z, &climate) {
             Some((lake, distance)) => {
                 // Дно — чаша глубиной до трети радиуса, к краю зоны — исходный рельеф,
                 // но не ниже уровня воды: берег держит воду.
@@ -331,14 +333,23 @@ impl TerrainGenerator {
 
     /// Вулканическое нагорье: тёплые изрезанные районы, редкими пятнами; 0..1.
     pub(super) fn volcanic_zone(&self, x: i32, z: i32, climate: &Climate) -> f32 {
-        let rugged = 1.0 - smoothstep(-0.45, 0.3, climate.erosion);
+        let climate_factor = Self::volcanic_climate(climate);
+        // Шум пятен — только там, где климат вообще допускает вулканы.
+        if climate_factor <= 0.0 {
+            return 0.0;
+        }
         let patches = self
             .plateaus
             .fbm2(x as f32 / 1100.0 + 300.0, z as f32 / 1100.0, 2);
+        climate_factor * smoothstep(0.0, 0.2, patches)
+    }
+
+    /// Климатическая часть вулканической зоны (тепло, изрезано, суша): 0..1.
+    fn volcanic_climate(climate: &Climate) -> f32 {
+        let rugged = 1.0 - smoothstep(-0.45, 0.3, climate.erosion);
         rugged
             * smoothstep(-0.05, 0.1, climate.temperature)
             * smoothstep(0.05, 0.25, climate.continentalness)
-            * smoothstep(0.0, 0.2, patches)
     }
 
     /// Плато-месы: рельеф поднят до плато, нарезан террасами, прорезан сухими каньонами,
@@ -437,10 +448,14 @@ impl TerrainGenerator {
 
     /// Озеро, в зону которого попадает точка, и расстояние до его центра (с искажением
     /// формы). Проверяется только клетка точки и её соседи.
-    fn lake_at(&self, x: i32, z: i32) -> Option<(Lake, f32)> {
-        [&LAKES, &LAVA_POOLS]
-            .into_iter()
-            .find_map(|grid| self.lake_in_grid(grid, x, z))
+    fn lake_at(&self, x: i32, z: i32, climate: &Climate) -> Option<(Lake, f32)> {
+        self.lake_in_grid(&LAKES, x, z).or_else(|| {
+            // Пруд — только с центром, где зона выше `LAVA_LAKE_ZONE`; климат плавный и за
+            // радиус пруда так не меняется — вдали от вулканов сетку прудов не смотрим.
+            (Self::volcanic_climate(climate) > VOLCANIC_POOL_CLIMATE)
+                .then(|| self.lake_in_grid(&LAVA_POOLS, x, z))
+                .flatten()
+        })
     }
 
     /// Озеро одной сетки, в зону которого попадает точка.
@@ -456,6 +471,13 @@ impl TerrainGenerator {
                 let (ox, oz) = (x as f32 - center.0, z as f32 - center.1);
                 if ox.abs() > reach || oz.abs() > reach {
                     continue;
+                }
+                // Пруд вне вулканической зоны отсеивается до шума берега и рельефа.
+                if grid.lava_only {
+                    let (cx, cz) = (center.0 as i32, center.1 as i32);
+                    if self.volcanic_zone(cx, cz, &self.climate(cx, cz)) <= LAVA_LAKE_ZONE {
+                        continue;
+                    }
                 }
                 // Неровный берег: расстояние искажено шумом.
                 let wobble = 1.0
