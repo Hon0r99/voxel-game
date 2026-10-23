@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Vec3};
 
 use super::Shape;
 use super::animator::{Around, BLINK_TIME, STRIDE, Spring, wrap_angle};
-use super::mobs::{EYE, lid};
+use super::faces::Face;
 use super::rig::{
     BODY, Bone, BoneBox, HEAD, HUMAN_LIDS, LEFT_ARM, LEFT_LEG, RIGHT_ARM, RIGHT_LEG, Role, bone, part, root,
 };
@@ -44,28 +44,48 @@ pub const PLAYER_BONES: [Bone; 7] = [
     bone([0.115, HIP, 0.0], BODY, Role::Leg { side: 1.0, hind: false }),
     bone([-0.34, SHOULDER, 0.0], BODY, Role::SwingArm(-0.8)),
     bone([0.34, SHOULDER, 0.0], BODY, Role::RightArm),
-    bone([0.0, 1.63, -0.235], HEAD, Role::Lids),
+    bone([0.0, 1.6175, -0.23], HEAD, Role::Lids),
 ];
 
 /// Правая рука: центр и размер — от них кисть с предметом (`player_item`).
 pub const RIGHT_ARM_BOX: ([f32; 3], [f32; 3]) = ([0.34, 1.0, 0.0], [0.2, 0.66, 0.2]);
 
-pub fn player_parts(shirt: [u8; 3]) -> [BoneBox; 11] {
+pub fn player_parts(shirt: [u8; 3]) -> [BoneBox; 7] {
     let (arm_center, arm_size) = RIGHT_ARM_BOX;
     [
         part(HEAD, [0.0, 1.56, 0.0], [0.46, 0.46, 0.46], FACE),
         part(HEAD, [0.0, 1.76, 0.02], [0.48, 0.1, 0.48], HAIR),
-        part(HEAD, [-0.1, 1.6, -0.235], [0.08, 0.06, 0.02], EYE),
-        part(HEAD, [0.1, 1.6, -0.235], [0.08, 0.06, 0.02], EYE),
         part(BODY, [0.0, 1.0, 0.0], [0.46, 0.66, 0.24], shirt),
         part(LEFT_LEG, [-0.115, 0.34, 0.0], [0.22, 0.68, 0.22], JEANS),
         part(RIGHT_LEG, [0.115, 0.34, 0.0], [0.22, 0.68, 0.22], JEANS),
         part(LEFT_ARM, [-0.34, 1.0, 0.0], [0.2, 0.66, 0.2], shirt),
         part(RIGHT_ARM, arm_center, arm_size, shirt),
-        lid(HUMAN_LIDS, [-0.1, 1.6, -0.235], [0.08, 0.06, 0.02], FACE),
-        lid(HUMAN_LIDS, [0.1, 1.6, -0.235], [0.08, 0.06, 0.02], FACE),
     ]
 }
+
+/// Лицо игрока: чёлка, белки и радужки, нос, рот.
+pub const PLAYER_FACE: Face = Face {
+    bone: HEAD,
+    top: [0.0, 1.79, -0.23],
+    pixel: 0.0575,
+    rows: &[
+        "hhhhhhhh",
+        "h......h",
+        "........",
+        ".wi..iw.",
+        "........",
+        "...nn...",
+        "..mmmm..",
+    ],
+    colors: &[
+        (b'h', HAIR),
+        (b'w', [240, 240, 240]),
+        (b'i', [70, 60, 140]),
+        (b'n', [195, 145, 110]),
+        (b'm', [140, 70, 60]),
+    ],
+    lids: Some((HUMAN_LIDS, FACE)),
+};
 
 /// Надетая на игрока броня — коробки чуть больше частей тела под ними, на тех же костях:
 /// шлем открывает лицо, нагрудник с наплечниками, поножи с поясом до колен, ботинки.

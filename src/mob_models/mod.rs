@@ -4,11 +4,15 @@
 
 mod actions;
 mod animator;
+mod faces;
 mod mobs;
 mod player;
 mod rig;
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::{
+    f32::consts::{FRAC_PI_2, PI},
+    sync::LazyLock,
+};
 
 use glam::{Mat4, Vec3};
 
@@ -37,6 +41,8 @@ struct MobModel {
     lies_down: bool,
     waddle: bool,
     shambles: bool,
+    /// Морды из пикселей (`faces`).
+    faces: &'static [faces::Face],
 }
 
 /// Модели видов по порядку `MobKind` (как `MOBS` в `simulation::mobs`).
@@ -49,6 +55,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: false,
         shambles: false,
+        faces: &mobs::PIG_FACES,
     },
     MobModel {
         bones: &mobs::SHEEP_BONES,
@@ -58,6 +65,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: false,
         shambles: false,
+        faces: &mobs::SHEEP_FACES,
     },
     MobModel {
         bones: &mobs::COW_BONES,
@@ -67,6 +75,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: true,
         waddle: false,
         shambles: false,
+        faces: &mobs::COW_FACES,
     },
     MobModel {
         bones: &mobs::ZOMBIE_BONES,
@@ -76,6 +85,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: false,
         shambles: true,
+        faces: &mobs::ZOMBIE_FACES,
     },
     MobModel {
         bones: &mobs::DEER_BONES,
@@ -85,6 +95,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: false,
         shambles: false,
+        faces: &mobs::DEER_FACES,
     },
     MobModel {
         bones: &mobs::GOAT_BONES,
@@ -94,6 +105,7 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: false,
         shambles: false,
+        faces: &mobs::GOAT_FACES,
     },
     MobModel {
         bones: &mobs::DUCK_BONES,
@@ -103,12 +115,34 @@ static MODELS: [MobModel; MobKind::ALL.len()] = [
         lies_down: false,
         waddle: true,
         shambles: false,
+        faces: &mobs::DUCK_FACES,
     },
 ];
 
 fn model(kind: MobKind) -> &'static MobModel {
     &MODELS[kind as usize]
 }
+
+/// Коробки морд каждого вида по порядку `MobKind`: строятся из картинок один раз.
+static FACE_PARTS: LazyLock<Vec<Vec<rig::BoneBox>>> = LazyLock::new(|| {
+    MODELS
+        .iter()
+        .map(|model| {
+            let mut parts = Vec::new();
+            for face in model.faces {
+                face.boxes(&mut parts);
+            }
+            parts
+        })
+        .collect()
+});
+
+/// Коробки лица игрока.
+static PLAYER_FACE_PARTS: LazyLock<Vec<rig::BoneBox>> = LazyLock::new(|| {
+    let mut parts = Vec::new();
+    player::PLAYER_FACE.boxes(&mut parts);
+    parts
+});
 
 /// Поза модели: что слои анимации задали костям по ролям. Углы в радианах.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,6 +311,7 @@ pub fn mob_boxes(mob: &MobView, shape: Shape, brightness: f32, out: &mut Vec<Mod
         (mob.hurt / 0.5).clamp(0.0, 1.0)
     };
     rig::emit_boxes(boxes, &matrices, brightness, hurt, out);
+    rig::emit_boxes(&FACE_PARTS[mob.kind as usize], &matrices, brightness, hurt, out);
 }
 
 /// Кости другого игрока в мире в позе `shape` (её ведёт `PlayerAnimator`).
@@ -295,6 +330,7 @@ pub fn player_boxes(player: &PlayerView, shape: Shape, brightness: f32, out: &mu
     let shirt = player::SHIRTS[player.id as usize % player::SHIRTS.len()];
     let matrices = player_matrices(player, shape);
     let mut parts = player::player_parts(shirt).to_vec();
+    parts.extend_from_slice(&PLAYER_FACE_PARTS);
     player::armor_parts(player, &mut parts);
     rig::emit_boxes(&parts, &matrices, brightness, 0.0, out);
 }
@@ -352,6 +388,29 @@ mod tests {
                 assert!(bone.parent.is_some_and(|parent| parent < index));
             }
             assert!(boxes.iter().all(|part| part.bone < bones.len()));
+        }
+    }
+
+    /// Морды: строки картинки одной ширины, у каждого символа есть цвет, опора век — ровно
+    /// верхний край глаз (иначе веко опускается мимо глаза).
+    #[test]
+    fn faces_fit_their_rigs() {
+        let faces = MODELS
+            .iter()
+            .map(|model| (model.bones, model.faces))
+            .chain([(&player::PLAYER_BONES[..], std::slice::from_ref(&player::PLAYER_FACE))]);
+        for (bones, faces) in faces {
+            for face in faces {
+                assert!(face.rows.iter().all(|row| row.len() == face.rows[0].len()));
+                let mut parts = Vec::new();
+                face.boxes(&mut parts);
+                assert!(parts.iter().all(|part| part.bone < bones.len()));
+                if let Some((lids, _)) = face.lids {
+                    assert_eq!(bones[lids].role, Role::Lids);
+                    let top = face.eye_top().unwrap();
+                    assert!((bones[lids].pivot[1] - top).abs() < 1e-4, "веки {top}");
+                }
+            }
         }
     }
 }

@@ -927,6 +927,30 @@ fn animation_preview() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview-2.png");
     std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
     println!("превью: {}", path.display());
+
+    // Третий кадр: морды крупно — виды в покое и игрок, почти анфас, головы на одной высоте.
+    let mut boxes = Vec::new();
+    let faces = MobKind::ALL.len() + 1;
+    for (index, kind) in MobKind::ALL.into_iter().enumerate() {
+        let (mut view, shape) = crate::mob_models::sheet(kind, false)[0];
+        let head = kind.size().1;
+        view.position = Vec3::new(index as f32 * 1.3, 1.8 - head, 0.0);
+        view.yaw = std::f32::consts::PI - 0.25;
+        crate::mob_models::mob_boxes(&view, shape, 1.0, &mut boxes);
+    }
+    let (mut player, shape) = crate::mob_models::player_sheet()[0];
+    player.position = Vec3::new(MobKind::ALL.len() as f32 * 1.3, 0.0, 0.0);
+    player.yaw = std::f32::consts::PI - 0.25;
+    crate::mob_models::player_boxes(&player, shape, 1.0, &mut boxes);
+    renderer.set_models(boxes);
+    renderer.set_items(Vec::new(), Vec::new());
+    let center = Vec3::new((faces as f32 - 1.0) * 1.3 * 0.5, 1.6, 0.0);
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 0.3, 8.5), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview-3.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
 }
 
 /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
