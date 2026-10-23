@@ -4,7 +4,25 @@
 
 use glam::Vec2;
 
-use crate::world::noise::SplitMix64;
+use crate::{simulation::phenomena::Phenomena, world::noise::SplitMix64};
+
+/// Изменение погоды из меню паузы творческого режима (творческая команда серверу;
+/// `Precipitation` меняет только вид у клиента).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WeatherChange {
+    /// Предыдущая (−1) или следующая (+1) погода.
+    Sky(i32),
+    /// Сила дождя на шаг.
+    Strength(i32),
+    /// Время до смены погоды на минуту.
+    Duration(i32),
+    /// Запретить или разрешить смену погоды.
+    ToggleLock,
+    /// Осадки: по биому, дождь, снег, без осадков.
+    Precipitation(i32),
+    /// Молния рядом с игроком.
+    Strike,
+}
 
 /// Выше этой высоты вместо дождя идёт снег (и копится).
 pub const SNOW_HEIGHT: i32 = 190;
@@ -84,6 +102,9 @@ pub struct Weather {
     pub strength: f32,
     /// Молния, заказанная из меню: ударит в следующем кадре при любой погоде.
     strike_requested: bool,
+    /// Редкие явления: туман, большое сияние, светлячки, метеорит.
+    #[serde(default)]
+    pub phenomena: Phenomena,
 }
 
 impl Weather {
@@ -99,6 +120,7 @@ impl Weather {
             locked: false,
             strength: 1.0,
             strike_requested: false,
+            phenomena: Phenomena::new(seed),
         };
         weather.remaining = weather.duration(Sky::Clear);
         weather.next_strike = weather.range(STRIKE_INTERVAL);
@@ -204,23 +226,9 @@ impl Weather {
         self.strike_requested = true;
     }
 
-    /// Строка для `world.meta`: погода, остаток, силы, пауза до молнии, состояние генератора,
-    /// запрет смены и сила дождя (два последних поля могут отсутствовать в старых мирах).
-    pub fn serialize(&self) -> String {
-        format!(
-            "{},{},{},{},{},{},{},{}",
-            self.sky.key(),
-            self.remaining,
-            self.rain,
-            self.thunder,
-            self.next_strike,
-            self.rng.0,
-            u8::from(self.locked),
-            self.strength
-        )
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
+    /// Строка погоды из старого `world.meta`: погода, остаток, силы, пауза до молнии,
+    /// состояние генератора, запрет смены и сила дождя (двух последних может не быть).
+    pub fn from_legacy_text(text: &str) -> Option<Self> {
         let mut parts = text.split(',');
         let sky = Sky::from_key(parts.next()?)?;
         let mut float = || -> Option<f32> { parts.next()?.trim().parse().ok() };
@@ -247,6 +255,7 @@ impl Weather {
             locked,
             strength,
             strike_requested: false,
+            phenomena: Phenomena::default(),
         })
     }
 
@@ -348,24 +357,29 @@ mod tests {
         assert!(weather.update(0.01).is_none());
 
         let mut locked = weather.clone();
+        locked.locked = true;
         locked.adjust_strength(2);
-        let parsed = Weather::parse(&locked.serialize()).unwrap();
+        let json = serde_json::to_string(&locked).unwrap();
+        let parsed: Weather = serde_json::from_str(&json).unwrap();
         assert!(parsed.locked);
         assert_eq!(parsed.strength, locked.strength);
     }
 
     #[test]
-    fn weather_round_trips_through_text() {
+    fn weather_round_trips_and_old_text_is_read() {
         let mut weather = Weather::new(3);
         weather.set(Sky::Thunder);
         weather.update(1.5);
-        let parsed = Weather::parse(&weather.serialize()).unwrap();
-        assert_eq!(parsed, weather);
-        assert!(Weather::parse("rain,1,2").is_none());
+        let json = serde_json::to_string(&weather).unwrap();
+        assert_eq!(serde_json::from_str::<Weather>(&json).unwrap(), weather);
+        let full = Weather::from_legacy_text("thunder,100,1,0.5,3,77,1,0.6").unwrap();
+        assert!(full.locked);
+        assert_eq!(full.sky, Sky::Thunder);
+        assert!(Weather::from_legacy_text("rain,1,2").is_none());
         // Строка прежней версии — без запрета смены и силы дождя.
-        let old = Weather::parse("rain,100,1,0,3,77").unwrap();
+        let old = Weather::from_legacy_text("rain,100,1,0,3,77").unwrap();
         assert!(!old.locked);
         assert_eq!(old.strength, 1.0);
-        assert!(Weather::parse("snow,1,1,1,1,1").is_none());
+        assert!(Weather::from_legacy_text("snow,1,1,1,1,1").is_none());
     }
 }

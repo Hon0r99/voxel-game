@@ -79,11 +79,14 @@ cargo test --release bench_render -- --ignored --nocapture
 
 Мир seed 42 с настройками максимума (дальность 32, LOD 8 км, детализация 3, полоса 4), загружен
 в круге как в игре; сцены «горизонт», «сверху», «вода», «пещера»; варианты «максимум», «3d-70»
-(любое `3d-N` — разрешение 3D N %), «облака», «без-ssao», «без-lod» (последний — всегда в
-конце: плитки выгружаются); размеры 5120×2880 и
+(любое `3d-N` — разрешение 3D N %), «облака», «без-ssao», «тени» (дальние каскады теней
+перерисовываются каждый кадр, как при ходьбе и подгрузке — со стоящей камерой они в кэше),
+«без-lod» (последний — всегда в конце: плитки выгружаются); размеры 5120×2880 и
 2560×1440. Кадры идут подряд (не больше 2 в работе у GPU) в текстуру — без компоновщика macOS и
 ограничения частотой монитора. Переменные: `BENCH_SIZES=5120x2880,2560x1440`, `BENCH_VARIANTS`,
-`BENCH_VIEW`, `BENCH_LOD_KM`, `BENCH_LOD_DETAIL`, `BENCH_LOD_BLEND`, `BENCH_FRAMES` (120). Итог
+`BENCH_VIEW`, `BENCH_LOD_KM`, `BENCH_LOD_DETAIL`, `BENCH_LOD_BLEND`, `BENCH_FRAMES` (120),
+`BENCH_SHADOWS` (каскадов теней, 4; меньше трёх — и без плиток под чанками). В заголовке —
+число плиток и их память на GPU. Итог
 дописывается в `target/bench-render.txt`. Главный инструмент для «до/после» оптимизаций —
 [plans/performance.md](plans/performance.md); гонять на простаивающей машине.
 
@@ -95,9 +98,11 @@ cargo test --release bench_render -- --ignored --nocapture
 |---------|-----------|
 | `cargo test world_preview -- --ignored` (`PREVIEW_RENDER_SCALE=0.7` — с уменьшенным разрешением 3D) | `target/world-preview.png` (берег с мобами + три ближних уровня LOD), `-2` (лес утром, тени), `-3` (закат, блики на воде), `-4` (склон: полублоки, деревья), `-5` (экран карты), `-6` (ночь: лава, факелы, печь, частицы — дым, искры, крошки), `-7` (стена при факеле в руке), `-8` (гроза: дождь, молния, мокрая земля, круги на воде), `-9` (низко над водой: отражения, пена), `-10` (ночное небо: северное сияние, падающая звезда), `-11` (радуга после дождя), `-12` (отладка: чанки цветами, каркас, границы чанков), `-13` (днём у постройки: закрытая и открытая дверь, лестница, забор с углом, книжная полка, бочка, люки, фонари, цепь; снимается после `-4`), `-13` ещё и окно из стекла без внутренних рамок; `-14` и `-15` (там же: кирка и блок в руке, другой игрок с мечом в замахе, выпавшие предметы на траве) |
 | `LANDSCAPE=x,z LANDSCAPE_SUN=0.3 LANDSCAPE_DISTANCE=1 cargo test --release landscape_preview -- --ignored` | `target/landscape-preview.png`: чанки радиусом 16 + все уровни LOD с кольцами по умолчанию (по умолчанию x,z = 224,1024, солнце 0.9) |
+| `cargo test --release animation_preview -- --ignored` | `target/animation-preview.png` — лист кадров анимаций мобов: строки — виды и детёныш свиньи, столбцы — покой, шаг, бег, моргание, удар, действие, прыжок; `-2.png` — другой игрок: покой, шаг, замах, добыча, прыжок, падение, в воде, спит; `-3.png` — морды крупно ([simulation.md](simulation.md#модели-мобов-mob_models--renderermodelsrs)) |
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png`, `-2.png` — все породы деревьев |
-| `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в ряд, поставленные как в генерации ([structures.md](structures.md)) |
-| `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-6` — пауза с погодой, `-10..-13` — меню) |
+| `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
+| `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
+| `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
 | `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур |
 | `cargo test --release relief_map -- --ignored` (`MAP_SCALE=n`, по умолчанию 8) | `target/relief-map.png` — гипсометрическая карта 1024² |
 | `cargo test --release world_map -- --ignored` (`MAP_CENTER=x,z`, `MAP_SCALE=n`) | `target/world-map.png` — карта мира как в игре |

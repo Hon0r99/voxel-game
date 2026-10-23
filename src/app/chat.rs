@@ -2,28 +2,38 @@
 
 use super::*;
 
+/// Чат: пришедшие сообщения и набираемое.
+pub(super) struct Chat {
+    /// Сообщения чата (и входы-выходы игроков) и когда они пришли.
+    pub(super) messages: VecDeque<(String, Instant)>,
+    /// Набираемое сообщение.
+    pub(super) input: String,
+}
+
 impl State {
     /// Строка в чат (сообщения, входы и выходы игроков).
     pub(super) fn push_chat(&mut self, text: String) {
         tracing::info!("чат: {text}");
-        self.chat.push_back((text, Instant::now()));
-        while self.chat.len() > CHAT_HISTORY {
-            self.chat.pop_front();
+        self.chat.messages.push_back((text, Instant::now()));
+        while self.chat.messages.len() > CHAT_HISTORY {
+            self.chat.messages.pop_front();
         }
     }
 
     /// Видимые строки чата: при наборе — последние, иначе — свежие, с затуханием.
     pub(super) fn chat_lines(&self) -> Vec<(String, f32)> {
         if self.screen == Screen::Chat {
-            let skip = self.chat.len().saturating_sub(CHAT_OPEN_LINES);
+            let skip = self.chat.messages.len().saturating_sub(CHAT_OPEN_LINES);
             return self
                 .chat
+                .messages
                 .iter()
                 .skip(skip)
                 .map(|(text, _)| (text.clone(), 1.0))
                 .collect();
         }
         self.chat
+            .messages
             .iter()
             .filter_map(|(text, at)| {
                 let left = CHAT_SHOWN - at.elapsed().as_secs_f32();
@@ -40,7 +50,7 @@ impl State {
             .iter()
             .filter(|player| player.position.distance(self.camera.position) < NAME_TAG_RANGE)
             .filter_map(|player| {
-                let name = self.others.get(&player.id)?;
+                let name = self.net.others.get(&player.id)?;
                 let head = player.position + Vec3::Y * 2.1;
                 let clip = view_projection * head.extend(1.0);
                 if clip.w <= 0.0 {
@@ -60,22 +70,22 @@ impl State {
     pub(super) fn chat_key(&mut self, code: KeyCode, text: Option<&str>) {
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter => {
-                let message = self.chat_input.trim().to_string();
+                let message = self.chat.input.trim().to_string();
                 if !message.is_empty() {
-                    self.link.send(ClientMessage::Chat(message));
+                    self.net.link.send(ClientMessage::Chat(message));
                 }
-                self.chat_input.clear();
+                self.chat.input.clear();
                 self.set_screen(Screen::Playing);
             }
             KeyCode::Backspace => {
-                self.chat_input.pop();
+                self.chat.input.pop();
             }
             _ => {
                 for c in text.unwrap_or_default().chars() {
-                    if self.chat_input.chars().count() < MAX_CHAT_INPUT
+                    if self.chat.input.chars().count() < MAX_CHAT_INPUT
                         && (c == ' ' || (!c.is_control() && has_glyph(c)))
                     {
-                        self.chat_input.push(c);
+                        self.chat.input.push(c);
                     }
                 }
             }

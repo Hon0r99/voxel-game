@@ -12,7 +12,10 @@ use winit::keyboard::KeyCode;
 
 use crate::{
     app::WorldLaunch,
-    hud::{self, BUTTON_GAP, BUTTON_HEIGHT, Button, ButtonRow, GRAY, PANEL, Rect, WHITE, YELLOW},
+    hud::{
+        self, BUTTON_GAP, BUTTON_HEIGHT, Button, ButtonRow, ColumnTitles, INK, INK_FADED, INK_RED, PAPER_LIGHT,
+        Rect,
+    },
     renderer::{Color, UiBuilder, has_glyph},
     settings::{SettingChange, Settings},
     storage::{self, WorldSummary},
@@ -37,10 +40,10 @@ const MAX_PLAYER_NAME: usize = 16;
 /// Два клика по миру быстрее этого — вход в мир.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-const ROW_SELECTED: Color = [1.0, 1.0, 1.0, 0.16];
-const ROW_HOVER: Color = [1.0, 1.0, 1.0, 0.07];
-const FIELD: Color = [0.0, 0.0, 0.0, 0.6];
-const RED: Color = [1.0, 0.45, 0.4, 1.0];
+const ROW_SELECTED: Color = [0.62, 0.5, 0.32, 0.35];
+const ROW_HOVER: Color = [1.0, 0.97, 0.85, 0.35];
+/// Поле ввода — светлее листа, утоплено.
+const FIELD: Color = [0.96, 0.92, 0.8, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -431,9 +434,10 @@ impl Menu {
         let half = ((LIST_WIDTH - 8.0) / 2.0).floor();
         let left = ((size.0 - LIST_WIDTH) / 2.0).floor();
         let right = left + LIST_WIDTH - half;
-        let bottom = size.1 - 8.0 - BUTTON_HEIGHT;
+        // Поля листа вокруг списка и кнопок помещаются в окно.
+        let bottom = size.1 - 14.0 - BUTTON_HEIGHT;
         let upper = bottom - BUTTON_HEIGHT - BUTTON_GAP;
-        let top = 34.0;
+        let top = 38.0;
         let list = Rect {
             x: left,
             y: top,
@@ -555,46 +559,45 @@ impl Menu {
 
     pub fn draw(&self, ui: &mut UiBuilder, settings: &Settings, mouse: Option<(f32, f32)>) {
         let size = ui.size();
-        ui.rect(0.0, 0.0, size.0, size.1, [0.0, 0.0, 0.0, 0.25]);
+        ui.rect(0.0, 0.0, size.0, size.1, [0.08, 0.05, 0.02, 0.3]);
         match self.page {
             Page::Main => {
                 let buttons = main_buttons(size);
-                let title_y = buttons[0].rect.y - 7.0 * TITLE_SCALE - 28.0;
+                if let Some(content) = hud::union(buttons.iter().map(|button| button.rect)) {
+                    hud::draw_sheet(ui, content, None);
+                }
+                // Название — крупно над листом, цветом бумаги с тенью.
+                let title_y = buttons[0].rect.y - hud::SHEET_PADDING - 7.0 * TITLE_SCALE - 14.0;
                 let width = UiBuilder::text_width(TITLE) * TITLE_SCALE;
                 let x = ((size.0 - width) / 2.0).floor();
-                ui.text_scaled(x, title_y.floor(), TITLE, WHITE, TITLE_SCALE);
-                hud::draw_centered(
-                    ui,
-                    title_y + 7.0 * TITLE_SCALE + 10.0,
-                    "Воксельный мир",
-                    GRAY,
-                );
+                ui.text_scaled(x, title_y.floor(), TITLE, PAPER_LIGHT, TITLE_SCALE);
                 hud::draw_buttons(ui, &buttons, mouse);
             }
             Page::Settings => {
-                let buttons = settings_buttons(size, settings);
-                hud::draw_centered(ui, buttons[0].rect.y - 16.0, "Настройки", WHITE);
-                hud::draw_buttons(ui, &buttons, mouse);
+                let (buttons, titles) = settings_page(size, settings);
+                hud::draw_settings_page(ui, &buttons, &titles, mouse);
             }
             Page::Worlds => self.draw_worlds(ui, mouse),
             Page::Create => self.draw_create(ui, mouse),
             Page::Join => self.draw_join(ui, mouse),
             Page::Connecting => {
                 let buttons = connecting_buttons(size);
+                draw_sheet_above(ui, &buttons, 22.0, None);
                 // Точки бегут, пока поток подключения ждёт ответа.
                 let dots = ".".repeat(1 + (self.opened.elapsed().as_millis() / 400 % 3) as usize);
                 let text = format!("Подключение к {}{dots}", self.address);
-                hud::draw_centered(ui, buttons[0].rect.y - 24.0, &text, WHITE);
+                hud::draw_centered(ui, buttons[0].rect.y - 18.0, &text, INK);
                 hud::draw_buttons(ui, &buttons, mouse);
             }
             Page::Delete => {
                 let buttons = delete_buttons(size);
+                draw_sheet_above(ui, &buttons, 36.0, Some("Удаление мира"));
                 let y = buttons[0].rect.y;
                 let name = self
                     .selected_world()
                     .map_or("", |world| world.name.as_str());
-                hud::draw_centered(ui, y - 40.0, &format!("Удалить мир {name}?"), WHITE);
-                hud::draw_centered(ui, y - 26.0, "Все постройки пропадут навсегда.", GRAY);
+                hud::draw_centered(ui, y - 34.0, &format!("Удалить мир {name}?"), INK);
+                hud::draw_centered(ui, y - 22.0, "Все постройки пропадут навсегда.", INK_RED);
                 hud::draw_buttons(ui, &buttons, mouse);
             }
         }
@@ -602,15 +605,21 @@ impl Menu {
 
     fn draw_worlds(&self, ui: &mut UiBuilder, mouse: Option<(f32, f32)>) {
         let layout = self.worlds_layout(ui.size());
-        hud::draw_centered(ui, 16.0, "Выбор мира", WHITE);
         let list = layout.list;
-        ui.rect(list.x, list.y, list.w, list.h, PANEL);
-        ui.frame(list.x, list.y, list.w, list.h, 1.0, GRAY);
+        let content = hud::union(
+            std::iter::once(list).chain(layout.buttons.iter().map(|button| button.rect)),
+        );
+        if let Some(content) = content {
+            hud::draw_sheet(ui, content, Some("Выбор мира"));
+        }
+        // Список — утопленное окошко на листе.
+        ui.rect(list.x, list.y, list.w, list.h, [0.8, 0.71, 0.54, 1.0]);
+        ui.frame(list.x, list.y, list.w, list.h, 1.0, INK_FADED);
 
         if self.worlds.is_empty() {
             let y = list.y + list.h / 2.0 - 10.0;
-            hud::draw_centered(ui, y, "Миров пока нет", GRAY);
-            hud::draw_centered(ui, y + 12.0, "Создайте новый", GRAY);
+            hud::draw_centered(ui, y, "Миров пока нет", INK_FADED);
+            hud::draw_centered(ui, y + 12.0, "Создайте новый", INK_FADED);
         }
         let hovered = mouse.and_then(|point| self.row_at(&layout, point));
         let now = SystemTime::now();
@@ -622,21 +631,21 @@ impl Menu {
             let rect = row_rect(&layout, row);
             if self.selected == Some(index) {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, ROW_SELECTED);
-                ui.frame(rect.x, rect.y, rect.w, rect.h, 1.0, GRAY);
+                ui.frame(rect.x, rect.y, rect.w, rect.h, 1.0, INK);
             } else if hovered == Some(index) {
                 ui.rect(rect.x, rect.y, rect.w, rect.h, ROW_HOVER);
             }
             let name_color = if self.selected == Some(index) {
-                YELLOW
+                INK_RED
             } else {
-                WHITE
+                INK
             };
             ui.text(rect.x + 5.0, rect.y + 4.0, &world.name, name_color);
             ui.text(
                 rect.x + 5.0,
                 rect.y + 14.0,
                 &world_details(world, now),
-                GRAY,
+                INK_FADED,
             );
         }
         // Полоса прокрутки, если миры не помещаются.
@@ -645,17 +654,17 @@ impl Menu {
             let thumb = (track * layout.rows as f32 / self.worlds.len() as f32).max(6.0);
             let max_scroll = (self.worlds.len() - layout.rows) as f32;
             let y = list.y + 2.0 + (track - thumb) * self.scroll as f32 / max_scroll;
-            ui.rect(list.x + list.w - 4.0, y.floor(), 2.0, thumb.floor(), GRAY);
+            ui.rect(list.x + list.w - 4.0, y.floor(), 2.0, thumb.floor(), INK_FADED);
         }
         if let Some(error) = &self.error {
-            hud::draw_centered(ui, list.y + list.h + 1.0, error, RED);
+            hud::draw_centered(ui, list.y + list.h + 1.0, error, INK_RED);
         }
         hud::draw_buttons(ui, &layout.buttons, mouse);
     }
 
     fn draw_join(&self, ui: &mut UiBuilder, mouse: Option<(f32, f32)>) {
         let layout = self.join_layout(ui.size());
-        hud::draw_centered(ui, layout.name.y - 34.0, "Сетевая игра", WHITE);
+        draw_form_sheet(ui, &layout, "Сетевая игра");
         self.draw_fields(
             ui,
             [
@@ -675,14 +684,14 @@ impl Menu {
         );
         if let Some(error) = &self.error {
             let y = layout.buttons[2].rect.y + BUTTON_HEIGHT + 8.0;
-            hud::draw_centered(ui, y, error, RED);
+            hud::draw_centered(ui, y, error, INK_RED);
         }
         hud::draw_buttons(ui, &layout.buttons[2..], mouse);
     }
 
     fn draw_create(&self, ui: &mut UiBuilder, mouse: Option<(f32, f32)>) {
         let layout = self.create_layout(ui.size());
-        hud::draw_centered(ui, layout.name.y - 34.0, "Новый мир", WHITE);
+        draw_form_sheet(ui, &layout, "Новый мир");
         self.draw_fields(
             ui,
             [
@@ -703,7 +712,7 @@ impl Menu {
             mode.rect.x,
             mode.rect.y + BUTTON_HEIGHT + 8.0,
             &format!("Папка: saves/{folder}"),
-            GRAY,
+            INK_FADED,
         );
         // Поля ввода рисуются выше, кнопками они только ловят клик.
         hud::draw_buttons(ui, &layout.buttons[2..], mouse);
@@ -713,7 +722,7 @@ impl Menu {
     fn draw_fields(&self, ui: &mut UiBuilder, fields: [(Rect, &str, &String, Field); 2]) {
         let caret = (self.opened.elapsed().as_millis() / 500).is_multiple_of(2);
         for (rect, label, text, field) in fields {
-            ui.text(rect.x, rect.y - 10.0, label, GRAY);
+            ui.text(rect.x, rect.y - 10.0, label, INK_FADED);
             let focused = self.focus == field;
             ui.rect(rect.x, rect.y, rect.w, rect.h, FIELD);
             ui.frame(
@@ -722,8 +731,10 @@ impl Menu {
                 rect.w,
                 rect.h,
                 1.0,
-                if focused { WHITE } else { GRAY },
+                if focused { INK } else { INK_FADED },
             );
+            // Тень внутри поля сверху — утоплено в лист.
+            ui.rect(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, 1.0, [0.6, 0.5, 0.34, 0.6]);
             // Длинный текст прокручивается: виден конец.
             let fits = ((rect.w - 10.0) / 6.0) as usize;
             let shown: String = {
@@ -731,10 +742,10 @@ impl Menu {
                 text.chars().skip(count.saturating_sub(fits - 1)).collect()
             };
             let ty = rect.y + ((rect.h - UiBuilder::LINE_HEIGHT) / 2.0).floor();
-            ui.text(rect.x + 4.0, ty, &shown, WHITE);
+            ui.text(rect.x + 4.0, ty, &shown, INK);
             if focused && caret {
                 let cx = rect.x + 4.0 + UiBuilder::text_width(&shown) + 1.0;
-                ui.rect(cx, ty, 1.0, UiBuilder::LINE_HEIGHT, WHITE);
+                ui.rect(cx, ty, 1.0, UiBuilder::LINE_HEIGHT, INK);
             }
         }
     }
@@ -773,10 +784,40 @@ fn main_buttons(size: (f32, f32)) -> Vec<Button<Action>> {
     )
 }
 
+fn settings_page(
+    size: (f32, f32),
+    settings: &Settings,
+) -> (Vec<Button<Action>>, ColumnTitles) {
+    hud::settings_page(size, settings, Action::Setting, Action::Open(Page::Main))
+}
+
 fn settings_buttons(size: (f32, f32), settings: &Settings) -> Vec<Button<Action>> {
-    let mut rows = hud::settings_rows(settings, Action::Setting);
-    rows.push(("Готово".into(), None, Some(Action::Open(Page::Main))));
-    centered_column(size, rows)
+    settings_page(size, settings).0
+}
+
+/// Лист вокруг кнопок с местом `above` над ними под текст.
+fn draw_sheet_above(ui: &mut UiBuilder, buttons: &[Button<Action>], above: f32, title: Option<&str>) {
+    if let Some(content) = hud::union(buttons.iter().map(|button| button.rect)) {
+        let content = Rect {
+            y: content.y - above,
+            h: content.h + above,
+            ..content
+        };
+        hud::draw_sheet(ui, content, title);
+    }
+}
+
+/// Лист формы (создание мира, сетевая игра): поля с подписями над ними и кнопки.
+fn draw_form_sheet(ui: &mut UiBuilder, layout: &CreateLayout, title: &str) {
+    if let Some(content) = hud::union(layout.buttons.iter().map(|button| button.rect)) {
+        // Подпись первого поля — над ним.
+        let content = Rect {
+            y: content.y - 12.0,
+            h: content.h + 12.0 + 12.0,
+            ..content
+        };
+        hud::draw_sheet(ui, content, Some(title));
+    }
 }
 
 fn connecting_buttons(size: (f32, f32)) -> Vec<Button<Action>> {
@@ -801,7 +842,7 @@ fn world_details(world: &WorldSummary, now: SystemTime) -> String {
         .map_or_else(String::new, |elapsed| format!(" | {}", ago(elapsed)));
     match &world.meta {
         Some(meta) => {
-            let mode = if meta.creative {
+            let mode = if meta.owner.creative {
                 "творческий"
             } else {
                 "выживание"
@@ -849,25 +890,18 @@ pub fn parse_seed(text: &str) -> u64 {
 /// Пример меню для PNG-превью в тестах рендерера.
 #[cfg(test)]
 pub fn draw_preview(ui: &mut UiBuilder, variant: usize) {
-    use crate::storage::WorldMeta;
+    use crate::storage::{PlayerRecord, WorldMeta};
     use glam::Vec3;
 
     let mut menu = Menu::new(PathBuf::from("/nonexistent-saves"));
     let meta = |seed, creative| WorldMeta {
         seed,
-        player_position: Vec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.0,
-        flying: false,
-        creative,
-        inventory: Default::default(),
-        world_time: 0.0,
-        health: 20.0,
-        food: 20.0,
-        spawn: Vec3::ZERO,
-        bed: None,
-        weather: None,
         flat: false,
+        world_time: 0.0,
+        spawn: Vec3::ZERO,
+        weather: None,
+        farms_away: Vec::new(),
+        owner: PlayerRecord::new(Vec3::ZERO, creative),
     };
     let now = SystemTime::now();
     menu.worlds = [

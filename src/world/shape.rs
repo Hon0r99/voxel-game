@@ -1,4 +1,4 @@
-//! Геометрия блоков неполной формы: полублоки, тонкие брусья (стволы, ветви), кровати,
+//! Геометрия блоков неполной формы: полублоки, ступеньки, брусья (стволы, ветви), кровати,
 //! заборы, лестницы и двери. Форма — набор параллелепипедов в 1/16 блока; по ним строятся
 //! меш, коллизии и попадание прицела. Брус соединяется отростками с соседней древесиной,
 //! забор — перекладинами с соседними заборами и стенами.
@@ -125,6 +125,16 @@ pub fn cuboids(shape: BlockShape, arms: Arms) -> Cuboids {
             min: [0; 3],
             max: [SUB, SUB / 2, SUB],
         }),
+        BlockShape::Stairs { facing } => {
+            // Нижняя половина, на ней ступень у стороны `facing`.
+            parts.push(Cuboid {
+                min: [0; 3],
+                max: [SUB, SUB / 2, SUB],
+            });
+            let mut step = plate(facing, SUB / 2);
+            step.min[1] = SUB / 2;
+            parts.push(step);
+        }
         BlockShape::Post { radius } => {
             let (low, high) = (SUB / 2 - radius, SUB / 2 + radius);
             let center = Cuboid {
@@ -291,6 +301,7 @@ pub fn covers(block: BlockId, face: Face) -> bool {
     match def.shape {
         BlockShape::Cube => def.opaque,
         BlockShape::Slab | BlockShape::Layer { .. } => face == Face::NegY,
+        BlockShape::Stairs { facing } => face == Face::NegY || face == facing.face(),
         BlockShape::Cross
         | BlockShape::Tufts
         | BlockShape::Parts(_)
@@ -412,6 +423,40 @@ mod tests {
             .map(|(_, max)| max.y)
             .fold(f32::MIN, f32::max);
         assert_eq!(top, cell.y as f32 + 1.5);
+    }
+
+    #[test]
+    fn stairs_step_sits_on_facing_side_and_covers_back_and_bottom() {
+        let shape = BlockShape::Stairs {
+            facing: Facing::East,
+        };
+        let parts: Vec<_> = cuboids(shape, [0; 6]).iter().collect();
+        assert_eq!(
+            parts,
+            [
+                Cuboid {
+                    min: [0, 0, 0],
+                    max: [SUB, SUB / 2, SUB]
+                },
+                Cuboid {
+                    min: [SUB / 2, SUB / 2, 0],
+                    max: [SUB, SUB, SUB]
+                },
+            ]
+        );
+        let stairs = BlockId::COBBLESTONE
+            .building_forms()
+            .unwrap()
+            .stairs
+            .with(Facing::East);
+        assert_eq!(stairs.def().shape, shape);
+        for face in Face::ALL {
+            assert_eq!(
+                covers(stairs, face),
+                matches!(face, Face::NegY | Face::PosX),
+                "{face:?}"
+            );
+        }
     }
 
     #[test]

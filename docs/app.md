@@ -21,7 +21,7 @@
 | Аргумент | Действие |
 |----------|----------|
 | `--world <имя>` | Открыть `saves/<имя>` сразу, без меню (seed по умолчанию `DEFAULT_SEED` = 42) |
-| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.meta` (с предупреждением, если отличается) |
+| `--seed <u64>` | Открыть мир сразу; без `--world` мир называется `seed-<seed>`. У существующего мира seed берётся из `world.json` (с предупреждением, если отличается) |
 | `--creative` | Начать/продолжить в творческом режиме |
 | `--connect <адрес>` | Сразу войти на сервер (`хост` или `хост:порт`, порт по умолчанию 24680); не вышло — меню «Сетевая игра» с причиной |
 | `--name <имя>` | Имя игрока вместо `player_name` из настроек |
@@ -50,12 +50,33 @@ Shell { window, renderer, settings, audio, cursor_position, occluded }  — жи
   `MenuMode` с `Menu::show_join_error`.
 - `leave_world()`: `State::save` → `State::into_shell` (мир, `TaskPool` закрываются при drop)
   → `MenuMode::new` (`Renderer::clear_world` — убрать меши, LOD, оттенки, предметы); если сервер
-  отключил игрока (`State::disconnected`) — меню показывает причину.
+  отключил игрока (`NetSession::disconnected`) — меню показывает причину.
 - `exiting` — `State::save` при закрытии окна.
 - `device_event` — движение мыши (`MouseMotion`) в `InputState`, только при захваченном курсоре.
 
 `MenuMode` рисует кадры только по `RedrawRequested`; время суток стоит (`DAY_LENGTH · 0.43`).
 Подробно о меню — [ui.md](ui.md#главное-меню-menurs).
+
+## Поля `State`
+
+Часто нужное всем фазам кадра — прямо в `State`: `window`, `renderer`, `world`, `camera`,
+`player`, `gameplay`, `screen`, `audio`, `settings`, погода, частицы, сущности, добыча.
+Остальное сгруппировано, и группа описана в файле, который ею занимается:
+
+| Поле | Тип (файл) | Что внутри |
+|------|------------|------------|
+| `streaming` | `Streaming` (`mod.rs`) | `ChunkStreamer`, планировщики света и мешей, `LodStreamer`, пул задач, декор, карта оттенков, начальная загрузка |
+| `net` | `NetSession` (`remote.rs`) | `ClientLink`, свой номер и другие игроки, `seq`/`acked`/`predicted`, перенос, падение для сервера, `disconnected` |
+| `chat` | `Chat` (`chat.rs`) | `messages`, набираемое `input` |
+| `map` | `MapScreen` (`map_screen.rs`) | каталог PNG, масштаб, показанная и строящаяся картинка |
+| `effects` | `Effects` (`effects.rs`) | случайность косметики, затемнение после сна, вспышка урона, шаги, всплеск, замахи и шаги других игроков, вспышки и покой мобов |
+| `surroundings` | `Surroundings` (`effects.rs`) | дымка, звуковой фон и северное сияние биома под камерой |
+| `debug` | `DebugToggles` (`overlay.rs`) | F3, F1, F5–F8, подсветка LOD |
+| `stats` | `FrameTiming` (`overlay.rs`) | `FrameStats`, сводка, память мира, фазы кадра, статистика рендера |
+
+Новое состояние клиента кладётся в подходящую группу (или новую группу в своём файле), а не
+отдельным полем в `State`; состояние мира и игрока, которым распоряжается сервер, — в сервер
+и протокол ([multiplayer.md](multiplayer.md)).
 
 ## Вход в мир
 
@@ -104,15 +125,15 @@ CPU/GPU-времени (F3 или `--log-frames`).
 
 ## `State::redraw` — один кадр
 
-| Фаза (`phases`) | Что происходит |
+| Фаза (`FrameTiming::phases`) | Что происходит |
 |-----------------|----------------|
 | симуляция | `apply_mouse_look`; `poll_server` (сообщения сервера, снимок сущностей на кадр); если не пауза: часы идут между снимками сервера (кроме `time_frozen`), `weather_view.update` (молния — из события сервера); в кровати — затемнение, движение просит сервер поднять (`leave_bed`); иначе, если столбец под игроком загружен и не смерть, — `player.update`, шаги, `land` (пыль, звук, высота падения для сервера); вспышка урона гаснет, сердечки над влюблёнными, частицы; `send_move_if_due`. `dt` ограничен `MAX_FRAME_DT` = 0.1 с |
 | мир | камера = глаза игрока плюс покачивание шага (`Hand::view_bob`: вниз на каждую ногу и чуть вбок, в такт руке; в кровати — без него); под водой? (звук всплеска); `update_haze`; `set_atmosphere` (небо и свет с тучами — `sky_color()`, `daylight()`); `set_weather` (полосы осадков); `update_world` |
-| интерфейс | `raycast` (`REACH` = 6) → `target`; `update_mining`; трещины, выпавшие предметы и предметы в руках (`set_items`: `dropped_items`, `held_items`, `hand_items`), модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
+| интерфейс | `raycast` (`gameplay::REACH` = 6) → `target`; `update_mining`; трещины, выпавшие предметы и предметы в руках (`set_items`: `dropped_items`, `held_items`, `hand_items`), модели мобов и других игроков (`models`), контур; `build_ui` (имена над головами, чат) |
 | отрисовка | `set_occlusion_enabled` (выключено, если камера внутри непрозрачного блока); `renderer.render(&camera)` без ожидания поверхности |
 
 После кадра — `FrameStats::record` (раз в секунду `FrameSummary`), при `--log-frames` — строка
-лога, обновление `world_memory`.
+лога, обновление `stats.world_memory`.
 
 ## `update_world` — конвейер мира за кадр
 
@@ -148,7 +169,9 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 - `apply_lod` — также при смене `lod_horizon`/`lod_detail`/`lod_blend`:
   - `(edge, blend) = lod_blend(settings)`: край чанков `chunk_edge = (view_distance − 1.75) · 16`
     и полоса перехода `lod_blend · 16` (не больше `edge − 16`);
-  - `lod.configure(edge − blend − 8, settings.lod_rings())`;
+  - `lod.configure(LodReach::new(edge, blend, shadow_tiles), settings.lod_rings())` — плитки с
+    начала полосы перехода, а с «Тени: высокие» и под чанками (`renderer.set_shadow_tiles`,
+    [lod.md](lod.md#плитки-под-чанками-для-теней)); также при смене «Теней»;
   - туман: с дальним рельефом — до `horizon · 16 · 0.95`, начало с четверти; без него — от
     `0.6 · edge` до `edge + 8`; `camera.z_far = fog_end · 1.5`.
 
@@ -169,7 +192,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | Enter | Playing → Chat (на экране чата: Enter — отправить, Backspace, Esc — отмена; ввод — `chat_key`) |
 | F1 | любой | спрятать интерфейс, прицел и руку (в игре; паузу, инвентарь и чат — нет) |
 | F3 | любой | отладочный оверлей |
-| M | Playing (творческий) / Map | открыть / закрыть карту мира |
+| M | Playing / Map | открыть / закрыть карту мира (в выживании — только разведанное) |
 | P | Map | сохранить карту в PNG в папку мира |
 | 1–9, колесо | Playing | слот хотбара (Control + колесо в полёте — скорость полёта 2–200) |
 | F | Playing, творческий | полёт |
@@ -187,8 +210,8 @@ R — следующая погода — команды серверу (`Action
 
 Мышь (`on_mouse_button`): в игре ЛКМ — удар моба (`attack_mob`, если моб ближе блока),
 в творческом — мгновенное ломание, в выживании — удержание добычи (`attack_held` →
-`update_mining`); ПКМ — `use_item` (кормление, `Action::Use`; окно сундука или верстака и
-обычный блок — сразу, `predict_place`); СКМ — взять блок. В инвентаре клик идёт в
+`update_mining`); ПКМ — `use_item` (кормление, `Action::Use`; по `gameplay::block_use` окно сундука или
+верстака — сразу, обычный блок — сразу, `predict_place`); СКМ — взять блок. В инвентаре клик идёт в
 `hud::inventory_target`, применяется у себя и уходит серверу. Правила —
 [gameplay.md](gameplay.md), что решает сервер и как работает предсказание —
 [multiplayer.md](multiplayer.md#действия-и-предсказание).
@@ -214,15 +237,36 @@ R — следующая погода — команды серверу (`Action
   его `Biome::haze()` — цель; текущая дымка экспоненциально догоняет цель (несколько секунд).
   Там же — `Biome::precipitation()` для осадков у игрока ([weather.md](weather.md)).
 - `Atmosphere`: цвет неба × цвет дымки, `daylight`, `time`, `sun_angle`, `underwater`,
-  `haze_density`, `held_light` (свечение блока в руке). См.
+  `haze_density`, `held_light` (свечение блока в руке), `held_falloff` (фонарь светит дальше). См.
   [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
 
-## Карта мира (творческий режим)
+## Карта мира
 
-`open_map` → `request_map`: поток `map` строит `map::render(generator, MapView)`
-(`MAP_SIZE` = 512 пикселей, масштаб `map_scale` 1–32 блока на пиксель, колесо — ×2/÷2).
-`poll_map` забирает готовую картинку в `renderer.set_map_image`. Клик — телепорт
-(`teleport_on_map`, над рельефом +3, включается полёт). Раскладка — `hud::map_rect`/`map_pixel`.
+`open_map` → `request_map`: поток `map` строит `map::render(generator, MapView, fog)`
+(`MAP_SIZE` = 512 пикселей, масштаб `MapScreen::scale` 1–32 блока на пиксель, колесо — ×2/÷2).
+`poll_map` забирает готовую картинку в `renderer.set_map_image`. Раскладка —
+`hud::map_rect`/`map_pixel`.
+
+- Творческий режим: видно всё (`fog = None`), клик — телепорт (`teleport_on_map`, над
+  рельефом +3, включается полёт).
+- Выживание: `fog` — копия `MapScreen::exploration` (разведанное с сервера,
+  `ServerMessage::Explored`, [multiplayer.md](multiplayer.md#разведка-карты)); неразведанное —
+  туман, подпись под курсором — «не разведано» (`map_hover`). Пришли новые области при
+  открытой карте — `MapScreen::stale`, картинка перестраивается, когда готова прежняя.
+- Метки (`map_marks` → `hud::MapMark`): общие флажки и костры-стоянки (`MapScreen::marks`, из
+  `ServerMessage::Marks`), кровать, стоянка спальника и место последней смерти — из
+  `PlayerState::bed` / `camp` / `death` (`MapScreen::bed`, `camp`, `death`); значки
+  построек — в самой картинке ([world-generation.md](world-generation.md#карта-мира-maprs)).
+- ПКМ по карте (`toggle_map_flag`): флажок ближе `FLAG_PICK` = 5 пикселей картинки
+  убирается (`Action::RemoveMark`), иначе ставится новый (`Action::AddMark`) — в любом режиме.
+  Флажок виден и в мире — метка-столб из огоньков над его столбцом
+  ([particles.md](particles.md#симуляция-particles)).
+- Подпись флажка: новый флажок сразу открывает набор (`MapScreen::editing`), Enter над
+  флажком (`edit_hovered_flag`) — правка прежней подписи. Пока идёт набор, клавиши идут в
+  `map_label_key` (как в чате: буквы с глифом, до `MAX_MARK_LABEL` = 24 символов); Enter —
+  `ClientMessage::LabelMark` (пустая подпись убирает прежнюю), Esc — бросить. Подписи
+  (`map_labels` → `hud::MapLabel`) — справа от флажка на тёмной плашке, набираемая — жёлтая
+  с курсором.
 
 ## Настройки (`settings.rs`)
 
@@ -236,19 +280,23 @@ R — следующая погода — команды серверу (`Action
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
 | `antialiasing` | false | FXAA (+0.7 мс в 5K) |
-| `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (→ `renderer.apply_render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
+| `shadows` | 3 | «Тени»: 0 — выкл, 1 — низкие, 2 — средние, 3 — высокие; каскадов `SHADOW_CASCADES` = 0/2/3/4 (`RenderQuality::shadow_cascades`, [renderer-shadows.md](renderer-shadows.md)) |
+| `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
 | `color_grading` | true | цветокоррекция кадра ([renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess)) |
-| `effects` | 2 | «Эффекты»: 2 — полные, 1 — средние (половина частиц), 0 — минимум (пятая часть частиц, без ветра в растительности): `particle_density` → `Particles::density`, `wind` → `renderer.set_wind` (`FrameUniform::wind`) |
+| `effects` | 2 | «Эффекты»: 2 — полные, 1 — средние (половина частиц), 0 — минимум (пятая часть частиц, без ветра в растительности): `particle_density` → `Particles::density`, `wind` → `RenderQuality::wind` (`FrameUniform::wind`) |
 | `player_name` | `Игрок` | имя на сервере (`server::valid_name`, иначе — по умолчанию); в одиночной игре — хозяин мира |
 | `server_address` | пусто | последний адрес «Сетевой игры» |
 
-Файл `settings.cfg` (`ключ=значение`, неизвестные ключи игнорируются, значения зажимаются в
-`clamp`; горизонт — ближайший из списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao` (→ `renderer.set_ssao`), `ToggleClouds` (→ `renderer.set_volumetric_clouds`), `ToggleGrading` (→ `renderer.set_color_grading`), `ToggleAntialiasing` (→ `renderer.set_antialiasing`), `Effects` (→ `renderer.set_wind`; густота частиц — каждый кадр), `RenderScale` (→ `renderer.apply_render_scale`),
+Файл `settings.cfg` — строки `ключ=значение` с именами полей `Settings`; запись и чтение —
+через `serde` (`serialize` / `parse`): неизвестные ключи и значения не того типа пропускаются,
+недостающие берутся из `Default`, затем значения зажимаются в `clamp` (горизонт — ближайший из
+списка не меньше заданного). `lod_rings()` → `LodRings`.
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `Shadows` (ещё и `apply_lod`), `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
-`apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`.
+`apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`, страница
+настроек в две колонки «Игра»/«Графика» — `hud::settings_page` (общая для паузы и меню).
 
 ## Отладочный оверлей (F3)
 
@@ -261,9 +309,13 @@ LOD; память блоков и света; меши на GPU (`PoolMemory`: �
 
 ## Как сделать
 
+- **Новое состояние клиента** — поле в группе из таблицы «Поля `State`», не в самом `State`.
 - **Новая клавиша** — `State::on_key` (глобальная или по экрану) или `creative_key`;
   удерживаемая — в `InputState::process_key` + поле `MovementInput`.
 - **Новая фаза кадра** — внутри `redraw`; тяжёлое — в `WorldJob` ([streaming.md](streaming.md)).
-- **Новая настройка** — поле в `Settings` (+ parse/serialize/clamp), вариант `SettingChange`,
+- **Новая настройка** — поле в `Settings` со значением в `Default` (и диапазоном в `clamp`;
+  файл пишется и читается сам), вариант `SettingChange`;
+  графическая — ещё поле `RenderQuality` и строка в `Settings::render_quality` (применяется
+  везде одним `Renderer::set_quality`),
   строка в `hud::settings_rows`, применение в `apply_pause_action` и `MenuMode::window_event`.
-- **Новое поле в сохранении** — мира: `WorldMeta` + `save_meta`/`parse_fields`; игрока: `PlayerRecord` + `player_text` и `ServerPlayer::record` ([storage.md](storage.md), [multiplayer.md](multiplayer.md)).
+- **Новое поле в сохранении** — мира: поле `WorldMeta`; игрока: поле `PlayerRecord` и `ServerPlayer::record`; новое поле — с `#[serde(default)]` ([storage.md](storage.md#файлы-мира-в-json), [multiplayer.md](multiplayer.md)).

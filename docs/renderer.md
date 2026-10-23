@@ -24,10 +24,12 @@
 |-------|-----------|
 | `new(display, window, vsync)` | Адаптер HighPerformance, устройство с фичами `TIMESTAMP_QUERY` и `INDIRECT_FIRST_INSTANCE` (если есть) и **лимитами адаптера** (буферы мешей больше лимитов WebGPU по умолчанию) |
 | `resize`, `set_vsync` | Поверхность, глубина, HDR-цели, интерфейс |
+| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, разрешение 3D (`None` — «авто»), число каскадов теней; собирает `Settings::render_quality` |
 | `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
 | `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
 | `needs_decor(pos)` | Меш есть, но построен без травы |
 | `upload_lod_tile`, `remove_lod_tile`, `set_lod_clip(center, edge, blend)`, `set_lod_highlight` | Дальний рельеф и переход от чанков ([lod.md](lod.md)) |
+| `set_shadow_tiles(from)` | Плитки загружены и под чанками дальше `from` — дальний каскад теней берёт рельеф ими ([renderer-shadows.md](renderer-shadows.md)) |
 | `set_atmosphere(Atmosphere)` | Небо, свет, время, вода, дымка, свет в руке |
 | `set_fog_range(start, end)`, `set_view_distance`, `set_occlusion_enabled` | Туман, радиус обхода отсечения, вкл/выкл отсечения |
 | `set_biome_tint(origin, pixels)` | Карта оттенков травы |
@@ -37,6 +39,11 @@
 | `render(&camera) -> RenderStats` | Кадр; `outcome` (`Presented`/`Retry`/`Unavailable`), чанки, треугольники, отрисовки теней, ожидание поверхности, время GPU по участкам |
 
 ## Порядок кадра (`encode_frame`)
+
+`encode_frame` — только порядок: `prepare_frame` (данные кадра, `FrameSetup`) →
+`collect_draws` (списки отрисовок, `FrameDraws`) → по методу на проход: `encode_shadows`,
+`encode_depth_prepass` (с SSAO), `encode_world`, `encode_clouds`, `encode_translucent`,
+`encode_hand`, `encode_post`. Метки времени GPU прохода — `marks`.
 
 ```
 подготовка (CPU):
@@ -50,10 +57,11 @@
   аргументы отрисовки (подряд в одном буфере): основной проход (видимые стороны + вырезанное,
   декор), проход глубины (сплошное вне полосы LOD | остальное), translucent (от дальних к
   ближним), тени каскадов (стороны к светилу | вырезанное)
-  lod.prepare(frustum, cascade_frustums); chunk_pool.prepare_draws(draws)
+  lod.prepare(LodFrame); chunk_pool.prepare_draws(draws)
 проходы GPU:
   shadow-pass × каскад (только обновляемые): чанки с casts_shadow (сплошное — shadow-solid без
-      фрагментного шейдера, вырезанное — fs_shadow), LOD (каскады ≥ 2), модели (каскады < 2)
+      фрагментного шейдера, вырезанное — fs_shadow; в каскад 3 — без закрытых кольцом и
+      дальних, [renderer-shadows.md](renderer-shadows.md)), LOD (каскады ≥ 2), модели (каскады < 2)
   depth-prepass (если SSAO включено): непрозрачные чанки только в глубину — сплошное вне полосы
       перехода к LOD без фрагментного шейдера (depth_plain), остальное с fs_depth; у чанков
       дальше PREPASS_DISTANCE сюда не идут сплошное и полоса, а вырезанное — только в кадрах
@@ -104,7 +112,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `light_direction`, `light_color` | На светило + сила; цвет + радиус последнего каскада |
 | `tint_rect` | Карта оттенков (тонируемые слои — `layer_flags` в группе 1) |
 | `shadow_cascades`, `shadow_radii` | Матрицы и полуширины каскадов |
-| `held_light` | x — уровень света в руке |
+| `held_light` | x — уровень света в руке, y — его ослабление за блок (`held_falloff`) |
 | `lod_view` | x = 1 — подсветка уровней LOD (только `lod.wgsl`) |
 | `weather` | x — намокание открытых поверхностей, y — облачность, z — дождь у игрока ([weather.md](weather.md)) |
 | `inverse_view_proj` | Мировая точка по пикселю и глубине (вода, [water.md](water.md)) |
@@ -112,7 +120,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `clouds` | Ветер, облачность, z = 1 — объёмные облака и их тени ([clouds.md](clouds.md)) |
 | `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
 | `underwater` | x = 1 — камера под водой, y — высота поверхности воды над ней (`Atmosphere::water_surface`, каустика) |
-| `wind` | x — сила ветра в растительности (`set_wind`, «Эффекты: минимум» — 0) |
+| `wind` | x — сила ветра в растительности (`RenderQuality::wind`, «Эффекты: минимум» — 0) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
@@ -242,6 +250,15 @@ array блоков, 2 — карты теней + сэмплер сравнен�
   (и декор), затем квады — два диапазона; `draw(pool, pass, PipelinePair)` рисует их своими
   пайплайнами (`vertices` — `vs_main`, `quads` — `vs_quad`).
 
+### Отвергнутое в отрисовках чанков
+
+- **Склейка соседних чанков в одну отрисовку** (2×2×2, столбец секций): на GPU упор в
+  вершины, а не в команды — 10 тыс. отрисовок дальнего каскада без геометрии стоят 0.2–0.3 мс
+  из ~2.8; на CPU `encoder.finish()` ≤ ~1 мс при запасе в 4–8 мс до GPU. Позиции в
+  `BlockVertex` и `PackedQuad` упакованы внутри чанка — склейка потребовала бы другого формата
+  вершин (2026-10-22).
+- **Все стороны чанка одной отрисовкой** в проходе глубины: +0.15 мс — вершины дороже отрисовок.
+
 ## Отсечение невидимого под землёй
 
 `OcclusionCuller` ([`occlusion.rs`](../src/renderer/occlusion.rs)):
@@ -287,6 +304,9 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 
 Отвергнутое:
 
+- Двухфазное отсечение (видимое в прошлом кадре → пирамида → остальное в проход глубины):
+  экономит только вершины закрытого в проходе глубины — не больше 0.45 мс в 5K, а вторая
+  пирамида стоит 0.3–1 мс (2026-10-22).
 - Отсечение вычислительным шейдером и запись прямо в общий буфер аргументов — то же время,
   что и фрагментный проход (дело не в переключении на вычисления).
 - Отсечение после SSAO: основной проход терял параллельность с SSAO — +1.4 мс.
@@ -310,16 +330,27 @@ Apple отметка конца прохода записывается позж
 
 ## Как сделать
 
-- **Новый проход/эффект** — в `encode_frame` на нужном месте; если нужен кадр — использовать
-  `frame_bind_group`; если новое поле — дописать `FrameUniform` и префиксы шейдеров.
+- **Новый проход/эффект** — метод `encode_*` в `frame.rs` и его вызов в `encode_frame` на
+  нужном месте; данные для него — в `FrameSetup` / `FrameDraws`; если нужен кадр —
+  `frame_bind_group`; если новое поле — дописать `FrameUniform` (заполняется в
+  `prepare_frame`) и префиксы шейдеров.
+- **Новая настройка графики** — поле `RenderQuality` (и `Default`), строка в
+  `Settings::render_quality`; рендер читает `self.quality`.
 - **Новый объект мира** — свой `*Renderer` с `prepare`/`draw` по образцу `ItemRenderer`/
   `ModelRenderer`/`LodRenderer`, вызов в world-pass в правильном месте (непрозрачное до
   облаков, полупрозрачное — после).
 - **Предмет в руке** — модель по `ItemId` выбирает `hand::item_shape` (`ItemShape::Block` —
-  куб/полублок/брус текстурами блока, `Flat` — объёмная иконка: пластина толщиной в тексель
+  куб/полублок/брус текстурами блока, `ItemShape::Stairs` — ступеньки двумя параллелепипедами, `Flat` — объёмная иконка: пластина толщиной в тексель
   с боковыми гранями по краю непрозрачных пикселей `BlockTextures::opaque_masks`, кэш по
   слою в `ItemRenderer`). Поза и анимации своей руки — `hand::Hand` (замах `SWING_TIME`,
-  покачивание шага, опускание при смене слота; та же фаза шага качает камеру — `Hand::view_bob`), другого игрока — `mob_models::player_item`.
+  покачивание шага (та же фаза шага качает камеру — `Hand::view_bob`) и дыхание на месте, опускание при смене слота с плавным разгоном;
+  отставание при повороте камеры — пружины `Hand::follow_view`, просадка при приземлении —
+  `Hand::land`), другого игрока — `mob_models::player_item`.
+  Иконка держится за точку хвата (`hand::icon_grip`): инструменты и палка — за нижний левый
+  конец рукояти (у иконок рукоять идёт из нижнего левого угла к навершию), остальное — под
+  серединой, мельче. Своя рука: хват в `HAND_POINT` у правого нижнего края, иконка повёрнута
+  наискось к взгляду (навершие вперёд-вверх к центру), замах вращает вокруг хвата. Позу
+  подбирать по `hand_preview` ([testing-and-tools.md](testing-and-tools.md)).
 - После любых правок шейдеров/раскладок — `cargo test` (`shaders_and_pipelines_pass_validation`).
 
 ## Тесты и превью
@@ -333,5 +364,5 @@ frustum (`without_near_plane_keeps_boxes_before_it`), регионы отсеч�
 (`regions_match_per_chunk_test`, `emptied_regions_are_reused`), аллокатор, слияние порций
 (`parts_merge_across_small_gaps_only`), выбор сторон (`chunk_sides_face_the_viewer_and_the_light`),
 `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
-текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `structures_preview`, `hud_preview`,
+текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `structures_preview`, `hud_preview`, `animation_preview`,
 `textures_preview` ([testing-and-tools.md](testing-and-tools.md)).

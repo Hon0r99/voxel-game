@@ -6,9 +6,15 @@ mod menu_mode;
 mod overlay;
 mod remote;
 
+use chat::Chat;
+use effects::{Effects, Surroundings};
+use map_screen::MapScreen;
+use overlay::{DebugToggles, FrameTiming};
+use remote::NetSession;
+
+use remote::PendingJoin;
 #[cfg(test)]
 pub use remote::handshake;
-use remote::PendingJoin;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec2, IVec3, Vec2, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 use menu_mode::MenuMode;
 use winit::{
     application::ApplicationHandler,
@@ -30,54 +36,59 @@ use winit::{
 };
 
 use crate::{
-    audio::{Ambience, Audio, Sound},
-    containers::{Container, has_container},
+    audio::{Ambience, Audio},
+    containers::Container,
     frame_stats::{FrameStats, FrameSummary},
-    gameplay::{self, Gameplay},
+    gameplay::{self, BlockUse, Gameplay, REACH},
     hand::{self, Hand},
-    hud::{
-        self, CraftingView, HudView, InventoryTarget, PauseAction, Screen, Station, StationView,
-        WeatherChange, WeatherHud,
-    },
+    hud::{self, CraftingView, HudView, PauseAction, Screen, Station, StationView, WeatherHud},
     input::InputState,
-    items::{ClickButton, ItemId, ItemKind, ToolKind},
+    items::{ClickButton, InventoryTarget, ItemId, ItemKind, ToolKind},
     menu::{Menu, MenuRequest},
-    mob_models::{Idle, mob_boxes, player_boxes, player_item},
+    mob_models::{
+        ANIM_DETAIL_RANGE, Around, MobAnimator, PlayerAnimator, Shape, mob_boxes, player_boxes,
+        player_item,
+    },
     net::{
         ClientLink,
         protocol::{
-            Action, Aim, ClientMessage, CreativeCommand, EntityId, MobView, PlayerId, Welcome,
+            Action, Aim, ClientMessage, CreativeCommand, EntityId, MarkKind, MobView, PlayerId,
+            Welcome, WorldMark,
         },
         snapshots::{Sampled, Snapshots},
         tcp,
     },
     renderer::{
         Atmosphere, Camera, CrackBox, DebugView, FrameOutcome, ItemDraw, MAP_SIZE, ModelBox,
-        ParticleInstance, RenderStats, Renderer, TINT_MAP_SIZE, TINT_TEXEL, has_glyph,
+        ParticleInstance, RenderStats, Renderer, has_glyph,
     },
     server::{ServerConfig, ServerHandle},
     settings::{SETTINGS_FILE, SettingChange, Settings},
     simulation::{
         particles::Particles,
+        phenomena::Phenomenon,
         player::Player,
         sleep::{self, Sleep},
         time::WorldClock,
-        vitals::{MAX_AIR, Vitals},
-        weather::Weather,
+        vitals::{MAX_AIR, MAX_WARMTH, MAX_WATER, Vitals},
+        weather::{Weather, WeatherChange},
     },
+    sound::Sound,
     streaming::{
-        ChunkStreamer, LightScheduler, LodStreamer, MeshScheduler, WorldJob, WorldJobResult,
-        WorldTasks, column_of, spawn_world_tasks,
+        ChunkStreamer, LightScheduler, LodReach, LodStreamer, MeshScheduler, WorldJob,
+        WorldJobResult, WorldTasks, column_of, spawn_world_tasks,
     },
     weather_view::WeatherView,
     world::{
         MAX_CHUNK_Y, MIN_CHUNK_Y, WORLD_MAX_Y, WORLD_MIN_Y, World, WorldMemory,
         block::{BlockId, BlockShape, Material},
         chunk::{CHUNK_SIZE, ChunkPos},
-        fixtures,
-        generation::{Precipitation, SEA_LEVEL, Soundscape, TerrainGenerator, WorldOptions},
+        generation::{
+            Precipitation, SEA_LEVEL, Soundscape, TINT_MAP_SIZE, TINT_TEXEL, TerrainGenerator,
+            WorldOptions,
+        },
         lighting,
-        map::{self, MapView},
+        map::{self, Exploration, MapView},
         meshing::DECOR_RADIUS,
         noise::SplitMix64,
         raycast::{RayHit, ray_box, raycast},
@@ -106,6 +117,19 @@ const LIGHT_DISPATCH_BUDGET: Duration = Duration::from_millis(1);
 
 /// Скорость бега другого игрока: быстрее — шаги поднимают крошки (ходьба — 4.3).
 const SPRINT_SPEED: f32 = 5.0;
+/// Половина длины следа ноги на снегу и песке.
+const PRINT_SIZE: f32 = 0.13;
+/// Фонарь в руке слабеет на столько уровней за блок — светит на ~25 блоков, факел — на 14.
+const LANTERN_FALLOFF: f32 = 0.6;
+
+/// Какая нога ступила при этой фазе ходьбы: левая (−1) на чётном полупериоде, правая (1).
+fn foot_side(walk_phase: f32) -> f32 {
+    if (walk_phase / std::f32::consts::PI).floor().rem_euclid(2.0) == 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
 
 /// Крошек из-под ног за шаг: при беге — всегда, при ходьбе — только по сыпучему.
 fn step_crumbs(material: Material, sprinting: bool) -> usize {
@@ -145,9 +169,6 @@ const OCCLUDED_NETWORK_PERIOD: Duration = Duration::from_millis(100);
 /// Через сколько повторить кадр, если поверхность недоступна, а winit не сообщил о перекрытии окна.
 const UNAVAILABLE_RETRY: Duration = Duration::from_millis(100);
 
-/// Дальность, на которой можно ломать и ставить блоки.
-const REACH: f32 = 6.0;
-
 /// Промежуток между ударами по блоку при добыче, секунды.
 const MINING_HIT_INTERVAL: f32 = 0.25;
 
@@ -164,6 +185,11 @@ const WIND_ALTITUDE_MIN: i32 = 90;
 const WIND_ALTITUDE_FADE: f32 = 60.0;
 /// Прибой слышен не выше стольких блоков над уровнем моря.
 const SHORE_HEIGHT: i32 = 16;
+/// Туманное утро: туман густой до стольких блоков над морем и редеет ещё за столько.
+const MIST_LOW: i32 = 14;
+const MIST_HIGH: f32 = 40.0;
+/// Большое сияние прибавляет к обычному столько (в холодном биоме — ярче).
+const GREAT_AURORA: f32 = 1.0;
 
 /// Сколько видна строка чата после прихода (последние две секунды — затухание) и сколько
 /// строк помнится.
@@ -257,7 +283,7 @@ impl App {
         };
         state.save();
         state.set_cursor_grab(false);
-        let reason = state.disconnected.take();
+        let reason = state.net.disconnected.take();
         let shell = state.into_shell();
         let mut menu = MenuMode::new(shell, self.options.saves_dir.clone());
         if let Some(reason) = reason {
@@ -360,12 +386,7 @@ impl Shell {
             window.clone(),
             settings.vsync,
         ));
-        renderer.set_ssao(settings.ssao);
-        renderer.set_volumetric_clouds(settings.volumetric_clouds);
-        renderer.set_color_grading(settings.color_grading);
-        renderer.set_antialiasing(settings.antialiasing);
-        renderer.set_wind(settings.wind());
-        renderer.apply_render_scale(&settings);
+        renderer.set_quality(settings.render_quality());
 
         Self {
             window,
@@ -387,19 +408,13 @@ struct State {
     name: String,
     /// Встроенный сервер одиночной игры; `None` — игра на чужом сервере.
     server: Option<ServerHandle>,
-    link: ClientLink,
-    /// Куда сохранять картинки карты.
-    map_dir: PathBuf,
+    /// Связь с сервером: подключение, игроки, номера действий и предсказания, переносы.
+    net: NetSession,
     /// Адрес для друзей, если свой мир открыт для сети.
     network_address: Option<String>,
     seed: u64,
-    streamer: ChunkStreamer,
-    light_scheduler: LightScheduler,
-    lod: LodStreamer,
-    /// Центр, для которого чанкам рядом уже заказан травяной декор.
-    decor_center: Option<IVec2>,
-    mesh_scheduler: MeshScheduler,
-    tasks: WorldTasks,
+    /// Загрузка мира клиента: что генерировать, светить и мешить, дальний рельеф, рабочие потоки.
+    streaming: Streaming,
     camera: Camera,
     /// Тело игрока: движение считает клиент.
     player: Player,
@@ -413,7 +428,7 @@ struct State {
     /// Погода у игрока: осадки по биому, намокание, молнии, шум дождя.
     weather_view: WeatherView,
     /// Молния из события сервера — для погоды у игрока на ближайшем кадре.
-    strike: Option<Vec2>,
+    strike: Option<IVec2>,
     /// Здоровье, сытость, воздух — с сервера.
     vitals: Vitals,
     particles: Particles,
@@ -423,43 +438,19 @@ struct State {
     /// Мобы, предметы и другие игроки: снимки сервера и их состояние на этот кадр.
     snapshots: Snapshots,
     entities: Sampled,
-    /// Свой номер на сервере и имена других игроков.
-    player_id: PlayerId,
-    others: HashMap<PlayerId, String>,
-    /// Сообщения чата (и входы-выходы игроков) и когда они пришли; набираемое сообщение.
-    chat: VecDeque<(String, Instant)>,
-    chat_input: String,
-    /// Номер последнего отправленного действия, последнего подтверждённого и клетки,
-    /// изменённые до подтверждения.
-    seq: u32,
-    acked: u32,
-    predicted: HashMap<IVec3, u32>,
-    /// Последний принятый перенос с сервера.
-    teleport: u32,
-    last_move: Instant,
-    /// Когда сервер присылал что-нибудь последний раз.
-    last_heard: Instant,
-    /// Падение, о котором сервер ещё не знает.
-    pending_fall: Option<f32>,
-    /// Пауза, о которой знает сервер.
-    paused_sent: bool,
-    /// Сервер закрыл подключение — выйти в меню.
-    disconnected: Option<String>,
-    /// Случайность косметики: сердечки, крошки.
-    rng: SplitMix64,
+    /// Чат: пришедшие сообщения и набираемое.
+    chat: Chat,
+    /// Карта мира: масштаб, готовая и строящаяся картинка, каталог для PNG.
+    map: MapScreen,
+    /// Косметика кадра: затемнения и вспышки, шаги и всплески, анимации других игроков и мобов.
+    effects: Effects,
+    /// Биом под камерой: дымка, звуковой фон, северное сияние — плавно догоняют цель.
+    surroundings: Surroundings,
     /// Игрок лежит в кровати (по слову сервера) и засыпает.
     sleep: Option<Sleep>,
     /// Игрок попросил встать с кровати и ждёт ответа сервера.
     leaving_bed: bool,
-    /// Затемнение экрана после сна, гаснет со временем.
-    wake_fade: f32,
-    /// Непрозрачность красной вспышки после урона, гаснет со временем.
-    damage_flash: f32,
     audio: Audio,
-    /// Пройденное по земле расстояние с последнего шага — для звука шагов.
-    stride: f32,
-    /// Камера была под водой в прошлом кадре — для всплеска при погружении.
-    was_underwater: bool,
     settings: Settings,
     screen: Screen,
     cursor_grabbed: bool,
@@ -471,28 +462,14 @@ struct State {
     attack_held: bool,
     /// Добываемый блок и доля готовности (0–1).
     mining: Option<(IVec3, f32)>,
-    /// Рука от первого лица и замахи других игроков: последний счётчик и сколько секунд
-    /// прошло с начала замаха.
+    /// Рука от первого лица.
     hand: Hand,
-    remote_swings: HashMap<PlayerId, (u16, f32)>,
-    /// Фаза шага других игроков с прошлого кадра (крошки из-под ног бегущих) и вспышка
-    /// удара мобов (новый удар — частицы).
-    remote_steps: HashMap<PlayerId, f32>,
-    mob_hurt: HashMap<EntityId, f32>,
-    /// Фаза шага моба в прошлом кадре и сколько секунд он стоит — для анимации на месте.
-    mob_still: HashMap<EntityId, (f32, f32)>,
     selection_changed: Instant,
     /// Короткая подсказка над хотбаром (режим, скорость полёта, время) и когда она появилась.
     notice: Option<(String, Instant)>,
     /// Последнее нажатие пробела — двойное включает полёт в творческом режиме.
     last_jump_press: Option<Instant>,
-    /// Плитки дальнего рельефа окрашены по уровню детализации (творческий режим, L).
-    lod_highlight: bool,
     generator: Arc<TerrainGenerator>,
-    /// Карта мира: масштаб, картинка на экране и её пиксели (для PNG), строящаяся картинка.
-    map_scale: i32,
-    map_shown: Option<(MapView, Vec<u8>)>,
-    map_job: Option<(MapView, mpsc::Receiver<Vec<u8>>)>,
 
     /// С vsync кадры идут по `RedrawRequested` — на macOS его доставляет цикл отображения AppKit
     /// с частотой монитора. Без vsync кадры рисуются прямо из `about_to_wait`, иначе AppKit
@@ -500,44 +477,31 @@ struct State {
     vsync: bool,
     /// Окно полностью закрыто другими окнами или свёрнуто — кадры не рисуются.
     occluded: bool,
-    /// Отладочный оверлей со статистикой (переключается клавишей F3).
-    overlay_visible: bool,
-    /// F1: интерфейс, прицел и рука спрятаны (для снимков экрана).
-    interface_hidden: bool,
-    /// Отладка: режим отображения (F5), каркас (F6), границы чанков (F7), пауза загрузки
-    /// мира (F8) — смотреть отсечение и LOD со стороны.
-    debug_view: DebugView,
-    wireframe: bool,
-    chunk_borders: bool,
-    streaming_paused: bool,
+    /// Отладочные переключатели: оверлей F3, скрытый интерфейс F1, F5–F8, подсветка LOD.
+    debug: DebugToggles,
+    /// Открытая страница меню паузы.
+    pause_page: hud::PausePage,
     /// Когда повторить кадр, если поверхность была недоступна.
     retry_at: Option<Instant>,
 
     last_frame: Instant,
-    frame_stats: FrameStats,
-    frame_summary: Option<FrameSummary>,
-    /// Память мира — обновляется вместе со сводкой кадров, раз в секунду.
-    world_memory: WorldMemory,
-    /// Время последнего обхода отсечения пещер.
-    occlusion_time: Duration,
+    /// Замеры кадра для оверлея и `--log-frames`.
+    stats: FrameTiming,
+}
+
+/// Загрузка мира клиента: что генерировать, светить и мешить, дальний рельеф, рабочие потоки.
+pub(super) struct Streaming {
+    pub(super) streamer: ChunkStreamer,
+    pub(super) light_scheduler: LightScheduler,
+    pub(super) mesh_scheduler: MeshScheduler,
+    pub(super) lod: LodStreamer,
+    pub(super) tasks: WorldTasks,
+    /// Центр, для которого чанкам рядом уже заказан травяной декор.
+    pub(super) decor_center: Option<IVec2>,
     /// Угол заказанной карты оттенков травы и листвы.
-    foliage_tint: Option<IVec2>,
-    /// Дымка биома: текущая (плавно догоняет цель), цель и когда брался биом.
-    haze: ([f32; 3], f32),
-    haze_target: ([f32; 3], f32),
-    /// Звуковой фон биома под камерой; берётся вместе с дымкой.
-    soundscape: Soundscape,
-    haze_sampled: Instant,
-    /// Северное сияние: плавно к `Biome::aurora` биома под камерой, как дымка.
-    aurora: f32,
-    aurora_target: f32,
-    log_frames: bool,
-    /// Время CPU по фазам кадра с последней сводки: симуляция, мир, интерфейс, отрисовка.
-    phases: [Duration; 4],
-    phase_frames: u32,
-    render_stats: RenderStats,
+    pub(super) foliage_tint: Option<IVec2>,
     /// Момент запуска, пока не загружена и не отрисована начальная область.
-    initial_loading: Option<Instant>,
+    pub(super) initial_loading: Option<Instant>,
 }
 
 /// Генератор мира сервера: клиент генерирует столбцы сам (см. docs/multiplayer.md).
@@ -674,22 +638,15 @@ impl State {
         let mut input = InputState::default();
         input.sensitivity = settings.sensitivity;
 
+        let view_distance = settings.view_distance;
         let mut client = Self {
             window,
             renderer,
             world: World::default(),
             name: welcome.world_name.clone(),
             server,
-            link,
-            map_dir,
             network_address: None,
             seed,
-            streamer: ChunkStreamer::remote(settings.view_distance),
-            light_scheduler: LightScheduler::default(),
-            lod: LodStreamer::new(),
-            decor_center: None,
-            mesh_scheduler: MeshScheduler::default(),
-            tasks,
             camera,
             player,
             input,
@@ -707,27 +664,9 @@ impl State {
             container: None,
             snapshots: Snapshots::default(),
             entities: Sampled::default(),
-            player_id: welcome.player,
-            others: welcome.players.iter().cloned().collect(),
-            chat: VecDeque::new(),
-            chat_input: String::new(),
-            seq: 0,
-            acked: 0,
-            predicted: HashMap::new(),
-            teleport: 0,
-            last_move: Instant::now(),
-            last_heard: Instant::now(),
-            pending_fall: None,
-            paused_sent: false,
-            disconnected: None,
-            rng: SplitMix64(seed),
             sleep: None,
             leaving_bed: false,
-            wake_fade: 0.0,
-            damage_flash: 0.0,
             audio,
-            stride: 0.0,
-            was_underwater: false,
             vsync: settings.vsync,
             settings,
             screen: Screen::Playing,
@@ -737,43 +676,94 @@ impl State {
             attack_held: false,
             mining: None,
             hand: Hand::default(),
-            remote_swings: HashMap::new(),
-            remote_steps: HashMap::new(),
-            mob_hurt: HashMap::new(),
-            mob_still: HashMap::new(),
             selection_changed: Instant::now(),
             notice: None,
             last_jump_press: None,
-            lod_highlight: false,
             generator: generator.clone(),
-            map_scale: 4,
-            map_shown: None,
-            map_job: None,
             occluded,
-            overlay_visible: false,
-            interface_hidden: false,
-            debug_view: DebugView::Normal,
-            wireframe: false,
-            chunk_borders: false,
-            streaming_paused: false,
+            pause_page: hud::PausePage::Main,
             retry_at: None,
             last_frame: Instant::now(),
-            frame_stats: FrameStats::new(),
-            frame_summary: None,
-            world_memory: WorldMemory::default(),
-            occlusion_time: Duration::ZERO,
-            foliage_tint: None,
-            haze: ([1.0; 3], 1.0),
-            haze_target: ([1.0; 3], 1.0),
-            soundscape: Soundscape::Meadow,
-            haze_sampled: Instant::now(),
-            aurora: 0.0,
-            aurora_target: 0.0,
-            log_frames,
-            phases: [Duration::ZERO; 4],
-            phase_frames: 0,
-            render_stats: RenderStats::default(),
-            initial_loading: Some(Instant::now()),
+            streaming: Streaming {
+                streamer: ChunkStreamer::remote(view_distance),
+                light_scheduler: LightScheduler::default(),
+                mesh_scheduler: MeshScheduler::default(),
+                lod: LodStreamer::new(),
+                tasks,
+                decor_center: None,
+                foliage_tint: None,
+                initial_loading: Some(Instant::now()),
+            },
+            net: NetSession {
+                link,
+                player_id: welcome.player,
+                others: welcome.players.iter().cloned().collect(),
+                seq: 0,
+                acked: 0,
+                predicted: HashMap::new(),
+                teleport: 0,
+                last_move: Instant::now(),
+                last_heard: Instant::now(),
+                pending_fall: None,
+                paused_sent: false,
+                disconnected: None,
+            },
+            chat: Chat {
+                messages: VecDeque::new(),
+                input: String::new(),
+            },
+            map: MapScreen {
+                dir: map_dir,
+                scale: 4,
+                shown: None,
+                job: None,
+                exploration: Exploration::default(),
+                stale: false,
+                bed: None,
+                camp: None,
+                death: None,
+                marks: Vec::new(),
+                editing: None,
+            },
+            effects: Effects {
+                rng: SplitMix64(seed),
+                wake_fade: 0.0,
+                damage_flash: 0.0,
+                stride: 0.0,
+                was_underwater: false,
+                player_animators: HashMap::new(),
+                remote_steps: HashMap::new(),
+                mob_hurt: HashMap::new(),
+                mob_animators: HashMap::new(),
+            },
+            surroundings: Surroundings {
+                haze: ([1.0; 3], 1.0),
+                haze_target: ([1.0; 3], 1.0),
+                soundscape: Soundscape::Meadow,
+                haze_sampled: Instant::now(),
+                aurora: 0.0,
+                aurora_target: 0.0,
+                fireflies: 0.0,
+            },
+            debug: DebugToggles {
+                overlay_visible: false,
+                interface_hidden: false,
+                view: DebugView::Normal,
+                wireframe: false,
+                chunk_borders: false,
+                streaming_paused: false,
+                lod_highlight: false,
+            },
+            stats: FrameTiming {
+                frames: FrameStats::new(),
+                summary: None,
+                world_memory: WorldMemory::default(),
+                occlusion_time: Duration::ZERO,
+                log_frames,
+                phases: [Duration::ZERO; 4],
+                phase_frames: 0,
+                render_stats: RenderStats::default(),
+            },
         };
         if welcome.state.dead {
             client.screen = Screen::Dead;
@@ -806,7 +796,7 @@ impl State {
 
     fn apply_view_distance(&mut self) {
         let view_distance = self.settings.view_distance;
-        self.streamer.set_view_distance(view_distance);
+        self.streaming.streamer.set_view_distance(view_distance);
         self.renderer.set_view_distance(view_distance);
         self.apply_lod();
     }
@@ -815,9 +805,12 @@ impl State {
     fn apply_lod(&mut self) {
         let (edge, blend) = lod_blend(&self.settings);
         let rings = self.settings.lod_rings();
-        // Плитки нужны с начала полосы перехода (с запасом в полчанка).
-        let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
-        self.lod.configure(inner, rings);
+        // Плитки нужны с начала полосы перехода, а для дальнего каскада теней — и под чанками.
+        let shadow_tiles = rings.and(self.settings.render_quality().shadow_tiles());
+        self.streaming
+            .lod
+            .configure(LodReach::new(edge, blend, shadow_tiles), rings);
+        self.renderer.set_shadow_tiles(shadow_tiles);
         // Туман прячет край дальнего рельефа, если он есть, иначе — край чанков. С LOD он
         // начинается с четверти пути — ближний километр чистый, дальние хребты тонут в дымке.
         let (fog_start, fog_end) = match rings {
@@ -879,6 +872,9 @@ impl State {
         }
         if screen == Screen::Inventory && self.screen != Screen::Inventory {
             self.audio.play(Sound::InventoryOpen);
+        }
+        if screen == Screen::Paused && self.screen != Screen::Paused {
+            self.pause_page = hud::PausePage::Main;
         }
         self.screen = screen;
         self.sync_pause();
@@ -977,18 +973,18 @@ impl State {
             .then_some(mob)
     }
 
-    /// Покормить пшеницей животное под прицелом. `true` — просьба ушла на сервер.
+    /// Покормить животное под прицелом его едой (`MobKind::food`). `true` — просьба ушла на сервер.
     fn feed_mob(&mut self) -> bool {
         let held = self
             .gameplay
             .inventory
             .selected_stack()
             .map(|stack| stack.item);
-        if held != Some(ItemId::WHEAT) {
+        let Some(held) = held else {
             return false;
-        }
+        };
         match self.aimed_mob() {
-            Some(mob) if mob.kind.is_passive() => {
+            Some(mob) if mob.kind.is_passive() && mob.kind.food() == held => {
                 self.act(Action::FeedMob(mob.id));
                 true
             }
@@ -1004,30 +1000,27 @@ impl State {
         }
         let aim = self.aim();
         let seq = self.act(Action::Use(aim));
-        if let Some((pos, _)) = aim.block {
-            let block = self.world.block(pos);
-            let held = self
-                .gameplay
-                .inventory
-                .selected_stack()
-                .map(|stack| stack.item);
-            if fixtures::door_at(&self.world, pos).is_some()
-                || sleep::bed_at(&self.world, pos).is_some()
-                || gameplay::campfire_toggle(block, held).is_some()
-                || block.trapdoor_part().is_some()
-            {
-                return;
+        let held = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .map(|stack| stack.item);
+        if let Some((pos, _)) = aim.block
+            && let Some(usage) = gameplay::block_use(&self.world, pos, held, self.gameplay.mode)
+        {
+            // Остальное (дверь, люк, костёр, кровать) меняет сервер — блок поверх не ставится.
+            match usage {
+                BlockUse::Container => {
+                    self.set_screen(Screen::Inventory);
+                    self.open_container = Some(pos);
+                }
+                BlockUse::CraftingTable => {
+                    self.set_screen(Screen::Inventory);
+                    self.gameplay.open_crafting(3);
+                }
+                _ => {}
             }
-            if has_container(block) {
-                self.set_screen(Screen::Inventory);
-                self.open_container = Some(pos);
-                return;
-            }
-            if block == BlockId::CRAFTING_TABLE && !self.gameplay.is_creative() {
-                self.set_screen(Screen::Inventory);
-                self.gameplay.open_crafting(3);
-                return;
-            }
+            return;
         }
         // Броня надевается сразу, как и на сервере (`Server::use_item`).
         if self.gameplay.equip_selected() {
@@ -1062,6 +1055,7 @@ impl State {
             return;
         };
         let loaded = self
+            .streaming
             .streamer
             .is_loaded(column_of(ChunkPos::split(target).0));
         let blocks_player = block.is_solid()
@@ -1154,16 +1148,23 @@ impl State {
     /// Шаг конвейера мира: заказать нужные столбцы, встроить готовые результаты рабочих потоков,
     /// отправить изменённые чанки на мешинг.
     fn update_world(&mut self) {
-        if !self.streaming_paused {
-            self.streamer
-                .update(&mut self.world, &self.tasks, self.camera.position);
+        if !self.debug.streaming_paused {
+            self.streaming.streamer.update(
+                &mut self.world,
+                &self.streaming.tasks,
+                self.camera.position,
+            );
             self.request_decor();
             self.request_foliage_tint();
-            for tile in self.lod.update(self.streamer.center(), &self.tasks) {
+            for tile in self
+                .streaming
+                .lod
+                .update(self.streaming.streamer.center(), &self.streaming.tasks)
+            {
                 self.renderer.remove_lod_tile(tile);
             }
         }
-        if let Some(center) = self.streamer.center() {
+        if let Some(center) = self.streaming.streamer.center() {
             let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
             let (edge, blend) = lod_blend(&self.settings);
             // Без дальнего рельефа чанки не растворяются: за ними только туман.
@@ -1178,16 +1179,16 @@ impl State {
         // Сгенерированные столбцы ждут изменений игроков с сервера.
         self.send_column_requests();
 
-        self.light_scheduler.dispatch(
+        self.streaming.light_scheduler.dispatch(
             &mut self.world,
-            &self.streamer,
-            &self.tasks,
+            &self.streaming.streamer,
+            &self.streaming.tasks,
             LIGHT_DISPATCH_BUDGET,
         );
-        let removed = self.mesh_scheduler.dispatch(
+        let removed = self.streaming.mesh_scheduler.dispatch(
             &mut self.world,
-            &self.streamer,
-            &self.tasks,
+            &self.streaming.streamer,
+            &self.streaming.tasks,
             MESH_DISPATCH_BUDGET,
         );
         for (pos, visibility) in removed {
@@ -1195,15 +1196,15 @@ impl State {
             self.renderer.set_chunk_visibility(pos, visibility);
         }
 
-        let idle = self.streamer.pending_columns() == 0
-            && self.light_scheduler.in_flight() == 0
-            && self.mesh_scheduler.in_flight() == 0
+        let idle = self.streaming.streamer.pending_columns() == 0
+            && self.streaming.light_scheduler.in_flight() == 0
+            && self.streaming.mesh_scheduler.in_flight() == 0
             && self.world.light_dirty_count() == 0
             && self.world.dirty_count() == 0;
-        if idle && let Some(start) = self.initial_loading.take() {
+        if idle && let Some(start) = self.streaming.initial_loading.take() {
             tracing::info!(
                 elapsed = ?start.elapsed(),
-                columns = self.streamer.loaded_columns(),
+                columns = self.streaming.streamer.loaded_columns(),
                 chunks = self.world.chunk_count(),
                 "Начальная область загружена"
             );
@@ -1213,6 +1214,27 @@ impl State {
     /// Множитель небесного света: время суток и тучи.
     fn daylight(&self) -> f32 {
         self.clock.daylight() * self.weather.daylight_factor()
+    }
+
+    /// Туман на рассвете после дождя (`Phenomenon::Mist`): густой в низинах, с высоты
+    /// холмов его почти нет.
+    fn mist(&self) -> f32 {
+        let strength = self
+            .weather
+            .phenomena
+            .strength(Phenomenon::Mist, self.clock.seconds);
+        let height = self.camera.position.y - (SEA_LEVEL + MIST_LOW) as f32;
+        strength * (1.0 - (height / MIST_HIGH).clamp(0.0, 1.0))
+    }
+
+    /// Северное сияние: обычное в холодных биомах, большое (`Phenomenon::Aurora`) — везде
+    /// и ярче.
+    fn aurora(&self) -> f32 {
+        let great = self
+            .weather
+            .phenomena
+            .strength(Phenomenon::Aurora, self.clock.seconds);
+        self.surroundings.aurora + great * GREAT_AURORA
     }
 
     /// Цвет неба: в непогоду — серый и темнее, во вспышку молнии — светлее.
@@ -1236,25 +1258,38 @@ impl State {
             .map_or(0, |block| block.def().light_emission)
     }
 
+    /// Ослабление света в руке за блок: фонарь в руке светит дальше факела.
+    fn held_falloff(&self) -> f32 {
+        let lantern = self
+            .gameplay
+            .inventory
+            .selected_stack()
+            .is_some_and(|stack| stack.item == ItemId::LANTERN);
+        if lantern { LANTERN_FALLOFF } else { 1.0 }
+    }
+
     /// Дымка биома под камерой: раз в полсекунды берётся биом, к его дымке текущая плавно
     /// подтягивается за несколько секунд — на границе биомов без скачка.
     fn update_haze(&mut self, dt: f32) {
-        if self.haze_sampled.elapsed() >= HAZE_SAMPLE_PERIOD {
-            self.haze_sampled = Instant::now();
+        if self.surroundings.haze_sampled.elapsed() >= HAZE_SAMPLE_PERIOD {
+            self.surroundings.haze_sampled = Instant::now();
             let camera = self.camera.position.floor().as_ivec3();
             let biome = self.generator.biome_at(camera.x, camera.z);
-            self.haze_target = biome.haze();
-            self.aurora_target = biome.aurora();
+            self.surroundings.haze_target = biome.haze();
+            self.surroundings.aurora_target = biome.aurora();
+            self.surroundings.fireflies = biome.fireflies();
             self.weather_view.biome_precipitation = biome.precipitation();
-            self.soundscape = biome.soundscape();
+            self.surroundings.soundscape = biome.soundscape();
         }
         let blend = 1.0 - (-dt * 0.7).exp();
-        let ((color, density), (target_color, target_density)) = (&mut self.haze, self.haze_target);
+        let ((color, density), (target_color, target_density)) =
+            (&mut self.surroundings.haze, self.surroundings.haze_target);
         for (channel, target) in color.iter_mut().zip(target_color) {
             *channel += (target - *channel) * blend;
         }
         *density += (target_density - *density) * blend;
-        self.aurora += (self.aurora_target - self.aurora) * blend;
+        self.surroundings.aurora +=
+            (self.surroundings.aurora_target - self.surroundings.aurora) * blend;
     }
 
     /// Карта оттенков травы и листвы центрируется на игроке и заказывается заново, когда
@@ -1263,7 +1298,7 @@ impl State {
         let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
         let camera = self.camera.position.floor().as_ivec3();
         let camera = IVec2::new(camera.x, camera.z);
-        if let Some(origin) = self.foliage_tint
+        if let Some(origin) = self.streaming.foliage_tint
             && (camera - (origin + IVec2::splat(side / 2)))
                 .abs()
                 .max_element()
@@ -1273,18 +1308,20 @@ impl State {
         }
         // Угол по сетке в 64 блока: при движении туда-обратно карта не пересчитывается.
         let origin = (camera - IVec2::splat(side / 2)).div_euclid(IVec2::splat(64)) * 64;
-        self.foliage_tint = Some(origin);
-        self.tasks.submit(WorldJob::FoliageTint(origin), 0);
+        self.streaming.foliage_tint = Some(origin);
+        self.streaming
+            .tasks
+            .submit(WorldJob::FoliageTint(origin), 0);
     }
 
     /// Игрок перешёл в другой столбец: чанки, вошедшие в радиус декора без травы,
     /// перестраиваются с ней.
     fn request_decor(&mut self) {
-        let center = self.streamer.center();
-        if center == self.decor_center {
+        let center = self.streaming.streamer.center();
+        if center == self.streaming.decor_center {
             return;
         }
-        self.decor_center = center;
+        self.streaming.decor_center = center;
         let Some(center) = center else {
             return;
         };
@@ -1306,20 +1343,22 @@ impl State {
     fn apply_task_results(&mut self) {
         let started = Instant::now();
         while started.elapsed() < RESULTS_BUDGET {
-            let Some(result) = self.tasks.try_recv() else {
+            let Some(result) = self.streaming.tasks.try_recv() else {
                 break;
             };
             match result {
                 WorldJobResult::Generated { column, chunks } => {
-                    self.streamer.on_generated(&mut self.world, column, chunks);
+                    self.streaming
+                        .streamer
+                        .on_generated(&mut self.world, column, chunks);
                 }
                 WorldJobResult::Lit {
                     column,
                     revision,
                     light,
                 } => {
-                    if self.light_scheduler.accept(column, revision)
-                        && self.streamer.is_loaded(column)
+                    if self.streaming.light_scheduler.accept(column, revision)
+                        && self.streaming.streamer.is_loaded(column)
                     {
                         self.world.set_column_light(column, light);
                     }
@@ -1330,17 +1369,17 @@ impl State {
                     mesh,
                     decor,
                 } => {
-                    if self.mesh_scheduler.accept(pos, revision) {
+                    if self.streaming.mesh_scheduler.accept(pos, revision) {
                         self.renderer.upload_chunk_mesh(pos, &mesh, decor);
                     }
                 }
                 WorldJobResult::Lod { tile, mesh } => {
-                    if self.lod.accept(tile) {
+                    if self.streaming.lod.accept(tile) {
                         self.renderer.upload_lod_tile(tile, &mesh);
                     }
                 }
                 WorldJobResult::FoliageTint { origin, pixels } => {
-                    if self.foliage_tint == Some(origin) {
+                    if self.streaming.foliage_tint == Some(origin) {
                         self.renderer.set_biome_tint(origin, &pixels);
                     }
                 }
@@ -1381,9 +1420,14 @@ impl State {
                 if movement.forward != 0.0 || movement.strafe != 0.0 || movement.jump {
                     self.leave_bed();
                 }
-            } else if self.streamer.is_loaded(ground_column) && self.screen != Screen::Dead {
+            } else if self.streaming.streamer.is_loaded(ground_column)
+                && self.screen != Screen::Dead
+            {
                 let before = self.player.position;
                 let was_on_ground = self.player.on_ground;
+                self.player.glider = !self.gameplay.is_creative()
+                    && self.gameplay.inventory.selected_stack().map(|stack| stack.item)
+                        == Some(ItemId::GLIDER);
                 self.player
                     .update(&self.world, &self.input.movement(), self.camera.yaw, dt);
                 if was_on_ground
@@ -1399,7 +1443,7 @@ impl State {
                 self.play_footsteps(before);
                 self.land();
             }
-            self.damage_flash = (self.damage_flash - dt * 1.5).max(0.0);
+            self.effects.damage_flash = (self.effects.damage_flash - dt * 1.5).max(0.0);
             self.mob_hearts(dt);
             self.particles.density = self.settings.particle_density();
             self.update_particles(dt);
@@ -1409,7 +1453,7 @@ impl State {
         self.send_move_if_due();
         self.audio.update(dt);
         if self.sleep.is_none() {
-            self.wake_fade = sleep::wake_fade(self.wake_fade, dt);
+            self.effects.wake_fade = sleep::wake_fade(self.effects.wake_fade, dt);
         }
         let simulated = Instant::now();
         self.camera.position = self.sleep.map_or_else(
@@ -1421,7 +1465,7 @@ impl State {
             .liquid_at(self.camera.position)
             .is_some_and(BlockId::is_water);
         self.update_ambience(underwater);
-        if underwater && !self.was_underwater {
+        if underwater && !self.effects.was_underwater {
             self.audio.play(Sound::Splash);
             let surface = self.camera.position.floor() + Vec3::new(0.0, 1.0, 0.0);
             self.particles.splash(Vec3::new(
@@ -1430,16 +1474,20 @@ impl State {
                 self.camera.position.z,
             ));
         }
-        self.was_underwater = underwater;
+        self.effects.was_underwater = underwater;
         if underwater && self.screen != Screen::Paused {
             // Выдох у лица: чаще, когда воздух кончается.
             let mouth = self.camera.position + self.camera.forward() * 0.3 - Vec3::Y * 0.15;
-            let rate = if self.vitals.air < MAX_AIR * 0.3 { 6.0 } else { 1.5 };
+            let rate = if self.vitals.air < MAX_AIR * 0.3 {
+                6.0
+            } else {
+                1.5
+            };
             self.particles
                 .bubbles(mouth, rate, frame_time.as_secs_f32().min(MAX_FRAME_DT));
         }
         self.update_haze(frame_time.as_secs_f32().min(MAX_FRAME_DT));
-        let (haze, haze_density) = self.haze;
+        let (haze, haze_density) = self.surroundings.haze;
         let sky = self.sky_color();
         let overcast = self.weather.rain();
         self.renderer.set_atmosphere(Atmosphere {
@@ -1449,13 +1497,14 @@ impl State {
             sun_angle: self.clock.sun_angle(),
             underwater,
             water_surface: self.water_surface(underwater),
-            // В дождь туман ближе.
-            haze_density: haze_density * (1.0 - 0.4 * overcast),
+            // В дождь туман ближе; в туманное утро — ещё ближе в низинах.
+            haze_density: haze_density * (1.0 - 0.4 * overcast) * (1.0 - 0.8 * self.mist()),
             held_light: self.held_light(),
+            held_falloff: self.held_falloff(),
             overcast,
             wetness: self.weather_view.wetness(),
             rain: self.weather_view.rain(),
-            aurora: self.aurora,
+            aurora: self.aurora(),
         });
         self.renderer
             .set_weather(self.weather_view.strips(self.camera.position, underwater));
@@ -1489,21 +1538,21 @@ impl State {
             .as_ivec3()
             .div_euclid(IVec3::splat(CHUNK_SIZE as i32));
         self.renderer
-            .set_chunk_borders(self.chunk_borders.then_some(camera_chunk));
+            .set_chunk_borders(self.debug.chunk_borders.then_some(camera_chunk));
         self.build_ui();
         let ui_done = Instant::now();
         let camera_block = self.camera.position.floor().as_ivec3();
         self.renderer
             .set_occlusion_enabled(!self.world.block(camera_block).is_opaque());
-        self.render_stats = self.renderer.render(&self.camera);
-        if let Some(time) = self.render_stats.occlusion_time {
-            self.occlusion_time = time;
+        self.stats.render_stats = self.renderer.render(&self.camera);
+        if let Some(time) = self.stats.render_stats.occlusion_time {
+            self.stats.occlusion_time = time;
         }
         // Отрисовка без ожидания свободного кадра поверхности.
         let render_time = ui_done
             .elapsed()
-            .saturating_sub(self.render_stats.surface_wait);
-        for (phase, time) in self.phases.iter_mut().zip([
+            .saturating_sub(self.stats.render_stats.surface_wait);
+        for (phase, time) in self.stats.phases.iter_mut().zip([
             simulated - now,
             world_done - simulated,
             ui_done - world_done,
@@ -1511,9 +1560,9 @@ impl State {
         ]) {
             *phase += time;
         }
-        self.phase_frames += 1;
+        self.stats.phase_frames += 1;
 
-        match self.render_stats.outcome {
+        match self.stats.render_stats.outcome {
             FrameOutcome::Presented | FrameOutcome::Retry => {
                 if self.vsync && !self.occluded {
                     self.window.request_redraw();
@@ -1525,18 +1574,21 @@ impl State {
         }
 
         // Время работы кадра без ожидания vsync — реальная нагрузка на главный поток.
-        let cpu_time = now.elapsed().saturating_sub(self.render_stats.surface_wait);
-        if self.render_stats.outcome == FrameOutcome::Presented
-            && let Some(summary) = self.frame_stats.record(
+        let cpu_time = now
+            .elapsed()
+            .saturating_sub(self.stats.render_stats.surface_wait);
+        if self.stats.render_stats.outcome == FrameOutcome::Presented
+            && let Some(summary) = self.stats.frames.record(
                 frame_time,
                 cpu_time,
-                self.render_stats.surface_wait,
-                self.render_stats.gpu_time,
+                self.stats.render_stats.surface_wait,
+                self.stats.render_stats.gpu_time,
             )
         {
-            if self.log_frames {
-                let frames = self.phase_frames.max(1);
+            if self.stats.log_frames {
+                let frames = self.stats.phase_frames.max(1);
                 let [simulation, world, ui, render] = self
+                    .stats
                     .phases
                     .map(|phase| phase.as_secs_f64() * 1000.0 / frames as f64);
                 tracing::info!(
@@ -1556,17 +1608,17 @@ impl State {
                             " ({})",
                             gpu_sections_text(&sections)
                         )),
-                    self.render_stats.visible_chunks,
-                    self.render_stats.total_chunks,
-                    self.render_stats.occluded_chunks,
-                    self.occlusion_time.as_secs_f32() * 1000.0,
-                    self.render_stats.triangles / 1000,
+                    self.stats.render_stats.visible_chunks,
+                    self.stats.render_stats.total_chunks,
+                    self.stats.render_stats.occluded_chunks,
+                    self.stats.occlusion_time.as_secs_f32() * 1000.0,
+                    self.stats.render_stats.triangles / 1000,
                 );
-                self.phases = [Duration::ZERO; 4];
-                self.phase_frames = 0;
+                self.stats.phases = [Duration::ZERO; 4];
+                self.stats.phase_frames = 0;
             }
-            self.frame_summary = Some(summary);
-            self.world_memory = self.world.memory_usage();
+            self.stats.summary = Some(summary);
+            self.stats.world_memory = self.world.memory_usage();
         }
     }
 
@@ -1621,7 +1673,11 @@ impl State {
         let own = self
             .mining
             .map(|(pos, progress)| (pos, crack_stage(progress)));
-        let others = self.entities.players.iter().filter_map(|player| player.mining);
+        let others = self
+            .entities
+            .players
+            .iter()
+            .filter_map(|player| player.mining);
         let mut boxes = Vec::new();
         for (pos, stage) in own.into_iter().chain(others) {
             if self.world.block(pos) == BlockId::AIR {
@@ -1637,7 +1693,7 @@ impl State {
 
     fn respawn(&mut self) {
         self.act(Action::Respawn);
-        self.damage_flash = 0.0;
+        self.effects.damage_flash = 0.0;
         self.set_screen(Screen::Playing);
     }
 
@@ -1698,7 +1754,7 @@ impl State {
         } else {
             self.mining = Some((pos, progress));
             // Крошки с грани под прицелом, около десятка в секунду.
-            if self.rng.next() % 1000 < (dt * 12_000.0) as u64
+            if self.effects.rng.next() % 1000 < (dt * 12_000.0) as u64
                 && let Some(hit) = &self.target
             {
                 let normal = hit.normal.as_vec3();
@@ -1712,12 +1768,14 @@ impl State {
     fn build_ui(&mut self) {
         self.poll_map();
         let on_map = self.screen == Screen::Map;
-        let map_rect = (on_map && self.map_shown.is_some())
+        let map_rect = (on_map && self.map.shown.is_some())
             .then(|| hud::map_rect(self.renderer.ui_begin().size()));
         self.renderer.set_map_rect(map_rect);
         let map_hover = on_map.then(|| self.map_hover()).flatten();
+        let map_marks = if on_map { self.map_marks() } else { Vec::new() };
+        let map_labels = if on_map { self.map_labels() } else { Vec::new() };
         let mut ui = self.renderer.ui_begin();
-        let debug_lines = self.overlay_visible.then(|| self.overlay_lines());
+        let debug_lines = self.debug.overlay_visible.then(|| self.overlay_lines());
         // Подсказка показывается вместо названия предмета, если она свежее выбора слота.
         let notice = self
             .notice
@@ -1740,26 +1798,34 @@ impl State {
             selection_label: (SELECTION_LABEL_TIME - since_selection).clamp(0.0, 1.0),
             notice: notice.map(|(text, _)| text.as_str()),
             map: on_map.then(|| hud::MapHud {
-                scale: self.map_scale,
-                building: self.map_job.is_some(),
+                scale: self.map.scale,
+                building: self.map.job.is_some(),
                 hover: map_hover.as_deref(),
+                creative: self.gameplay.is_creative(),
+                marks: &map_marks,
+                labels: &map_labels,
             }),
             vitals: (!self.gameplay.is_creative()).then_some((
                 self.vitals.health.ceil() as u8,
                 self.vitals.food.ceil() as u8,
             )),
             air: (self.vitals.air < MAX_AIR).then(|| self.vitals.air.ceil() as u8),
-            damage_flash: self.damage_flash,
-            sleep_fade: self.sleep.map_or(self.wake_fade, |sleep| sleep.fade()),
+            warmth: (self.vitals.warmth < MAX_WARMTH).then(|| self.vitals.warmth.ceil() as u8),
+            water: (self.vitals.water < MAX_WATER).then(|| self.vitals.water.ceil() as u8),
+            damage_flash: self.effects.damage_flash,
+            sleep_fade: self
+                .sleep
+                .map_or(self.effects.wake_fade, |sleep| sleep.fade()),
             station: self.station_view(),
             weather: self.weather_hud(),
             network: self.network_hud(),
+            pause_page: self.pause_page,
             chat: self.chat_lines(),
-            chat_input: (self.screen == Screen::Chat).then_some(self.chat_input.as_str()),
+            chat_input: (self.screen == Screen::Chat).then_some(self.chat.input.as_str()),
             name_tags: self.name_tags(ui.size()),
         };
         // F1 прячет интерфейс только в игре: экраны паузы, инвентаря и чата видны всегда.
-        if !(self.interface_hidden && self.screen == Screen::Playing) {
+        if !(self.debug.interface_hidden && self.screen == Screen::Playing) {
             hud::draw(&mut ui, &view);
         }
         self.renderer.set_ui(&ui);
@@ -1775,7 +1841,7 @@ impl State {
         self.sync_pause();
         if !occluded {
             self.last_frame = Instant::now();
-            self.frame_stats = FrameStats::new();
+            self.stats.frames = FrameStats::new();
             self.window.request_redraw();
         }
     }
@@ -1846,7 +1912,7 @@ impl ApplicationHandler for App {
                     // Кадры не рисуются, но связь с сервером идёт: сообщения не копятся,
                     // сервер видит, что игрок на месте.
                     state.network_idle();
-                    if state.disconnected.is_some() {
+                    if state.net.disconnected.is_some() {
                         self.leave_world();
                         return;
                     }
@@ -1857,7 +1923,7 @@ impl ApplicationHandler for App {
                 }
                 if state.retry_at.is_none() && !state.vsync {
                     state.redraw();
-                    if state.disconnected.is_some() {
+                    if state.net.disconnected.is_some() {
                         self.leave_world();
                     }
                     event_loop.set_control_flow(ControlFlow::Poll);
@@ -1888,7 +1954,7 @@ impl ApplicationHandler for App {
         match self.mode.as_mut() {
             None => {}
             Some(Mode::Game(state)) => match state.window_event(event) {
-                Request::None if state.disconnected.is_some() => self.leave_world(),
+                Request::None if state.net.disconnected.is_some() => self.leave_world(),
                 Request::None => {}
                 Request::ToMenu => self.leave_world(),
                 Request::Exit => event_loop.exit(),

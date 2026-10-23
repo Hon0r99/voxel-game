@@ -70,6 +70,8 @@ fn hash(x: f32) -> f32 {
 const LANES: f32 = 3.0;
 const RAIN_COLOR: vec3<f32> = vec3<f32>(0.42, 0.46, 0.55);
 const LIGHTNING_COLOR: vec3<f32> = vec3<f32>(3.2, 3.4, 4.6);
+// След метеорита (params.w = 1): раскалённый, оранжево-белый.
+const METEOR_COLOR: vec3<f32> = vec3<f32>(4.6, 2.4, 0.9);
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
@@ -78,7 +80,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         // Молния: яркая сердцевина с мягким краем, светится через bloom.
         let edge = 1.0 - abs(input.uv.x * 2.0 - 1.0);
         let alpha = smoothstep(0.0, 0.7, edge);
-        return vec4<f32>(LIGHTNING_COLOR * input.strength, alpha);
+        let color = mix(LIGHTNING_COLOR, METEOR_COLOR, input.params.w);
+        return vec4<f32>(color * input.strength, alpha);
     }
 
     let lane = floor(input.uv.x * LANES);
