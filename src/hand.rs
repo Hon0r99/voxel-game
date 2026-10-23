@@ -16,6 +16,9 @@ pub const SWING_TIME: f32 = 0.3;
 const EQUIP_SPEED: f32 = 6.0;
 /// Шаг покачивания: радиан на блок пройденного пути.
 const BOB_PER_BLOCK: f32 = 2.2;
+/// Размах покачивания камеры, блоков: вбок и вниз на шаге.
+const VIEW_BOB_SIDE: f32 = 0.025;
+const VIEW_BOB_DOWN: f32 = 0.04;
 
 const SKIN: [u8; 3] = [222, 170, 130];
 
@@ -109,6 +112,15 @@ impl Hand {
         self.bob_phase += speed * dt * BOB_PER_BLOCK;
         let target = (speed / 4.3).min(1.0);
         self.bob += (target - self.bob) * (dt * 8.0).min(1.0);
+    }
+
+    /// Покачивание камеры при ходьбе — смещение глаза в мире: шаг вниз на каждую ногу и лёгкий
+    /// сдвиг вбок в такт руке. В воздухе и на месте затухает вместе с покачиванием руки.
+    pub fn view_bob(&self, forward: Vec3) -> Vec3 {
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let side = self.bob_phase.sin() * VIEW_BOB_SIDE * self.bob;
+        let down = self.bob_phase.cos().abs() * VIEW_BOB_DOWN * self.bob;
+        right * side - Vec3::Y * down
     }
 
     /// Модели руки в мире: `eye` — глаз, `forward` — взгляд камеры.
