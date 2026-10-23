@@ -244,11 +244,15 @@ pub enum TextureId {
     RawMutton,
     CookedMutton,
     RottenFlesh,
+    // Осенняя листва.
+    RedLeaves,
+    OrangeLeaves,
+    YellowLeaves,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 169] = [
+    pub const ALL: [TextureId; 172] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -418,6 +422,9 @@ impl TextureId {
         TextureId::RawMutton,
         TextureId::CookedMutton,
         TextureId::RottenFlesh,
+        TextureId::RedLeaves,
+        TextureId::OrangeLeaves,
+        TextureId::YellowLeaves,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -479,6 +486,9 @@ impl TextureId {
                 | DarkOakLeaves
                 | JungleLeaves
                 | PalmLeaves
+                | RedLeaves
+                | OrangeLeaves
+                | YellowLeaves
                 | TallGrass
                 | YellowFlower
                 | RedFlower
@@ -665,6 +675,10 @@ impl BlockId {
     pub const BARREL: Self = Self(149);
     /// Застывшая лава-источник под водой; добывается только алмазной киркой.
     pub const OBSIDIAN: Self = Self(180);
+    /// Осенняя листва (осенний лес): не окрашивается по климату.
+    pub const RED_LEAVES: Self = Self(188);
+    pub const ORANGE_LEAVES: Self = Self(189);
+    pub const YELLOW_LEAVES: Self = Self(190);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -1305,6 +1319,9 @@ leaves_families!(
     DARK_OAK_LEAVES_FAMILY: DARK_OAK_LEAVES = 185,
     JUNGLE_LEAVES_FAMILY: JUNGLE_LEAVES = 186,
     PALM_LEAVES_FAMILY: PALM_LEAVES = 187,
+    RED_LEAVES_FAMILY: RED_LEAVES = 191,
+    ORANGE_LEAVES_FAMILY: ORANGE_LEAVES = 192,
+    YELLOW_LEAVES_FAMILY: YELLOW_LEAVES = 193,
 );
 
 const FARMLAND_FAMILY: BlockFamily = BlockFamily {
@@ -1970,7 +1987,7 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 188] = [
+static BLOCKS: [BlockDef; 194] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2345,6 +2362,12 @@ static BLOCKS: [BlockDef; 188] = [
     BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
         .family(&JUNGLE_LEAVES_FAMILY),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
+    BlockDef::foliage("Красная листва", TextureId::RedLeaves).family(&RED_LEAVES_FAMILY),
+    BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
+    BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
+    BlockDef::foliage("Красная листва", TextureId::RedLeaves).family(&RED_LEAVES_FAMILY),
+    BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
+    BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
 ];
 
 /// Фонарь на полу: корпус и крышка.

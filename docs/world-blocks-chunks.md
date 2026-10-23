@@ -80,6 +80,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 | вода | `WATER` | `Level` (0 — источник, `LIQUID_LEVELS` = 8), `Falling` | 9, 150–164 |
 | лава | `LAVA` | `Level`, `Falling` | 24, 165–179 |
 | листва (7 пород) | `OAK_LEAVES` … `PALM_LEAVES` | `Persistent` — поставлена игроком, не опадает (`placed_variant`) | старые ID, 181–187 |
+| осенняя листва | `RED_LEAVES`, `ORANGE_LEAVES`, `YELLOW_LEAVES` | `Persistent` | 188–190, 191–193 |
 
 Новое семейство: ID в конец `BLOCKS` по строке на состояние (обычно подряд — `consecutive`),
 константа `BlockFamily`, `.family(..)` у каждого состояния; новое свойство — вариант `Prop` и

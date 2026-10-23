@@ -374,7 +374,7 @@ impl ItemId {
     }
 }
 
-static ITEMS: [ItemDef; 137] = [
+static ITEMS: [ItemDef; 140] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -692,6 +692,9 @@ static ITEMS: [ItemDef; 137] = [
     ItemDef::food("Сырая баранина", 2, TextureId::RawMutton),
     ItemDef::food("Жареная баранина", 6, TextureId::CookedMutton),
     ItemDef::food("Гнилая плоть", 2, TextureId::RottenFlesh),
+    ItemDef::block("Красная листва", BlockId::RED_LEAVES),
+    ItemDef::block("Оранжевая листва", BlockId::ORANGE_LEAVES),
+    ItemDef::block("Жёлтая листва", BlockId::YELLOW_LEAVES),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

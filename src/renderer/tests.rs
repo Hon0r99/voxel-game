@@ -680,7 +680,7 @@ fn landscape_preview() {
     println!("пейзаж: {}", path.display());
 }
 
-/// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`.
+/// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`, `-3.png`.
 /// `cargo test --release trees_preview -- --ignored`.
 #[test]
 #[ignore]
@@ -700,7 +700,7 @@ fn trees_preview() {
     let mut renderer = Renderer::headless(device, queue, width, height);
     let mut world = World::default();
     for z in -24..24 {
-        for x in -24..184 {
+        for x in -24..216 {
             for y in 60..64 {
                 world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
             }
@@ -714,14 +714,14 @@ fn trees_preview() {
         }
     }
     for cz in -2..=1 {
-        for cx in -2..=11 {
+        for cx in -2..=13 {
             let column = glam::IVec2::new(cx, cz);
             let light = compute_column_light(&LightRegion::gather(&world, column));
             world.set_column_light(column, light);
         }
     }
     for cz in -1..=0 {
-        for cx in -1..=10 {
+        for cx in -1..=12 {
             let column = glam::IVec2::new(cx, cz);
             let light = world.column_light(column).unwrap().clone();
             for cy in 3..6 {
@@ -744,8 +744,8 @@ fn trees_preview() {
         sun_angle: 1.1,
         ..Atmosphere::default()
     });
-    // Два кадра: первые пять пород и остальные.
-    for (half, center) in [(1, 32.0), (2, 112.0)] {
+    // Три кадра по пять пород.
+    for (half, center) in [(1, 32.0), (2, 112.0), (3, 192.0)] {
         let camera =
             Camera::looking_at(Vec3::new(center, 78.0, 38.0), Vec3::new(center, 72.0, 0.0));
         let pixels = renderer.render_to_pixels(&camera);

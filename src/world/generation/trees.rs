@@ -33,6 +33,10 @@ pub(super) enum TreeKind {
     GiantJungle,
     /// Пальма: изогнутый ствол и свисающие вайи.
     Palm,
+    /// Осенний дуб: форма дуба, крона красная или оранжевая (по seed).
+    AutumnOak,
+    /// Осенняя берёза: форма берёзы, жёлтая крона.
+    AutumnBirch,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,9 +158,18 @@ impl Tree {
             blueprint: Blueprint::default(),
         };
         match self.kind {
-            TreeKind::Oak => oak(&mut grower, self.base),
+            TreeKind::Oak => oak(&mut grower, self.base, BlockId::OAK_LEAVES),
             TreeKind::OldOak => old_oak(&mut grower, self.base),
-            TreeKind::Birch => birch(&mut grower, self.base),
+            TreeKind::Birch => birch(&mut grower, self.base, BlockId::BIRCH_LEAVES),
+            TreeKind::AutumnOak => {
+                let leaves = if (self.seed >> 20) & 1 == 0 {
+                    BlockId::RED_LEAVES
+                } else {
+                    BlockId::ORANGE_LEAVES
+                };
+                oak(&mut grower, self.base, leaves);
+            }
+            TreeKind::AutumnBirch => birch(&mut grower, self.base, BlockId::YELLOW_LEAVES),
             TreeKind::Spruce => spruce(&mut grower, self.base),
             TreeKind::Cactus => {
                 let height = grower.range(1, 3);
@@ -202,7 +215,7 @@ fn bent_trunk(grower: &mut Grower, base: IVec3, height: i32, block: BlockId) -> 
     cells
 }
 
-fn oak(grower: &mut Grower, base: IVec3) {
+fn oak(grower: &mut Grower, base: IVec3, leaves: BlockId) {
     let height = grower.range(5, 7);
     let trunk = bent_trunk(grower, base, height, BlockId::OAK_TRUNK);
     let top = *trunk.last().expect("ствол не пуст");
@@ -218,10 +231,10 @@ fn oak(grower: &mut Grower, base: IVec3) {
         let end = grower.branch(from, direction, length, 2, BlockId::OAK_BRANCH);
         // Крона прямо на конце ветви: конец прячется в листве.
         let (rx, ry) = (1.9 + 0.6 * grower.unit(), 1.5 + 0.3 * grower.unit());
-        grower.crown(end, rx, ry, BlockId::OAK_LEAVES);
+        grower.crown(end, rx, ry, leaves);
     }
     let rx = 2.1 + 0.6 * grower.unit();
-    grower.crown(top + IVec3::Y, rx, 1.9, BlockId::OAK_LEAVES);
+    grower.crown(top + IVec3::Y, rx, 1.9, leaves);
 }
 
 fn old_oak(grower: &mut Grower, base: IVec3) {
@@ -249,7 +262,7 @@ fn old_oak(grower: &mut Grower, base: IVec3) {
     grower.crown(top + IVec3::Y * 2, 3.5, 2.6, BlockId::OAK_LEAVES);
 }
 
-fn birch(grower: &mut Grower, base: IVec3) {
+fn birch(grower: &mut Grower, base: IVec3, leaves: BlockId) {
     let height = grower.range(6, 9);
     for y in 0..height {
         grower.wood(base + IVec3::Y * y, BlockId::BIRCH_TRUNK);
@@ -261,11 +274,11 @@ fn birch(grower: &mut Grower, base: IVec3) {
         let direction = grower.direction();
         let length = grower.range(1, 2);
         let end = grower.branch(from, direction, length, 1, BlockId::BIRCH_BRANCH);
-        grower.crown(end, 1.6, 1.5, BlockId::BIRCH_LEAVES);
+        grower.crown(end, 1.6, 1.5, leaves);
     }
     // Узкая вытянутая крона.
     let rx = 2.0 + 0.4 * grower.unit();
-    grower.crown(top, rx, 3.0, BlockId::BIRCH_LEAVES);
+    grower.crown(top, rx, 3.0, leaves);
 }
 
 fn spruce(grower: &mut Grower, base: IVec3) {
@@ -479,6 +492,8 @@ pub fn gallery(base: IVec3) -> Vec<(IVec3, BlockId)> {
         TreeKind::GiantJungle,
         TreeKind::Palm,
         TreeKind::Cactus,
+        TreeKind::AutumnOak,
+        TreeKind::AutumnBirch,
     ];
     let mut blocks = Vec::new();
     for (index, kind) in kinds.into_iter().enumerate() {
@@ -510,6 +525,8 @@ mod tests {
             TreeKind::Jungle,
             TreeKind::GiantJungle,
             TreeKind::Palm,
+            TreeKind::AutumnOak,
+            TreeKind::AutumnBirch,
         ]
         .into_iter()
         .cycle()

@@ -357,6 +357,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::DarkOakLeaves => leaves([40, 80, 30], x, y, n),
         TextureId::JungleLeaves => leaves([50, 150, 40], x, y, n),
         TextureId::PalmLeaves => leaves([90, 170, 60], x, y, n),
+        TextureId::RedLeaves => leaves([170, 50, 30], x, y, n),
+        TextureId::OrangeLeaves => leaves([200, 110, 30], x, y, n),
+        TextureId::YellowLeaves => leaves([205, 175, 50], x, y, n),
         TextureId::MossyCobblestone => {
             let stone = tint([120, 120, 120], 0.75 + 0.35 * n);
             opaque(if noise(x, y, 811) > 0.6 {

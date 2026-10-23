@@ -104,15 +104,21 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
 
 ## Биомы и поверхность (`biomes.rs`)
 
-`biome(x, z, BiomeInput)` — 26 вариантов `Biome` (`name()` — для F3):
+`biome(x, z, BiomeInput)` — 27 вариантов `Biome` (`name()` — для F3):
 
 1. Вода моря → `River` / `FrozenOcean` / `DeepOcean` / `Ocean`.
 2. Берег (высота до воды +1 ± дрожь, не река) → `StonyShore` / `SnowyBeach` / `Beach`.
 3. Особые зоны: `Badlands` (меса), `Desert` (аридность > 0.5), `Crags` (навесы > 0.5), `Volcanic`.
 4. Высокогорье (`MOUNTAIN_LEVEL` = 125 + дрожь): `FrozenPeaks`, `SnowySlopes`, `StonyPeaks`,
    горный `Forest`/`Taiga`, `AlpineMeadow`.
-5. Равнины по температуре и влажности: `SnowyTaiga`, `SnowyPlains`, `Taiga`, `Savanna`,
-   `Jungle`, `Swamp`, `DarkForest`, `BirchForest`/`Forest`, `FlowerMeadow`, `Plains`.
+5. Равнины по температуре и влажности: `SnowyTaiga`, `SnowyPlains`, `Taiga`,
+   `AutumnForest` (прохладная полоса между тайгой и лесом: температура до
+   `AUTUMN_MAX_TEMPERATURE`, влажность от `AUTUMN_MIN_HUMIDITY`), `Savanna`, `Jungle`,
+   `Swamp`, `DarkForest`, `BirchForest`/`Forest`, `FlowerMeadow`, `Plains`.
+
+Осенний лес (`AutumnForest`): подзол пятнами (опавшая листва), осенние дубы с красной или
+оранжевой кроной, жёлтые берёзы, изредка ели; кусты оранжевые; трава по карте оттенков
+желтеет (вес `autumn` в `climate_tints`); тёплая дымка.
 
 Температура и влажность для выбора слегка дрожат мелким шумом (`jittered`) — границы
 биомов размыты полосой в несколько блоков.
@@ -127,7 +133,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   плотный лёд, ил, гравий, глина пятнами на дне; ниже — `stone(pos)`: глубинный сланец ниже 0
   (с разбросом 8 блоков).
 - `climate_tints(x, z)` — множители цвета травы, листвы и воды по климату (плавно, без границ
-  биомов; в болоте вода мутно-зелёная — `swamp_water_is_murky_green`).
+  биомов; в болоте вода мутно-зелёная — `swamp_water_is_murky_green`; в полосе осеннего леса
+  трава и листва желтеют).
 
 ## Пещеры (`features.rs`)
 
@@ -169,7 +176,8 @@ finish           Chunk::from_blocks, пустые секции отбрасыв�
   построек (`near_surface_structure`); кактусы — на песке, пальмы — на пляже.
 - `TreeKind`: `Oak`, `OldOak` (полный ствол, корни), `Birch`, `Spruce`, `Cactus`, `Acacia`
   (наклон, развилка, зонтики), `DarkOak` (2×2, купол), `Jungle`, `GiantJungle` (2×2 до 20 блоков),
-  `Palm`. `Tree::grow()` → `Blueprint { wood, leaves }` — полностью задан seed клетки.
+  `Palm`, `AutumnOak` (форма дуба, крона `RED_LEAVES` или `ORANGE_LEAVES` по seed),
+  `AutumnBirch` (форма берёзы, `YELLOW_LEAVES`). `Tree::grow()` → `Blueprint { wood, leaves }` — полностью задан seed клетки.
   Тонкие стволы и ветви — брусья (`*_TRUNK`, `*_BRANCH`, соединяются сами — `shape.rs`).
 - `MAX_REACH` = 9 — дальше дерево не выступает от основания: столько столбцов вокруг чанка
   проверяется.
