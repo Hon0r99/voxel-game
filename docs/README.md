@@ -71,6 +71,7 @@
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (жители) |
 | [plans/engagement.md](plans/engagement.md) | Игра на сотни часов: фильтр механик, направления E1–E7 (карта разведки, сценарии находок, живой мир, функциональные постройки), вопросы |
+| [plans/animations.md](plans/animations.md) | Живые анимации мобов и игроков в духе Fresh Animations: скелет, пружины, слои движения |
 
 ## Задача → документы
 

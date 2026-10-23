@@ -122,4 +122,6 @@
    по желанию верёвка/кошка; фильтр для новых механик —
    [plans/engagement.md](plans/engagement.md).
 3. **Сетевая игра** — список выше.
-4. **Открытые пункты из сторонних движков** — [plans/reference-ideas.md](plans/reference-ideas.md#открыто-делать-по-условию).
+4. **Живые анимации** мобов и игроков (скелет, пружины, слои движения) —
+   [plans/animations.md](plans/animations.md).
+5. **Открытые пункты из сторонних движков** — [plans/reference-ideas.md](plans/reference-ideas.md#открыто-делать-по-условию).
