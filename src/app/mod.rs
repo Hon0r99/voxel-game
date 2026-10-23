@@ -1456,9 +1456,10 @@ impl State {
             self.effects.wake_fade = sleep::wake_fade(self.effects.wake_fade, dt);
         }
         let simulated = Instant::now();
-        self.camera.position = self
-            .sleep
-            .map_or_else(|| self.player.eye_position(), |sleep| sleep.eye());
+        self.camera.position = self.sleep.map_or_else(
+            || self.player.eye_position() + self.hand.view_bob(self.camera.forward()),
+            |sleep| sleep.eye(),
+        );
         let underwater = self
             .world
             .liquid_at(self.camera.position)
