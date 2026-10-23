@@ -19,7 +19,7 @@ use crate::{
     simulation::mobs::MobKind,
 };
 use actions::Action;
-pub use animator::{ANIM_DETAIL_RANGE, Around, MobAnimator};
+pub use animator::{ANIM_DETAIL_RANGE, Around, MobAnimator, Spring};
 pub use player::PlayerAnimator;
 #[cfg(test)]
 pub use player::{PLAYER_SHEET_COLUMNS, player_sheet};

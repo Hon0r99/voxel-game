@@ -1,10 +1,12 @@
 //! Предмет в руке: как выглядит предмет (`item_shape`) и рука от первого лица — поза,
-//! покачивание при ходьбе, замах, смена слота (`Hand`). Только для вида.
+//! покачивание при ходьбе и дыхании, отставание при повороте камеры, просадка при
+//! приземлении, замах, смена слота (`Hand`). Только для вида.
 
 use glam::{Mat4, Vec3};
 
 use crate::{
     items::{ItemId, ItemKind},
+    mob_models::Spring,
     net::protocol::{FallingView, ItemView},
     renderer::{ItemDraw, ItemShape},
     world::block::{BlockId, BlockShape},
@@ -125,6 +127,14 @@ pub struct Hand {
     bob: f32,
     /// Сколько замахов начато — для других игроков.
     pub swings: u16,
+    /// Взгляд в прошлом кадре: рука отстаёт пружиной при повороте камеры (сдвиг в
+    /// пространстве вида по X и Y).
+    view: Option<(f32, f32)>,
+    sway_x: Spring,
+    sway_y: Spring,
+    /// Просадка после приземления и фаза дыхания на месте.
+    dip: Spring,
+    breath: f32,
 }
 
 impl Hand {
@@ -159,6 +169,31 @@ impl Hand {
         self.bob_phase += speed * dt * BOB_PER_BLOCK;
         let target = (speed / 4.3).min(1.0);
         self.bob += (target - self.bob) * (dt * 8.0).min(1.0);
+        self.breath += dt * 1.6;
+        self.dip.step(0.0, 3.0, 0.45, dt);
+    }
+
+    /// Рука отстаёт от поворота камеры (`yaw`, `pitch` этого кадра) и догоняет пружиной.
+    pub fn follow_view(&mut self, yaw: f32, pitch: f32, dt: f32) {
+        let (last_yaw, last_pitch) = self.view.unwrap_or((yaw, pitch));
+        self.view = Some((yaw, pitch));
+        let (yaw_rate, pitch_rate) = if dt > 0.0 {
+            let turn = (yaw - last_yaw + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            (turn / dt, (pitch - last_pitch) / dt)
+        } else {
+            (0.0, 0.0)
+        };
+        self.sway_x
+            .step((-yaw_rate * 0.012).clamp(-0.08, 0.08), 4.0, 0.5, dt);
+        self.sway_y
+            .step((-pitch_rate * 0.012).clamp(-0.08, 0.08), 4.0, 0.5, dt);
+    }
+
+    /// Приземление с высоты `fall` блоков: рука проседает и пружинит обратно.
+    pub fn land(&mut self, fall: f32) {
+        self.dip.velocity -= fall.min(6.0) * 0.5;
     }
 
     /// Модели руки в мире: `eye` — глаз, `forward` — взгляд камеры.
@@ -188,9 +223,18 @@ impl Hand {
             -self.bob_phase.cos().abs() * 0.035 * self.bob,
             0.0,
         );
-        let lower = Vec3::new(0.0, -0.6 * (1.0 - self.equip), 0.0);
+        // Смена предмета: опускается и поднимается с плавным разгоном.
+        let equip = self.equip * self.equip * (3.0 - 2.0 * self.equip);
+        let lower = Vec3::new(0.0, -0.6 * (1.0 - equip), 0.0);
+        // Отставание при повороте, просадка, дыхание на месте.
+        let sway = Vec3::new(
+            self.sway_x.value,
+            self.sway_y.value + self.dip.value.clamp(-0.12, 0.06)
+                + 0.006 * self.breath.sin() * (1.0 - self.bob),
+            0.0,
+        );
         // Поворот замаха — вокруг точки хвата.
-        let motion = Mat4::from_translation(swing_offset + bob + lower)
+        let motion = Mat4::from_translation(swing_offset + bob + lower + sway)
             * Mat4::from_translation(HAND_POINT)
             * Mat4::from_rotation_y(twist)
             * Mat4::from_rotation_x(chop)
@@ -264,6 +308,32 @@ pub fn swing_progress(elapsed: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// При повороте камеры вправо рука отстаёт влево, после остановки возвращается;
+    /// приземление опускает её и она пружинит обратно.
+    #[test]
+    fn hand_lags_behind_turns_and_dips_on_landing() {
+        let dt = 1.0 / 60.0;
+        let mut hand = Hand::default();
+        hand.follow_view(0.0, 0.0, dt);
+        for frame in 1..=20 {
+            hand.follow_view(frame as f32 * 0.05, 0.0, dt);
+        }
+        assert!(hand.sway_x.value < -0.03, "{}", hand.sway_x.value);
+        for _ in 0..120 {
+            hand.follow_view(1.0, 0.0, dt);
+        }
+        assert!(hand.sway_x.value.abs() < 0.005);
+
+        hand.land(3.0);
+        let mut lowest = 0.0f32;
+        for _ in 0..60 {
+            hand.update(dt, None, 0.0, false);
+            lowest = lowest.min(hand.dip.value);
+        }
+        assert!(lowest < -0.03);
+        assert!(hand.dip.value.abs() < 0.01);
+    }
 
     #[test]
     fn blocks_are_cubes_and_tools_are_flat() {

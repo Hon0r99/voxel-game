@@ -51,6 +51,7 @@ impl State {
         let feet = self.player.position;
         let below = self.world.block((feet - Vec3::Y * 0.1).floor().as_ivec3());
         self.particles.landing(feet, below, fall);
+        self.hand.land(fall);
         if fall > LANDING_SOUND_HEIGHT
             && let Some(material) = below.def().material
         {
@@ -76,6 +77,8 @@ impl State {
             0.0
         };
         self.hand.update(dt, held, speed, self.mining.is_some());
+        self.hand
+            .follow_view(self.camera.yaw, self.camera.pitch, dt);
 
         let players = &self.entities.players;
         self.effects
