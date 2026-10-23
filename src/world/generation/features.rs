@@ -16,6 +16,11 @@ use crate::world::{
 /// Пещеры ниже этого уровня залиты лавой.
 pub(super) const LAVA_LEVEL: i32 = WORLD_MIN_Y + 10;
 
+/// Окаменелость — в одном столбце пустыни из стольких.
+const FOSSIL_ONE_IN: u64 = 12;
+/// Доля столбцов тайги с черничным кустом.
+const BERRY_BUSHES: f32 = 0.006;
+
 /// Деревья ставятся не чаще одного на клетку `TREE_CELL × TREE_CELL`.
 const TREE_CELL: i32 = 6;
 /// Кусты, валуны и поваленные стволы — не чаще одного на клетку `DECOR_CELL × DECOR_CELL`;
@@ -469,6 +474,61 @@ impl TerrainGenerator {
         lakes
     }
 
+    /// Окаменелость столбца (пустыня и бесплодные земли, один столбец из `FOSSIL_ONE_IN`):
+    /// костяные блоки скелета под поверхностью — целиком внутри столбца, поэтому соседи
+    /// не нужны. Ставятся только в камень и грунт (в пещере — висят в стене).
+    pub(super) fn place_fossils(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
+        for (pos, block) in self.fossil(column.origin, infos) {
+            if column.get(pos).is_some_and(|old| old.is_opaque() && old != BlockId::BEDROCK) {
+                column.set(pos, block);
+            }
+        }
+    }
+
+    /// Кости скелета в столбце с углом `origin`: позвоночник вдоль оси, рёбра дугой вниз
+    /// у каждого второго позвонка, череп кубом на конце.
+    fn fossil(&self, origin: IVec3, infos: &[ColumnInfo]) -> Vec<(IVec3, BlockId)> {
+        let size = CHUNK_SIZE as i32;
+        let center = &infos[(size / 2 * size + size / 2) as usize];
+        if !matches!(center.biome, Biome::Desert | Biome::Badlands) {
+            return Vec::new();
+        }
+        let hash = hash2(derive_seed(self.seed, 811), origin.x, origin.z);
+        if !hash.is_multiple_of(FOSSIL_ONE_IN) {
+            return Vec::new();
+        }
+        let hash = hash / FOSSIL_ONE_IN;
+        let length = 7 + (hash % 3) as i32;
+        let depth = 8 + (hash / 3 % 10) as i32;
+        let along_x = hash & 0x100 == 0;
+        let start = 2 + (hash / 30 % 3) as i32;
+        let place = |a: i32, side: i32, dy: i32| {
+            let (lx, lz) = if along_x {
+                (start + a, size / 2 + side)
+            } else {
+                (size / 2 + side, start + a)
+            };
+            origin + IVec3::new(lx, center.height - depth + dy, lz)
+        };
+        let mut bones = Vec::new();
+        for a in 0..length {
+            bones.push((place(a, 0, 0), BlockId::BONE_BLOCK));
+            if a % 2 == 1 && a + 2 < length {
+                for (side, dy) in [(1, 0), (2, -1), (3, -2)] {
+                    bones.push((place(a, side, dy), BlockId::BONE_BLOCK));
+                    bones.push((place(a, -side, dy), BlockId::BONE_BLOCK));
+                }
+            }
+        }
+        for dy in 0..2 {
+            for side in 0..2 {
+                bones.push((place(length + 1, side, dy), BlockId::BONE_BLOCK));
+                bones.push((place(length, side, dy), BlockId::BONE_BLOCK));
+            }
+        }
+        bones
+    }
+
     /// Жилы закладываются в столбце и восьми соседях — жила соседа может зайти в этот столбец.
     pub(super) fn place_ores(&self, column: &mut ColumnBuilder) {
         let center = IVec3::new(
@@ -648,6 +708,19 @@ impl TerrainGenerator {
             let grassy = matches!(soil, BlockId::GRASS | BlockId::PODZOL | BlockId::DIRT);
             let stony = matches!(soil, BlockId::STONE | BlockId::GRAVEL | BlockId::ANDESITE);
             let sandy = matches!(soil, BlockId::SAND);
+            // Черничные кусты в тайге — до остальной мелочи, на траве и подзоле.
+            if matches!(info.biome, Biome::Taiga | Biome::SnowyTaiga) && grassy {
+                let hash = hash2(derive_seed(self.seed, 812), x, z);
+                if (hash & 0xffff) as f32 / 65535.0 < BERRY_BUSHES {
+                    let bush = if hash & 0x10000 == 0 {
+                        BlockId::BERRY_BUSH
+                    } else {
+                        BlockId::BERRY_BUSH_RIPE
+                    };
+                    column.set(ground + IVec3::Y, bush);
+                    continue;
+                }
+            }
             // Доли: веточки, грибы, клевер, камешки.
             let (twigs, mushrooms, clover, pebbles) = match info.biome {
                 Biome::Forest | Biome::BirchForest => (0.015, 0.004, 0.01, 0.003),
@@ -1120,5 +1193,27 @@ mod tests {
         // Там листва этого дерева — или древесина соседнего, она ставится поверх.
         assert!(block == leaves || block.def().wood, "{block:?}");
     }
-}
 
+    #[test]
+    fn deserts_hide_fossils_of_bone_blocks() {
+        let generator = TerrainGenerator::new(5);
+        let salt = derive_seed(generator.seed, 811);
+        let (cx, cz) = (-120..120)
+            .flat_map(|cz| (-120..120).map(move |cx| (cx, cz)))
+            .find(|&(cx, cz)| {
+                let size = CHUNK_SIZE as i32;
+                hash2(salt, cx * size, cz * size).is_multiple_of(FOSSIL_ONE_IN)
+                    && matches!(
+                        generator.biome_at(cx * size + size / 2, cz * size + size / 2),
+                        Biome::Desert | Biome::Badlands
+                    )
+            })
+            .expect("в области нет пустыни с окаменелостью");
+        let bones: usize = generator
+            .generate_column(cx, cz)
+            .iter()
+            .map(|(_, chunk)| chunk.iter().filter(|&block| block == BlockId::BONE_BLOCK).count())
+            .sum();
+        assert!(bones >= 8, "костей {bones}");
+    }
+}

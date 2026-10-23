@@ -42,6 +42,9 @@ pub enum ItemShape {
         max: Vec3,
         layers: [u32; 6],
     },
+    /// Ступеньки в `[-0.5, 0.5]³`: нижняя половина и ступень сзади (−Z), текстуры — как у
+    /// `Block`.
+    Stairs { layers: [u32; 6] },
     /// Цветной единичный куб `[-0.5, 0.5]³` (рука), цвет sRGB.
     Solid { color: [u8; 3] },
 }
@@ -218,6 +221,15 @@ impl ItemRenderer {
                 ItemShape::Block { min, max, layers } => {
                     let model = block_model(min, max, layers);
                     push_vertices(&mut out, &model, draw, Vec3::ONE);
+                    continue;
+                }
+                ItemShape::Stairs { layers } => {
+                    for (min, max) in [
+                        (Vec3::splat(-0.5), Vec3::new(0.5, 0.0, 0.5)),
+                        (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.5, 0.0)),
+                    ] {
+                        push_vertices(&mut out, &block_model(min, max, layers), draw, Vec3::ONE);
+                    }
                     continue;
                 }
                 ItemShape::Solid { color } => {

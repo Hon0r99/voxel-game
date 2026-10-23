@@ -33,7 +33,8 @@ const MAX_REGEN_RADIUS: i32 = 4;
 const HELP: &str = "/pos1 /pos2 [x y z] - углы выделения (блок под прицелом), /desel, \
 /fill [блок], /replace <блок> [блок], /copy, /paste, /rotate, /undo, \
 /save <имя> [слоёв под землёй], /load <имя>, /list, /tp <x y z>, \
-/test <имя> [поворот 0-3], /locate <вид>, /regen [радиус в столбцах]. \
+/test <имя> [поворот 0-3], /locate <вид>, /regen [радиус в столбцах], \
+/event <mist|aurora|fireflies|meteor> - редкое явление сейчас. \
 Блок - номер, air или пусто (блок в руке)";
 
 /// Выделение, буфер и отмена игрока в дев-режиме.
@@ -248,6 +249,23 @@ impl Server {
                 let target = coordinates(args)?.ok_or("куда? /tp x y z")?;
                 self.teleport(player, target.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
                 Ok(format!("Перенос в {} {} {}", target.x, target.y, target.z))
+            }
+            "event" => {
+                use crate::simulation::phenomena::Phenomenon;
+                let names = || {
+                    Phenomenon::ALL
+                        .iter()
+                        .map(|kind| kind.key())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let key = args.first().ok_or_else(|| format!("какое? {}", names()))?;
+                let kind = Phenomenon::ALL
+                    .into_iter()
+                    .find(|kind| kind.key() == *key)
+                    .ok_or_else(|| format!("нет явления {key}: {}", names()))?;
+                self.weather.phenomena.order(kind, self.clock.seconds);
+                Ok(format!("Явление {key}"))
             }
             "" => Err("пустая команда, /help - список".into()),
             other => Err(format!("нет команды /{other}, /help - список")),

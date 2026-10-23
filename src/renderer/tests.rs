@@ -1,5 +1,8 @@
 use super::*;
-use crate::world::lod;
+use crate::world::{
+    generation::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL},
+    lod,
+};
 
 #[test]
 fn water_layer_in_shader_matches_texture_table() {
@@ -130,6 +133,8 @@ fn shadow_constants_in_shader_match_cascades() {
     assert!(SHADER.contains(&count), "{count}");
     assert!(SHADER.contains(&size), "{size}");
     assert!(SHADER.contains(&format!("array<mat4x4<f32>, {CASCADE_COUNT}>")));
+    let blend = format!("smoothstep({:.2}, 1.0, point.w)", shadows::CASCADE_BLEND_START);
+    assert!(SHADER.contains(&blend), "{blend}");
 }
 
 /// GPU-устройство без окна; `None`, если подходящего адаптера нет (например, в CI без GPU).
@@ -430,6 +435,11 @@ fn occlusion_culling_keeps_the_image() {
     for (index, &(eye, target)) in views.iter().enumerate() {
         let camera = Camera::looking_at(eye, target);
         renderer.hzb.force(Some(false));
+        // Дальние каскады теней после переезда камеры перерисовываются по одному за кадр:
+        // сравниваются кадры, когда они уже на месте.
+        for _ in 0..3 {
+            renderer.render_to_pixels(&camera);
+        }
         let plain = renderer.render_to_pixels(&camera);
         renderer.hzb.force(Some(true));
         let culled = renderer.render_to_pixels(&camera);
@@ -463,8 +473,11 @@ pub(super) fn load_preview_lod(
 ) -> Vec<LodTile> {
     let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
     renderer.set_lod_clip(middle, edge, blend);
-    let inner = (edge - blend - CHUNK_SIZE as f32 / 2.0).max(0.0);
-    let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, inner, rings)
+    // Как `State::apply_lod`: с дальним каскадом теней — и плитки под чанками.
+    let shadow_tiles = renderer.quality.shadow_tiles();
+    renderer.set_shadow_tiles(shadow_tiles);
+    let reach = crate::streaming::LodReach::new(edge, blend, shadow_tiles);
+    let tiles: Vec<LodTile> = crate::streaming::tiles_around(center, reach, rings)
         .into_iter()
         .filter(|tile| (tile.level as usize) < levels)
         .collect();
@@ -799,19 +812,27 @@ fn structures_preview() {
     let flat = TerrainGenerator::with_options(1, options);
     let templates = TerrainGenerator::new(1);
     let mut edits = Edits(std::collections::HashMap::new());
-    let mut x = 0;
-    for (kind, def) in STRUCTURE_KINDS.iter().enumerate() {
-        let template = templates.structure_template(kind, Rotation(0));
-        let size = template.size();
-        // Подземелье — тоже на траве: превью показывает шаблон, а не место.
-        let origin = glam::IVec3::new(x, 64 - template.ground, -size.z / 2);
-        let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
-        let siting = Siting::Surface { max_drop: 0 };
-        build_structure(template, siting, def.foundation, origin, columns, &mut edits);
-        x += size.x + 4;
+    // Два ряда: первая половина видов — дальний ряд, вторая — ближний.
+    let half = STRUCTURE_KINDS.len().div_ceil(2);
+    let mut widest = 0;
+    for (row, kinds) in [(0..half), (half..STRUCTURE_KINDS.len())].into_iter().enumerate() {
+        let mut x = 0;
+        let row_z = if row == 0 { -40 } else { 0 };
+        for kind in kinds {
+            let template = templates.structure_template(kind, Rotation(0));
+            let size = template.size();
+            // Подземелье — тоже на траве: превью показывает шаблон, а не место.
+            let origin = glam::IVec3::new(x, 64 - template.ground, row_z - size.z / 2);
+            let columns = (glam::IVec2::splat(-1000), glam::IVec2::splat(1000));
+            let siting = Siting::Surface { max_drop: 0 };
+            let foundation = STRUCTURE_KINDS[kind].foundation;
+            build_structure(template, siting, foundation, origin, columns, &mut edits);
+            x += size.x + 4;
+        }
+        widest = widest.max(x);
     }
     let edits: Vec<_> = edits.0.into_iter().collect();
-    let center = x / 2;
+    let center = widest / 2;
     load_preview_world(
         &mut renderer,
         &flat,
@@ -829,12 +850,107 @@ fn structures_preview() {
         ..Atmosphere::default()
     });
     let camera =
-        Camera::looking_at(Vec3::new(center, 76.0, 24.0), Vec3::new(center, 67.0, 0.0));
+        Camera::looking_at(Vec3::new(center, 92.0, 48.0), Vec3::new(center, 62.0, -22.0));
     let pixels = renderer.render_to_pixels(&camera);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/structures-preview.png");
     std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
     println!("постройки: {}", path.display());
+}
+
+/// Лист кадров анимаций мобов в `target/animation-preview.png`: строки — виды (последняя —
+/// детёныш свиньи), столбцы — `mob_models::SHEET_COLUMNS` (покой, шаг, бег, моргание, удар,
+/// действие, прыжок). Смотреть глазами при изменении анимаций.
+/// Запуск: `cargo test animation_preview -- --ignored`.
+#[test]
+#[ignore]
+fn animation_preview() {
+    use crate::simulation::mobs::MobKind;
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 1280);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    renderer.set_fog_range(500.0, 1000.0);
+    let rows: Vec<(MobKind, bool)> = MobKind::ALL
+        .into_iter()
+        .map(|kind| (kind, false))
+        .chain([(MobKind::Pig, true)])
+        .collect();
+    let spacing = 2.4;
+    let mut boxes = Vec::new();
+    for (row, &(kind, baby)) in rows.iter().enumerate() {
+        for (column, (mut view, shape)) in crate::mob_models::sheet(kind, baby).into_iter().enumerate() {
+            view.position = Vec3::new(column as f32 * spacing, -(row as f32) * spacing, 0.0);
+            // Три четверти: лицом к камере и чуть вправо.
+            view.yaw = std::f32::consts::PI - 0.9;
+            crate::mob_models::mob_boxes(&view, shape, 1.0, &mut boxes);
+        }
+    }
+    renderer.set_models(boxes);
+    let columns = crate::mob_models::SHEET_COLUMNS.len() as f32;
+    let center = Vec3::new(
+        (columns - 1.0) * spacing * 0.5,
+        -(rows.len() as f32 - 1.0) * spacing * 0.5 + 1.2,
+        0.0,
+    );
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 3.0, 15.0), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Второй лист: другой игрок в ряд по `PLAYER_SHEET_COLUMNS`.
+    let mut boxes = Vec::new();
+    let mut items = Vec::new();
+    for (column, (mut view, shape)) in crate::mob_models::player_sheet().into_iter().enumerate() {
+        view.position += Vec3::new(column as f32 * 1.8, 0.0, 0.0);
+        if view.sleeping {
+            // Лежит головой к своему столбцу, ногами — к соседнему (`yaw` = π/2, к +X).
+            view.position += Vec3::new(-0.8, 0.6, 0.0);
+        } else {
+            view.yaw = std::f32::consts::PI - 0.9;
+            items.extend(crate::mob_models::player_item(&view, shape, 1.0));
+        }
+        crate::mob_models::player_boxes(&view, shape, 1.0, &mut boxes);
+    }
+    renderer.set_models(boxes);
+    renderer.set_items(items, Vec::new());
+    let columns = crate::mob_models::PLAYER_SHEET_COLUMNS.len() as f32;
+    let center = Vec3::new((columns - 1.0) * 1.8 * 0.5, 1.0, 0.0);
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 2.0, 10.5), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview-2.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
+
+    // Третий кадр: морды крупно — виды в покое и игрок, почти анфас, головы на одной высоте.
+    let mut boxes = Vec::new();
+    let faces = MobKind::ALL.len() + 1;
+    for (index, kind) in MobKind::ALL.into_iter().enumerate() {
+        let (mut view, shape) = crate::mob_models::sheet(kind, false)[0];
+        let head = kind.size().1;
+        view.position = Vec3::new(index as f32 * 1.3, 1.8 - head, 0.0);
+        view.yaw = std::f32::consts::PI - 0.25;
+        crate::mob_models::mob_boxes(&view, shape, 1.0, &mut boxes);
+    }
+    let (mut player, shape) = crate::mob_models::player_sheet()[0];
+    player.position = Vec3::new(MobKind::ALL.len() as f32 * 1.3, 0.0, 0.0);
+    player.yaw = std::f32::consts::PI - 0.25;
+    crate::mob_models::player_boxes(&player, shape, 1.0, &mut boxes);
+    renderer.set_models(boxes);
+    renderer.set_items(Vec::new(), Vec::new());
+    let center = Vec3::new((faces as f32 - 1.0) * 1.3 * 0.5, 1.6, 0.0);
+    let camera = Camera::looking_at(center + Vec3::new(0.0, 0.3, 8.5), center);
+    let pixels = renderer.render_to_pixels(&camera);
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/animation-preview-3.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("превью: {}", path.display());
 }
 
 /// Превью мира без запуска игры: генерация, свет и меши синхронно, кадр — настоящим
@@ -984,7 +1100,15 @@ fn world_preview() {
     // Мобы перед камерой: проверка моделей.
     use crate::simulation::mobs::{Mob, MobKind};
     let mut boxes = Vec::new();
-    for (index, kind) in [MobKind::Pig, MobKind::Sheep, MobKind::Cow, MobKind::Zombie]
+    for (index, kind) in [
+        MobKind::Pig,
+        MobKind::Sheep,
+        MobKind::Cow,
+        MobKind::Zombie,
+        MobKind::Deer,
+        MobKind::Goat,
+        MobKind::Duck,
+    ]
         .into_iter()
         .enumerate()
     {
@@ -1000,12 +1124,18 @@ fn world_preview() {
         let mut mob = Mob::new(kind, Vec3::new(x, ground as f32 + 1.0, z));
         mob.yaw = -2.0;
         mob.walk_phase = 0.6;
-        // Овца и корова на месте пасутся (голова опущена), остальные смотрят вперёд.
-        let idle = crate::mob_models::Idle {
-            time: 7.0,
-            still: 5.0,
-        };
-        crate::mob_models::mob_boxes(&mob.view(), 1.0, idle, &mut boxes);
+        // Мобы пять секунд стоят: дышат, оглядываются, начинают действия на месте.
+        let view = mob.view();
+        let mut animator = crate::mob_models::MobAnimator::new(&view);
+        for frame in 0..300 {
+            let around = crate::mob_models::Around {
+                time: 2.0 + frame as f32 / 60.0,
+                distance: 7.0,
+                ..Default::default()
+            };
+            animator.update(&view, &around, 1.0 / 60.0);
+        }
+        crate::mob_models::mob_boxes(&view, animator.shape(), 1.0, &mut boxes);
     }
     renderer.set_models(boxes);
     let pixels = renderer.render_to_pixels(&camera);
@@ -1115,10 +1245,20 @@ fn world_preview() {
             )),
         ],
     };
+    // Замах: счётчик вырос, прошло 0.35 замаха.
+    let mut animator = crate::mob_models::PlayerAnimator::new(&other);
+    let other = crate::net::protocol::PlayerView { swings: 1, ..other };
+    let around = crate::mob_models::Around {
+        distance: 3.0,
+        ..Default::default()
+    };
+    animator.update(&other, &around, 0.0);
+    animator.update(&other, &around, 0.35 * crate::hand::SWING_TIME);
+    let shape = animator.shape();
     let mut boxes = Vec::new();
-    crate::mob_models::player_boxes(&other, Some(0.35), 1.0, &mut boxes);
+    crate::mob_models::player_boxes(&other, shape, 1.0, &mut boxes);
     renderer.set_models(boxes);
-    let mut held = crate::mob_models::player_item(&other, Some(0.35), 1.0)
+    let mut held = crate::mob_models::player_item(&other, shape, 1.0)
         .into_iter()
         .collect::<Vec<_>>();
     // Выпавшие предметы на траве перед камерой: блок, стопка блоков, инструмент, яблоко.
@@ -1170,13 +1310,17 @@ fn world_preview() {
     renderer.set_items(Vec::new(), Vec::new());
     renderer.set_models(Vec::new());
 
-    // Пятый кадр: открытый экран карты мира поверх игры.
+    // Пятый кадр: открытый экран карты мира поверх игры; разведана полоса пути.
     let view = crate::world::map::MapView {
         center: glam::IVec2::new(8, 8),
         scale: 4,
         size: MAP_SIZE,
     };
-    renderer.set_map_image(&crate::world::map::render(&generator, view));
+    let mut fog = crate::world::map::Exploration::default();
+    for step in 0..12 {
+        fog.reveal(step as f32 * 60.0 - 300.0, step as f32 * 25.0 - 150.0, 150.0);
+    }
+    renderer.set_map_image(&crate::world::map::render(&generator, view, Some(&fog)));
     let mut ui = renderer.ui_begin();
     renderer.set_map_rect(Some(crate::hud::map_rect(ui.size())));
     crate::hud::draw_preview(&mut ui, 5);
@@ -1466,11 +1610,68 @@ fn shaders_and_pipelines_pass_validation() {
     ui.resize(&queue, 1280, 800, 2.0);
     let mut frame = ui.begin();
     frame.text(1.0, 1.0, "FPS 60 кадр 16.6 мс", [1.0; 4]);
-    frame.icon(1.0, 10.0, 16.0, 3);
+    frame.icon_part(1.0, 10.0, 16.0, 3, [0.0, 0.0, 1.0, 1.0]);
     ui.upload(&device, &queue, &frame);
     let error = pollster::block_on(scope.pop());
 
     assert!(error.is_none(), "{error:?}");
+}
+
+/// Предметы в своей руке на фоне неба: сетка 4 × 2 кадров (кирка, меч, топор, лопата,
+/// палка, факел, яблоко, земля) — `target/hand-preview.png`; `HAND_SWING=0.4` — кадр замаха.
+/// Запуск: `cargo test hand_preview -- --ignored`.
+#[test]
+#[ignore]
+fn hand_preview() {
+    use crate::items::{ItemId, ToolKind, ToolTier};
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (640, 400);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let swing: f32 = std::env::var("HAND_SWING")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
+    let items = [
+        ItemId::tool(ToolKind::Pickaxe, ToolTier::Iron),
+        ItemId::tool(ToolKind::Sword, ToolTier::Diamond),
+        ItemId::tool(ToolKind::Axe, ToolTier::Stone),
+        ItemId::tool(ToolKind::Shovel, ToolTier::Wood),
+        ItemId::STICK,
+        ItemId::TORCH,
+        ItemId::APPLE,
+        ItemId::DIRT,
+    ];
+    let camera = Camera::looking_at(Vec3::new(0.0, 80.0, 0.0), Vec3::new(0.0, 79.0, -4.0));
+    let (columns, rows) = (4, 2);
+    let mut sheet = vec![0u8; (width * height * 4) as usize * columns * rows];
+    let sheet_row = width as usize * columns * 4;
+    for (index, item) in items.into_iter().enumerate() {
+        let mut hand = crate::hand::Hand::default();
+        hand.update(1.0, Some(item), 0.0, false);
+        hand.update(1.0, Some(item), 0.0, false);
+        if swing > 0.0 {
+            hand.swing();
+            hand.update(swing * crate::hand::SWING_TIME, Some(item), 0.0, false);
+        }
+        renderer.set_items(Vec::new(), hand.draws(camera.position, camera.forward(), 1.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let (cx, cy) = (index % columns, index / columns);
+        for y in 0..height as usize {
+            let src = &pixels[y * width as usize * 4..(y + 1) * width as usize * 4];
+            let start = (cy * height as usize + y) * sheet_row + cx * width as usize * 4;
+            sheet[start..start + src.len()].copy_from_slice(src);
+        }
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/hand-preview.png");
+    let sheet_width = width * columns as u32;
+    let sheet_height = height * rows as u32;
+    std::fs::write(&path, png::encode_rgba(sheet_width, sheet_height, &sheet)).unwrap();
+    println!("превью: {}", path.display());
 }
 
 /// Превью интерфейса без запуска игры: рисует экраны на GPU без окна и пишет
@@ -1484,7 +1685,7 @@ fn hud_preview() {
         return;
     };
     // 10 и дальше — экраны главного меню.
-    for variant in (0..7).filter(|&variant| variant != 5).chain(10..14) {
+    for variant in (0..8).filter(|&variant| variant != 5).chain(10..14) {
         render_hud_preview(&device, &queue, variant);
     }
 }
@@ -1580,12 +1781,12 @@ fn render_hud_preview(device: &wgpu::Device, queue: &wgpu::Queue, variant: usize
         .expect("GPU не завершил работу");
     let pixels = readback.get_mapped_range(..).unwrap().to_vec();
 
-    // Текст должен быть: заметная доля пикселей — белая.
-    let white = pixels
+    // Интерфейс нарисован: заметная доля пикселей — не цвет очистки.
+    let drawn = pixels
         .chunks(4)
-        .filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
+        .filter(|p| p[0].abs_diff(160) > 12 || p[2].abs_diff(243) > 12)
         .count();
-    assert!(white > 1000, "белых пикселей {white}");
+    assert!(drawn > 1000, "нарисованных пикселей {drawn}");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("target/hud-preview-{variant}.png"));

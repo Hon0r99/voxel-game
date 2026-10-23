@@ -174,6 +174,33 @@ fn source(texture: TextureId) -> Option<Source> {
         RawMutton => tinted("raw_beef.png", [1.05, 1.25, 1.2]),
         CookedMutton => tinted("cooked_beef.png", [1.12, 1.05, 0.95]),
         RottenFlesh => tinted("raw_beef.png", [0.75, 1.35, 0.55]),
+        // Оленина темнее говядины.
+        RawVenison => tinted("raw_beef.png", [0.82, 0.72, 0.75]),
+        CookedVenison => tinted("cooked_beef.png", [0.8, 0.72, 0.68]),
+        // Смолы в пакете нет — процедурная капля.
+        Resin => None,
+        // Ресурсы биомов — файлы пака; пирог — тонированный хлеб, тропа — светлая земля.
+        Bricks => file("bricks.png"),
+        BrickItem => file("brick.png"),
+        ClayBall => file("clay_ball.png"),
+        Bone => file("bone.png"),
+        BoneMeal => file("bone_meal.png"),
+        BoneBlockSide => file("bone_block_side.png"),
+        BoneBlockTop => file("bone_block_top.png"),
+        BerryBush => file("berry_bush.png"),
+        BerryBushRipe => over("berry_overlay.png", "berry_bush.png"),
+        Blueberries => file("blueberries.png"),
+        PathTop => tinted("dirt.png", [1.2, 1.08, 0.8]),
+        BerryPie => None,
+        // Утятина светлее свинины.
+        RawDuck => tinted("raw_porkchop.png", [1.05, 0.95, 0.85]),
+        CookedDuck => tinted("cooked_porkchop.png", [1.1, 1.0, 0.85]),
+        // Метка — комок глины, тонированный в янтарный свет.
+        GlowMark => tinted("clay_ball.png", [1.8, 1.3, 0.35]),
+        // Спальника тоже — процедурный скатанный рулон.
+        Bedroll => None,
+        // Особое снаряжение — процедурные силуэты.
+        DivingHelmet | ObsidianBoots | Glider => None,
         // Стекло пака — окно в деревянной раме; процедурное ближе к классике.
         Glass => None,
         // Пород и поверхностей биомов в паке нет — они взяты из других CC-наборов

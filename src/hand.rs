@@ -1,10 +1,12 @@
 //! Предмет в руке: как выглядит предмет (`item_shape`) и рука от первого лица — поза,
-//! покачивание при ходьбе, замах, смена слота (`Hand`). Только для вида.
+//! покачивание при ходьбе и дыхании, отставание при повороте камеры, просадка при
+//! приземлении, замах, смена слота (`Hand`). Только для вида.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::{
     items::{ItemId, ItemKind},
+    mob_models::Spring,
     net::protocol::{FallingView, ItemView},
     renderer::{ItemDraw, ItemShape},
     world::block::{BlockId, BlockShape},
@@ -19,7 +21,7 @@ const BOB_PER_BLOCK: f32 = 2.2;
 
 const SKIN: [u8; 3] = [222, 170, 130];
 
-/// Модель предмета: блок-куб (полублок, брус) своими текстурами, остальное — объёмная иконка.
+/// Модель предмета: блок-куб (полублок, брус, ступеньки) своими текстурами, остальное — объёмная иконка.
 pub fn item_shape(item: ItemId) -> ItemShape {
     let flat = ItemShape::Flat {
         layer: item.icon_layer(),
@@ -30,8 +32,8 @@ pub fn item_shape(item: ItemId) -> ItemShape {
     }
 }
 
-/// Блок параллелепипедом своих текстур в `[-0.5, 0.5]³`; `None` — форма не куб, полублок
-/// или брус.
+/// Блок параллелепипедом своих текстур в `[-0.5, 0.5]³` (ступеньки — двумя); `None` — форма
+/// не куб, полублок, брус или ступеньки.
 fn block_shape(block: BlockId) -> Option<ItemShape> {
     let def = block.def();
     let layers = def.textures?.map(|texture| texture.layer());
@@ -42,6 +44,7 @@ fn block_shape(block: BlockId) -> Option<ItemShape> {
             let r = f32::from(radius) / 16.0;
             (Vec3::new(-r, -0.5, -r), Vec3::new(r, 0.5, r))
         }
+        BlockShape::Stairs { .. } => return Some(ItemShape::Stairs { layers }),
         _ => return None,
     };
     Some(ItemShape::Block { min, max, layers })
@@ -56,9 +59,59 @@ pub fn falling_block(view: &FallingView, brightness: f32) -> Option<ItemDraw> {
     })
 }
 
+/// Как иконка держится в руке.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    /// Инструмент или палка: рукоять идёт из нижнего левого угла иконки к навершию в
+    /// верхнем правом — хват у нижнего конца рукояти.
+    Handle,
+    /// Остальное (еда, материалы, факел): меньше, хват под серединой иконки.
+    Item,
+}
+
+fn grip(item: ItemId) -> Grip {
+    match item.def().kind {
+        ItemKind::Tool(..) => Grip::Handle,
+        _ if item == ItemId::STICK => Grip::Handle,
+        _ => Grip::Item,
+    }
+}
+
+/// Точка хвата на иконке предмета (в её единичном квадрате).
+pub fn icon_grip(item: ItemId) -> Vec3 {
+    grip_point(grip(item))
+}
+
+fn grip_point(grip: Grip) -> Vec3 {
+    match grip {
+        Grip::Handle => Vec3::new(-0.3, -0.3, 0.0),
+        Grip::Item => Vec3::new(0.0, -0.3, 0.0),
+    }
+}
+
+/// Где в пространстве вида держится предмет: правый нижний угол экрана.
+const HAND_POINT: Vec3 = Vec3::new(0.5, -0.46, -0.62);
+
+/// Иконка в своей руке: хват у правого нижнего края экрана, навершие — вперёд, вверх и
+/// к центру; плоскость иконки повёрнута наискось к взгляду (видна под углом), поэтому
+/// инструмент не заслоняет экран. Начало координат позы — точка хвата: вокруг неё идёт
+/// замах.
+fn held_icon_pose(grip: Grip) -> Mat4 {
+    let (lift, yaw, scale) = match grip {
+        Grip::Handle => (Vec3::new(0.02, -0.02, 0.0), 2.25, 0.5),
+        Grip::Item => (Vec3::new(-0.08, 0.14, 0.0), 2.6, 0.4),
+    };
+    Mat4::from_translation(lift)
+        * Mat4::from_rotation_y(yaw)
+        * Mat4::from_rotation_x(-0.15)
+        * Mat4::from_rotation_z(0.12)
+        * Mat4::from_scale(Vec3::splat(scale))
+        * Mat4::from_translation(-grip_point(grip))
+}
+
 /// Блок держится кубиком, остальное — иконкой.
 fn is_block(shape: ItemShape) -> bool {
-    matches!(shape, ItemShape::Block { .. })
+    matches!(shape, ItemShape::Block { .. } | ItemShape::Stairs { .. })
 }
 
 /// Рука от первого лица.
@@ -75,6 +128,14 @@ pub struct Hand {
     bob: f32,
     /// Сколько замахов начато — для других игроков.
     pub swings: u16,
+    /// Взгляд в прошлом кадре: рука отстаёт пружиной при повороте камеры (сдвиг в
+    /// пространстве вида по X и Y).
+    view: Option<(f32, f32)>,
+    sway_x: Spring,
+    sway_y: Spring,
+    /// Просадка после приземления и фаза дыхания на месте.
+    dip: Spring,
+    breath: f32,
 }
 
 impl Hand {
@@ -109,6 +170,31 @@ impl Hand {
         self.bob_phase += speed * dt * BOB_PER_BLOCK;
         let target = (speed / 4.3).min(1.0);
         self.bob += (target - self.bob) * (dt * 8.0).min(1.0);
+        self.breath += dt * 1.6;
+        self.dip.step(0.0, 3.0, 0.45, dt);
+    }
+
+    /// Рука отстаёт от поворота камеры (`yaw`, `pitch` этого кадра) и догоняет пружиной.
+    pub fn follow_view(&mut self, yaw: f32, pitch: f32, dt: f32) {
+        let (last_yaw, last_pitch) = self.view.unwrap_or((yaw, pitch));
+        self.view = Some((yaw, pitch));
+        let (yaw_rate, pitch_rate) = if dt > 0.0 {
+            let turn = (yaw - last_yaw + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            (turn / dt, (pitch - last_pitch) / dt)
+        } else {
+            (0.0, 0.0)
+        };
+        self.sway_x
+            .step((-yaw_rate * 0.012).clamp(-0.08, 0.08), 4.0, 0.5, dt);
+        self.sway_y
+            .step((-pitch_rate * 0.012).clamp(-0.08, 0.08), 4.0, 0.5, dt);
+    }
+
+    /// Приземление с высоты `fall` блоков: рука проседает и пружинит обратно.
+    pub fn land(&mut self, fall: f32) {
+        self.dip.velocity -= fall.min(6.0) * 0.5;
     }
 
     /// Модели руки в мире: `eye` — глаз, `forward` — взгляд камеры.
@@ -138,10 +224,22 @@ impl Hand {
             -self.bob_phase.cos().abs() * 0.035 * self.bob,
             0.0,
         );
-        let lower = Vec3::new(0.0, -0.6 * (1.0 - self.equip), 0.0);
-        let motion = Mat4::from_translation(swing_offset + bob + lower)
+        // Смена предмета: опускается и поднимается с плавным разгоном.
+        let equip = self.equip * self.equip * (3.0 - 2.0 * self.equip);
+        let lower = Vec3::new(0.0, -0.6 * (1.0 - equip), 0.0);
+        // Отставание при повороте, просадка, дыхание на месте.
+        let sway = Vec3::new(
+            self.sway_x.value,
+            self.sway_y.value + self.dip.value.clamp(-0.12, 0.06)
+                + 0.006 * self.breath.sin() * (1.0 - self.bob),
+            0.0,
+        );
+        // Поворот замаха — вокруг точки хвата.
+        let motion = Mat4::from_translation(swing_offset + bob + lower + sway)
+            * Mat4::from_translation(HAND_POINT)
             * Mat4::from_rotation_y(twist)
-            * Mat4::from_rotation_x(chop);
+            * Mat4::from_rotation_x(chop)
+            * Mat4::from_translation(-HAND_POINT);
 
         let (shape, pose) = match self.shown {
             None => (
@@ -154,16 +252,13 @@ impl Hand {
             Some(item) => {
                 let shape = item_shape(item);
                 let pose = if is_block(shape) {
-                    Mat4::from_translation(Vec3::new(0.4, -0.34, -0.72))
-                        * Mat4::from_rotation_x(0.15)
-                        * Mat4::from_rotation_y(0.8)
-                        * Mat4::from_scale(Vec3::splat(0.26))
+                    // Кубик справа внизу, повёрнут углом к центру экрана.
+                    Mat4::from_translation(HAND_POINT + Vec3::new(-0.06, 0.12, 0.0))
+                        * Mat4::from_rotation_x(0.12)
+                        * Mat4::from_rotation_y(0.78)
+                        * Mat4::from_scale(Vec3::splat(0.22))
                 } else {
-                    // Иконка развёрнута вдоль взгляда: рукоять у руки, голова — вперёд и вверх.
-                    Mat4::from_translation(Vec3::new(0.4, -0.28, -0.7))
-                        * Mat4::from_quat(Quat::from_rotation_y(0.75))
-                        * Mat4::from_rotation_z(0.1)
-                        * Mat4::from_scale(Vec3::splat(0.55))
+                    Mat4::from_translation(HAND_POINT) * held_icon_pose(grip(item))
                 };
                 (shape, pose)
             }
@@ -214,6 +309,32 @@ pub fn swing_progress(elapsed: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// При повороте камеры вправо рука отстаёт влево, после остановки возвращается;
+    /// приземление опускает её и она пружинит обратно.
+    #[test]
+    fn hand_lags_behind_turns_and_dips_on_landing() {
+        let dt = 1.0 / 60.0;
+        let mut hand = Hand::default();
+        hand.follow_view(0.0, 0.0, dt);
+        for frame in 1..=20 {
+            hand.follow_view(frame as f32 * 0.05, 0.0, dt);
+        }
+        assert!(hand.sway_x.value < -0.03, "{}", hand.sway_x.value);
+        for _ in 0..120 {
+            hand.follow_view(1.0, 0.0, dt);
+        }
+        assert!(hand.sway_x.value.abs() < 0.005);
+
+        hand.land(3.0);
+        let mut lowest = 0.0f32;
+        for _ in 0..60 {
+            hand.update(dt, None, 0.0, false);
+            lowest = lowest.min(hand.dip.value);
+        }
+        assert!(lowest < -0.03);
+        assert!(hand.dip.value.abs() < 0.01);
+    }
 
     #[test]
     fn blocks_are_cubes_and_tools_are_flat() {

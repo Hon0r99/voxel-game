@@ -7,7 +7,7 @@
 //! Листва с альфа-вырезом даёт ажурные тени; мобы отбрасывают тень в ближние каскады.
 
 use glam::{
-    Mat4, Vec3,
+    Mat4, Vec3, Vec4, Vec4Swizzles,
     camera::rh::{proj::directx, view},
 };
 
@@ -38,6 +38,30 @@ const CACHED_LIGHT_STEP_COS: f32 = 0.999_998_5;
 /// Центр дальнего каскада — на сетке с шагом в эту долю радиуса: при ходьбе коробка
 /// сдвигается редко (каскад 3 — раз в 128 блоков).
 const CACHED_CENTER_STEP: f32 = 1.0 / 8.0;
+/// Каскад, в который не рисуются отбрасывающие, чья тень целиком ложится во внутреннюю часть
+/// предыдущего каскада: там точки читают только его (`RingCover`).
+pub const RING_CASCADE: usize = 3;
+/// Начало полосы перехода к следующему каскаду (`smoothstep(0.85, 1.0, …)` в shadow.wgsl):
+/// ближе к центру карты точка берёт тень только из своего каскада.
+pub const CASCADE_BLEND_START: f32 = 0.85;
+/// Запас кольца в блоках: окно PCF и сдвиг по нормали в каскаде `RING_CASCADE` (по два
+/// текселя, тексель ≈ блок) и расхождение ступени светила между картами двух каскадов.
+const RING_MARGIN: f32 = 8.0;
+/// Граница внутренней части каскада `RING_CASCADE − 1` в его координатах (±1 — край карты).
+const RING_LIMIT: f32 = CASCADE_BLEND_START - RING_MARGIN / CASCADE_RADII[RING_CASCADE - 1];
+/// Дальше этого радиуса (по горизонтали от центра дальнего рельефа) чанки в каскад
+/// `RING_CASCADE` не рисуются: их тень дают плитки нулевого уровня под ними
+/// (`streaming::LodReach`) — тот же рельеф столбец в столбец, но без пещер, руды и листвы
+/// поблочно, во много раз меньше вершин. Ближе их почти всегда закрывает `RingCover`.
+pub const SHADOW_TILES_FROM: f32 = 128.0;
+/// Матрица выключенного каскада: любая точка попадает за карту (глубина 2), `shadow()` в
+/// shadow.wgsl такой каскад пропускает.
+const UNUSED_CASCADE: Mat4 = Mat4::from_cols(
+    Vec4::ZERO,
+    Vec4::ZERO,
+    Vec4::ZERO,
+    Vec4::new(0.0, 0.0, 2.0, 1.0),
+);
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Глубина для проходов теней — общая у чанков, дальнего рельефа и моделей.
@@ -101,6 +125,11 @@ struct Schedule {
     dirty: [bool; CASCADE_COUNT],
     /// Коробки каскадов для `invalidate` (без ближней плоскости, как при отборе отрисовок).
     frustums: [Frustum; CASCADE_COUNT],
+    /// Сколько каскадов рисуется (настройка «Тени»); остальные — `UNUSED_CASCADE`.
+    active: usize,
+    /// Матрицы каскада `RING_CASCADE − 1`, внутренняя часть которых при последней отрисовке
+    /// каскада `RING_CASCADE` в него не рисовалась: нарисованная тогда и запланированная.
+    ring: [Mat4; 2],
 }
 
 impl Default for Schedule {
@@ -113,6 +142,8 @@ impl Default for Schedule {
             cached_light: Vec3::ZERO,
             dirty: [true; CASCADE_COUNT],
             frustums: std::array::from_fn(|_| Frustum::from_view_projection(Mat4::IDENTITY)),
+            active: CASCADE_COUNT,
+            ring: [Mat4::IDENTITY; 2],
         }
     }
 }
@@ -257,16 +288,23 @@ impl ShadowMap {
         &self.views[index]
     }
 
-    /// Какие каскады перерисовать в этом кадре (`Schedule::plan`); `None` — светила нет.
+    /// Какие каскады перерисовать в этом кадре (`Schedule::plan`); `None` — светила нет или
+    /// тени выключены (`active` = 0).
     pub fn plan(
         &mut self,
         camera: Vec3,
         forward: Vec3,
         toward_light: Vec3,
         casts_shadows: bool,
+        active: usize,
     ) -> Option<[bool; CASCADE_COUNT]> {
         self.schedule
-            .plan(camera, forward, toward_light, casts_shadows)
+            .plan(camera, forward, toward_light, casts_shadows, active)
+    }
+
+    /// Что не рисовать в каскад `RING_CASCADE` при его перерисовке в этом кадре.
+    pub fn ring_cover(&self) -> RingCover {
+        RingCover::new(self.schedule.ring)
     }
 
     /// Меши в коробке `min..max` поменялись: каскады, которые её задевают, перерисуются.
@@ -283,20 +321,26 @@ impl ShadowMap {
 impl Schedule {
     /// Какие каскады перерисовать в этом кадре: ближние — всегда, дальние — когда сдвинулась
     /// их коробка, сменилась ступень светила или поменялись меши в коробке, и не больше
-    /// одного за кадр (после паузы в тенях или скачка светила — все сразу). Обновляет
-    /// хранимые матрицы; `None` — светила нет, каскады не рисуются.
+    /// одного за кадр (после паузы в тенях или скачка светила — все сразу). Рисуются только
+    /// первые `active` каскадов, у остальных матрица `UNUSED_CASCADE`. Обновляет хранимые
+    /// матрицы; `None` — светила нет или тени выключены, каскады не рисуются.
     pub fn plan(
         &mut self,
         camera: Vec3,
         forward: Vec3,
         toward_light: Vec3,
         casts_shadows: bool,
+        active: usize,
     ) -> Option<[bool; CASCADE_COUNT]> {
-        if !casts_shadows {
+        let active = active.min(CASCADE_COUNT);
+        let resized = active != self.active;
+        self.active = active;
+        self.matrices[active..].fill(UNUSED_CASCADE);
+        if !casts_shadows || active == 0 {
             self.valid = false;
             return None;
         }
-        let restart = !self.valid || self.light.dot(toward_light) < LIGHT_JUMP_COS;
+        let restart = !self.valid || resized || self.light.dot(toward_light) < LIGHT_JUMP_COS;
         if restart || self.cached_light.dot(toward_light) < CACHED_LIGHT_STEP_COS {
             self.cached_light = toward_light;
         }
@@ -312,10 +356,25 @@ impl Schedule {
                 light_view_projection(center, self.cached_light, radius)
             }
         });
-        let wanted = std::array::from_fn(|index| {
+        let mut wanted: [bool; CASCADE_COUNT] = std::array::from_fn(|index| {
             self.dirty[index] || matrices[index] != self.matrices[index]
         });
-        let update = cascade_updates(self.frame, restart, wanted);
+        // Каскад перед кольцом переезжает на матрицу, которую кольцо не учитывало: сначала
+        // перерисовать кольцо с ней, иначе у новой внутренней границы не хватит тени.
+        let inner = RING_CASCADE - 1;
+        let ring_stale =
+            active > RING_CASCADE && wanted[inner] && !self.ring.contains(&matrices[inner]);
+        wanted[RING_CASCADE] |= ring_stale;
+        let mut update = cascade_updates(self.frame, restart, wanted, ring_stale);
+        update[active..].fill(false);
+        if update[RING_CASCADE] {
+            let drawn = if update[inner] {
+                matrices[inner]
+            } else {
+                self.matrices[inner]
+            };
+            self.ring = [drawn, matrices[inner]];
+        }
         self.frame += 1;
         self.valid = true;
         self.light = toward_light;
@@ -339,14 +398,19 @@ impl Schedule {
 }
 
 /// Расписание каскадов: ближние — каждый кадр; из дальних, которым нужна перерисовка
-/// (`wanted`), — один за кадр, при двух — по очереди; `restart` — все.
+/// (`wanted`), — один за кадр, при двух — по очереди; `restart` — все; `ring_first` —
+/// сначала кольцо (`RING_CASCADE`).
 fn cascade_updates(
     frame: u64,
     restart: bool,
     wanted: [bool; CASCADE_COUNT],
+    ring_first: bool,
 ) -> [bool; CASCADE_COUNT] {
     if restart {
         return [true; CASCADE_COUNT];
+    }
+    if ring_first {
+        return [true, true, false, true];
     }
     let odd = frame % 2 == 1;
     let [_, _, second, third] = wanted;
@@ -356,6 +420,33 @@ fn cascade_updates(
         second && (!third || !odd),
         third && (!second || odd),
     ]
+}
+
+/// Внутренние части каскада `RING_CASCADE − 1` (по его матрицам из `Schedule::ring`): тень
+/// отбрасывающего, целиком лежащего в обеих, читается только из этого каскада, поэтому в
+/// `RING_CASCADE` его можно не рисовать. Проекция ортографическая, вдоль луча света: тень
+/// ложится в ту же точку карты, что и сам отбрасывающий.
+pub struct RingCover {
+    /// Строки x и y матриц.
+    rows: [[Vec4; 2]; 2],
+}
+
+impl RingCover {
+    fn new(matrices: [Mat4; 2]) -> Self {
+        Self {
+            rows: matrices.map(|matrix| [matrix.row(0), matrix.row(1)]),
+        }
+    }
+
+    /// Коробка `min..max` целиком во внутренней части каскада по обеим матрицам.
+    pub fn covers(&self, min: Vec3, max: Vec3) -> bool {
+        let center = (min + max) * 0.5;
+        let half = (max - min) * 0.5;
+        self.rows.iter().flatten().all(|row| {
+            let at = row.xyz().dot(center) + row.w;
+            at.abs() + row.xyz().abs().dot(half) < RING_LIMIT
+        })
+    }
 }
 
 /// Матрица вида-проекции света для каскада: ортогональная коробка вокруг `center`, смотрящая
@@ -414,23 +505,37 @@ mod tests {
     #[test]
     fn far_cascades_alternate_and_restart_together() {
         let none = [false; CASCADE_COUNT];
-        assert_eq!(cascade_updates(0, true, none), [true; CASCADE_COUNT]);
-        assert_eq!(cascade_updates(5, true, none), [true; CASCADE_COUNT]);
+        assert_eq!(cascade_updates(0, true, none, false), [true; CASCADE_COUNT]);
+        assert_eq!(cascade_updates(5, true, none, true), [true; CASCADE_COUNT]);
         // Ничего не изменилось — дальние не рисуются.
-        assert_eq!(cascade_updates(2, false, none), [true, true, false, false]);
-        // Нужны оба — по очереди.
+        assert_eq!(
+            cascade_updates(2, false, none, false),
+            [true, true, false, false]
+        );
+        // Нужны оба — по очереди, а если устарело кольцо — оно первым.
         let both = [false, false, true, true];
-        assert_eq!(cascade_updates(2, false, both), [true, true, true, false]);
-        assert_eq!(cascade_updates(3, false, both), [true, true, false, true]);
+        assert_eq!(
+            cascade_updates(2, false, both, false),
+            [true, true, true, false]
+        );
+        assert_eq!(
+            cascade_updates(3, false, both, false),
+            [true, true, false, true]
+        );
+        assert_eq!(
+            cascade_updates(2, false, both, true),
+            [true, true, false, true]
+        );
         // Нужен один — сразу.
         assert_eq!(
-            cascade_updates(3, false, [false, false, true, false]),
+            cascade_updates(3, false, [false, false, true, false], false),
             [true, true, true, false]
         );
     }
 
     fn plan(map: &mut Schedule, camera: Vec3, light: Vec3) -> [bool; CASCADE_COUNT] {
-        map.plan(camera, Vec3::X, light, true).unwrap()
+        map.plan(camera, Vec3::X, light, true, CASCADE_COUNT)
+            .unwrap()
     }
 
     #[test]
@@ -455,5 +560,61 @@ mod tests {
         let second = plan(&mut map, walked, moved);
         assert!(first[2] != first[3] && second[2] != second[3] && first[2] != second[2]);
         assert_eq!(plan(&mut map, walked, moved), [true, true, false, false]);
+    }
+
+    #[test]
+    fn ring_skips_casters_inside_the_previous_cascade_only() {
+        let mut map = Schedule::default();
+        let light = Vec3::new(0.5, 0.8, 0.3).normalize();
+        let camera = Vec3::new(0.0, 70.0, 0.0);
+        plan(&mut map, camera, light);
+        let ring = RingCover::new(map.ring);
+        let chunk = |x: f32, z: f32| {
+            let min = Vec3::new(x, 64.0, z);
+            ring.covers(min, min + Vec3::splat(16.0))
+        };
+        // Центр каскада 2 — в 115 блоках впереди (по +X), радиус 288.
+        assert!(chunk(100.0, 0.0));
+        assert!(!chunk(-300.0, 0.0));
+        assert!(!chunk(700.0, 0.0));
+        // Высокая гора с теневой стороны: её вершина отбрасывает тень за край.
+        assert!(chunk(-60.0, 0.0));
+        assert!(!ring.covers(Vec3::new(-60.0, 64.0, 0.0), Vec3::new(-44.0, 320.0, 16.0)));
+        const { assert!(RING_LIMIT < CASCADE_BLEND_START) };
+    }
+
+    #[test]
+    fn inner_cascade_moving_redraws_the_ring_first() {
+        let mut map = Schedule::default();
+        let light = Vec3::new(0.5, 0.8, 0.3).normalize();
+        let camera = Vec3::new(0.0, 70.0, 0.0);
+        plan(&mut map, camera, light);
+        // Центр каскада 2 сдвинулся на шаг сетки (36 блоков), каскада 3 (128) — нет.
+        let walked = camera + Vec3::new(20.0, 0.0, 0.0);
+        assert_eq!(plan(&mut map, walked, light), [true, true, false, true]);
+        // Кольцо учло и нарисованную матрицу каскада 2, и новую.
+        assert_eq!(map.ring[0], map.matrices[2]);
+        assert_ne!(map.ring[0], map.ring[1]);
+        assert_eq!(plan(&mut map, walked, light), [true, true, true, false]);
+        assert_eq!(plan(&mut map, walked, light), [true, true, false, false]);
+        assert!(map.ring.contains(&map.matrices[2]));
+    }
+
+    #[test]
+    fn fewer_cascades_leave_the_rest_unused() {
+        let mut map = Schedule::default();
+        let light = Vec3::new(0.5, 0.8, 0.3).normalize();
+        let camera = Vec3::new(0.0, 70.0, 0.0);
+        plan(&mut map, camera, light);
+        let two = map.plan(camera, Vec3::X, light, true, 2).unwrap();
+        assert_eq!(two, [true, true, false, false]);
+        assert_eq!(map.matrices[2..], [UNUSED_CASCADE; 2]);
+        let outside = UNUSED_CASCADE.project_point3(Vec3::new(10.0, 60.0, -5.0));
+        assert!(outside.z > 1.0);
+        // Выключены — ни одного прохода, все каскады пропускаются шейдером.
+        assert_eq!(map.plan(camera, Vec3::X, light, true, 0), None);
+        assert_eq!(map.matrices, [UNUSED_CASCADE; CASCADE_COUNT]);
+        // Снова все — перерисовываются сразу.
+        assert_eq!(plan(&mut map, camera, light), [true; CASCADE_COUNT]);
     }
 }

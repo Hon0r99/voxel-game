@@ -17,6 +17,15 @@ use super::{
 };
 use crate::world::{block::BlockId, noise::hash2};
 
+/// Карты оттенков (`TerrainGenerator::climate_tint_maps`): сторона в текселях.
+pub const TINT_MAP_SIZE: u32 = 256;
+/// Блоков на тексель: карта покрывает 1024 × 1024 блока — весь загруженный мир.
+pub const TINT_TEXEL: i32 = 4;
+/// Множитель цвета хранится как `значение / 2` в RGBA8: оттенки до 2.0.
+pub const TINT_SCALE: f32 = 2.0;
+/// Слои карты: трава, листва, вода — по порядку `climate_tint_maps`.
+pub const TINT_LAYERS: u32 = 3;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Biome {
     Ocean,
@@ -95,6 +104,20 @@ impl Biome {
             | Biome::FrozenOcean
             | Biome::SnowyBeach => 1.0,
             _ => 0.0,
+        }
+    }
+
+    /// Сколько светлячков в ночь светлячков (0..1): гуще всего у болот и рек.
+    pub fn fireflies(self) -> f32 {
+        match self {
+            Biome::Swamp | Biome::River => 1.0,
+            Biome::Jungle => 0.8,
+            Biome::Forest
+            | Biome::BirchForest
+            | Biome::DarkForest
+            | Biome::Plains
+            | Biome::FlowerMeadow => 0.5,
+            _ => 0.15,
         }
     }
 

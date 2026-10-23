@@ -3,13 +3,44 @@
 //! Предмет — не блок: блоки ставятся в мир, а предметы лежат в инвентаре. Блочный предмет
 //! ссылается на блок, остальные (материалы, инструменты, еда) существуют только в инвентаре.
 
-use crate::world::block::{BlockId, Face, Loot, TextureId};
+use std::{collections::HashMap, sync::OnceLock};
 
-/// Компактный ID предмета. Сохраняется в мир, поэтому новые предметы — только в конец таблицы.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(into = "u16", try_from = "u16")]
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+use crate::{
+    registry::{Keys, constant_key},
+    world::block::{
+        BUILDING_FORMS, BUILDING_MATERIALS, BlockId, BlockShape, FIRST_FORM, Face, Loot,
+        NEW_SLABS, TextureId,
+    },
+};
+
+/// Компактный ID предмета — индекс в `ITEMS`. В сети — число (обе стороны одной версии), в
+/// сохранениях (JSON) — ключ (`ItemId::key`), поэтому порядок таблицы можно менять.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct ItemId(pub u16);
+
+impl Serialize for ItemId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(self.key())
+        } else {
+            serializer.serialize_u16(self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let key = String::deserialize(deserializer)?;
+            Self::from_key(&key).ok_or_else(|| D::Error::custom(format!("нет предмета «{key}»")))
+        } else {
+            Self::try_from(u16::deserialize(deserializer)?).map_err(D::Error::custom)
+        }
+    }
+}
 
 /// Из сети приходят только существующие ID: несуществующий уронил бы `def()`.
 impl TryFrom<u16> for ItemId {
@@ -114,6 +145,7 @@ pub enum ItemKind {
     Armor(ArmorSlot, ArmorTier),
 }
 
+#[derive(Clone, Copy)]
 pub struct ItemDef {
     pub name: &'static str,
     pub kind: ItemKind,
@@ -186,6 +218,16 @@ impl ItemDef {
         def
     }
 
+    /// Снаряжение без своего вида: не складывается в стопку (спальник).
+    const fn gear(name: &'static str, icon: TextureId) -> Self {
+        Self {
+            name,
+            kind: ItemKind::Material,
+            max_stack: 1,
+            icon: Some(icon),
+        }
+    }
+
     const fn material(name: &'static str, icon: TextureId) -> Self {
         Self {
             name,
@@ -233,90 +275,127 @@ impl ItemDef {
 }
 
 // Полный реестр ID: часть предметов пока используется только через таблицу.
-#[allow(dead_code)]
+crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
+    STONE = 0,
+    COBBLESTONE = 1,
+    DIRT = 2,
+    GRASS_BLOCK = 3,
+    SAND = 4,
+    GRAVEL = 5,
+    SANDSTONE = 6,
+    SNOW = 7,
+    OAK_LOG = 8,
+    BIRCH_LOG = 9,
+    SPRUCE_LOG = 10,
+    PLANKS = 11,
+    OAK_LEAVES = 12,
+    BIRCH_LEAVES = 13,
+    SPRUCE_LEAVES = 14,
+    CACTUS = 15,
+    COAL_ORE = 16,
+    IRON_ORE = 17,
+    GOLD_ORE = 18,
+    DIAMOND_ORE = 19,
+    BEDROCK = 20,
+    CRAFTING_TABLE = 21,
+    YELLOW_FLOWER = 22,
+    RED_FLOWER = 23,
+    TALL_GRASS = 24,
+    STICK = 25,
+    COAL = 26,
+    IRON_INGOT = 27,
+    GOLD_INGOT = 28,
+    DIAMOND = 29,
+    APPLE = 30,
+    TORCH = 47,
+    RAW_PORKCHOP = 48,
+    CHEST = 49,
+    FURNACE = 50,
+    GLASS = 51,
+    COOKED_PORKCHOP = 52,
+    WOOL = 53,
+    BED = 54,
+    RAW_BEEF = 55,
+    COOKED_BEEF = 56,
+    DIRT_SLAB = 57,
+    SAND_SLAB = 58,
+    GRAVEL_SLAB = 59,
+    SNOW_SLAB = 60,
+    STONE_SLAB = 61,
+    COBBLESTONE_SLAB = 62,
+    PLANKS_SLAB = 63,
+    SANDSTONE_SLAB = 64,
+    CLAY = 69,
+    ACACIA_LOG = 83,
+    DARK_OAK_LOG = 84,
+    JUNGLE_LOG = 85,
+    SEEDS = 97,
+    WHEAT = 98,
+    BREAD = 99,
+    FENCE = 100,
+    LADDER = 101,
+    DOOR = 102,
+    CLOVER = 103,
+    BROWN_MUSHROOM = 104,
+    RED_MUSHROOM = 105,
+    CAMPFIRE = 106,
+    SNOW_LAYER = 107,
+    LANTERN = 108,
+    CHAIN = 109,
+    TRAPDOOR = 110,
+    BOOKSHELF = 111,
+    BARREL = 112,
+    OBSIDIAN = 113,
+    BUCKET = 114,
+    WATER_BUCKET = 115,
+    LAVA_BUCKET = 116,
+    LEATHER = 117,
+    RAW_MUTTON = 134,
+    COOKED_MUTTON = 135,
+    ROTTEN_FLESH = 136,
+    RAW_VENISON = 137,
+    COOKED_VENISON = 138,
+    RESIN = 139,
+    BEDROLL = 140,
+    DIVING_HELMET = 141,
+    OBSIDIAN_BOOTS = 142,
+    GLIDER = 143,
+    CLAY_BALL = 144,
+    BRICK = 145,
+    BRICKS = 146,
+    BRICK_SLAB = 147,
+    BONE = 148,
+    /// Костная мука: ускоряет рост пшеницы, черники, травы и цветов.
+    BONE_MEAL = 149,
+    BONE_BLOCK = 150,
+    BERRY_BUSH = 151,
+    BLUEBERRIES = 152,
+    BERRY_PIE = 153,
+    DIRT_PATH = 154,
+    RAW_DUCK = 155,
+    COOKED_DUCK = 156,
+    GLOW_MARK = 157,
+});
+
 impl ItemId {
-    pub const STONE: Self = Self(0);
-    pub const COBBLESTONE: Self = Self(1);
-    pub const DIRT: Self = Self(2);
-    pub const GRASS_BLOCK: Self = Self(3);
-    pub const SAND: Self = Self(4);
-    pub const GRAVEL: Self = Self(5);
-    pub const SANDSTONE: Self = Self(6);
-    pub const SNOW: Self = Self(7);
-    pub const OAK_LOG: Self = Self(8);
-    pub const BIRCH_LOG: Self = Self(9);
-    pub const SPRUCE_LOG: Self = Self(10);
-    pub const PLANKS: Self = Self(11);
-    pub const OAK_LEAVES: Self = Self(12);
-    pub const BIRCH_LEAVES: Self = Self(13);
-    pub const SPRUCE_LEAVES: Self = Self(14);
-    pub const CACTUS: Self = Self(15);
-    pub const COAL_ORE: Self = Self(16);
-    pub const IRON_ORE: Self = Self(17);
-    pub const GOLD_ORE: Self = Self(18);
-    pub const DIAMOND_ORE: Self = Self(19);
-    pub const BEDROCK: Self = Self(20);
-    pub const CRAFTING_TABLE: Self = Self(21);
-    pub const YELLOW_FLOWER: Self = Self(22);
-    pub const RED_FLOWER: Self = Self(23);
-    pub const TALL_GRASS: Self = Self(24);
-    pub const STICK: Self = Self(25);
-    pub const COAL: Self = Self(26);
-    pub const IRON_INGOT: Self = Self(27);
-    pub const GOLD_INGOT: Self = Self(28);
-    pub const DIAMOND: Self = Self(29);
-    pub const APPLE: Self = Self(30);
-    pub const TORCH: Self = Self(47);
-    pub const RAW_PORKCHOP: Self = Self(48);
-    pub const CHEST: Self = Self(49);
-    pub const FURNACE: Self = Self(50);
-    pub const GLASS: Self = Self(51);
-    pub const COOKED_PORKCHOP: Self = Self(52);
-    pub const WOOL: Self = Self(53);
-    pub const BED: Self = Self(54);
-    pub const RAW_BEEF: Self = Self(55);
-    pub const COOKED_BEEF: Self = Self(56);
-    pub const DIRT_SLAB: Self = Self(57);
-    pub const SAND_SLAB: Self = Self(58);
-    pub const GRAVEL_SLAB: Self = Self(59);
-    pub const SNOW_SLAB: Self = Self(60);
-    pub const STONE_SLAB: Self = Self(61);
-    pub const COBBLESTONE_SLAB: Self = Self(62);
-    pub const PLANKS_SLAB: Self = Self(63);
-    pub const SANDSTONE_SLAB: Self = Self(64);
-    pub const ACACIA_LOG: Self = Self(83);
-    pub const DARK_OAK_LOG: Self = Self(84);
-    pub const JUNGLE_LOG: Self = Self(85);
-    pub const SEEDS: Self = Self(97);
-    pub const WHEAT: Self = Self(98);
-    pub const BREAD: Self = Self(99);
-    pub const FENCE: Self = Self(100);
-    pub const LADDER: Self = Self(101);
-    pub const DOOR: Self = Self(102);
-    pub const CLOVER: Self = Self(103);
-    pub const BROWN_MUSHROOM: Self = Self(104);
-    pub const RED_MUSHROOM: Self = Self(105);
-    pub const CAMPFIRE: Self = Self(106);
-    pub const SNOW_LAYER: Self = Self(107);
-    pub const LANTERN: Self = Self(108);
-    pub const CHAIN: Self = Self(109);
-    pub const TRAPDOOR: Self = Self(110);
-    pub const BOOKSHELF: Self = Self(111);
-    pub const BARREL: Self = Self(112);
-    pub const OBSIDIAN: Self = Self(113);
-    pub const BUCKET: Self = Self(114);
-    pub const WATER_BUCKET: Self = Self(115);
-    pub const LAVA_BUCKET: Self = Self(116);
-    pub const LEATHER: Self = Self(117);
-    pub const RAW_MUTTON: Self = Self(134);
-    pub const COOKED_MUTTON: Self = Self(135);
-    pub const ROTTEN_FLESH: Self = Self(136);
     /// Первый из 16 инструментов: по 4 вида (кирка, топор, лопата, меч) на материал.
     const FIRST_TOOL: u16 = 31;
     /// Первая из 4 мотыг (по материалам).
     const FIRST_HOE: u16 = 93;
     /// Первая из 16 частей брони: по 4 части (шлем, нагрудник, поножи, ботинки) на материал.
     const FIRST_ARMOR: u16 = 118;
+
+    /// Цвет части брони на иконке и модели игрока: у особого снаряжения — свой.
+    pub fn armor_color(self) -> [u8; 3] {
+        match self {
+            Self::DIVING_HELMET => [190, 150, 70],
+            Self::OBSIDIAN_BOOTS => [45, 30, 65],
+            _ => match self.def().kind {
+                ItemKind::Armor(_, tier) => tier.color(),
+                _ => [255, 255, 255],
+            },
+        }
+    }
 
     pub const fn armor(slot: ArmorSlot, tier: ArmorTier) -> Self {
         Self(Self::FIRST_ARMOR + tier as u16 * 4 + slot as u16)
@@ -341,6 +420,16 @@ impl ItemId {
     /// Все предметы — для творческого режима.
     pub fn all() -> impl Iterator<Item = ItemId> {
         (0..ITEMS.len() as u16).map(ItemId)
+    }
+
+    /// Устойчивое имя предмета в сохранениях (`crate::registry`).
+    pub fn key(self) -> &'static str {
+        item_keys().name(self.0)
+    }
+
+    /// Предмет по ключу; `None` — такого больше нет.
+    pub fn from_key(key: &str) -> Option<Self> {
+        item_keys().id(key).map(Self)
     }
 
     /// Блочный предмет для блока (например, чтобы взять блок в творческом режиме).
@@ -372,9 +461,62 @@ impl ItemId {
             (None, _) => 0,
         }
     }
+
+    /// Силуэт иконки: части квадрата `[x0, y0, x1, y1]` (доли, y вниз), в которых рисуется
+    /// иконка, и их число. У полублока — нижняя половина, у ступенек — ещё правая верхняя
+    /// четверть, у бруса — полоса посередине; у остального — весь квадрат.
+    pub fn icon_parts(self) -> ([[f32; 4]; 2], usize) {
+        const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        const LOWER: [f32; 4] = [0.0, 0.5, 1.0, 1.0];
+        let def = self.def();
+        let shape = match (def.icon, def.kind) {
+            (None, ItemKind::Block(block)) => block.def().shape,
+            _ => BlockShape::Cube,
+        };
+        match shape {
+            BlockShape::Slab => ([LOWER, FULL], 1),
+            BlockShape::Stairs { .. } => ([LOWER, [0.5, 0.0, 1.0, 0.5]], 2),
+            BlockShape::Post { radius } => {
+                let half = f32::from(radius) / 16.0;
+                ([[0.5 - half, 0.0, 0.5 + half, 1.0], FULL], 1)
+            }
+            _ => ([FULL, FULL], 1),
+        }
+    }
 }
 
-static ITEMS: [ItemDef; 140] = [
+/// Предметов, записанных строками; за ними — формы строительных материалов.
+const BASE_ITEM_COUNT: usize = 161;
+const ITEM_COUNT: usize = BASE_ITEM_COUNT + NEW_SLABS + 2 * BUILDING_MATERIALS;
+
+/// Все предметы: `BASE_ITEMS` и за ними формы строительных материалов по материалам
+/// (новый полублок, брус, ступеньки) — в творческом они рядом.
+static ITEMS: [ItemDef; ITEM_COUNT] = with_building_forms();
+
+const fn with_building_forms() -> [ItemDef; ITEM_COUNT] {
+    let mut all = [ItemDef::block("", BlockId::AIR); ITEM_COUNT];
+    let mut index = 0;
+    while index < BASE_ITEM_COUNT {
+        all[index] = BASE_ITEMS[index];
+        index += 1;
+    }
+    let mut row = 0;
+    while row < BUILDING_MATERIALS {
+        let forms = &BUILDING_FORMS[row];
+        if forms.slab.0 >= FIRST_FORM {
+            all[index] = ItemDef::block(forms.names[0], forms.slab);
+            index += 1;
+        }
+        all[index] = ItemDef::block(forms.names[1], forms.post);
+        all[index + 1] = ItemDef::block(forms.names[2], forms.stairs);
+        index += 2;
+        row += 1;
+    }
+    assert!(index == ITEM_COUNT, "число предметов форм не сходится");
+    all
+}
+
+const BASE_ITEMS: [ItemDef; BASE_ITEM_COUNT] = [
     ItemDef::block("Камень", BlockId::STONE),
     ItemDef::block("Булыжник", BlockId::COBBLESTONE),
     ItemDef::block("Земля", BlockId::DIRT),
@@ -692,6 +834,38 @@ static ITEMS: [ItemDef; 140] = [
     ItemDef::food("Сырая баранина", 2, TextureId::RawMutton),
     ItemDef::food("Жареная баранина", 6, TextureId::CookedMutton),
     ItemDef::food("Гнилая плоть", 2, TextureId::RottenFlesh),
+    ItemDef::food("Сырая оленина", 3, TextureId::RawVenison),
+    ItemDef::food("Жареная оленина", 8, TextureId::CookedVenison),
+    ItemDef::material("Смола", TextureId::Resin),
+    ItemDef::gear("Спальник", TextureId::Bedroll),
+    // Особое снаряжение: защита и прочность — как у железа и алмаза, свойство — своё.
+    ItemDef::armor(
+        "Водолазный шлем",
+        ArmorSlot::Head,
+        ArmorTier::Iron,
+        TextureId::DivingHelmet,
+    ),
+    ItemDef::armor(
+        "Обсидиановые сапоги",
+        ArmorSlot::Feet,
+        ArmorTier::Diamond,
+        TextureId::ObsidianBoots,
+    ),
+    ItemDef::gear("Планер", TextureId::Glider),
+    ItemDef::material("Комок глины", TextureId::ClayBall),
+    ItemDef::material("Кирпич", TextureId::BrickItem),
+    ItemDef::block("Кирпичи", BlockId::BRICKS),
+    ItemDef::block("Полублок кирпича", BlockId::BRICK_SLAB),
+    ItemDef::material("Кость", TextureId::Bone),
+    ItemDef::material("Костная мука", TextureId::BoneMeal),
+    ItemDef::block("Костяной блок", BlockId::BONE_BLOCK),
+    ItemDef::block("Черничный куст", BlockId::BERRY_BUSH),
+    ItemDef::food("Черника", 2, TextureId::Blueberries),
+    ItemDef::food("Черничный пирог", 8, TextureId::BerryPie),
+    ItemDef::block("Тропа", BlockId::DIRT_PATH),
+    ItemDef::food("Сырая утятина", 2, TextureId::RawDuck),
+    ItemDef::food("Жареная утятина", 6, TextureId::CookedDuck),
+    ItemDef::block_icon("Светящаяся метка", BlockId::GLOW_MARK, TextureId::GlowMark),
     ItemDef::block("Красная листва", BlockId::RED_LEAVES),
     ItemDef::block("Оранжевая листва", BlockId::ORANGE_LEAVES),
     ItemDef::block("Жёлтая листва", BlockId::YELLOW_LEAVES),
@@ -753,6 +927,27 @@ impl ItemStack {
     }
 }
 
+/// Ключи предметов по ID: имя константы; у инструментов и брони без константы —
+/// `<материал>_<вид>` (`iron_pickaxe`, `gold_head`), у блочных — ключ блока.
+fn item_keys() -> &'static Keys {
+    static KEYS: OnceLock<Keys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let named: HashMap<ItemId, &str> = ITEM_NAMES.iter().copied().collect();
+        let key = |item: ItemId| -> String {
+            if let Some(name) = named.get(&item) {
+                return constant_key(name);
+            }
+            match item.def().kind {
+                ItemKind::Tool(kind, tier) => format!("{tier:?}_{kind:?}").to_ascii_lowercase(),
+                ItemKind::Armor(slot, tier) => format!("{tier:?}_{slot:?}").to_ascii_lowercase(),
+                ItemKind::Block(block) => block.key().to_string(),
+                kind => panic!("у предмета {} ({kind:?}) нет константы", item.0),
+            }
+        };
+        Keys::new(ItemId::all().map(key).collect())
+    })
+}
+
 pub const HOTBAR_SLOTS: usize = 9;
 pub const INVENTORY_SLOTS: usize = 36;
 /// Слоты брони: голова, грудь, ноги, ступни (`ArmorSlot`).
@@ -760,47 +955,24 @@ pub const ARMOR_SLOTS: usize = 4;
 /// Очки защиты сверх этого не помогают; каждое снимает 1/25 урона (максимум — 80 %).
 pub const MAX_DEFENSE: u8 = 20;
 
-/// Кнопка мыши в экране инвентаря.
-/// Слоты через запятую: `id:количество`, у изношенного инструмента `id:количество:износ`,
-/// или `-` для пустого.
-pub fn serialize_slots(slots: &[Option<ItemStack>]) -> String {
-    slots
-        .iter()
-        .map(|slot| match slot {
-            Some(stack) if stack.wear > 0 => {
-                format!("{}:{}:{}", stack.item.0, stack.count, stack.wear)
-            }
-            Some(stack) => format!("{}:{}", stack.item.0, stack.count),
-            None => "-".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Обратное к `serialize_slots`; `None`, если строка повреждена или слотов не `len`.
-pub fn parse_slots(text: &str, len: usize) -> Option<Vec<Option<ItemStack>>> {
-    let parts: Vec<&str> = text.split(',').collect();
-    if parts.len() != len {
-        return None;
-    }
-    parts
-        .into_iter()
-        .map(|part| {
-            if part == "-" {
-                return Some(None);
-            }
-            let mut fields = part.split(':');
-            let item = ItemId::from_raw(fields.next()?.parse().ok()?)?;
-            let count: u8 = fields.next()?.parse().ok()?;
-            let wear: u16 = match fields.next() {
-                Some(wear) => wear.parse().ok()?,
-                None => 0,
-            };
-            let intact = item.def().durability().is_none_or(|max| wear < max);
-            (count > 0 && count <= item.def().max_stack && intact && fields.next().is_none())
-                .then_some(Some(ItemStack { item, count, wear }))
-        })
-        .collect()
+/// Слот окна инвентаря, по которому кликнули: адрес клика для `Gameplay::inventory_click` и
+/// `Action::InventoryClick`; на что указывает курсор, считает `hud::inventory_target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InventoryTarget {
+    Slot(usize),
+    /// Предмет из палитры творческого режима.
+    Palette(ItemId),
+    /// Клетка сетки крафта.
+    CraftGrid(usize),
+    /// Слот результата крафта.
+    CraftOutput,
+    /// Слот сундука или печи.
+    Container(usize),
+    /// Слот брони (`ArmorSlot`), только в окне инвентаря выживания.
+    Armor(usize),
+    /// Внутри окна, но не на слоте.
+    Panel,
+    Outside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1056,39 +1228,6 @@ impl Inventory {
         }
         broke
     }
-
-    /// Броня для сохранения — в формате `serialize_slots`.
-    pub fn serialize_armor(&self) -> String {
-        serialize_slots(&self.armor)
-    }
-
-    /// Надеть броню из сохранения; `None` — строка повреждена или часть не в своём слоте.
-    pub fn deserialize_armor(&mut self, text: &str) -> Option<()> {
-        let armor = parse_slots(text, ARMOR_SLOTS)?;
-        for (index, stack) in armor.iter().enumerate() {
-            if stack.is_some_and(|stack| !fits_armor_slot(index, &stack)) {
-                return None;
-            }
-        }
-        self.armor.copy_from_slice(&armor);
-        Some(())
-    }
-
-    /// Текстовая форма для сохранения: `id:количество` через запятую, `-` — пустой слот.
-    pub fn serialize(&self) -> String {
-        serialize_slots(&self.slots)
-    }
-
-    /// Обратное к `serialize`; `None`, если строка повреждена.
-    pub fn deserialize(text: &str, selected: usize) -> Option<Self> {
-        let slots = parse_slots(text, INVENTORY_SLOTS)?;
-        let mut inventory = Self {
-            selected: selected.min(HOTBAR_SLOTS - 1),
-            ..Self::default()
-        };
-        inventory.slots.copy_from_slice(&slots);
-        Some(inventory)
-    }
 }
 
 #[cfg(test)]
@@ -1147,9 +1286,11 @@ mod tests {
         ));
         inventory.selected = 4;
 
-        let text = inventory.serialize();
-        assert_eq!(Inventory::deserialize(&text, 4), Some(inventory));
-        assert_eq!(Inventory::deserialize("1:5,2:3", 0), None);
+        let json = serde_json::to_string(&inventory).unwrap();
+        assert_eq!(serde_json::from_str::<Inventory>(&json).unwrap(), inventory);
+        let body = postcard::to_stdvec(&inventory).unwrap();
+        assert_eq!(postcard::from_bytes::<Inventory>(&body).unwrap(), inventory);
+        assert!(serde_json::from_str::<Inventory>(r#"{"slots": [], "selected": 0}"#).is_err());
     }
 
     #[test]
@@ -1190,15 +1331,10 @@ mod tests {
                 .is_some_and(|left| left > 0.8 && left < 0.9)
         );
 
-        // Износ сохраняется; старый формат без износа читается.
+        // Износ сохраняется.
         let slots = [Some(worn), Some(ItemStack::new(ItemId::DIRT, 5)), None];
-        let text = serialize_slots(&slots);
-        assert_eq!(parse_slots(&text, 3).unwrap(), slots.to_vec());
-        assert_eq!(
-            parse_slots("11:4", 1).unwrap(),
-            [Some(ItemStack::new(ItemId::PLANKS, 4))]
-        );
-        assert_eq!(parse_slots(&format!("{}:1:60", pickaxe.0), 1), None);
+        let json = serde_json::to_string(&slots).unwrap();
+        assert_eq!(serde_json::from_str::<[Option<ItemStack>; 3]>(&json).unwrap(), slots);
 
         // В инвентарь — с износом; два инструмента меняются местами, а не сливаются.
         let mut inventory = Inventory::default();
@@ -1261,11 +1397,8 @@ mod tests {
         assert_eq!(leather.armor[3], None);
 
         // Сохранение и сеть: часть не в своём слоте отвергается.
-        let text = diamond.serialize_armor();
-        let mut loaded = Inventory::default();
-        assert_eq!(loaded.deserialize_armor(&text), Some(()));
-        assert_eq!(loaded.armor, diamond.armor);
-        assert_eq!(loaded.deserialize_armor(&serialize_slots(&[None, None, None, Some(helmet)])), None);
+        let json = serde_json::to_string(&diamond).unwrap();
+        assert_eq!(serde_json::from_str::<Inventory>(&json).unwrap(), diamond);
         let body = postcard::to_stdvec(&diamond).unwrap();
         assert_eq!(postcard::from_bytes::<Inventory>(&body).unwrap(), diamond);
         let mut wrong = diamond.clone();

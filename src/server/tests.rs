@@ -249,9 +249,10 @@ fn edits_and_players_survive_restart() {
         harness.server.shutdown();
     }
 
-    // Хозяин — в world.meta, гость — в players/.
+    // Хозяин — в world.json, гость — в players/.
     let mut harness = Harness::new(&dir.0, "Хозяин");
-    assert!(dir.0.join("players").join("Гость.meta").exists());
+    assert!(dir.0.join("world.json").exists());
+    assert!(dir.0.join("players").join("Гость.json").exists());
     let (_guest, welcome) = harness.join("Гость");
     assert!(welcome.position.distance(guest_position) < 1e-3);
 
@@ -411,6 +412,65 @@ fn survival_players_cannot_teleport() {
 }
 
 #[test]
+fn survival_players_explore_the_map_and_it_survives_restart() {
+    let dir = TempDir::new();
+    let feet;
+    {
+        let mut harness = Harness::new(&dir.0, "Хозяин");
+        let (host, welcome) = harness.join("Хозяин");
+        feet = welcome.position;
+        // В творческом режиме карта не разведывается.
+        for _ in 0..(2 * EXPLORE_PERIOD) {
+            harness.step();
+        }
+        assert!(harness.server.exploration.regions().is_empty());
+        host.send(ClientMessage::Action {
+            seq: 1,
+            action: Action::ToggleMode,
+        });
+        let regions = harness.wait(&host, |message| match message {
+            ServerMessage::Explored(regions) if !regions.is_empty() => Some(regions),
+            _ => None,
+        });
+        let mut seen = crate::world::map::Exploration::default();
+        seen.merge(&regions);
+        assert!(seen.block_explored(feet.x as i32, feet.z as i32));
+        assert!(seen.block_explored(feet.x as i32 + 40, feet.z as i32));
+        assert!(!seen.block_explored(feet.x as i32 + 400, feet.z as i32));
+        harness.server.save(true);
+    }
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, _) = harness.join("Хозяин");
+    let regions = harness.wait(&host, |message| match message {
+        ServerMessage::Explored(regions) => Some(regions),
+        _ => None,
+    });
+    let mut seen = crate::world::map::Exploration::default();
+    seen.merge(&regions);
+    assert!(seen.block_explored(feet.x as i32, feet.z as i32), "при входе — вся разведка");
+}
+
+#[test]
+fn ordered_lightning_reaches_the_player_as_a_world_column() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::Creative(crate::net::protocol::CreativeCommand::Weather(
+            crate::simulation::weather::WeatherChange::Strike,
+        )),
+    });
+    let column = harness.wait(&host, |message| match message {
+        ServerMessage::Event(Event::Strike(column)) => Some(column),
+        _ => None,
+    });
+    let feet = glam::Vec2::new(welcome.position.x, welcome.position.z);
+    let distance = (column.as_vec2() + 0.5).distance(feet);
+    assert!((20.0..=170.0).contains(&distance), "молния в {distance} блоках");
+}
+
+#[test]
 fn sand_falls_when_support_is_removed() {
     let dir = TempDir::new();
     let mut harness = Harness::new(&dir.0, "Хозяин");
@@ -442,6 +502,98 @@ fn sand_falls_when_support_is_removed() {
     }
     assert_eq!(harness.server.world.block(support), BlockId::SAND);
     assert!(harness.server.falling.list.is_empty());
+}
+
+#[test]
+fn bedroll_camp_is_a_one_time_respawn_and_flags_are_shared() {
+    let dir = TempDir::new();
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    harness.wait_loaded(column_at(welcome.position));
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::ToggleMode,
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 1, .. } => Some(()),
+        _ => None,
+    });
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 2, feet.z);
+    let camp = ground + IVec3::Y;
+    for height in 0..3 {
+        harness.server.world.set_block(camp + IVec3::Y * height, BlockId::AIR);
+    }
+    // Днём спальник отмечает стоянку и остаётся в руке.
+    harness.server.clock.seconds = 0.0;
+    let player = harness.player();
+    player.gameplay.inventory.selected = 0;
+    player.gameplay.inventory.slots[0] = Some(ItemStack::new(ItemId::BEDROLL, 1));
+    let aim = Aim {
+        eye: player.eye(),
+        forward: glam::Vec3::NEG_Y,
+        block: Some((ground, IVec3::Y)),
+    };
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(aim),
+    });
+    let state = harness.wait(&host, |message| match message {
+        ServerMessage::PlayerState(state) if state.ack >= 2 => Some(state),
+        _ => None,
+    });
+    assert_eq!(state.camp, Some(camp));
+    let player = harness.player();
+    assert!(player.sleep.is_none() || harness.server.clock.is_night());
+    assert_eq!(
+        harness.player().gameplay.inventory.slots[0],
+        Some(ItemStack::new(ItemId::BEDROLL, 1))
+    );
+
+    // Гибель: возрождение у стоянки, и она израсходована.
+    let player = harness.player();
+    player.vitals.health = 0.0;
+    player.dead = true;
+    host.send(ClientMessage::Action {
+        seq: 3,
+        action: Action::Respawn,
+    });
+    let position = harness.wait(&host, |message| match message {
+        ServerMessage::Teleport { position, .. } => Some(position),
+        _ => None,
+    });
+    assert!(position.distance(camp.as_vec3() + glam::Vec3::new(0.5, 0.0, 0.5)) < 1e-4);
+    assert_eq!(harness.player().camp, None);
+
+    // Флажок на карте видят все; второй клик убирает.
+    host.send(ClientMessage::Action {
+        seq: 4,
+        action: Action::AddMark(IVec2::new(40, -12)),
+    });
+    let marks = harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if !marks.is_empty() => Some(marks),
+        _ => None,
+    });
+    assert_eq!(marks[0].pos, IVec3::new(40, 0, -12));
+    // Подпись флажка видят все.
+    host.send(ClientMessage::LabelMark {
+        column: IVec2::new(40, -12),
+        label: "Шахта".into(),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if marks.first().is_some_and(|mark| mark.label == "Шахта") => {
+            Some(())
+        }
+        _ => None,
+    });
+    host.send(ClientMessage::Action {
+        seq: 5,
+        action: Action::RemoveMark(IVec2::new(40, -12)),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Marks(marks) if marks.is_empty() => Some(()),
+        _ => None,
+    });
 }
 
 #[test]

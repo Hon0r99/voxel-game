@@ -31,6 +31,12 @@ const WATER_SINK_SPEED: f32 = 2.0;
 const SWIM_UP_SPEED: f32 = 4.0;
 const WATER_SPEED_FACTOR: f32 = 0.6;
 
+/// Планер: скорость по взгляду, предел снижения и разгон, блоков в секунду. Скольжение
+/// примерно 1 к 3.5 — с горы или башни далеко.
+pub const GLIDE_SPEED: f32 = 9.0;
+pub const GLIDE_SINK: f32 = 2.5;
+const GLIDE_ACCELERATION: f32 = 8.0;
+
 /// Скорость подъёма по лестнице и предел скольжения вниз, блоков в секунду.
 const CLIMB_SPEED: f32 = 2.4;
 
@@ -69,6 +75,10 @@ pub struct Player {
     landed_fall: Option<f32>,
     /// В прошлом шаге упёрся сбоку — с шагом вперёд на лестнице лезет вверх.
     against_wall: bool,
+    /// В руке планер: прыжок в падении раскрывает его (ставит игра каждый кадр).
+    pub glider: bool,
+    /// Сейчас скользит на планере.
+    gliding: bool,
 }
 
 impl Player {
@@ -83,7 +93,14 @@ impl Player {
             fall_peak: None,
             landed_fall: None,
             against_wall: false,
+            glider: false,
+            gliding: false,
         }
+    }
+
+    /// Скользит на планере.
+    pub fn gliding(&self) -> bool {
+        self.gliding
     }
 
     /// Высота, с которой игрок только что упал, — для урона от падения.
@@ -182,6 +199,24 @@ impl Player {
             } else {
                 AIR_ACCELERATION
             };
+            // Планер: в падении с зажатым прыжком — вперёд по взгляду и медленное снижение.
+            self.gliding = self.glider
+                && !self.on_ground
+                && !in_water
+                && input.jump
+                && self.velocity.y < 0.0
+                && !self.on_ladder(world);
+            if self.gliding {
+                let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
+                let steer = Vec2::new(forward.x, forward.z) * GLIDE_SPEED
+                    + Vec2::new(right.x, right.z) * input.strafe * 2.0;
+                let horizontal = move_towards(horizontal, steer, GLIDE_ACCELERATION * dt);
+                self.velocity.x = horizontal.x;
+                self.velocity.z = horizontal.y;
+                self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-GLIDE_SINK);
+                self.move_and_track(world, dt);
+                return;
+            }
             let horizontal = Vec2::new(self.velocity.x, self.velocity.z);
             let mut target = Vec2::new(wish.x, wish.z) * speed;
             if in_water {
@@ -218,6 +253,11 @@ impl Player {
             }
         }
 
+        self.move_and_track(world, dt);
+    }
+
+    /// Перемещение по скорости с упором в блоки, ступенькой и учётом падения.
+    fn move_and_track(&mut self, world: &World, dt: f32) {
         // Вертикаль первой: так игрок «приземляется» до горизонтального шага.
         let was_on_ground = self.on_ground;
         self.on_ground = false;
@@ -238,7 +278,10 @@ impl Player {
     /// Падение отсчитывается от наивысшей точки в воздухе; вода и полёт его обнуляют.
     fn track_fall(&mut self, world: &World) {
         let y = self.position.y;
-        if self.flying || self.touches(world, BlockId::is_water) || self.on_ladder(world) {
+        if self.gliding {
+            // Под планером падение не копится: высота считается с конца полёта.
+            self.fall_peak = Some(y);
+        } else if self.flying || self.touches(world, BlockId::is_water) || self.on_ladder(world) {
             self.fall_peak = None;
         } else if self.on_ground {
             if let Some(peak) = self.fall_peak.take() {
@@ -470,7 +513,7 @@ mod tests {
     /// Лёд скользкий: без ввода игрок тормозит дольше; ил — медленнее ходьба; кактус колет
     /// вплотную.
     #[test]
-    fn ice_slides_mud_slows_and_cactus_pricks() {
+    fn ice_slides_mud_slows_roads_speed_up_and_cactus_pricks() {
         let glide = |floor: BlockId| {
             let mut world = world_with_floor();
             for z in -16..16 {
@@ -485,7 +528,18 @@ mod tests {
         };
         assert!(glide(BlockId::ICE) > glide(BlockId::STONE) + 2.0);
 
-        let walk = |floor: BlockId| {
+        let walk = |floor: BlockId| walk_frames(floor, 3);
+        assert!(walk(BlockId::MUD) < walk(BlockId::STONE) * 0.8);
+        // Дорога быстрее — на установившейся скорости.
+        let cruise = |floor: BlockId| walk_frames(floor, 60);
+        assert!(cruise(BlockId::GRAVEL) > cruise(BlockId::STONE) * 1.25);
+        // Полублоки дороги — так же (игрок на них стоит ниже, проверка по свойству).
+        assert_eq!(
+            BlockId::COBBLESTONE_SLAB.def().walk_speed,
+            crate::world::block::ROAD_SPEED
+        );
+
+        fn walk_frames(floor: BlockId, frames: usize) -> f32 {
             let mut world = world_with_floor();
             world.set_block(IVec3::new(0, FLOOR, 0), floor);
             let mut player = standing_player(&world);
@@ -494,13 +548,12 @@ mod tests {
                 ..Default::default()
             };
             player.update(&world, &input, 0.0, 1.0 / 60.0);
-            for _ in 0..3 {
+            for _ in 0..frames {
                 player.position = Vec3::new(0.5, FLOOR as f32 + 1.0, 0.5);
                 player.update(&world, &input, 0.0, 1.0 / 60.0);
             }
             player.velocity.length()
-        };
-        assert!(walk(BlockId::MUD) < walk(BlockId::STONE) * 0.8);
+        }
 
         let mut world = world_with_floor();
         world.set_block(IVec3::new(1, FLOOR + 1, 0), BlockId::CACTUS);
@@ -543,6 +596,31 @@ mod tests {
         // Целый блок без прыжка не пройти.
         simulate(&mut player, &world, input, 2.0);
         assert!(player.position.x < 8.0, "{}", player.position.x);
+    }
+
+    #[test]
+    fn walks_up_stairs_without_jumping() {
+        let mut world = world_with_floor();
+        // Ступень на востоке (+X) — подъём в сторону движения, за ступеньками — площадка.
+        let stairs = BlockId::STONE
+            .building_forms()
+            .unwrap()
+            .stairs
+            .with(Facing::East);
+        for z in -16..16 {
+            world.set_block(IVec3::new(3, FLOOR + 1, z), stairs);
+            for x in 4..12 {
+                world.set_block(IVec3::new(x, FLOOR + 1, z), BlockId::STONE);
+            }
+        }
+        let mut player = standing_player(&world);
+        let input = MovementInput {
+            strafe: 1.0,
+            ..Default::default()
+        };
+        simulate(&mut player, &world, input, 1.5);
+        assert!(player.position.x > 4.5, "{}", player.position.x);
+        assert!((player.position.y - (FLOOR as f32 + 2.0)).abs() < 0.01, "{}", player.position);
     }
 
     #[test]
@@ -716,6 +794,41 @@ mod tests {
             .expect("падение должно быть замечено");
         assert!((fall - 8.0).abs() < 0.1, "{fall}");
         assert_eq!(player.take_fall_distance(), None);
+    }
+
+    #[test]
+    fn glider_carries_far_and_lands_softly() {
+        // Длинная полоса пола на север (взгляд yaw = 0 — на −Z).
+        let mut world = World::default();
+        for z in -120..4 {
+            for x in -2..3 {
+                world.set_block(IVec3::new(x, FLOOR, z), BlockId::STONE);
+            }
+        }
+        let start = Vec3::new(0.5, FLOOR as f32 + 21.0, 0.5);
+        let fly = |glider: bool| {
+            let mut player = Player::new(start);
+            player.glider = glider;
+            // Прыжок зажат, пока в воздухе (на земле он подбросил бы снова).
+            for _ in 0..(15 * 60) {
+                let input = MovementInput {
+                    jump: !player.on_ground,
+                    ..Default::default()
+                };
+                player.update(&world, &input, 0.0, 1.0 / 60.0);
+            }
+            (player.position, player.take_fall_distance())
+        };
+        let (glided, fall) = fly(true);
+        assert!(
+            start.z - glided.z > 50.0,
+            "улетел на {}",
+            start.z - glided.z
+        );
+        assert!(fall.unwrap_or(0.0) < 3.0, "мягкая посадка: {fall:?}");
+        let (dropped, fall) = fly(false);
+        assert!((start.z - dropped.z).abs() < 1.0);
+        assert!(fall.unwrap_or(0.0) > 15.0);
     }
 
     #[test]

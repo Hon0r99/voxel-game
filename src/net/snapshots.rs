@@ -164,6 +164,8 @@ mod tests {
                 death: 0.0,
                 baby: false,
                 love: false,
+                action: Default::default(),
+                hit_from: glam::Vec2::ZERO,
             }],
             items: Vec::new(),
             players: Vec::new(),

@@ -1,5 +1,10 @@
+use std::{collections::HashMap, sync::OnceLock};
+
 use super::shape::Cuboid;
-use crate::items::{ItemId, ToolKind, ToolTier};
+use crate::{
+    items::{ItemId, ToolKind, ToolTier},
+    registry::{Keys, constant_key},
+};
 
 /// Сторона блока. Порядок вариантов задаёт индексы в `BlockDef::textures`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +249,29 @@ pub enum TextureId {
     RawMutton,
     CookedMutton,
     RottenFlesh,
+    RawVenison,
+    CookedVenison,
+    Resin,
+    Bedroll,
+    DivingHelmet,
+    ObsidianBoots,
+    Glider,
+    // Ресурсы биомов: глина и кирпич, кости, черника, тропа.
+    Bricks,
+    BrickItem,
+    ClayBall,
+    Bone,
+    BoneMeal,
+    BoneBlockSide,
+    BoneBlockTop,
+    BerryBush,
+    BerryBushRipe,
+    Blueberries,
+    BerryPie,
+    PathTop,
+    RawDuck,
+    CookedDuck,
+    GlowMark,
     // Осенняя листва.
     RedLeaves,
     OrangeLeaves,
@@ -252,7 +280,7 @@ pub enum TextureId {
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 172] = [
+    pub const ALL: [TextureId; 194] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -422,6 +450,28 @@ impl TextureId {
         TextureId::RawMutton,
         TextureId::CookedMutton,
         TextureId::RottenFlesh,
+        TextureId::RawVenison,
+        TextureId::CookedVenison,
+        TextureId::Resin,
+        TextureId::Bedroll,
+        TextureId::DivingHelmet,
+        TextureId::ObsidianBoots,
+        TextureId::Glider,
+        TextureId::Bricks,
+        TextureId::BrickItem,
+        TextureId::ClayBall,
+        TextureId::Bone,
+        TextureId::BoneMeal,
+        TextureId::BoneBlockSide,
+        TextureId::BoneBlockTop,
+        TextureId::BerryBush,
+        TextureId::BerryBushRipe,
+        TextureId::Blueberries,
+        TextureId::BerryPie,
+        TextureId::PathTop,
+        TextureId::RawDuck,
+        TextureId::CookedDuck,
+        TextureId::GlowMark,
         TextureId::RedLeaves,
         TextureId::OrangeLeaves,
         TextureId::YellowLeaves,
@@ -506,6 +556,9 @@ impl TextureId {
                 | WheatStage7
                 | Ladder
                 | DoorUpper
+                | BerryBush
+                | BerryBushRipe
+                | GlowMark
         )
     }
 }
@@ -548,137 +601,153 @@ impl From<BlockId> for u16 {
     }
 }
 
-impl BlockId {
-    pub const AIR: Self = Self(0);
-    pub const STONE: Self = Self(1);
-    pub const DIRT: Self = Self(2);
-    pub const GRASS: Self = Self(3);
-    pub const SAND: Self = Self(4);
-    pub const OAK_LOG: Self = Self(5);
-    pub const OAK_LEAVES: Self = Self(6);
-    pub const GRAVEL: Self = Self(7);
-    pub const SNOW: Self = Self(8);
-    pub const WATER: Self = Self(9);
-    pub const BEDROCK: Self = Self(10);
-    pub const COAL_ORE: Self = Self(11);
-    pub const IRON_ORE: Self = Self(12);
-    pub const GOLD_ORE: Self = Self(13);
-    pub const DIAMOND_ORE: Self = Self(14);
-    pub const SANDSTONE: Self = Self(15);
-    pub const BIRCH_LOG: Self = Self(16);
-    pub const BIRCH_LEAVES: Self = Self(17);
-    pub const SPRUCE_LOG: Self = Self(18);
-    pub const SPRUCE_LEAVES: Self = Self(19);
-    pub const CACTUS: Self = Self(20);
-    pub const TALL_GRASS: Self = Self(21);
-    pub const YELLOW_FLOWER: Self = Self(22);
-    pub const RED_FLOWER: Self = Self(23);
-    pub const LAVA: Self = Self(24);
-    pub const COBBLESTONE: Self = Self(25);
-    pub const PLANKS: Self = Self(26);
-    pub const CRAFTING_TABLE: Self = Self(27);
-    pub const TORCH: Self = Self(28);
-    pub const CHEST: Self = Self(29);
-    pub const FURNACE: Self = Self(30);
+crate::registry::named_ids!(BlockId, BLOCK_NAMES {
+    AIR = 0,
+    STONE = 1,
+    DIRT = 2,
+    GRASS = 3,
+    SAND = 4,
+    OAK_LOG = 5,
+    OAK_LEAVES = 6,
+    GRAVEL = 7,
+    SNOW = 8,
+    WATER = 9,
+    BEDROCK = 10,
+    COAL_ORE = 11,
+    IRON_ORE = 12,
+    GOLD_ORE = 13,
+    DIAMOND_ORE = 14,
+    SANDSTONE = 15,
+    BIRCH_LOG = 16,
+    BIRCH_LEAVES = 17,
+    SPRUCE_LOG = 18,
+    SPRUCE_LEAVES = 19,
+    CACTUS = 20,
+    TALL_GRASS = 21,
+    YELLOW_FLOWER = 22,
+    RED_FLOWER = 23,
+    LAVA = 24,
+    COBBLESTONE = 25,
+    PLANKS = 26,
+    CRAFTING_TABLE = 27,
+    TORCH = 28,
+    CHEST = 29,
+    FURNACE = 30,
     /// Горящая печь: тот же блок с огнём в топке, светится.
-    pub const FURNACE_LIT: Self = Self(31);
-    pub const GLASS: Self = Self(32);
-    pub const WOOL: Self = Self(33);
+    FURNACE_LIT = 31,
+    GLASS = 32,
+    WOOL = 33,
     /// Изножье кровати изголовьем на север; остальные половины — `BlockId::bed`.
-    pub const BED: Self = Self(34);
-    pub const GRASS_SLAB: Self = Self(35);
-    pub const DIRT_SLAB: Self = Self(36);
-    pub const SAND_SLAB: Self = Self(37);
-    pub const GRAVEL_SLAB: Self = Self(38);
-    pub const SNOW_SLAB: Self = Self(39);
-    pub const STONE_SLAB: Self = Self(40);
-    pub const COBBLESTONE_SLAB: Self = Self(41);
-    pub const PLANKS_SLAB: Self = Self(42);
-    pub const SANDSTONE_SLAB: Self = Self(43);
-    pub const OAK_TRUNK: Self = Self(44);
-    pub const BIRCH_TRUNK: Self = Self(45);
-    pub const SPRUCE_TRUNK: Self = Self(46);
-    pub const OAK_BRANCH: Self = Self(47);
-    pub const BIRCH_BRANCH: Self = Self(48);
-    pub const SPRUCE_BRANCH: Self = Self(49);
-    pub const GRANITE: Self = Self(50);
-    pub const DIORITE: Self = Self(51);
-    pub const ANDESITE: Self = Self(52);
+    BED = 34,
+    GRASS_SLAB = 35,
+    DIRT_SLAB = 36,
+    SAND_SLAB = 37,
+    GRAVEL_SLAB = 38,
+    SNOW_SLAB = 39,
+    STONE_SLAB = 40,
+    COBBLESTONE_SLAB = 41,
+    PLANKS_SLAB = 42,
+    SANDSTONE_SLAB = 43,
+    OAK_TRUNK = 44,
+    BIRCH_TRUNK = 45,
+    SPRUCE_TRUNK = 46,
+    OAK_BRANCH = 47,
+    BIRCH_BRANCH = 48,
+    SPRUCE_BRANCH = 49,
+    GRANITE = 50,
+    DIORITE = 51,
+    ANDESITE = 52,
     /// Глубинный сланец — камень ниже нуля.
-    pub const DEEPSLATE: Self = Self(53);
-    pub const CLAY: Self = Self(54);
-    pub const TERRACOTTA: Self = Self(55);
-    pub const WHITE_TERRACOTTA: Self = Self(56);
-    pub const ORANGE_TERRACOTTA: Self = Self(57);
-    pub const YELLOW_TERRACOTTA: Self = Self(58);
-    pub const RED_TERRACOTTA: Self = Self(59);
-    pub const BROWN_TERRACOTTA: Self = Self(60);
-    pub const RED_SAND: Self = Self(61);
-    pub const BASALT: Self = Self(62);
+    DEEPSLATE = 53,
+    CLAY = 54,
+    TERRACOTTA = 55,
+    WHITE_TERRACOTTA = 56,
+    ORANGE_TERRACOTTA = 57,
+    YELLOW_TERRACOTTA = 58,
+    RED_TERRACOTTA = 59,
+    BROWN_TERRACOTTA = 60,
+    RED_SAND = 61,
+    BASALT = 62,
     /// Лёд на воде: полупрозрачный, твёрдый.
-    pub const ICE: Self = Self(63);
-    pub const PACKED_ICE: Self = Self(64);
-    pub const PODZOL: Self = Self(65);
-    pub const MUD: Self = Self(66);
+    ICE = 63,
+    PACKED_ICE = 64,
+    PODZOL = 65,
+    MUD = 66,
     /// Трава саванны — выгоревшая.
-    pub const DRY_GRASS: Self = Self(67);
-    pub const ACACIA_LOG: Self = Self(68);
-    pub const ACACIA_LEAVES: Self = Self(69);
-    pub const ACACIA_TRUNK: Self = Self(70);
-    pub const ACACIA_BRANCH: Self = Self(71);
-    pub const DARK_OAK_LOG: Self = Self(72);
-    pub const DARK_OAK_LEAVES: Self = Self(73);
-    pub const DARK_OAK_TRUNK: Self = Self(74);
-    pub const DARK_OAK_BRANCH: Self = Self(75);
-    pub const JUNGLE_LOG: Self = Self(76);
-    pub const JUNGLE_LEAVES: Self = Self(77);
-    pub const JUNGLE_TRUNK: Self = Self(78);
-    pub const JUNGLE_BRANCH: Self = Self(79);
-    pub const PALM_LEAVES: Self = Self(80);
-    pub const MOSSY_COBBLESTONE: Self = Self(81);
-    pub const FERN: Self = Self(82);
-    pub const DEAD_BUSH: Self = Self(83);
+    DRY_GRASS = 67,
+    ACACIA_LOG = 68,
+    ACACIA_LEAVES = 69,
+    ACACIA_TRUNK = 70,
+    ACACIA_BRANCH = 71,
+    DARK_OAK_LOG = 72,
+    DARK_OAK_LEAVES = 73,
+    DARK_OAK_TRUNK = 74,
+    DARK_OAK_BRANCH = 75,
+    JUNGLE_LOG = 76,
+    JUNGLE_LEAVES = 77,
+    JUNGLE_TRUNK = 78,
+    JUNGLE_BRANCH = 79,
+    PALM_LEAVES = 80,
+    MOSSY_COBBLESTONE = 81,
+    FERN = 82,
+    DEAD_BUSH = 83,
     /// Вспаханная земля: сухая и влажная (`Wet`, вода в 4 блоках) — на ней растёт пшеница.
-    pub const FARMLAND: Self = Self(91);
-    pub const FARMLAND_WET: Self = Self(92);
+    FARMLAND = 91,
+    FARMLAND_WET = 92,
     /// Росток пшеницы — первая из `WHEAT_STAGES` стадий (`Stage`).
-    pub const WHEAT_SEEDLING: Self = Self(93);
+    WHEAT_SEEDLING = 93,
     /// Деревянный забор: столб с перекладинами к соседним заборам и стенам.
-    pub const FENCE: Self = Self(101);
+    FENCE = 101,
     /// Лестница лицом на север (на стене с юга); остальные стороны — `BlockId::ladder`.
-    pub const LADDER: Self = Self(102);
+    LADDER = 102,
     /// Нижняя половина закрытой двери, поставленной взглядом на север; остальные — `BlockId::door`.
-    pub const DOOR: Self = Self(106);
+    DOOR = 106,
     /// Низкая трава на открытой траве: пучки вблизи, ломается сразу.
-    pub const SHORT_GRASS: Self = Self(122);
-    pub const PEBBLES: Self = Self(123);
-    pub const TWIGS: Self = Self(124);
-    pub const CLOVER: Self = Self(125);
-    pub const BROWN_MUSHROOM: Self = Self(126);
-    pub const RED_MUSHROOM: Self = Self(127);
+    SHORT_GRASS = 122,
+    PEBBLES = 123,
+    TWIGS = 124,
+    CLOVER = 125,
+    BROWN_MUSHROOM = 126,
+    RED_MUSHROOM = 127,
     /// Горящий костёр: светит, дымит, обжигает; лопата тушит, факел зажигает.
-    pub const CAMPFIRE: Self = Self(128);
+    CAMPFIRE = 128,
     /// Потухший костёр — тот же костёр с `Lit(false)`.
-    pub const CAMPFIRE_OFF: Self = Self(129);
+    CAMPFIRE_OFF = 129,
     /// Тонкий слой снега 2/16 (`Layers(1)`); выше — `BlockId::snow_layer` (до 14/16, дальше — `SNOW`).
-    pub const SNOW_LAYER: Self = Self(130);
+    SNOW_LAYER = 130,
+    /// Фонарь на полу; `LANTERN_HANGING` (`Hanging(true)`) — под потолком.
+    LANTERN = 137,
+    LANTERN_HANGING = 138,
+    CHAIN = 139,
+    /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
+    TRAPDOOR = 140,
+    BOOKSHELF = 148,
+    /// Бочка — хранилище, как сундук.
+    BARREL = 149,
+    /// Застывшая лава-источник под водой; добывается только алмазной киркой.
+    OBSIDIAN = 180,
+    BRICKS = 188,
+    BRICK_SLAB = 189,
+    /// Костяной блок — окаменелости в пустынях и бесплодных землях.
+    BONE_BLOCK = 190,
+    /// Черничный куст без ягод (`Stage(0)`); `BERRY_BUSH_RIPE` (`Stage(1)`) — с ягодами.
+    BERRY_BUSH = 191,
+    BERRY_BUSH_RIPE = 192,
+    /// Утоптанная лопатой тропа: по ней ходят быстрее, как по дороге.
+    DIRT_PATH = 193,
+    /// Лужа после ливня: тонкий слой воды на земле, высыхает без дождя.
+    PUDDLE = 194,
+    /// Светящаяся метка: комочек на полу — отметить путь в шахте.
+    GLOW_MARK = 195,
+    /// Осенняя листва (осенний лес): не окрашивается по климату.
+    RED_LEAVES = 196,
+    ORANGE_LEAVES = 197,
+    YELLOW_LEAVES = 198,
+});
+
+impl BlockId {
     /// Слоёв снега по 2/16: от 1 до `SNOW_LAYERS`, восемь — целый блок снега.
     pub const SNOW_LAYERS: u8 = 7;
-    /// Фонарь на полу; `LANTERN_HANGING` (`Hanging(true)`) — под потолком.
-    pub const LANTERN: Self = Self(137);
-    pub const LANTERN_HANGING: Self = Self(138);
-    pub const CHAIN: Self = Self(139);
-    /// Закрытый люк, поставленный взглядом на север; остальные — `BlockId::trapdoor`.
-    pub const TRAPDOOR: Self = Self(140);
-    pub const BOOKSHELF: Self = Self(148);
-    /// Бочка — хранилище, как сундук.
-    pub const BARREL: Self = Self(149);
-    /// Застывшая лава-источник под водой; добывается только алмазной киркой.
-    pub const OBSIDIAN: Self = Self(180);
-    /// Осенняя листва (осенний лес): не окрашивается по климату.
-    pub const RED_LEAVES: Self = Self(188);
-    pub const ORANGE_LEAVES: Self = Self(189);
-    pub const YELLOW_LEAVES: Self = Self(190);
 
     /// Семейство вариантов блока; `None` — у блока нет состояний.
     pub fn family(self) -> Option<&'static BlockFamily> {
@@ -792,6 +861,26 @@ impl BlockId {
         ((raw as usize) < BLOCKS.len()).then_some(Self(raw))
     }
 
+    /// Все блоки по порядку ID.
+    pub fn all() -> impl Iterator<Item = BlockId> {
+        (0..BLOCKS.len() as u16).map(BlockId)
+    }
+
+    /// Устойчивое имя блока в сохранениях и шаблонах (`crate::registry`).
+    pub fn key(self) -> &'static str {
+        block_keys().name(self.0)
+    }
+
+    /// Блок по ключу; `None` — такого больше нет.
+    pub fn from_key(key: &str) -> Option<Self> {
+        block_keys().id(key).map(Self)
+    }
+
+    /// Ключи всех блоков по порядку ID — таблица `registry.json` мира.
+    pub fn keys() -> &'static [String] {
+        block_keys().names()
+    }
+
     pub fn def(self) -> &'static BlockDef {
         &BLOCKS[self.0 as usize]
     }
@@ -810,11 +899,14 @@ impl BlockId {
     }
 
     /// Вариант блока при установке по грани с нормалью `normal`, взглядом `forward`: фонарь
-    /// под потолок — подвесной, люк — повёрнут по взгляду, листва — неопадающая.
+    /// под потолок — подвесной, люк и ступеньки — повёрнуты по взгляду, листва — неопадающая.
     pub fn placed_variant(self, normal: glam::IVec3, forward: glam::Vec3) -> BlockId {
         // Листва от игрока не опадает.
         if self.get::<Persistent>() == Some(Persistent(false)) {
             return self.with(Persistent(true));
+        }
+        if let BlockShape::Stairs { .. } = self.def().shape {
+            return self.with(Facing::from_direction(forward.x, forward.z));
         }
         match self {
             BlockId::LANTERN if normal == glam::IVec3::NEG_Y => self.with(Hanging(true)),
@@ -841,18 +933,26 @@ impl BlockId {
 
     /// Полный блок, в который превращаются два полублока одного вида.
     pub fn slab_full(self) -> Option<BlockId> {
+        if let Some(forms) = BUILDING_FORMS.iter().find(|forms| forms.slab == self) {
+            return Some(forms.full);
+        }
         Some(match self {
             BlockId::GRASS_SLAB => BlockId::GRASS,
             BlockId::DIRT_SLAB => BlockId::DIRT,
             BlockId::SAND_SLAB => BlockId::SAND,
             BlockId::GRAVEL_SLAB => BlockId::GRAVEL,
             BlockId::SNOW_SLAB => BlockId::SNOW,
-            BlockId::STONE_SLAB => BlockId::STONE,
-            BlockId::COBBLESTONE_SLAB => BlockId::COBBLESTONE,
-            BlockId::PLANKS_SLAB => BlockId::PLANKS,
-            BlockId::SANDSTONE_SLAB => BlockId::SANDSTONE,
             _ => return None,
         })
+    }
+
+    /// Формы строительного материала, к которому относится блок (целый, полублок, брус или
+    /// ступеньки любой стороны); `None` — не строительный материал.
+    pub fn building_forms(self) -> Option<&'static BuildingForms> {
+        let base = self.base();
+        BUILDING_FORMS
+            .iter()
+            .find(|forms| [forms.full, forms.slab, forms.post, forms.stairs].contains(&base))
     }
 }
 
@@ -914,6 +1014,9 @@ pub enum BlockShape {
     /// Люк в нижней половине клетки: закрытый — пластина 3/16 на полу, открытый — у петель
     /// со стороны игрока (`facing.opposite()`).
     Trapdoor { facing: Facing, open: bool },
+    /// Ступеньки: нижняя половина клетки и верхняя ступень у стороны `facing` (куда смотрел
+    /// игрок, ставя их, — по ним поднимаются вперёд).
+    Stairs { facing: Facing },
 }
 
 impl BlockShape {
@@ -984,6 +1087,50 @@ impl Facing {
             Facing::North
         }
     }
+}
+
+/// Ключи блоков по ID: имя константы, у состояния семейства без своей константы — ключ
+/// основы и значения свойств (`door[facing=2,open=1,upper=0]`).
+fn block_keys() -> &'static Keys {
+    static KEYS: OnceLock<Keys> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let mut named: HashMap<BlockId, String> = BLOCK_NAMES
+            .iter()
+            .map(|&(block, name)| (block, constant_key(name)))
+            .collect();
+        // Формы строительных материалов без констант: ключ целого блока с формой
+        // (`granite_slab`, `granite_post`, `granite_stairs`).
+        for forms in &BUILDING_FORMS {
+            let full = named[&forms.full].clone();
+            for (block, form) in [(forms.slab, "slab"), (forms.post, "post"), (forms.stairs, "stairs")] {
+                named.entry(block).or_insert_with(|| format!("{full}_{form}"));
+            }
+        }
+        let key = |block: BlockId| -> String {
+            if let Some(name) = named.get(&block) {
+                return name.clone();
+            }
+            let family = block
+                .family()
+                .unwrap_or_else(|| panic!("у блока {} нет ни константы, ни семейства", block.0));
+            let index = family
+                .index_of(block)
+                .expect("состояние входит в своё семейство");
+            let props: Vec<String> = family
+                .props
+                .iter()
+                .map(|&(prop, _)| {
+                    let value = family.digit(index, prop).unwrap_or_default();
+                    format!("{}={value}", format!("{prop:?}").to_ascii_lowercase())
+                })
+                .collect();
+            let base = named
+                .get(&family.base)
+                .unwrap_or_else(|| panic!("у основы семейства {} нет константы", family.base.0));
+            format!("{base}[{}]", props.join(","))
+        };
+        Keys::new(BlockId::all().map(key).collect())
+    })
 }
 
 /// Свойство состояния: чем различаются варианты одного блока (семейства).
@@ -1300,6 +1447,140 @@ pub const LAVA_LIQUID: LiquidDef = LiquidDef {
     infinite: false,
 };
 
+/// Строительный материал и его формы: полублок, брус и ступеньки (четыре стороны подряд —
+/// семейство по `Facing`, основа смотрит на север). Строки форм строит `with_building_forms`
+/// из строки целого блока: те же текстуры, звук и инструмент.
+pub struct BuildingForms {
+    pub full: BlockId,
+    pub slab: BlockId,
+    pub post: BlockId,
+    pub stairs: BlockId,
+    /// Названия полублока, бруса и ступенек.
+    pub names: [&'static str; 3],
+    family: &'static BlockFamily,
+}
+
+/// Первый ID форм строительных материалов (= число строк `BASE_BLOCKS`): новые полублоки,
+/// затем брусья, затем ступеньки.
+pub const FIRST_FORM: u16 = 202;
+/// Полублоков, добавленных вместе с формами (у камня, булыжника, досок, песчаника и
+/// кирпича они были раньше).
+pub const NEW_SLABS: usize = 7;
+pub const BUILDING_MATERIALS: usize = 12;
+const FIRST_POST: u16 = FIRST_FORM + NEW_SLABS as u16;
+const FIRST_STAIRS: u16 = FIRST_POST + BUILDING_MATERIALS as u16;
+const BLOCK_COUNT: usize = FIRST_STAIRS as usize + 4 * BUILDING_MATERIALS;
+/// Полутолщина строительного бруса в 1/16: брус 8/16, как тонкий ствол.
+const BUILDING_POST_RADIUS: u8 = 4;
+
+macro_rules! building_forms {
+    ($($index:literal: $full:ident, $slab:expr, $names:expr;)*) => {
+        /// Строительные материалы и их формы. ID форм идут после `BASE_BLOCKS` и могут
+        /// сдвигаться: на диск идут ключи (`block_keys`).
+        pub const BUILDING_FORMS: [BuildingForms; BUILDING_MATERIALS] = [$(BuildingForms {
+            full: BlockId::$full,
+            slab: $slab,
+            post: BlockId(FIRST_POST + $index),
+            stairs: BlockId(FIRST_STAIRS + 4 * $index),
+            names: $names,
+            family: &BlockFamily {
+                base: BlockId(FIRST_STAIRS + 4 * $index),
+                props: &[(Prop::Facing, 4)],
+                states: &[
+                    BlockId(FIRST_STAIRS + 4 * $index),
+                    BlockId(FIRST_STAIRS + 4 * $index + 1),
+                    BlockId(FIRST_STAIRS + 4 * $index + 2),
+                    BlockId(FIRST_STAIRS + 4 * $index + 3),
+                ],
+            },
+        }),*];
+    };
+}
+
+building_forms! {
+    0: STONE, BlockId::STONE_SLAB,
+        ["Полублок камня", "Брус из камня", "Ступеньки из камня"];
+    1: COBBLESTONE, BlockId::COBBLESTONE_SLAB,
+        ["Полублок булыжника", "Брус из булыжника", "Ступеньки из булыжника"];
+    2: MOSSY_COBBLESTONE, BlockId(FIRST_FORM),
+        ["Полублок замшелого булыжника", "Брус из замшелого булыжника",
+         "Ступеньки из замшелого булыжника"];
+    3: PLANKS, BlockId::PLANKS_SLAB,
+        ["Полублок досок", "Брус из досок", "Ступеньки из досок"];
+    4: SANDSTONE, BlockId::SANDSTONE_SLAB,
+        ["Полублок песчаника", "Брус из песчаника", "Ступеньки из песчаника"];
+    5: GRANITE, BlockId(FIRST_FORM + 1),
+        ["Полублок гранита", "Брус из гранита", "Ступеньки из гранита"];
+    6: DIORITE, BlockId(FIRST_FORM + 2),
+        ["Полублок диорита", "Брус из диорита", "Ступеньки из диорита"];
+    7: ANDESITE, BlockId(FIRST_FORM + 3),
+        ["Полублок андезита", "Брус из андезита", "Ступеньки из андезита"];
+    8: DEEPSLATE, BlockId(FIRST_FORM + 4),
+        ["Полублок глубинного сланца", "Брус из глубинного сланца",
+         "Ступеньки из глубинного сланца"];
+    9: BASALT, BlockId(FIRST_FORM + 5),
+        ["Полублок базальта", "Брус из базальта", "Ступеньки из базальта"];
+    10: TERRACOTTA, BlockId(FIRST_FORM + 6),
+        ["Полублок терракоты", "Брус из терракоты", "Ступеньки из терракоты"];
+    11: BRICKS, BlockId::BRICK_SLAB,
+        ["Полублок кирпича", "Брус из кирпича", "Ступеньки из кирпича"];
+}
+
+/// Все блоки: `BASE_BLOCKS` и за ними формы строительных материалов. Пропущенный или
+/// занятый дважды ID — ошибка компиляции.
+const fn with_building_forms() -> [BlockDef; BLOCK_COUNT] {
+    const fn place(
+        all: &mut [BlockDef; BLOCK_COUNT],
+        filled: &mut [bool; BLOCK_COUNT],
+        id: BlockId,
+        def: BlockDef,
+    ) {
+        let index = id.0 as usize;
+        assert!(!filled[index], "ID формы строительного материала занят дважды");
+        all[index] = def;
+        filled[index] = true;
+    }
+
+    let base = BASE_BLOCKS;
+    let mut all = [BlockDef::base(""); BLOCK_COUNT];
+    let mut filled = [false; BLOCK_COUNT];
+    let mut index = 0;
+    while index < base.len() {
+        all[index] = base[index];
+        filled[index] = true;
+        index += 1;
+    }
+    let mut row = 0;
+    while row < BUILDING_MATERIALS {
+        let forms = &BUILDING_FORMS[row];
+        let full = base[forms.full.0 as usize];
+        if forms.slab.0 >= FIRST_FORM {
+            place(&mut all, &mut filled, forms.slab, full.form(forms.names[0], BlockShape::Slab));
+        }
+        let post = BlockShape::Post {
+            radius: BUILDING_POST_RADIUS,
+        };
+        place(&mut all, &mut filled, forms.post, full.form(forms.names[1], post));
+        let facings = [Facing::North, Facing::South, Facing::West, Facing::East];
+        let mut side = 0;
+        while side < facings.len() {
+            let stairs = BlockShape::Stairs {
+                facing: facings[side],
+            };
+            let def = full.form(forms.names[2], stairs).family(forms.family);
+            place(&mut all, &mut filled, BlockId(forms.stairs.0 + side as u16), def);
+            side += 1;
+        }
+        row += 1;
+    }
+    let mut index = 0;
+    while index < BLOCK_COUNT {
+        assert!(filled[index], "ID формы строительного материала пропущен");
+        index += 1;
+    }
+    all
+}
+
 /// Листва: сгенерированная (старый ID) и поставленная игроком (`Persistent`, добавлена позже).
 macro_rules! leaves_families {
     ($($family:ident: $natural:ident = $placed:literal),* $(,)?) => {$(
@@ -1319,10 +1600,16 @@ leaves_families!(
     DARK_OAK_LEAVES_FAMILY: DARK_OAK_LEAVES = 185,
     JUNGLE_LEAVES_FAMILY: JUNGLE_LEAVES = 186,
     PALM_LEAVES_FAMILY: PALM_LEAVES = 187,
-    RED_LEAVES_FAMILY: RED_LEAVES = 191,
-    ORANGE_LEAVES_FAMILY: ORANGE_LEAVES = 192,
-    YELLOW_LEAVES_FAMILY: YELLOW_LEAVES = 193,
+    RED_LEAVES_FAMILY: RED_LEAVES = 199,
+    ORANGE_LEAVES_FAMILY: ORANGE_LEAVES = 200,
+    YELLOW_LEAVES_FAMILY: YELLOW_LEAVES = 201,
 );
+
+const BERRY_BUSH_FAMILY: BlockFamily = BlockFamily {
+    base: BlockId::BERRY_BUSH,
+    props: &[(Prop::Stage, 2)],
+    states: &[BlockId::BERRY_BUSH, BlockId::BERRY_BUSH_RIPE],
+};
 
 const FARMLAND_FAMILY: BlockFamily = BlockFamily {
     base: BlockId::FARMLAND,
@@ -1427,6 +1714,7 @@ const MINE_WOOD: Mining = axe(2.0);
 const MINE_BRANCH: Mining = axe(0.8);
 const MINE_TERRACOTTA: Mining = pickaxe(1.25, ToolTier::Wood);
 const MINE_LEAVES: Mining = by_hand(0.2);
+const MINE_BRICK: Mining = pickaxe(2.0, ToolTier::Wood);
 
 /// Что выпадает из сломанного блока (в выживании и подходящим инструментом).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1467,6 +1755,7 @@ impl Contact {
 }
 
 /// Описание типа блока.
+#[derive(Clone, Copy)]
 pub struct BlockDef {
     pub shape: BlockShape,
     pub name: &'static str,
@@ -1658,6 +1947,21 @@ impl BlockDef {
         def
     }
 
+    /// Форма строительного материала из его целого блока: свет проходит, роняет себя;
+    /// полублок и брус добываются вдвое быстрее целого блока, ступеньки — как он.
+    const fn form(mut self, name: &'static str, shape: BlockShape) -> Self {
+        self.name = name;
+        self.shape = shape;
+        self.opaque = false;
+        self.light_filter = 0;
+        self.loot = [Loot::Itself, Loot::Nothing];
+        self.family = None;
+        if let (Some(mining), false) = (self.mining, matches!(shape, BlockShape::Stairs { .. })) {
+            self.mining = Some(mining.half());
+        }
+        self
+    }
+
     /// Половина кровати: низкая, свет пропускает. Торец с подушкой — у изголовья, торец
     /// с краем одеяла — у изножья; грань между половинами не видна.
     const fn bed(head: bool, facing: Facing) -> Self {
@@ -1785,6 +2089,43 @@ impl BlockDef {
                 one_in: 20,
             })
             .family(&OAK_LEAVES_FAMILY)
+    }
+
+    /// Черничный куст: как листва (твёрдый, с просветами, качается), роняет сам себя;
+    /// спелый — ещё и ягоды.
+    const fn berry_bush(ripe: bool) -> Self {
+        let (name, texture) = if ripe {
+            ("Черничный куст с ягодами", TextureId::BerryBushRipe)
+        } else {
+            ("Черничный куст", TextureId::BerryBush)
+        };
+        let def = Self::foliage(name, texture).family(&BERRY_BUSH_FAMILY);
+        if ripe {
+            def.drops_two(Loot::Itself, Loot::items(ItemId::BLUEBERRIES, 1, 2))
+        } else {
+            def.drops(Loot::Itself)
+        }
+    }
+
+    /// Светящаяся метка: комочек на полу светит слабее факела, ломается сразу.
+    const fn glow_mark() -> Self {
+        let mut def = Self::ground_parts("Светящаяся метка", TextureId::GlowMark, &GLOW_MARK_PARTS)
+            .sound(Material::Stone);
+        def.light_emission = GLOW_MARK_LIGHT;
+        def
+    }
+
+    /// Лужа: слой воды 1/16 на земле — рисуется с водой, сквозь неё ходят, установка блока
+    /// её вытесняет; не жидкость (не течёт).
+    const fn puddle() -> Self {
+        let mut def = Self::base("Лужа")
+            .replaceable()
+            .of(Material::Earth, INSTANT)
+            .drops(Loot::Nothing);
+        def.shape = BlockShape::Layer { height: 1 };
+        def.layer = RenderLayer::Translucent;
+        def.textures = Some([TextureId::Water; 6]);
+        def
     }
 
     /// Растение-«крестик»: не мешает ходить и не задерживает свет, ломается сразу.
@@ -1987,7 +2328,10 @@ impl BlockDef {
 }
 
 /// Таблица блоков; индекс совпадает с `BlockId`.
-static BLOCKS: [BlockDef; 194] = [
+/// Блоки, записанные строками; за ними — формы строительных материалов (`BUILDING_FORMS`).
+/// Читается только при компиляции (`with_building_forms`), в памяти — одна таблица `BLOCKS`.
+#[allow(clippy::large_const_arrays)]
+const BASE_BLOCKS: [BlockDef; FIRST_FORM as usize] = [
     BlockDef::invisible("Воздух").replaceable(),
     BlockDef::uniform("Камень", TextureId::Stone)
         .of(Material::Stone, MINE_STONE)
@@ -2009,7 +2353,8 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::oak_leaves(),
     BlockDef::uniform("Гравий", TextureId::Gravel)
         .of(Material::Earth, MINE_GRAVEL)
-        .falls(),
+        .falls()
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Снег", TextureId::Snow).of(Material::Snow, MINE_SNOW),
     BlockDef::water(0, false),
     BlockDef::uniform("Бедрок", TextureId::Bedrock)
@@ -2048,7 +2393,9 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::plant("Одуванчик", TextureId::YellowFlower),
     BlockDef::plant("Мак", TextureId::RedFlower),
     BlockDef::lava(0, false),
-    BlockDef::uniform("Булыжник", TextureId::Cobblestone).of(Material::Stone, MINE_COBBLESTONE),
+    BlockDef::uniform("Булыжник", TextureId::Cobblestone)
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::uniform("Доски", TextureId::Planks).of(Material::Wood, MINE_WOOD),
     BlockDef::column(
         "Верстак",
@@ -2101,7 +2448,8 @@ static BLOCKS: [BlockDef; 194] = [
         [TextureId::Gravel; 3],
         Material::Earth,
         MINE_GRAVEL,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок снега",
         [TextureId::Snow; 3],
@@ -2120,7 +2468,8 @@ static BLOCKS: [BlockDef; 194] = [
         [TextureId::Cobblestone; 3],
         Material::Stone,
         MINE_COBBLESTONE,
-    ),
+    )
+    .surface(1.0, ROAD_SPEED),
     BlockDef::slab(
         "Полублок досок",
         [TextureId::Planks; 3],
@@ -2139,7 +2488,10 @@ static BLOCKS: [BlockDef; 194] = [
     ),
     BlockDef::trunk("Ствол дуба", TextureId::LogSide, ItemId::OAK_LOG),
     BlockDef::trunk("Ствол берёзы", TextureId::BirchLogSide, ItemId::BIRCH_LOG),
-    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG),
+    BlockDef::trunk("Ствол ели", TextureId::SpruceLogSide, ItemId::SPRUCE_LOG).drops_two(
+        Loot::item(ItemId::SPRUCE_LOG),
+        Loot::Rare { item: ItemId::RESIN, one_in: RESIN_ONE_IN },
+    ),
     BlockDef::branch("Ветвь дуба", TextureId::LogSide),
     BlockDef::branch("Ветвь берёзы", TextureId::BirchLogSide),
     BlockDef::branch("Ветвь ели", TextureId::SpruceLogSide),
@@ -2148,7 +2500,9 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::uniform("Андезит", TextureId::Andesite).of(Material::Stone, MINE_STONE),
     BlockDef::uniform("Глубинный сланец", TextureId::Deepslate)
         .of(Material::Stone, pickaxe(3.0, ToolTier::Wood)),
-    BlockDef::uniform("Глина", TextureId::Clay).of(Material::Earth, shovel(0.6)),
+    BlockDef::uniform("Глина", TextureId::Clay)
+        .of(Material::Earth, shovel(0.6))
+        .drops(Loot::items(ItemId::CLAY_BALL, 4, 4)),
     BlockDef::uniform("Терракота", TextureId::Terracotta).of(Material::Stone, MINE_TERRACOTTA),
     BlockDef::uniform("Белая терракота", TextureId::WhiteTerracotta)
         .of(Material::Stone, MINE_TERRACOTTA),
@@ -2218,7 +2572,8 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::branch("Ветвь тропического дерева", TextureId::JungleLogSide),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
     BlockDef::uniform("Замшелый булыжник", TextureId::MossyCobblestone)
-        .of(Material::Stone, MINE_COBBLESTONE),
+        .of(Material::Stone, MINE_COBBLESTONE)
+        .surface(1.0, ROAD_SPEED),
     BlockDef::grass_plant("Папоротник", TextureId::Fern),
     BlockDef::plant("Сухой куст", TextureId::DeadBush)
         .replaceable()
@@ -2362,6 +2717,28 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::foliage("Листва тропического дерева", TextureId::JungleLeaves)
         .family(&JUNGLE_LEAVES_FAMILY),
     BlockDef::foliage("Листья пальмы", TextureId::PalmLeaves).family(&PALM_LEAVES_FAMILY),
+    BlockDef::uniform("Кирпичи", TextureId::Bricks).of(Material::Stone, MINE_BRICK),
+    BlockDef::slab(
+        "Полублок кирпича",
+        [TextureId::Bricks; 3],
+        Material::Stone,
+        MINE_BRICK,
+    ),
+    BlockDef::column(
+        "Костяной блок",
+        TextureId::BoneBlockTop,
+        TextureId::BoneBlockSide,
+        TextureId::BoneBlockTop,
+    )
+    .of(Material::Stone, MINE_BRICK),
+    BlockDef::berry_bush(false),
+    BlockDef::berry_bush(true),
+    BlockDef::column("Тропа", TextureId::PathTop, TextureId::Dirt, TextureId::Dirt)
+        .of(Material::Earth, MINE_DIRT)
+        .drops(Loot::item(ItemId::DIRT))
+        .surface(1.0, ROAD_SPEED),
+    BlockDef::puddle(),
+    BlockDef::glow_mark(),
     BlockDef::foliage("Красная листва", TextureId::RedLeaves).family(&RED_LEAVES_FAMILY),
     BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
     BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
@@ -2369,6 +2746,8 @@ static BLOCKS: [BlockDef; 194] = [
     BlockDef::foliage("Оранжевая листва", TextureId::OrangeLeaves).family(&ORANGE_LEAVES_FAMILY),
     BlockDef::foliage("Жёлтая листва", TextureId::YellowLeaves).family(&YELLOW_LEAVES_FAMILY),
 ];
+
+static BLOCKS: [BlockDef; BLOCK_COUNT] = with_building_forms();
 
 /// Фонарь на полу: корпус и крышка.
 const LANTERN_PARTS: [Cuboid; 2] = [part([5, 0, 5], [11, 7, 11]), part([6, 7, 6], [10, 9, 10])];
@@ -2388,6 +2767,9 @@ const fn part(min: [u8; 3], max: [u8; 3]) -> Cuboid {
 }
 
 /// Три плоских камешка разного размера.
+/// Светящаяся метка — комочек посреди клетки; светит так.
+const GLOW_MARK_PARTS: [Cuboid; 1] = [part([6, 0, 6], [10, 3, 10])];
+const GLOW_MARK_LIGHT: u8 = 10;
 const PEBBLE_PARTS: [Cuboid; 3] = [
     part([3, 0, 4], [7, 2, 8]),
     part([9, 0, 9], [12, 1, 13]),
@@ -2406,6 +2788,11 @@ const CLOVER_PARTS: [Cuboid; 1] = [part([0, 0, 0], [16, 1, 16])];
 
 /// Сцепление льда: разгон и торможение в 8 раз слабее — игрок скользит.
 const ICE_FRICTION: f32 = 0.125;
+/// Ствол сгенерированной ели роняет смолу с шансом 1 из стольких (поставленное игроком
+/// бревно — нет: смолу не добыть по кругу).
+const RESIN_ONE_IN: u8 = 4;
+/// Дорога (гравий, булыжник и их полублоки): ходьба и бег по ней быстрее.
+pub const ROAD_SPEED: f32 = 1.3;
 
 /// Полутолщина тонкого ствола и ветви в 1/16 блока: ствол 8/16, ветвь 4/16.
 const TRUNK_RADIUS: u8 = 4;
@@ -2491,6 +2878,7 @@ mod tests {
                     assert_eq!(block, BlockId::snow_layer(height / 2))
                 }
                 BlockShape::Campfire { lit } => assert_eq!(block.get(), Some(Lit(lit))),
+                BlockShape::Stairs { facing } => assert_eq!(block.get(), Some(facing)),
                 _ => {}
             }
         }
@@ -2504,6 +2892,38 @@ mod tests {
         assert_eq!(BlockId::FURNACE_LIT.base(), BlockId::FURNACE);
         assert_eq!(BlockId::STONE.with(Open(true)), BlockId::STONE);
         assert_eq!(BlockId::SNOW_LAYER.with(Layers(0)), BlockId::SNOW_LAYER);
+    }
+
+    #[test]
+    fn building_materials_have_all_forms() {
+        for forms in &BUILDING_FORMS {
+            let full = forms.full.def();
+            assert_eq!(full.shape, BlockShape::Cube, "{}", full.name);
+            assert_eq!(forms.slab.slab_full(), Some(forms.full), "{}", full.name);
+            assert_eq!(forms.slab.def().shape, BlockShape::Slab);
+            assert!(matches!(forms.post.def().shape, BlockShape::Post { .. }));
+            for block in [forms.full, forms.slab, forms.post, forms.stairs.with(Facing::West)] {
+                assert_eq!(block.building_forms().map(|f| f.full), Some(forms.full));
+                let def = block.def();
+                assert_eq!(def.textures, full.textures, "{}", def.name);
+                assert_eq!(def.material, full.material, "{}", def.name);
+                assert_eq!(
+                    def.mining.and_then(|m| m.tool),
+                    full.mining.and_then(|m| m.tool),
+                    "{}",
+                    def.name
+                );
+            }
+            // Ступеньки ставятся ступенью от игрока.
+            let forward = glam::Vec3::new(1.0, 0.0, 0.2);
+            let east = forms.stairs.placed_variant(glam::IVec3::Y, forward);
+            assert_eq!(east.def().shape, BlockShape::Stairs { facing: Facing::East });
+            assert_eq!(east.base(), forms.stairs);
+        }
+        // Старые полублоки сохранили ID.
+        assert_eq!(BlockId::STONE.building_forms().unwrap().slab, BlockId::STONE_SLAB);
+        assert_eq!(BlockId::GRASS_SLAB.slab_full(), Some(BlockId::GRASS));
+        assert_eq!(BlockId::DIRT.building_forms().map(|f| f.full), None);
     }
 
     /// Вытесняемое установкой не мешает ходить, а обжигающее касанием — не твёрдое

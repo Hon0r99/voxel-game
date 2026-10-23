@@ -220,6 +220,11 @@ impl World {
             .collect()
     }
 
+    /// Чанк отличается от процедурной основы (его меняли игроки или симуляция).
+    pub fn is_modified(&self, pos: ChunkPos) -> bool {
+        self.modified.contains(&pos)
+    }
+
     /// Столбцы, в которых есть изменённые чанки.
     pub fn modified_columns(&self) -> HashSet<IVec2> {
         self.modified.iter().map(|pos| pos.column()).collect()
