@@ -8,7 +8,7 @@ use super::{
 };
 use crate::world::{
     WORLD_MIN_Y,
-    block::{BlockId, BlockShape},
+    block::{BlockId, BlockShape, Facing},
     chunk::CHUNK_SIZE,
     noise::{SplitMix64, derive_seed, hash2},
 };
@@ -35,6 +35,47 @@ pub struct TreeBox {
     pub trunk: (IVec3, IVec3),
     pub wood: BlockId,
     pub crown: Option<(IVec3, IVec3, BlockId)>,
+}
+
+/// Доля листьев кроны, с которых свисает лиана.
+const VINE_SHARE: u64 = 9;
+/// Самая длинная лиана.
+const MAX_VINE: u64 = 8;
+
+/// Лианы с края кроны: с части листьев в свободную соседнюю клетку сбоку свисает плеть
+/// до земли или до `MAX_VINE` блоков. Лиана — в одной вертикали, решает только её столбец;
+/// лиана не дальше `MAX_REACH` от ствола — соседние столбцы видят то же дерево.
+fn hang_vines(column: &mut ColumnBuilder, tree: &Tree, blueprint: &Blueprint) {
+    const SIDES: [(IVec3, Facing); 4] = [
+        (IVec3::X, Facing::East),
+        (IVec3::NEG_X, Facing::West),
+        (IVec3::Z, Facing::South),
+        (IVec3::NEG_Z, Facing::North),
+    ];
+    for &(leaf, leaves) in &blueprint.leaves {
+        let hash = hash2(tree.seed ^ leaf.y as u64, leaf.x, leaf.z);
+        if hash % 100 >= VINE_SHARE {
+            continue;
+        }
+        let (side, facing) = SIDES[(hash >> 8) as usize % 4];
+        let start = leaf + side;
+        let offset = start - tree.base;
+        if offset.x.abs() > MAX_REACH || offset.z.abs() > MAX_REACH {
+            continue;
+        }
+        // Лист в этом столбце должен стоять на месте; в соседнем — по чертежу.
+        if column.get(leaf).is_some_and(|block| block != leaves) {
+            continue;
+        }
+        let length = 2 + (hash >> 16) % (MAX_VINE - 1);
+        for i in 0..length as i32 {
+            let cell = start - IVec3::Y * i;
+            if column.get(cell) != Some(BlockId::AIR) {
+                break;
+            }
+            column.set(cell, BlockId::vine(facing));
+        }
+    }
 }
 
 /// Ком (листвы или камня) с неровным краем: эллипсоид с радиусами `rx`, `ry`.
@@ -575,6 +616,21 @@ impl TerrainGenerator {
     pub(super) fn place_ground_cover(&self, column: &mut ColumnBuilder, infos: &[ColumnInfo]) {
         let salt = derive_seed(self.seed, 77);
         for (index, info) in infos.iter().enumerate() {
+            // Кувшинки на мелкой воде болота.
+            if info.biome == Biome::Swamp && info.height < info.water {
+                let x = column.origin.x + (index % CHUNK_SIZE) as i32;
+                let z = column.origin.z + (index / CHUNK_SIZE) as i32;
+                let above = IVec3::new(x, info.water + 1, z);
+                let roll = hash2(salt ^ 5, x, z) % 100;
+                if !info.frozen
+                    && info.water - info.height <= 3
+                    && roll < 14
+                    && column.get(above) == Some(BlockId::AIR)
+                {
+                    column.set(above, BlockId::LILY_PAD);
+                }
+                continue;
+            }
             // Доля трав, доля цветов, какая «трава» растёт в биоме и доля низкой травы на
             // оставшейся траве.
             let (grass, flowers, herb, short) = match info.biome {
@@ -584,8 +640,8 @@ impl TerrainGenerator {
                 Biome::DarkForest => (0.1, 0.0, BlockId::FERN, 0.45),
                 Biome::AutumnForest => (0.1, 0.02, BlockId::TALL_GRASS, 0.5),
                 Biome::Jungle => (0.4, 0.0, BlockId::FERN, 0.5),
-                Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS, 0.6),
-                Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS, 0.6),
+                Biome::Swamp => (0.3, 0.01, BlockId::TALL_GRASS, 0.6),
+                Biome::Savanna => (0.45, 0.015, BlockId::TALL_GRASS, 0.6),
                 Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN, 0.45),
                 Biome::OldGrowthTaiga => (0.22, 0.0, BlockId::FERN, 0.4),
                 Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS, 0.65),
@@ -615,11 +671,7 @@ impl TerrainGenerator {
             let hash = hash2(salt, x, z);
             let roll = (hash & 0xffff) as f32 / 65535.0;
             let plant = if roll < flowers {
-                if hash & 0x10000 == 0 {
-                    BlockId::YELLOW_FLOWER
-                } else {
-                    BlockId::RED_FLOWER
-                }
+                self.flower(info.biome, x, z)
             } else if roll < flowers + grass {
                 // В джунглях и тёмном лесу папоротник вперемешку с травой.
                 if herb == BlockId::FERN && hash & 0x20000 == 0 {
@@ -777,6 +829,7 @@ impl TerrainGenerator {
         // Сначала мелкий декор (кусты, валуны, поваленные стволы), потом деревья: древесина
         // деревьев ставится последней и перекрывает декор.
         let mut blueprints = Vec::new();
+        let mut vines = Vec::new();
         for cell_z in min.z.div_euclid(DECOR_CELL)..=max.z.div_euclid(DECOR_CELL) {
             for cell_x in min.x.div_euclid(DECOR_CELL)..=max.x.div_euclid(DECOR_CELL) {
                 if let Some(decor) = self.decor_in_cell(cell_x, cell_z) {
@@ -787,6 +840,9 @@ impl TerrainGenerator {
         for cell_z in min.z.div_euclid(TREE_CELL)..=max.z.div_euclid(TREE_CELL) {
             for cell_x in min.x.div_euclid(TREE_CELL)..=max.x.div_euclid(TREE_CELL) {
                 if let Some(tree) = self.tree_in_cell(cell_x, cell_z) {
+                    if tree.vines {
+                        vines.push((tree, blueprints.len()));
+                    }
                     blueprints.push(tree.grow());
                 }
             }
@@ -813,6 +869,37 @@ impl TerrainGenerator {
                 column.set(pos, wood);
             }
         }
+        for (tree, index) in vines {
+            hang_vines(column, &tree, &blueprints[index]);
+        }
+    }
+
+    /// Цветок в `(x, z)`: у каждого биома свой набор, вид меняется пятнами — куртинами.
+    fn flower(&self, biome: Biome, x: i32, z: i32) -> BlockId {
+        use BlockId as B;
+        let palette: &[BlockId] = match biome {
+            Biome::Plains => &[B::YELLOW_FLOWER, B::RED_FLOWER, B::DAISY, B::CORNFLOWER],
+            Biome::FlowerMeadow => &[
+                B::YELLOW_FLOWER,
+                B::RED_FLOWER,
+                B::DAISY,
+                B::CORNFLOWER,
+                B::BELLFLOWER,
+                B::TULIP,
+            ],
+            Biome::Forest | Biome::BirchForest => {
+                &[B::YELLOW_FLOWER, B::RED_FLOWER, B::BELLFLOWER, B::DAISY]
+            }
+            Biome::AlpineMeadow => &[B::CORNFLOWER, B::BELLFLOWER, B::DAISY, B::YELLOW_FLOWER],
+            Biome::Savanna => &[B::TULIP, B::YELLOW_FLOWER],
+            Biome::Swamp => &[B::BELLFLOWER, B::CORNFLOWER],
+            _ => &[B::YELLOW_FLOWER, B::RED_FLOWER],
+        };
+        let patch = self
+            .details
+            .noise2(x as f32 / 11.0 + 500.0, z as f32 / 11.0 - 200.0);
+        let index = ((patch + 1.0) * palette.len() as f32) as usize % palette.len();
+        palette[index]
     }
 
     /// Декор в клетке своей сетки: куст, валун или поваленный ствол — по биому.
@@ -827,6 +914,9 @@ impl TerrainGenerator {
         }
         // Доли куста, валуна и ствола; листва куста и древесина ствола — по биому.
         let biome = self.info_from(x, z, relief, 0.0).biome;
+        if biome == Biome::Volcanic {
+            return self.volcanic_decor(IVec3::new(x, 0, z), relief, hash, roll);
+        }
         let (bush, boulder, log, leaves, wood) = match biome {
             Biome::Forest => (0.15, 0.04, 0.08, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
             Biome::BirchForest => (
@@ -880,7 +970,18 @@ impl TerrainGenerator {
             Biome::AlpineMeadow | Biome::Crags | Biome::StonyShore => {
                 (0.0, 0.15, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
             }
+            Biome::StonyPeaks | Biome::SnowySlopes | Biome::FrozenPeaks => {
+                (0.0, 0.1, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
             Biome::SnowyPlains => (0.0, 0.05, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            // Плавник на пляже, валуны на дне океана, в пустыне и бесплодных землях.
+            Biome::Beach => (0.0, 0.03, 0.12, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK),
+            Biome::Ocean | Biome::DeepOcean => {
+                (0.0, 0.08, 0.0, BlockId::OAK_LEAVES, BlockId::OAK_TRUNK)
+            }
+            Biome::Desert | Biome::Badlands => {
+                (0.0, 0.06, 0.04, BlockId::OAK_LEAVES, BlockId::ACACIA_TRUNK)
+            }
             _ => return None,
         };
         if roll >= bush + boulder + log {
@@ -889,9 +990,17 @@ impl TerrainGenerator {
         let info = self.column_info_with(x, z, relief);
         let rocky = matches!(
             info.surface,
-            Surface::Rock | Surface::Gravel | Surface::Snow
+            Surface::Rock
+                | Surface::Gravel
+                | Surface::Snow
+                | Surface::Sand
+                | Surface::Desert
+                | Surface::RedSand
         );
-        if !(info.surface.is_soil() || rocky) || info.height < info.water {
+        let seabed = matches!(biome, Biome::Ocean | Biome::DeepOcean);
+        if !(info.surface.is_soil() || rocky || seabed)
+            || (info.height < info.water && !seabed)
+        {
             return None;
         }
         let ground = IVec3::new(x, info.height, z);
@@ -923,7 +1032,14 @@ impl TerrainGenerator {
                     | Biome::Forest
                     | Biome::AutumnForest
             );
-            let block = match rng.next() % 3 {
+            let pick = rng.next() % 3;
+            let block = match pick {
+                // На ледяных пиках — глыбы плотного льда, в пустыне — песчаник, в
+                // бесплодных землях — терракота.
+                _ if biome == Biome::FrozenPeaks => BlockId::PACKED_ICE,
+                _ if biome == Biome::Desert => BlockId::SANDSTONE,
+                0 if biome == Biome::Badlands => BlockId::RED_TERRACOTTA,
+                _ if biome == Biome::Badlands => BlockId::TERRACOTTA,
                 0 if mossy => BlockId::MOSSY_COBBLESTONE,
                 0 => BlockId::COBBLESTONE,
                 1 => BlockId::ANDESITE,
@@ -938,9 +1054,26 @@ impl TerrainGenerator {
                 block,
                 hash,
             );
+        } else if matches!(biome, Biome::Desert | Biome::Badlands) {
+            // Сухое дерево: голый ствол акации и пара сучьев.
+            const SIDES: [IVec3; 4] = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
+            let tall = 3 + (rng.next() % 3) as i32;
+            for dy in 1..=tall {
+                blueprint.wood.push((ground + IVec3::Y * dy, wood));
+            }
+            let top = ground + IVec3::Y * tall;
+            let (low, high) = (
+                SIDES[(rng.next() % 4) as usize],
+                SIDES[(rng.next() % 4) as usize],
+            );
+            for pos in [top - IVec3::Y + low, top + high, top + high + IVec3::Y] {
+                blueprint.wood.push((pos, BlockId::ACACIA_BRANCH));
+            }
         } else {
-            // Поваленный ствол вдоль X или Z — пока земля под ним на одной высоте.
-            if !info.surface.is_soil() {
+            // Поваленный ствол вдоль X или Z — пока земля под ним на одной высоте; на пляже —
+            // плавник на песке.
+            let driftwood = biome == Biome::Beach && info.surface == Surface::Sand;
+            if !info.surface.is_soil() && !driftwood {
                 return None;
             }
             let step = if hash & (1 << 40) == 0 {
@@ -961,6 +1094,61 @@ impl TerrainGenerator {
             }
         }
         Some(blueprint)
+    }
+
+    /// Декор вулканического нагорья: пучок базальтовых столбов или глыба обсидиана с
+    /// базальтом. Не на лаве и не под водой.
+    fn volcanic_decor(
+        &self,
+        at: IVec3,
+        relief: super::terrain::Relief,
+        hash: u64,
+        roll: f32,
+    ) -> Option<Blueprint> {
+        if roll >= 0.45 {
+            return None;
+        }
+        let info = self.column_info_with(at.x, at.z, relief);
+        if info.height < info.water {
+            return None;
+        }
+        let ground = IVec3::new(at.x, info.height, at.z);
+        let mut rng = SplitMix64(hash);
+        let mut blueprint = Blueprint::default();
+        if roll < 0.35 {
+            // Столбы разной высоты вплотную друг к другу, каждый — от своей земли.
+            let count = 3 + rng.next() % 5;
+            for _ in 0..count {
+                let dx = (rng.next() % 5) as i32 - 2;
+                let dz = (rng.next() % 5) as i32 - 2;
+                let (height, _, water) = self.terrain(at.x + dx, at.z + dz);
+                if height < water {
+                    continue;
+                }
+                let tall = 2 + (rng.next() % 6) as i32;
+                for dy in 1..=tall {
+                    blueprint
+                        .wood
+                        .push((IVec3::new(at.x + dx, height + dy, at.z + dz), BlockId::BASALT));
+                }
+            }
+        } else {
+            let radius = 1.0 + (rng.next() % 100) as f32 / 160.0;
+            push_blob(
+                &mut blueprint.wood,
+                ground,
+                radius,
+                radius,
+                BlockId::OBSIDIAN,
+                hash,
+            );
+            for (_, block) in blueprint.wood.iter_mut() {
+                if rng.next().is_multiple_of(3) {
+                    *block = BlockId::BASALT;
+                }
+            }
+        }
+        (!blueprint.wood.is_empty()).then_some(blueprint)
     }
 
     /// Деревья с основанием в прямоугольнике `[min, max)` (блоки x, z) — упрощённо, для
@@ -1055,6 +1243,8 @@ impl TerrainGenerator {
             base: IVec3::new(x, info.height + 1, z),
             kind,
             seed: hash,
+            vines: matches!(kind, TreeKind::Jungle | TreeKind::GiantJungle)
+                || info.biome == Biome::Swamp,
         })
     }
 
@@ -1110,7 +1300,7 @@ impl TerrainGenerator {
                     TreeKind::Jungle
                 },
             ),
-            Biome::Swamp => (0.08, oak),
+            Biome::Swamp => (0.14, oak),
             Biome::Savanna => (0.05, TreeKind::Acacia),
             Biome::Beach if info.temperature > 0.15 => (0.06, TreeKind::Palm),
             Biome::Taiga | Biome::SnowyTaiga => (0.7, TreeKind::Spruce),
@@ -1234,6 +1424,44 @@ mod tests {
         let block = chunk.get_local(local);
         // Там листва этого дерева — или древесина соседнего, она ставится поверх.
         assert!(block == leaves || block.def().wood, "{block:?}");
+    }
+
+    /// Декор берегов, океана и пустынь: плавник на пляже, валуны на дне, сухие деревья и
+    /// песчаниковые валуны в пустыне, терракотовые — в бесплодных землях.
+    #[test]
+    fn shores_seas_and_deserts_get_decor() {
+        let generator = TerrainGenerator::new(42);
+        let mut found: Vec<(Biome, BlockId)> = Vec::new();
+        for cell_z in -300..300 {
+            for cell_x in -300..300 {
+                let hash = hash2(derive_seed(generator.seed, 404), cell_x, cell_z);
+                let x = cell_x * DECOR_CELL + (hash % DECOR_CELL as u64) as i32;
+                let z = cell_z * DECOR_CELL + ((hash >> 8) % DECOR_CELL as u64) as i32;
+                let biome = generator.biome_at(x, z);
+                if !matches!(
+                    biome,
+                    Biome::Beach | Biome::Ocean | Biome::Desert | Biome::Badlands
+                ) {
+                    continue;
+                }
+                if let Some(decor) = generator.decor_in_cell(cell_x, cell_z) {
+                    for (_, block) in decor.wood {
+                        if !found.contains(&(biome, block)) {
+                            found.push((biome, block));
+                        }
+                    }
+                }
+            }
+        }
+        for wanted in [
+            (Biome::Beach, BlockId::OAK_TRUNK),
+            (Biome::Ocean, BlockId::STONE),
+            (Biome::Desert, BlockId::SANDSTONE),
+            (Biome::Desert, BlockId::ACACIA_TRUNK),
+            (Biome::Badlands, BlockId::TERRACOTTA),
+        ] {
+            assert!(found.contains(&wanted), "{wanted:?}");
+        }
     }
 
     #[test]

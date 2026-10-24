@@ -288,11 +288,19 @@ pub enum TextureId {
     Calcite,
     AmethystBlock,
     AmethystCluster,
+    // Убранство пещер и болот, цветы.
+    Icicle,
+    GlowMushroom,
+    LilyPad,
+    Cornflower,
+    Daisy,
+    Bellflower,
+    Tulip,
 }
 
 impl TextureId {
     /// Все текстуры в порядке слоёв.
-    pub const ALL: [TextureId; 205] = [
+    pub const ALL: [TextureId; 212] = [
         TextureId::GrassTop,
         TextureId::GrassSide,
         TextureId::Dirt,
@@ -498,6 +506,13 @@ impl TextureId {
         TextureId::Calcite,
         TextureId::AmethystBlock,
         TextureId::AmethystCluster,
+        TextureId::Icicle,
+        TextureId::GlowMushroom,
+        TextureId::LilyPad,
+        TextureId::Cornflower,
+        TextureId::Daisy,
+        TextureId::Bellflower,
+        TextureId::Tulip,
     ];
 
     pub const fn layer(self) -> u32 {
@@ -579,6 +594,13 @@ impl TextureId {
                 | WheatStage7
                 | Ladder
                 | DoorUpper
+                | Icicle
+                | GlowMushroom
+                | LilyPad
+                | Cornflower
+                | Daisy
+                | Bellflower
+                | Tulip
                 | BerryBush
                 | BerryBushRipe
                 | GlowMark
@@ -787,6 +809,16 @@ crate::registry::named_ids!(BlockId, BLOCK_NAMES {
     AMETHYST_BLOCK = 213,
     /// Друза аметиста — кристаллы в жеоде, слабо светятся.
     AMETHYST_CLUSTER = 214,
+    /// Сосулька под сводом ледяной пещеры.
+    ICICLE = 215,
+    /// Светящийся гриб сырых пещер.
+    GLOW_MUSHROOM = 216,
+    /// Кувшинка на воде болота.
+    LILY_PAD = 217,
+    CORNFLOWER = 218,
+    DAISY = 219,
+    BELLFLOWER = 220,
+    TULIP = 221,
 });
 
 impl BlockId {
@@ -1524,7 +1556,7 @@ pub struct BuildingForms {
 
 /// Первый ID форм строительных материалов (= число строк `BASE_BLOCKS`): новые полублоки,
 /// затем брусья, затем ступеньки.
-pub const FIRST_FORM: u16 = 215;
+pub const FIRST_FORM: u16 = 222;
 /// Полублоков, добавленных вместе с формами (у камня, булыжника, досок, песчаника и
 /// кирпича они были раньше).
 pub const NEW_SLABS: usize = 7;
@@ -2383,6 +2415,13 @@ impl BlockDef {
         def
     }
 
+    /// Светящийся гриб: «крестик» с мягким голубым светом.
+    const fn glow_mushroom() -> Self {
+        let mut def = Self::mushroom("Светящийся гриб", TextureId::GlowMushroom);
+        def.light_emission = 10;
+        def
+    }
+
     /// Факел: «крестик», который светится.
     const fn torch(name: &'static str) -> Self {
         let mut def = Self::plant(name, TextureId::Torch).sound(Material::Wood);
@@ -2871,6 +2910,15 @@ const BASE_BLOCKS: [BlockDef; FIRST_FORM as usize] = [
     BlockDef::uniform("Кальцит", TextureId::Calcite).of(Material::Stone, MINE_STONE),
     BlockDef::uniform("Аметист", TextureId::AmethystBlock).of(Material::Glass, MINE_STONE),
     BlockDef::amethyst_cluster(),
+    BlockDef::mushroom("Сосулька", TextureId::Icicle)
+        .of(Material::Glass, by_hand(0.1))
+        .drops(Loot::Nothing),
+    BlockDef::glow_mushroom(),
+    BlockDef::ground_parts("Кувшинка", TextureId::LilyPad, &CLOVER_PARTS),
+    BlockDef::plant("Василёк", TextureId::Cornflower),
+    BlockDef::plant("Ромашка", TextureId::Daisy),
+    BlockDef::plant("Колокольчик", TextureId::Bellflower),
+    BlockDef::plant("Тюльпан", TextureId::Tulip),
 ];
 
 static BLOCKS: [BlockDef; BLOCK_COUNT] = with_building_forms();

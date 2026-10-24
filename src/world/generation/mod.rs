@@ -7,6 +7,7 @@
 
 mod biomes;
 mod cave_biomes;
+mod cave_decor;
 mod features;
 mod scenarios;
 mod structures;
@@ -87,6 +88,7 @@ pub struct TerrainGenerator {
     cave_tunnel_a: Perlin,
     cave_tunnel_b: Perlin,
     cave_biomes: Perlin,
+    cave_zones: Perlin,
 }
 
 /// Поверхность столбца, см. `TerrainGenerator::surface_sample`.
@@ -120,6 +122,8 @@ struct ColumnInfo {
     surface: Surface,
     /// Вода сверху замёрзла (лёд на уровне `water`).
     frozen: bool,
+    /// Вместо воды — лава (лавовое озеро).
+    lava: bool,
     /// Влажность климата — густота леса.
     humidity: f32,
     /// Температура — пальмы на тёплых пляжах.
@@ -163,6 +167,7 @@ impl TerrainGenerator {
             cave_tunnel_a: layer(10),
             cave_tunnel_b: layer(11),
             cave_biomes: layer(25),
+            cave_zones: layer(26),
         }
     }
 
@@ -286,6 +291,18 @@ impl TerrainGenerator {
             };
         }
         let info = self.column_info(x, z);
+        // Лавовое озеро вдали — лава вместо воды: верх на её уровне.
+        if info.lava && info.height < info.water {
+            return SurfaceSample {
+                height: info.water,
+                slab: false,
+                top: BlockId::LAVA,
+                below: BlockId::BASALT,
+                deep: BlockId::BASALT,
+                canopy: None,
+                water: WORLD_MIN_Y,
+            };
+        }
         let layer = |depth: i32| {
             self.ground_block(IVec3::new(x, info.height - depth, z), depth, info.surface)
         };
@@ -335,6 +352,7 @@ impl TerrainGenerator {
             water,
             slope,
             overhang: relief.overhang,
+            lava: relief.lava,
             climate: relief.climate,
         };
         let biome = self.biome(x, z, &input);
@@ -351,6 +369,7 @@ impl TerrainGenerator {
             biome,
             surface: self.surface(x, z, biome, &input),
             frozen,
+            lava: relief.lava,
             humidity: relief.climate.humidity,
             temperature: relief.climate.temperature,
         }
@@ -482,6 +501,9 @@ impl TerrainGenerator {
         let lakes = self.cave_lakes_near(origin, max);
         let cave_kinds = self.cave_biomes_of(origin);
         let mut surfaces = Vec::new();
+        // Вырезанные пещерой высоты вертикали (сверху вниз) — по ним украшают обычные пещеры.
+        let mut carved_heights = Vec::new();
+        let zones = self.cave_zone_noise(origin.x, origin.z);
 
         for (i, &info) in infos.iter().enumerate() {
             let (lx, lz) = (i as i32 % 16, i as i32 / 16);
@@ -496,6 +518,7 @@ impl TerrainGenerator {
             let deep = info.height - cave_biomes::CAVE_DECOR_DEPTH;
             // Что над текущей клеткой: вырезанный воздух пещеры или нетронутая порода.
             let (mut above_cave, mut above_rock) = (false, false);
+            carved_heights.clear();
             for y in (WORLD_MIN_Y..=(info.height + band).max(info.water)).rev() {
                 let pos = IVec3::new(x, y, z);
                 if y <= self.bedrock_top(x, z, y) {
@@ -514,12 +537,20 @@ impl TerrainGenerator {
                     if y == info.water && info.frozen {
                         column.set_local(lx, y, lz, BlockId::ICE);
                     } else if y <= info.water {
-                        column.set_local(lx, y, lz, BlockId::WATER);
+                        let liquid = if info.lava {
+                            BlockId::LAVA
+                        } else {
+                            BlockId::WATER
+                        };
+                        column.set_local(lx, y, lz, liquid);
                     }
                     continue;
                 }
                 depth += 1;
                 let carved = self.carve(&site, y, info);
+                if carved.is_some() {
+                    carved_heights.push(y);
+                }
                 let block = carved.unwrap_or_else(|| self.ground_block(pos, depth, info.surface));
                 column.set_local(lx, y, lz, block);
                 let cave = carved == Some(BlockId::AIR);
@@ -539,6 +570,9 @@ impl TerrainGenerator {
                     }
                 }
                 (above_cave, above_rock) = (cave, carved.is_none());
+            }
+            if !decorated {
+                self.decorate_plain_caves(column, (x, z), info, &carved_heights, &zones);
             }
             self.place_surface_slab(column, IVec3::new(x, info.height, z), info);
         }
@@ -776,6 +810,161 @@ mod tests {
             + count(BlockId::BROWN_MUSHROOM)
             + count(BlockId::RED_MUSHROOM);
         assert!((10..columns / 20).contains(&clutter), "{counts:?}");
+    }
+
+    /// На голой скале гор — слои пород, на крутых горных склонах — осыпи гравия.
+    #[test]
+    fn mountains_have_rock_strata_and_scree() {
+        let generator = TerrainGenerator::new(42);
+        let mut tops: HashMap<BlockId, usize> = HashMap::new();
+        for z in (-6000..6000).step_by(41) {
+            for x in (-6000..6000).step_by(41) {
+                let sample = generator.surface_sample(x, z);
+                if sample.height >= MOUNTAIN_LEVEL {
+                    *tops.entry(sample.top).or_default() += 1;
+                }
+            }
+        }
+        for block in [
+            BlockId::STONE,
+            BlockId::ANDESITE,
+            BlockId::GRANITE,
+            BlockId::DIORITE,
+            BlockId::GRAVEL,
+        ] {
+            assert!(tops.get(&block).copied().unwrap_or(0) > 10, "{block:?}: {tops:?}");
+        }
+    }
+
+    /// В джунглях с крон свисают лианы; каждая держится за опору сзади или за лиану над ней.
+    #[test]
+    fn jungle_vines_hang_from_leaves() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-6000..6000)
+            .step_by(64)
+            .flat_map(|x| (-6000..6000).step_by(64).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (40, 0), (0, 40), (-40, 0), (0, -40)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::Jungle)
+            })
+            .expect("джунгли в квадрате 12 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let chunks: HashMap<ChunkPos, Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (cx + dx, cz + dz)))
+            .flat_map(|(x, z)| generator.generate_column(x, z))
+            .collect();
+        let block_at = |pos: IVec3| {
+            let (chunk, local) = ChunkPos::split(pos);
+            chunks
+                .get(&chunk)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        let mut vines = 0;
+        for (&pos, chunk) in &chunks {
+            if (pos.0.x - cx).abs() + (pos.0.z - cz).abs() > 0 {
+                continue;
+            }
+            for (index, block) in chunk.iter().enumerate() {
+                if block.base() != BlockId::VINE {
+                    continue;
+                }
+                vines += 1;
+                let local = IVec3::new(
+                    (index % 16) as i32,
+                    (index / 256) as i32,
+                    (index / 16 % 16) as i32,
+                );
+                let at = pos.origin() + local;
+                let facing = block.get::<crate::world::block::Facing>().unwrap();
+                let behind = block_at(at + IVec3::from(facing.opposite().face().normal()));
+                let above = block_at(at + IVec3::Y);
+                assert!(
+                    behind.is_solid() || above == block,
+                    "лиана в {at} без опоры: сзади {behind:?}, сверху {above:?}"
+                );
+            }
+        }
+        assert!(vines > 10, "{vines}");
+    }
+
+    /// Болото — кочки и мелкие заводи вперемешку: на воде кувшинки, на суше пятна ила.
+    #[test]
+    fn swamp_has_pools_lily_pads_and_mud() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-8000..8000)
+            .step_by(48)
+            .flat_map(|x| (-8000..8000).step_by(48).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (24, 0), (0, 24), (-24, 0), (0, -24)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::Swamp)
+            })
+            .expect("болото в квадрате 16 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let chunks: HashMap<ChunkPos, Chunk> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (cx + dx, cz + dz)))
+            .flat_map(|(x, z)| generator.generate_column(x, z))
+            .collect();
+        let block_at = |pos: IVec3| {
+            let (chunk, local) = ChunkPos::split(pos);
+            chunks
+                .get(&chunk)
+                .map_or(BlockId::AIR, |chunk| chunk.get_local(local))
+        };
+        let (mut pools, mut land, mut lilies, mut mud) = (0, 0, 0, 0);
+        for z in (cz - 1) * 16..(cz + 2) * 16 {
+            for x in (cx - 1) * 16..(cx + 2) * 16 {
+                let sample = generator.surface_sample(x, z);
+                if sample.height < sample.water {
+                    pools += 1;
+                } else {
+                    land += 1;
+                    mud += (sample.top == BlockId::MUD) as u32;
+                }
+                let above = IVec3::new(x, SEA_LEVEL + 1, z);
+                if block_at(above) == BlockId::LILY_PAD {
+                    lilies += 1;
+                    assert!(block_at(above - IVec3::Y).is_water(), "кувшинка не на воде в {above}");
+                }
+            }
+        }
+        assert!(pools > 100 && land > 100, "заводей {pools}, суши {land}");
+        assert!(lilies > 5 && mud > 10, "кувшинок {lilies}, ила {mud}");
+    }
+
+    /// На цветочном лугу растут все виды цветов, и одного вида — куртинами.
+    #[test]
+    fn flower_meadow_has_every_flower() {
+        let generator = TerrainGenerator::new(1);
+        let (x, z) = (-8000..8000)
+            .step_by(48)
+            .flat_map(|x| (-8000..8000).step_by(48).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                [(0, 0), (24, 0), (0, 24), (-24, 0), (0, -24)]
+                    .iter()
+                    .all(|&(dx, dz)| generator.biome_at(x + dx, z + dz) == Biome::FlowerMeadow)
+            })
+            .expect("цветочный луг в квадрате 16 км");
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let mut counts: HashMap<BlockId, usize> = HashMap::new();
+        for (cx, cz) in (-2..=2).flat_map(|dz| (-2..=2).map(move |dx| (cx + dx, cz + dz))) {
+            for (_, chunk) in generator.generate_column(cx, cz) {
+                for block in chunk.iter() {
+                    *counts.entry(block).or_default() += 1;
+                }
+            }
+        }
+        for flower in [
+            BlockId::YELLOW_FLOWER,
+            BlockId::RED_FLOWER,
+            BlockId::CORNFLOWER,
+            BlockId::DAISY,
+            BlockId::BELLFLOWER,
+            BlockId::TULIP,
+        ] {
+            assert!(counts.get(&flower).copied().unwrap_or(0) > 5, "{flower:?}: {counts:?}");
+        }
     }
 
     #[test]

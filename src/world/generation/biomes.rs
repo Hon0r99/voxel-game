@@ -278,6 +278,10 @@ pub(super) const SOIL_DEPTH: i32 = 3;
 const SANDSTONE_DEPTH: i32 = 4;
 /// Ниже этой высоты (с разбросом в 8 блоков) камень — глубинный сланец.
 const DEEPSLATE_LEVEL: i32 = 0;
+/// Толщина слоя пород на голой скале.
+const STRATUM: f32 = 4.0;
+/// Сколько блоков от воздуха голая скала сложена слоями пород.
+const STRATA_DEPTH: i32 = 3;
 
 /// Осенний лес — на равнинах прохладнее этого (но теплее тайги) и влажнее `AUTUMN_MIN_HUMIDITY`.
 const AUTUMN_MAX_TEMPERATURE: f32 = -0.06;
@@ -311,6 +315,8 @@ pub(super) struct BiomeInput {
     pub water: i32,
     pub slope: f32,
     pub overhang: f32,
+    /// Озеро залито лавой.
+    pub lava: bool,
     pub climate: Climate,
 }
 
@@ -333,10 +339,14 @@ impl TerrainGenerator {
         let (temperature, humidity) = (climate.temperature, climate.humidity);
         let (height, water) = (input.height, input.water);
         let river = climate.river.abs() < 0.03 && climate.continentalness > -0.1;
+        // Болото: и мелкие заводи, и их берега — болото, а не море и пляж.
+        let swamp = climate.swampiness() > 0.5 && !river && water == SEA_LEVEL;
 
         if height < water - 1 && water == SEA_LEVEL {
             return if river {
                 Biome::River
+            } else if swamp && height >= SEA_LEVEL - 4 {
+                Biome::Swamp
             } else if temperature < -0.3 {
                 Biome::FrozenOcean
             } else if height < SEA_LEVEL - 28 {
@@ -345,9 +355,15 @@ impl TerrainGenerator {
                 Biome::Ocean
             };
         }
+        // Лавовое озеро и его берег — вулканическое нагорье.
+        if input.lava && height <= water + 2 {
+            return Biome::Volcanic;
+        }
         // Берег моря и озёр; у рек трава подходит к самой воде.
         if height <= water + 1 + (detail * 1.5).round() as i32 && !river {
-            return if input.slope >= 1.0 || climate.erosion < -0.35 {
+            return if swamp {
+                Biome::Swamp
+            } else if input.slope >= 1.0 || climate.erosion < -0.35 {
                 Biome::StonyShore
             } else if temperature < -0.3 {
                 Biome::SnowyBeach
@@ -451,6 +467,7 @@ impl TerrainGenerator {
         if height < water {
             return match biome {
                 Biome::Swamp => Surface::Mud,
+                Biome::Volcanic => Surface::Basalt,
                 Biome::Ocean | Biome::DeepOcean | Biome::FrozenOcean => Surface::Seabed,
                 _ => Surface::Riverbed,
             };
@@ -493,8 +510,19 @@ impl TerrainGenerator {
         if slope >= CLIFF_GRADIENT + wobble || height >= STONE_LEVEL + jitter {
             return Surface::Rock;
         }
+        // Осыпи: на крутых горных склонах под скалами — гравий пятнами.
+        if height >= MOUNTAIN_LEVEL - 25 + jitter
+            && slope >= CLIFF_GRADIENT - 0.45 + wobble
+            && self.details.noise2(x as f32 / 17.0 + 40.0, z as f32 / 17.0) > 0.1
+        {
+            return Surface::Gravel;
+        }
         match biome {
             Biome::Savanna => Surface::DryGrass,
+            // Ил пятнами среди болотной травы.
+            Biome::Swamp if self.details.noise2(x as f32 / 9.0 - 70.0, z as f32 / 9.0) > 0.35 => {
+                Surface::Mud
+            }
             Biome::Taiga | Biome::AutumnForest => Surface::Podzol,
             Biome::OldGrowthTaiga => Surface::ForestFloor,
             Biome::SnowyTaiga | Biome::SnowyPlains => Surface::Snowy,
@@ -518,9 +546,23 @@ impl TerrainGenerator {
             }
             Surface::RedSand if depth <= 1 => BlockId::RED_SAND,
             Surface::RedSand | Surface::Terracotta if pos.y > SEA_LEVEL - 10 => self.band(pos),
+            // Пепел (гравий) и застывшие потоки (обсидиан) пятнами по базальту.
+            Surface::Basalt if depth == 0 => {
+                let ash = self
+                    .details
+                    .noise2(x as f32 / 13.0 + 300.0, z as f32 / 13.0);
+                if ash > 0.4 {
+                    BlockId::GRAVEL
+                } else if ash < -0.55 {
+                    BlockId::OBSIDIAN
+                } else {
+                    BlockId::BASALT
+                }
+            }
             Surface::Basalt if depth <= 12 => BlockId::BASALT,
             Surface::PackedIce if depth <= 4 => BlockId::PACKED_ICE,
             Surface::Gravel if depth <= 2 => BlockId::GRAVEL,
+            Surface::Rock if depth <= STRATA_DEPTH => self.stratum(pos),
             Surface::Mud if depth <= 2 => BlockId::MUD,
             Surface::Mud if depth <= SOIL_DEPTH + 1 => BlockId::DIRT,
             _ if depth > SOIL_DEPTH => self.stone(pos),
@@ -658,6 +700,22 @@ impl TerrainGenerator {
             BlockId::DEEPSLATE
         } else {
             BlockId::STONE
+        }
+    }
+
+    /// Порода слоя голой скалы на высоте `y`: слои по `STRATUM` блоков, одни и те же по
+    /// всему миру, слегка волнистые, — на обрывах видны полосы андезита, гранита, диорита.
+    fn stratum(&self, pos: IVec3) -> BlockId {
+        let wave = 3.0
+            * self
+                .details
+                .noise2(pos.x as f32 / 60.0 + 17.0, pos.z as f32 / 60.0);
+        let layer = ((pos.y as f32 + wave) / STRATUM).floor() as i32;
+        match hash2(self.seed ^ 0x57a7, layer, 0) % 10 {
+            0..=4 => self.stone(pos),
+            5..=7 => BlockId::ANDESITE,
+            8 => BlockId::GRANITE,
+            _ => BlockId::DIORITE,
         }
     }
 

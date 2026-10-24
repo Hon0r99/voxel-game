@@ -22,7 +22,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 
 ## Блоки (`block.rs`)
 
-- `BlockId(pub u16)` — индекс в `static BLOCKS` (282 блока): строки `BASE_BLOCKS`, за ними формы
+- `BlockId(pub u16)` — индекс в `static BLOCKS` (289 блоков): строки `BASE_BLOCKS`, за ними формы
   строительных материалов (см. ниже). Константы `BlockId::STONE` и т. д.
   На диск идёт не ID, а ключ (`BlockId::key`: имя константы, у состояний — с
   свойствами, у форм материалов — ключ целого блока с формой, `granite_stairs[facing=1]`,
@@ -51,7 +51,7 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
   `from_direction(x, z)` (по взгляду).
 - `Face` — `PosX, NegX, PosY, NegY, PosZ, NegZ`; порядок = индекс текстуры и бит в масках;
   `normal()`, `opposite()`, `axis()`.
-- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 205]`. Включает и иконки
+- `TextureId` — номер слоя texture array (`layer()`), `ALL: [TextureId; 212]`. Включает и иконки
   неблочных предметов. Новые — в конец (+ `ALL`, `texture_pack::source`, заглушка), см.
   [renderer-textures.md](renderer-textures.md).
 
@@ -156,6 +156,13 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `BlockId::trapdoor(facing, open)` — 8 люков (`base()` — `TRAPDOOR`); `BOOKSHELF`; `BARREL` —
 хранилище, как сундук (`Container::for_block`, заголовок окна — название блока).
 
+Убранство обычных пещер и болот (ID 215–221, ставит генератор —
+[world-generation.md](world-generation.md#убранство-обычных-пещер-cave_decorrs)): `ICICLE`
+(сосулька под сводом, ничего не роняет, держится за блок над собой); `GLOW_MUSHROOM` — гриб
+со светом 10 и светящейся текстурой; кувшинка `LILY_PAD` — плоская мелочь (`Parts`) на воде
+болота; цветы `CORNFLOWER`, `DAISY`, `BELLFLOWER`, `TULIP` — растения-«крестики», как
+одуванчик и мак (текстуры — цветы пака с перекрашенными лепестками).
+
 Слои снега — ID 130–136 (`BlockId::snow_layer(eighths)`: 1–7 восьмых, 8 — целый `SNOW`;
 `snow_layer_eighths`). Твёрдые (игрок заходит, как на ступеньку), свет не задерживают; тонкий
 `SNOW_LAYER` вытесняется при установке блока. `BlockId::stack_onto` — слой на слой (и
@@ -166,9 +173,9 @@ MIN_CHUNK_Y = -4;  MAX_CHUNK_Y = 20;  WORLD_HEIGHT_CHUNKS = 24
 `BUILDING_FORMS` — таблица «материал → формы» (`BuildingForms { full, slab, post, stairs,
 names }`): камень, булыжник, замшелый булыжник, доски, песчаник, гранит, диорит, андезит,
 глубинный сланец, базальт, терракота, кирпич. У каждого — полублок (`Slab`; у камня,
-булыжника, досок, песчаника и кирпича — свои константы, у остальных — 215–221), брус (`Post`
-радиуса `BUILDING_POST_RADIUS` = 4, 222–233) и ступеньки (`Stairs`, семейство по `Facing`,
-234–281). Ключи сохранений — от ключа целого блока: `granite_slab`, `granite_post`,
+булыжника, досок, песчаника и кирпича — свои константы, у остальных — 222–228), брус (`Post`
+радиуса `BUILDING_POST_RADIUS` = 4, 229–240) и ступеньки (`Stairs`, семейство по `Facing`,
+241–288). Ключи сохранений — от ключа целого блока: `granite_slab`, `granite_post`,
 `granite_stairs[facing=..]`.
 Строки форм не пишутся руками: `with_building_forms` (при компиляции) копирует строку целого
 блока (`BlockDef::form`) — те же текстуры, звук и инструмент; свет проходит, соседей не
@@ -199,7 +206,7 @@ names }`): камень, булыжник, замшелый булыжник, д
 ### Блоки старой тайги и подземных биомов
 
 ID 202–214, генерация — [world-generation.md](world-generation.md): `MOSS_BLOCK` (мох, лопата);
-`VINE` — лиана формы `Ladder` (по ней лазят, ставится на бок куба как лестница, ломается со
+`VINE` — лиана формы `Ladder` (по ней лазят, ставится на бок куба или листвы, ломается со
 стеной; текстура окрашивается как листва); `CAVE_VINE`, `CAVE_VINE_BERRIES` — свисающие
 «крестики», с ягодами светят на `CAVE_BERRY_LIGHT` = 14 и роняют светящиеся ягоды (еда);
 `DRIPSTONE_BLOCK`; натёчный шип (`STALAGMITE`, под потолок — `STALACTITE`, `placed_variant`,
@@ -212,11 +219,11 @@ ID 202–214, генерация — [world-generation.md](world-generation.md):
 `door_at(world, cell)` → `Door { lower, facing, open }` по любой половине (без пары — `None`),
 `can_place_door` (обе клетки `is_replaceable`, внизу solid), `place_door`, `toggle_door`
 (обе половины). `ladder_for(world, block, wall, cell)` — какое состояние лестницы или лианы
-`block` встанет в `cell` у бока `wall` (стена — непрозрачный куб, сверху/снизу нельзя).
-`supported_by(world, pos)` — лестницы и лианы на боках `pos` (любой блок формы `Ladder`
-лицом от него), дверь, фонарь и сталагмит на нём, подвесной фонарь, цепь, сталактит и
-пещерная лиана под ним: ломаются вместе с ним (`Server::break_unsupported`, рекурсивно — цепь
-из звеньев падает целиком).
+`block` встанет в `cell` у бока `wall` (стена — непрозрачный куб, лиане — и листва;
+сверху/снизу нельзя). `supported_by(world, pos)` — лестницы и лианы на боках `pos` (любой
+блок формы `Ladder` лицом от него), дверь, фонарь и сталагмит на нём, подвесной фонарь,
+цепь, сталактит, сосулька, лиана и пещерная лиана под ним: ломаются вместе с ним
+(`Server::break_unsupported`, рекурсивно — цепь из звеньев падает целиком).
 
 ## Чанк (`chunk.rs`)
 

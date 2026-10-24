@@ -19,6 +19,9 @@ struct Source {
     min_alpha: u8,
     /// Альфа результата — альфа накладки: маска окраски по климату (`Tint::Masked`).
     mask: bool,
+    /// Лепестки (пиксели, где красного больше зелёного) перекрашиваются в этот цвет с
+    /// сохранением светотени; стебель остаётся как есть.
+    petals: Option<[u8; 3]>,
 }
 
 const fn file(file: &'static str) -> Option<Source> {
@@ -28,6 +31,7 @@ const fn file(file: &'static str) -> Option<Source> {
         tint: [1.0; 3],
         min_alpha: 0,
         mask: false,
+        petals: None,
     })
 }
 
@@ -38,6 +42,7 @@ const fn over(file: &'static str, under: &'static str) -> Option<Source> {
         tint: [1.0; 3],
         min_alpha: 0,
         mask: false,
+        petals: None,
     })
 }
 
@@ -49,6 +54,7 @@ const fn masked_over(file: &'static str, under: &'static str) -> Option<Source> 
         tint: [1.0; 3],
         min_alpha: 0,
         mask: true,
+        petals: None,
     })
 }
 
@@ -59,6 +65,7 @@ const fn tinted(file: &'static str, tint: [f32; 3]) -> Option<Source> {
         tint,
         min_alpha: 0,
         mask: false,
+        petals: None,
     })
 }
 
@@ -70,6 +77,7 @@ const fn tinted_over(file: &'static str, under: &'static str, tint: [f32; 3]) ->
         tint,
         min_alpha: 0,
         mask: false,
+        petals: None,
     })
 }
 
@@ -80,6 +88,7 @@ const fn tinted_at_least(file: &'static str, tint: [f32; 3], min_alpha: u8) -> O
         tint,
         min_alpha,
         mask: false,
+        petals: None,
     })
 }
 
@@ -90,6 +99,19 @@ const fn opaque_at_least(file: &'static str, min_alpha: u8) -> Option<Source> {
         tint: [1.0; 3],
         min_alpha,
         mask: false,
+        petals: None,
+    })
+}
+
+/// Цветок пака с лепестками другого цвета.
+const fn recolored(file: &'static str, petals: [u8; 3]) -> Option<Source> {
+    Some(Source {
+        file,
+        under: None,
+        tint: [1.0; 3],
+        min_alpha: 0,
+        mask: false,
+        petals: Some(petals),
     })
 }
 
@@ -258,6 +280,13 @@ fn source(texture: TextureId) -> Option<Source> {
         // Декоративных блоков в наборе файлов пака нет — процедурные.
         Lantern | Chain | Trapdoor | BookshelfSide | BarrelTop | BarrelSide => None,
         Obsidian | Bucket | WaterBucket | LavaBucket => None,
+        // Сосульки, светящегося гриба и кувшинки в паке нет — процедурные.
+        Icicle | GlowMushroom | LilyPad => None,
+        // Новые цветы — цветы пака с перекрашенными лепестками.
+        Cornflower => recolored("dandelion.png", [70, 105, 225]),
+        Daisy => recolored("dandelion.png", [238, 236, 226]),
+        Bellflower => recolored("rose.png", [140, 85, 205]),
+        Tulip => recolored("rose.png", [240, 125, 40]),
         // Кожи и брони в наборе файлов пака нет — процедурные.
         Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings | LeatherBoots
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
@@ -288,6 +317,9 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
         }
     };
     let mut pixels = read(source.file)?;
+    if let Some(color) = source.petals {
+        recolor_petals(&mut pixels, color);
+    }
     let overlay_alpha: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
     // Тонируется сам файл, а не основа под ним (бок сухой травы — на обычной земле).
     if source.tint != [1.0; 3] {
@@ -311,6 +343,29 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
         pixel[3] = pixel[3].max(source.min_alpha);
     }
     Some(pixels)
+}
+
+/// Лепестки — непрозрачные пиксели, где красного больше зелёного, — в цвет `color`:
+/// яркость пикселя относительно самого яркого лепестка сохраняется.
+fn recolor_petals(pixels: &mut [u8], color: [u8; 3]) {
+    let petal = |p: &[u8; 4]| p[3] > 0 && p[0] > p[1];
+    let brightest = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| petal(p))
+        .map(|p| p[0].max(p[1]).max(p[2]))
+        .max()
+        .unwrap_or(255)
+        .max(1);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        if petal(pixel) {
+            let shade = pixel[0].max(pixel[1]).max(pixel[2]) as f32 / brightest as f32;
+            for (channel, target) in pixel.iter_mut().zip(color) {
+                *channel = (target as f32 * shade).round() as u8;
+            }
+        }
+    }
 }
 
 /// Накладывает `top` поверх `base` по альфе (обе — RGBA8 одного размера).
@@ -386,6 +441,22 @@ mod tests {
                 assert_eq!(pixels.len(), 16 * 16 * 4);
             }
         }
+    }
+
+    /// Василёк — одуванчик пака с синими лепестками: стебель зелёный, жёлтого не осталось.
+    #[test]
+    fn recolored_flower_keeps_stem_and_shading() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(TEXTURES_DIR);
+        let pixels = load(&dir, TextureId::Cornflower, 16).expect("василёк");
+        let opaque: Vec<&[u8; 4]> =
+            pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).collect();
+        assert!(opaque.iter().any(|p| p[2] > p[0] && p[2] > p[1]), "нет синих лепестков");
+        assert!(opaque.iter().any(|p| p[1] > p[0] && p[1] > p[2]), "нет зелёного стебля");
+        let yellow: Vec<_> = opaque
+            .iter()
+            .filter(|p| u16::from(p[0]) > u16::from(p[2]) + 40)
+            .collect();
+        assert!(yellow.is_empty(), "остались жёлтые лепестки: {yellow:?}");
     }
 
     #[test]

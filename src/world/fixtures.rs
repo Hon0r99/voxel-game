@@ -56,8 +56,8 @@ pub fn toggle_door(world: &mut World, door: Door) -> bool {
 }
 
 /// Лестница или лиана (`block` — любое её состояние) в `cell` на стене `wall` (клетка, к
-/// которой прицелились) и лицом от неё: стена — непрозрачный куб, сбоку от него свободно.
-/// `None` — поставить нельзя.
+/// которой прицелились) и лицом от неё: стена — непрозрачный куб (лиане хватит и листвы),
+/// сбоку от него свободно. `None` — поставить нельзя.
 pub fn ladder_for(world: &World, block: BlockId, wall: IVec3, cell: IVec3) -> Option<BlockId> {
     let offset = cell - wall;
     let facing = Facing::from_face(
@@ -66,13 +66,15 @@ pub fn ladder_for(world: &World, block: BlockId, wall: IVec3, cell: IVec3) -> Op
             .find(|face| IVec3::from(face.normal()) == offset)?,
     )?;
     let support = world.block(wall);
-    let wall_ok = support.is_opaque() && support.def().shape == BlockShape::Cube;
-    (wall_ok && world.block(cell).is_replaceable()).then_some(block.base().with(facing))
+    let block = block.base();
+    let wall_ok = support.def().shape == BlockShape::Cube
+        && (support.is_opaque() || (block == BlockId::VINE && support.is_solid()));
+    (wall_ok && world.block(cell).is_replaceable()).then_some(block.with(facing))
 }
 
 /// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы и лианы на его
-/// боках, дверь, фонарь и сталагмит, стоящие на нём, подвесной фонарь, цепь, сталактит и
-/// пещерная лиана под ним.
+/// боках, дверь, фонарь и сталагмит, стоящие на нём, подвесной фонарь, цепь, сталактит,
+/// сосулька, лиана и пещерная лиана под ним.
 pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
@@ -97,7 +99,9 @@ pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
             | BlockId::STALACTITE
             | BlockId::CAVE_VINE
             | BlockId::CAVE_VINE_BERRIES
-    ) {
+            | BlockId::ICICLE
+    ) || world.block(below).base() == BlockId::VINE
+    {
         cells.push(below);
     }
     cells

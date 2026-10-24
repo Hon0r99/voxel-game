@@ -688,7 +688,12 @@ impl Server {
         let ladder =
             fixtures::ladder_for(&self.world, block, wall, cell).filter(|_| self.loaded(cell));
         let Some(ladder) = ladder else {
-            self.notify(player, "Ставится только на бок сплошного блока");
+            let message = if block.base() == BlockId::VINE {
+                "Лиану вешают на бок сплошного блока или листвы"
+            } else {
+                "Лестницу ставят на бок сплошного блока"
+            };
+            self.notify(player, message);
             return;
         };
         self.world.set_block(cell, ladder);

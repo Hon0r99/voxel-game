@@ -114,6 +114,10 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::TallGrass => plant_stalks(x, y, size, None),
         TextureId::YellowFlower => plant_stalks(x, y, size, Some([250, 220, 40])),
         TextureId::RedFlower => plant_stalks(x, y, size, Some([220, 40, 30])),
+        TextureId::Cornflower => plant_stalks(x, y, size, Some([70, 105, 225])),
+        TextureId::Daisy => plant_stalks(x, y, size, Some([238, 236, 226])),
+        TextureId::Bellflower => plant_stalks(x, y, size, Some([140, 85, 205])),
+        TextureId::Tulip => plant_stalks(x, y, size, Some([240, 125, 40])),
         TextureId::Cobblestone => {
             // Неровные камни с тёмными швами.
             let seam = noise(x / 3, y / 3, 1700) > 0.5
@@ -350,6 +354,12 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         | TextureId::DiamondBoots => armor_icon(texture, x * 16 / size, y * 16 / size),
         TextureId::BrownMushroom => mushroom(x * 16 / size, y * 16 / size, [150, 108, 78], false),
         TextureId::RedMushroom => mushroom(x * 16 / size, y * 16 / size, [200, 40, 35], true),
+        TextureId::GlowMushroom => mushroom(x * 16 / size, y * 16 / size, [70, 215, 200], true),
+        TextureId::LilyPad => lily_pad(x * 16 / size, y * 16 / size),
+        TextureId::Icicle => {
+            let (px, py) = (x * 16 / size, y * 16 / size);
+            spike(px, py, 15 - py, [185, 215, 245], 2.5)
+        }
         TextureId::Crack0
         | TextureId::Crack1
         | TextureId::Crack2
@@ -1519,6 +1529,31 @@ fn mushroom(x: u32, y: u32, cap: [u8; 3], dots: bool) -> [u8; 4] {
     } else {
         CLEAR
     }
+}
+
+/// Кувшинка сверху: круглый лист с вырезом-клином к центру и прожилками.
+fn lily_pad(x: u32, y: u32) -> [u8; 4] {
+    let (dx, dy) = (x as f32 - 7.5, y as f32 - 7.5);
+    let notch = dx > 0.0 && dy.abs() < dx * 0.35;
+    if dx * dx + dy * dy > 7.2 * 7.2 || notch {
+        return CLEAR;
+    }
+    let vein = (x == 7 || y == 7 || x == y) && !hash(x, y, 6600).is_multiple_of(3);
+    let shade = if vein { 1.15 } else { 0.8 + 0.25 * noise(x, y, 6700) };
+    opaque(tint([60, 128, 44], shade))
+}
+
+/// Конус острием к краю текстуры: `from_tip` — сколько пикселей до острия (0–15),
+/// `half` — полуширина у основания. Чуть неровный край, светлая грань слева.
+fn spike(x: u32, y: u32, from_tip: u32, color: [u8; 3], half: f32) -> [u8; 4] {
+    let width = 0.5 + half * from_tip as f32 / 15.0;
+    let wobble = (noise(0, y / 2, 6100) - 0.5) * 0.8;
+    let offset = x as f32 - 7.5 - wobble;
+    if offset.abs() > width {
+        return CLEAR;
+    }
+    let light = if offset < -width * 0.3 { 1.15 } else { 0.95 };
+    opaque(tint(color, light * (0.85 + 0.2 * noise(x, y, 6200))))
 }
 
 /// Язык пламени во весь рост текстуры: широкий у основания, острый вверху; жёлтая

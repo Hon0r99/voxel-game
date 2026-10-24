@@ -384,6 +384,12 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     CALCITE = 166,
     AMETHYST_BLOCK = 167,
     AMETHYST_CLUSTER = 168,
+    GLOW_MUSHROOM = 169,
+    LILY_PAD = 170,
+    CORNFLOWER = 171,
+    DAISY = 172,
+    BELLFLOWER = 173,
+    TULIP = 174,
 });
 
 impl ItemId {
@@ -495,7 +501,7 @@ impl ItemId {
 }
 
 /// Предметов, записанных строками; за ними — формы строительных материалов.
-const BASE_ITEM_COUNT: usize = 169;
+const BASE_ITEM_COUNT: usize = 175;
 const ITEM_COUNT: usize = BASE_ITEM_COUNT + NEW_SLABS + 2 * BUILDING_MATERIALS;
 
 /// Все предметы: `BASE_ITEMS` и за ними формы строительных материалов по материалам
@@ -886,6 +892,12 @@ const BASE_ITEMS: [ItemDef; BASE_ITEM_COUNT] = [
     ItemDef::block("Кальцит", BlockId::CALCITE),
     ItemDef::block("Аметист", BlockId::AMETHYST_BLOCK),
     ItemDef::block_icon("Друза аметиста", BlockId::AMETHYST_CLUSTER, TextureId::AmethystCluster),
+    ItemDef::block("Светящийся гриб", BlockId::GLOW_MUSHROOM),
+    ItemDef::block("Кувшинка", BlockId::LILY_PAD),
+    ItemDef::block("Василёк", BlockId::CORNFLOWER),
+    ItemDef::block("Ромашка", BlockId::DAISY),
+    ItemDef::block("Колокольчик", BlockId::BELLFLOWER),
+    ItemDef::block("Тюльпан", BlockId::TULIP),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:
