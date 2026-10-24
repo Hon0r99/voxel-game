@@ -100,13 +100,6 @@ const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
 // У слоя есть рельеф в карте материала (`texture::LAYER_RELIEF`).
 const LAYER_RELIEF: u32 = 64u;
-// В слое есть металл: пиксели глаже `METAL_MIN_SMOOTHNESS` (`texture::LAYER_METAL`).
-const LAYER_METAL: u32 = 128u;
-const METAL_MIN_SMOOTHNESS: f32 = 0.45;
-// Биты 8–15 слова слоя — пористость × 255 (`texture::LAYER_POROSITY_SHIFT`).
-const LAYER_POROSITY_SHIFT: u32 = 8u;
-// Биты 16–23 слова слоя — гладкость слоя без рельефа × 255 (`texture::LAYER_SMOOTHNESS_SHIFT`).
-const LAYER_SMOOTHNESS_SHIFT: u32 = 16u;
 
 // Карты материалов (`renderer/material_maps.rs`), слои — как у `block_textures`: rg — наклон
 // нормали по u и v (0.5 — плоско), b — гладкость, a — высота пикселя.
@@ -449,13 +442,6 @@ fn occlusion_at(pixel: vec2<f32>) -> vec2<f32> {
     return textureSampleLevel(screen_occlusion, tint_sampler, uv, 0.0).rg;
 }
 
-// Пиксель с картой материала: нормаль с рельефом (мировая), гладкость и высота.
-struct Relief {
-    normal: vec3<f32>,
-    smoothness: f32,
-    height: f32,
-};
-
 // Насколько темнее рассеянный свет и свет блоков в самой глубокой щели (высота 0).
 const CAVITY: f32 = 0.25;
 
@@ -484,8 +470,7 @@ fn relief(input: VertexOutput) -> Relief {
     // Без рельефа: настройка выключена, растения и декор, слой без рельефа (в том числе
     // вода — у неё свои нормали). Карта не читается.
     if frame.materials.x < 0.5 || input.face >= 6u || !layer_has(input.layer, LAYER_RELIEF) {
-        let flags = layer_flags[input.layer / 4u][input.layer % 4u];
-        return Relief(normal, f32((flags >> LAYER_SMOOTHNESS_SHIFT) & 255u) / 255.0, 0.5);
+        return Relief(normal, layer_smoothness(input.layer), 0.5);
     }
     let texel = textureSampleGrad(material_maps, block_sampler, crisp_uv(input.uv, duv_dx, duv_dy),
         input.layer, duv_dx, duv_dy);
@@ -545,9 +530,10 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     }
     if !emissive && input.layer != WATER_LAYER {
         if frame.materials.x > 0.5 && input.face < 6u {
-            let soaked = soak(input, relief, openness);
+            let soaked = soak(input.layer, input.face, input.world_position, relief, openness);
             let gate = smoothstep(0.0, 0.1, facing);
-            rgb = gloss(rgb * soaked.darken, albedo, input, soaked.relief, sunlit * gate, openness);
+            rgb = gloss(rgb * soaked.darken, albedo, input.layer, input.world_position, soaked.relief,
+                sunlit * gate, openness);
         } else {
             rgb = wet_surface(rgb, input.world_position, input.face, openness);
         }
@@ -560,103 +546,6 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     }
     let alpha = select(color.a, 1.0, layer_has(input.layer, LAYER_TINT_MASK));
     return Shaded(rgb, alpha, sunlit, light);
-}
-
-// Намокшая поверхность по материалу (с картами материалов вместо `wet_surface`).
-struct Soaked {
-    relief: Relief,
-    // Множитель цвета: мокрое темнее.
-    darken: f32,
-};
-
-// Гладкость намокшей плотной поверхности (пористость 0); пористая не глянцевеет.
-const WET_SMOOTHNESS: f32 = 0.75;
-// Гладкость лужи.
-const PUDDLE_SMOOTHNESS: f32 = 0.9;
-
-// Дождь на открытой небу грани: пористое (земля, дерево) темнеет сильнее и остаётся
-// матовым, плотное (камень, кладка) темнеет слабо и глянцевеет. Сверху — лужи: уровень
-// воды — пятна шума, и низкие пиксели рельефа (швы, щели) заливаются раньше выступов.
-// Блеск мокрого и луж считает `gloss`.
-fn soak(input: VertexOutput, relief: Relief, openness: f32) -> Soaked {
-    let wet = frame.weather.x * smoothstep(0.7, 0.95, openness);
-    if wet <= 0.0 {
-        return Soaked(relief, 1.0);
-    }
-    let flags = layer_flags[input.layer / 4u][input.layer % 4u];
-    let porosity = f32((flags >> LAYER_POROSITY_SHIFT) & 255u) / 255.0;
-    var darken = 1.0 - wet * (0.1 + 0.35 * porosity);
-    var smoothness = mix(relief.smoothness,
-        max(relief.smoothness, WET_SMOOTHNESS * (1.0 - porosity)), wet);
-    var normal = relief.normal;
-    if input.face == 2u {
-        // Шум — по центру текселя: край лужи идёт ступеньками пикселей, как всё в мире.
-        let texel = (floor(input.world_position.xz * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
-        let spots = smoothstep(0.35, 0.8, value_noise(texel * 0.35));
-        // Почва впитывает: луж на ней меньше.
-        let level = wet * (0.15 + 0.7 * spots) * (1.0 - 0.25 * porosity);
-        let puddle = smoothstep(-0.03, 0.03, level - relief.height);
-        smoothness = mix(smoothness, PUDDLE_SMOOTHNESS, puddle);
-        normal = normalize(mix(normal, FACE_NORMAL[2], puddle));
-        darken *= 1.0 - 0.15 * puddle;
-    }
-    return Soaked(Relief(normal, smoothness, relief.height), darken);
-}
-
-// Ярче этого (× свет светила) блик не бывает: одиночный пиксель не вспыхивает искрой.
-const MAX_SPECULAR: f32 = 3.0;
-// Наибольшая доля отражённого неба.
-const MAX_SKY_REFLECTION: f32 = 0.5;
-// Глаже этого — блестит; почва (0.05) и ткань (0.02) пропускаются.
-const MIN_GLOSS: f32 = 0.1;
-const PI: f32 = 3.14159265;
-
-// Блеск поверхности по гладкости карты материала: отражение неба (Френель — Шлик с
-// поправкой на шероховатость) и блик светила (GGX). Металл отражает цветом пикселя,
-// остальное — белым с F0 = 0.04. `sunlit` — доля прямого света (тень, открытость) на
-// освещённой стороне грани.
-fn gloss(rgb: vec3<f32>, albedo: vec3<f32>, input: VertexOutput, relief: Relief, sunlit: f32,
-    openness: f32) -> vec3<f32> {
-    let smoothness = relief.smoothness;
-    // Матовое (почва, трава, ткань) не блестит заметно — и не стоит ничего.
-    if smoothness < MIN_GLOSS {
-        return rgb;
-    }
-    let n = relief.normal;
-    let v = normalize(frame.camera_position.xyz - input.world_position);
-    let nv = max(dot(n, v), 1e-3);
-    let metal = layer_has(input.layer, LAYER_METAL) && smoothness > METAL_MIN_SMOOTHNESS;
-    let f0 = select(vec3<f32>(0.04), albedo, metal);
-
-    // Небо — у неметаллов (лёд, стекло, полированный камень): доля — по квадрату гладкости,
-    // только под открытым небом. Металл, отражая голубое небо, терял бы свой цвет — у него
-    // только окрашенный блик светила.
-    var result = rgb;
-    if !metal {
-        let fresnel_sky = 0.04 + (max(smoothness, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
-        let sky = fresnel_sky * smoothness * smoothness * smoothstep(0.55, 1.0, openness);
-        // Не больше половины: лужа под скользящим взглядом не превращается в серую плиту.
-        result = mix(rgb, frame.fog_color.rgb, min(sky, MAX_SKY_REFLECTION));
-    }
-
-    let l = frame.light_direction.xyz;
-    let nl = dot(n, l);
-    if nl > 0.0 && sunlit > 0.0 && frame.light_direction.w > 0.0 {
-        let rough = 1.0 - smoothness;
-        let a = max(rough * rough, 0.03);
-        let a2 = a * a;
-        let h = normalize(v + l);
-        let nh = max(dot(n, h), 0.0);
-        let vh = max(dot(v, h), 0.0);
-        let q = nh * nh * (a2 - 1.0) + 1.0;
-        let distribution = a2 / (PI * q * q);
-        let k = a * 0.5;
-        let visibility = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
-        let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-        let peak = min(distribution * visibility * nl, MAX_SPECULAR);
-        result += frame.light_color.rgb * frame.light_direction.w * sunlit * peak * fresnel;
-    }
-    return result;
 }
 
 // Туман по горизонтальному расстоянию, как в классическом Minecraft.
@@ -761,19 +650,6 @@ fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     return vec4<f32>(apply_fog(rgb, input.world_position), alpha);
-}
-
-// Сглаженный шум значений — пятна луж.
-fn value_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let h = vec2<f32>(127.1, 311.7);
-    let a = fract(sin(dot(cell, h)) * 43758.5453);
-    let b = fract(sin(dot(cell + vec2<f32>(1.0, 0.0), h)) * 43758.5453);
-    let c = fract(sin(dot(cell + vec2<f32>(0.0, 1.0), h)) * 43758.5453);
-    let d = fract(sin(dot(cell + vec2<f32>(1.0, 1.0), h)) * 43758.5453);
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 // Намокшая под дождём поверхность (только открытая небу): темнее, а на верхних гранях —

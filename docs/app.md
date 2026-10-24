@@ -280,7 +280,7 @@ R — следующая погода — команды серверу (`Action
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
 | `antialiasing` | false | FXAA (+0.7 мс в 5K) |
-| `materials` | true | «Материалы»: рельеф пикселей у кладки, дерева и руд и блеск по гладкости (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)); ≈ +0.5 мс в 5K |
+| `materials` | true | «Материалы»: рельеф пикселей у кладки, дерева и руд, блеск по гладкости и намокание по пористости, также у LOD (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)); ≈ +0.1 мс в 5K |
 | `shadows` | 3 | «Тени»: 0 — выкл, 1 — низкие, 2 — средние, 3 — высокие; каскадов `SHADOW_CASCADES` = 0/2/3/4 (`RenderQuality::shadow_cascades`, [renderer-shadows.md](renderer-shadows.md)) |
 | `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |

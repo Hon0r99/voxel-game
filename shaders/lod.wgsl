@@ -22,7 +22,7 @@ struct Frame {
     held_light: vec4<f32>,
     // x = 1 — плитки окрашены по уровню детализации.
     lod_view: vec4<f32>,
-    // Поля до `ambient_*` — как в block.wgsl (здесь не используются).
+    // x — намокание (surface.wgsl `soak`); остальные поля до `ambient_*` здесь не используются.
     weather: vec4<f32>,
     inverse_view_proj: mat4x4<f32>,
     screen: vec4<f32>,
@@ -33,6 +33,12 @@ struct Frame {
     ambient_ground: vec4<f32>,
     // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
     ambient_bounce: vec4<f32>,
+    // Поля до `materials` — как в block.wgsl (здесь не используются).
+    debug_view: vec4<f32>,
+    underwater: vec4<f32>,
+    wind: vec4<f32>,
+    // x = 1 — карты материалов: блеск и намокание вдали, как вблизи (без рельефа).
+    materials: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -243,10 +249,19 @@ fn shade(input: VertexOutput) -> vec4<f32> {
     if emissive {
         light = max(light, vec3<f32>(1.0));
     }
-    var rgb = color.rgb * tint * light;
+    let albedo = color.rgb * tint;
+    var rgb = albedo * light;
     if emissive {
         let brightest = max(color.r, max(color.g, color.b));
         rgb *= 1.0 + EMISSIVE_GLOW * smoothstep(0.45, 0.85, brightest);
+    }
+    // Блеск и намокание — как у чанков (surface.wgsl), но без рельефа: вдали мипы карт
+    // плоские. Дальний рельеф всегда под открытым небом.
+    if frame.materials.x > 0.5 && !emissive && layer != WATER_LAYER {
+        let flat = Relief(normal, layer_smoothness(layer), 0.5);
+        let soaked = soak(layer, input.face, input.world_position, flat, 1.0);
+        rgb = gloss(rgb * soaked.darken, albedo, layer, input.world_position, soaked.relief,
+            sunlit * smoothstep(0.0, 0.1, facing), 1.0);
     }
     // Вода — как вблизи (волны, отражение неба, блик), но непрозрачная: дно под ней не
     // нарисовано, вместо него — затемнённый цвет самой воды.

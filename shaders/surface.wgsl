@@ -1,6 +1,6 @@
 // Общее для block.wgsl и lod.wgsl (дописывается к обоим): выборка текстур блоков, поверхность
-// воды и переход от чанков к дальнему рельефу. Использует `frame` и `block_textures`
-// шейдера, к которому дописан.
+// воды, переход от чанков к дальнему рельефу, блеск и намокание по материалу. Использует
+// `frame`, `block_textures`, `layer_flags` и `layer_has` шейдера, к которому дописан.
 
 // Оттенок рассеянного света по нормали (по образцу `fast_global_illumination` из Minerust):
 // сверху — цвет неба, снизу — отражённый от земли, бока — между ними плюс тёплый отскок от
@@ -109,3 +109,143 @@ fn water_surface(position: vec3<f32>, body: vec3<f32>, body_alpha: f32, sunlit: 
     return vec4<f32>(rgb, mix(body_alpha, 1.0, fresnel));
 }
 
+
+// --- Материалы: блеск и намокание (renderer/material_maps.rs, флаги — renderer/texture.rs) ---
+
+// В слое есть металл: пиксели глаже `METAL_MIN_SMOOTHNESS` (`texture::LAYER_METAL`).
+const LAYER_METAL: u32 = 128u;
+const METAL_MIN_SMOOTHNESS: f32 = 0.45;
+// Биты 8–15 слова слоя — пористость × 255 (`texture::LAYER_POROSITY_SHIFT`).
+const LAYER_POROSITY_SHIFT: u32 = 8u;
+// Биты 16–23 слова слоя — гладкость слоя без рельефа × 255 (`texture::LAYER_SMOOTHNESS_SHIFT`).
+const LAYER_SMOOTHNESS_SHIFT: u32 = 16u;
+
+// Гладкость слоя без рельефа (биты `LAYER_SMOOTHNESS_SHIFT` слова слоя).
+fn layer_smoothness(layer: u32) -> f32 {
+    let flags = layer_flags[layer / 4u][layer % 4u];
+    return f32((flags >> LAYER_SMOOTHNESS_SHIFT) & 255u) / 255.0;
+}
+
+// Пиксель с картой материала: нормаль с рельефом (мировая), гладкость и высота.
+struct Relief {
+    normal: vec3<f32>,
+    smoothness: f32,
+    height: f32,
+};
+
+// Сглаженный шум значений — пятна луж.
+fn value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec2<f32>(127.1, 311.7);
+    let a = fract(sin(dot(cell, h)) * 43758.5453);
+    let b = fract(sin(dot(cell + vec2<f32>(1.0, 0.0), h)) * 43758.5453);
+    let c = fract(sin(dot(cell + vec2<f32>(0.0, 1.0), h)) * 43758.5453);
+    let d = fract(sin(dot(cell + vec2<f32>(1.0, 1.0), h)) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Намокшая поверхность по материалу (с картами материалов вместо `wet_surface`).
+struct Soaked {
+    relief: Relief,
+    // Множитель цвета: мокрое темнее.
+    darken: f32,
+};
+
+// Гладкость намокшей плотной поверхности (пористость 0); пористая не глянцевеет.
+const WET_SMOOTHNESS: f32 = 0.75;
+// Гладкость лужи.
+const PUDDLE_SMOOTHNESS: f32 = 0.9;
+// Лужи видны ближе `PUDDLE_FADE_START` блоков и пропадают к `PUDDLE_FADE_END`.
+const PUDDLE_FADE_START: f32 = 32.0;
+const PUDDLE_FADE_END: f32 = 96.0;
+
+// Дождь на открытой небу грани: пористое (земля, дерево) темнеет сильнее и остаётся
+// матовым, плотное (камень, кладка) темнеет слабо и глянцевеет. Сверху — лужи: уровень
+// воды — пятна шума, и низкие пиксели рельефа (швы, щели) заливаются раньше выступов.
+// Блеск мокрого и луж считает `gloss`.
+fn soak(layer: u32, face: u32, position: vec3<f32>, relief: Relief, openness: f32) -> Soaked {
+    let wet = frame.weather.x * smoothstep(0.7, 0.95, openness);
+    if wet <= 0.0 {
+        return Soaked(relief, 1.0);
+    }
+    let flags = layer_flags[layer / 4u][layer % 4u];
+    let porosity = f32((flags >> LAYER_POROSITY_SHIFT) & 255u) / 255.0;
+    var darken = 1.0 - wet * (0.1 + 0.35 * porosity);
+    var smoothness = mix(relief.smoothness,
+        max(relief.smoothness, WET_SMOOTHNESS * (1.0 - porosity)), wet);
+    var normal = relief.normal;
+    if face == 2u {
+        // Шум — по центру текселя: край лужи идёт ступеньками пикселей, как всё в мире.
+        let texel = (floor(position.xz * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
+        let spots = smoothstep(0.35, 0.8, value_noise(texel * 0.35));
+        // Почва впитывает: луж на ней меньше.
+        let level = wet * (0.15 + 0.7 * spots) * (1.0 - 0.25 * porosity);
+        // Вдали лужи растворяются: тонкие верхние грани ступенек под скользящим взглядом
+        // рябили бы полосами отражённого неба. Темнение и глянец остаются.
+        let distance = length(position.xz - frame.camera_position.xz);
+        let near = 1.0 - smoothstep(PUDDLE_FADE_START, PUDDLE_FADE_END, distance);
+        let puddle = smoothstep(-0.03, 0.03, level - relief.height) * near;
+        smoothness = mix(smoothness, PUDDLE_SMOOTHNESS, puddle);
+        normal = normalize(mix(normal, vec3<f32>(0.0, 1.0, 0.0), puddle));
+        darken *= 1.0 - 0.15 * puddle;
+    }
+    return Soaked(Relief(normal, smoothness, relief.height), darken);
+}
+
+// Ярче этого (× свет светила) блик не бывает: одиночный пиксель не вспыхивает искрой.
+const MAX_SPECULAR: f32 = 3.0;
+// Наибольшая доля отражённого неба.
+const MAX_SKY_REFLECTION: f32 = 0.5;
+// Глаже этого — блестит; почва (0.05) и ткань (0.02) пропускаются.
+const MIN_GLOSS: f32 = 0.1;
+const PI: f32 = 3.14159265;
+
+// Блеск поверхности по гладкости карты материала: отражение неба (Френель — Шлик с
+// поправкой на шероховатость) и блик светила (GGX). Металл отражает цветом пикселя,
+// остальное — белым с F0 = 0.04. `sunlit` — доля прямого света (тень, открытость) на
+// освещённой стороне грани.
+fn gloss(rgb: vec3<f32>, albedo: vec3<f32>, layer: u32, position: vec3<f32>, relief: Relief,
+    sunlit: f32, openness: f32) -> vec3<f32> {
+    let smoothness = relief.smoothness;
+    // Матовое (почва, трава, ткань) не блестит заметно — и не стоит ничего.
+    if smoothness < MIN_GLOSS {
+        return rgb;
+    }
+    let n = relief.normal;
+    let v = normalize(frame.camera_position.xyz - position);
+    let nv = max(dot(n, v), 1e-3);
+    let metal = layer_has(layer, LAYER_METAL) && smoothness > METAL_MIN_SMOOTHNESS;
+    let f0 = select(vec3<f32>(0.04), albedo, metal);
+
+    // Небо — у неметаллов (лёд, стекло, полированный камень): доля — по квадрату гладкости,
+    // только под открытым небом. Металл, отражая голубое небо, терял бы свой цвет — у него
+    // только окрашенный блик светила.
+    var result = rgb;
+    if !metal {
+        let fresnel_sky = 0.04 + (max(smoothness, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
+        let sky = fresnel_sky * smoothness * smoothness * smoothstep(0.55, 1.0, openness);
+        // Не больше половины: лужа под скользящим взглядом не превращается в серую плиту.
+        result = mix(rgb, frame.fog_color.rgb, min(sky, MAX_SKY_REFLECTION));
+    }
+
+    let l = frame.light_direction.xyz;
+    let nl = dot(n, l);
+    if nl > 0.0 && sunlit > 0.0 && frame.light_direction.w > 0.0 {
+        let rough = 1.0 - smoothness;
+        let a = max(rough * rough, 0.03);
+        let a2 = a * a;
+        let h = normalize(v + l);
+        let nh = max(dot(n, h), 0.0);
+        let vh = max(dot(v, h), 0.0);
+        let q = nh * nh * (a2 - 1.0) + 1.0;
+        let distribution = a2 / (PI * q * q);
+        let k = a * 0.5;
+        let visibility = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+        let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+        let peak = min(distribution * visibility * nl, MAX_SPECULAR);
+        result += frame.light_color.rgb * frame.light_direction.w * sunlit * peak * fresnel;
+    }
+    return result;
+}
