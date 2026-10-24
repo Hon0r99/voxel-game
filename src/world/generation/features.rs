@@ -1037,15 +1037,15 @@ impl TerrainGenerator {
         };
         // Равнина и лес различаются влажностью: густота деревьев растёт с ней плавно,
         // без скачка на границе биомов.
-        let leafy = 0.05 + 0.5 * smoothstep(-0.02, 0.2, info.humidity);
+        let leafy = 0.06 + 0.64 * smoothstep(-0.02, 0.2, info.humidity);
         Some(match info.biome {
             Biome::Plains => (leafy, oak),
             Biome::FlowerMeadow => (0.03, if birch { TreeKind::Birch } else { oak }),
             Biome::Forest => (leafy, if birch { TreeKind::Birch } else { oak }),
-            Biome::BirchForest => (0.5, TreeKind::Birch),
+            Biome::BirchForest => (0.65, TreeKind::Birch),
             // Тёмный лес — густой: тёмные дубы, среди них старые дубы.
             Biome::DarkForest => (
-                0.7,
+                0.85,
                 if (hash >> 44).is_multiple_of(4) {
                     TreeKind::OldOak
                 } else {
@@ -1054,7 +1054,7 @@ impl TerrainGenerator {
             ),
             // Джунгли: самые густые, каждое пятое дерево — гигант.
             Biome::Jungle => (
-                0.8,
+                0.95,
                 if (hash >> 44).is_multiple_of(5) {
                     TreeKind::GiantJungle
                 } else {
@@ -1064,7 +1064,7 @@ impl TerrainGenerator {
             Biome::Swamp => (0.08, oak),
             Biome::Savanna => (0.05, TreeKind::Acacia),
             Biome::Beach if info.temperature > 0.15 => (0.06, TreeKind::Palm),
-            Biome::Taiga | Biome::SnowyTaiga => (0.55, TreeKind::Spruce),
+            Biome::Taiga | Biome::SnowyTaiga => (0.7, TreeKind::Spruce),
             Biome::SnowyPlains => (0.02, TreeKind::Spruce),
             Biome::AlpineMeadow if info.height < STONE_LEVEL => (0.06, TreeKind::Spruce),
             Biome::Desert => (0.07, TreeKind::Cactus),
