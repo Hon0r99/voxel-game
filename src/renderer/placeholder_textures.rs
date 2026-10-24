@@ -314,6 +314,17 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
                 leaves([45, 95, 50], x, y, n)
             }
         }
+        TextureId::MossBlock => opaque(tint_rgb(grass(x, y), [0.95, 1.05, 0.55])),
+        TextureId::Vine => leaves([60, 110, 40], x, y, n),
+        TextureId::DripstoneBlock => opaque(tint_rgb(stone(x, y), [1.1, 0.9, 0.72])),
+        TextureId::Calcite => opaque(tint_rgb(stone(x, y), [1.65, 1.62, 1.55])),
+        TextureId::AmethystBlock => opaque(tint_rgb(stone(x, y), [1.15, 0.8, 1.55])),
+        TextureId::CaveVine
+        | TextureId::CaveVineBerries
+        | TextureId::GlowBerries
+        | TextureId::Stalagmite
+        | TextureId::Stalactite
+        | TextureId::AmethystCluster => cave_plant(texture, x * 16 / size, y * 16 / size),
         TextureId::BrickItem
         | TextureId::ClayBall
         | TextureId::Bone
@@ -396,6 +407,9 @@ fn pixel(texture: TextureId, x: u32, y: u32, size: u32) -> [u8; 4] {
         TextureId::DarkOakLeaves => leaves([40, 80, 30], x, y, n),
         TextureId::JungleLeaves => leaves([50, 150, 40], x, y, n),
         TextureId::PalmLeaves => leaves([90, 170, 60], x, y, n),
+        TextureId::RedLeaves => leaves([170, 50, 30], x, y, n),
+        TextureId::OrangeLeaves => leaves([200, 110, 30], x, y, n),
+        TextureId::YellowLeaves => leaves([205, 175, 50], x, y, n),
         TextureId::MossyCobblestone => {
             let stone = tint([120, 120, 120], 0.75 + 0.35 * n);
             opaque(if noise(x, y, 811) > 0.6 {
@@ -1144,6 +1158,131 @@ fn sprite(rows: &[&str; 16], x: u32, y: u32, palette: &[(char, [u8; 3])]) -> [u8
         .find(|(key, _)| *key == c)
         .map_or(CLEAR, |(_, color)| opaque(*color))
 }
+
+/// Растения и кристаллы пещер: пещерная лиана (с ягодами), светящиеся ягоды, натёчные
+/// шипы (сталактит — перевёрнутый сталагмит) и друза аметиста.
+fn cave_plant(texture: TextureId, x: u32, y: u32) -> [u8; 4] {
+    const VINE_LEAVES: [(char, [u8; 3]); 3] =
+        [('g', [96, 150, 58]), ('m', [66, 112, 40]), ('d', [42, 76, 30])];
+    const DRIPSTONE: [(char, [u8; 3]); 4] = [
+        ('l', [176, 138, 104]),
+        ('m', [140, 104, 76]),
+        ('d', [104, 76, 56]),
+        ('o', [78, 56, 42]),
+    ];
+    match texture {
+        TextureId::CaveVine => sprite(&CAVE_VINE_SPRITE, x, y, &VINE_LEAVES),
+        TextureId::CaveVineBerries => {
+            // Ягоды 2×2 с бликом поверх стеблей.
+            let berry = CAVE_BERRIES
+                .iter()
+                .find(|&&(bx, by)| (bx..bx + 2).contains(&x) && (by..by + 2).contains(&y));
+            match berry {
+                Some(&(bx, by)) if x == bx && y == by => opaque([255, 236, 150]),
+                Some(_) => opaque([245, 170, 50]),
+                None => sprite(&CAVE_VINE_SPRITE, x, y, &VINE_LEAVES),
+            }
+        }
+        TextureId::GlowBerries => sprite(&GLOW_BERRIES_SPRITE, x, y, &[
+            ('g', [80, 130, 50]),
+            ('h', [255, 236, 150]),
+            ('b', [245, 170, 50]),
+            ('d', [190, 110, 30]),
+        ]),
+        TextureId::Stalagmite => sprite(&STALAGMITE_SPRITE, x, y, &DRIPSTONE),
+        TextureId::Stalactite => sprite(&STALAGMITE_SPRITE, x, 15 - y, &DRIPSTONE),
+        TextureId::AmethystCluster => sprite(&AMETHYST_SPRITE, x, y, &[
+            ('l', [230, 190, 255]),
+            ('m', [170, 110, 220]),
+            ('o', [110, 60, 160]),
+            ('d', [80, 45, 110]),
+        ]),
+        _ => CLEAR,
+    }
+}
+
+/// Стебли пещерной лианы с листьями: свисают от верха клетки.
+const CAVE_VINE_SPRITE: [&str; 16] = [
+    "...gm.....mg....",
+    "...mg.....gm....",
+    "..gmd....dmg....",
+    "...mg.....mg..g.",
+    "...gm.....gm.gm.",
+    "..dmg....gmd.mg.",
+    "...mg.....mg.gm.",
+    "...gm.....gm..mg",
+    "..gmd....dmg..gm",
+    "...mg.....mg..mg",
+    "...gm.....gm.dmg",
+    "..dmg.....mg..gm",
+    "...mg....gmd..mg",
+    "...gm.....mg..g.",
+    "...mg.....gm....",
+    "....g......m....",
+];
+
+/// Левые верхние углы ягод 2×2 на пещерной лиане.
+const CAVE_BERRIES: [(u32, u32); 5] = [(1, 3), (10, 6), (13, 10), (2, 11), (9, 13)];
+
+/// Гроздь светящихся ягод на стебле.
+const GLOW_BERRIES_SPRITE: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    ".......gg.......",
+    "......g..g......",
+    ".....g....g.....",
+    "....hb....hb....",
+    "...hbbb..hbbb...",
+    "...bbbd..bbbd...",
+    "....bd....bd....",
+    ".......hb.......",
+    "......hbbb......",
+    "......bbbd......",
+    ".......bd.......",
+    "................",
+    "................",
+];
+
+/// Сталагмит: широкий у основания, остриё вверху, рядом — маленький шип.
+const STALAGMITE_SPRITE: [&str; 16] = [
+    "................",
+    "................",
+    ".......o........",
+    ".......lo.......",
+    "......olo.......",
+    "......lmo.......",
+    "......lmdo......",
+    ".....olmdo......",
+    ".....lmmdo...o..",
+    ".....lmmdd..olo.",
+    "....olmmddo.lmo.",
+    "....lmmmddo.lmdo",
+    "...olmmmdddolmdo",
+    "...lmmmmdddolmmd",
+    "..olmmmmmdddlmmd",
+    "..lmmmmmmdddlmmd",
+];
+
+/// Друза аметиста: несколько кристаллов из общего основания.
+const AMETHYST_SPRITE: [&str; 16] = [
+    "................",
+    "................",
+    ".......l........",
+    "......lmo.......",
+    "......lmo...l...",
+    "..l...lmo..lmo..",
+    "..lm..lmmo.lmo..",
+    "..lmo.lmmo.lmmo.",
+    "..lmmolmmmolmmo.",
+    "...lmolmmmolmo..",
+    "...lmmlmmmolmo..",
+    "....lmlmmmlmo...",
+    "....lmmmmmmmo...",
+    ".....lmmmmmo....",
+    "......ddddd.....",
+    "................",
+];
 
 /// Мотыга: лезвие с контуром поперёк верхнего конца рукояти, рукоять в два тона — как
 /// инструменты пака. `o` — контур, `l`/`m` — светлая и основная грань навершия, `h`/`d` —

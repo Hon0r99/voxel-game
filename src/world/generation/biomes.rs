@@ -40,9 +40,13 @@ pub enum Biome {
     Forest,
     BirchForest,
     DarkForest,
+    /// Осенний лес: красные и оранжевые дубы, жёлтые берёзы, редкие ели.
+    AutumnForest,
     Jungle,
     Swamp,
     Taiga,
+    /// Старая тайга: гигантские ели, подзол и мох.
+    OldGrowthTaiga,
     SnowyTaiga,
     SnowyPlains,
     Savanna,
@@ -74,9 +78,11 @@ impl Biome {
             Biome::Forest => "лес",
             Biome::BirchForest => "березняк",
             Biome::DarkForest => "тёмный лес",
+            Biome::AutumnForest => "осенний лес",
             Biome::Jungle => "джунгли",
             Biome::Swamp => "болото",
             Biome::Taiga => "тайга",
+            Biome::OldGrowthTaiga => "старая тайга",
             Biome::SnowyTaiga => "снежная тайга",
             Biome::SnowyPlains => "снежная равнина",
             Biome::Savanna => "саванна",
@@ -126,6 +132,8 @@ impl Biome {
             Biome::Swamp => ([0.78, 0.86, 0.72], 0.4),
             Biome::Jungle => ([0.86, 1.0, 0.86], 0.6),
             Biome::DarkForest => ([0.82, 0.9, 0.82], 0.55),
+            Biome::OldGrowthTaiga => ([0.86, 0.94, 0.92], 0.6),
+            Biome::AutumnForest => ([1.06, 1.0, 0.9], 0.85),
             Biome::Desert | Biome::Badlands => ([1.12, 1.02, 0.85], 0.8),
             Biome::Savanna => ([1.08, 1.02, 0.9], 0.9),
             Biome::Volcanic => ([0.9, 0.86, 0.84], 0.55),
@@ -152,9 +160,11 @@ impl Biome {
             Biome::Forest
             | Biome::BirchForest
             | Biome::DarkForest
+            | Biome::AutumnForest
             | Biome::Jungle
             | Biome::Swamp
-            | Biome::Taiga => Soundscape::Forest,
+            | Biome::Taiga
+            | Biome::OldGrowthTaiga => Soundscape::Forest,
             Biome::Plains | Biome::FlowerMeadow | Biome::Savanna | Biome::AlpineMeadow => {
                 Soundscape::Meadow
             }
@@ -221,6 +231,8 @@ pub(super) enum Surface {
     DryGrass,
     /// Хвойная подстилка вперемешку с травой.
     Podzol,
+    /// Подстилка старой тайги: подзол, мох и трава пятнами.
+    ForestFloor,
     /// Снег поверх земли.
     Snowy,
     /// Снег поверх песка.
@@ -251,7 +263,11 @@ impl Surface {
     pub(super) fn is_soil(self) -> bool {
         matches!(
             self,
-            Surface::Grass | Surface::DryGrass | Surface::Podzol | Surface::Snowy
+            Surface::Grass
+                | Surface::DryGrass
+                | Surface::Podzol
+                | Surface::ForestFloor
+                | Surface::Snowy
         )
     }
 }
@@ -262,6 +278,10 @@ pub(super) const SOIL_DEPTH: i32 = 3;
 const SANDSTONE_DEPTH: i32 = 4;
 /// Ниже этой высоты (с разбросом в 8 блоков) камень — глубинный сланец.
 const DEEPSLATE_LEVEL: i32 = 0;
+
+/// Осенний лес — на равнинах прохладнее этого (но теплее тайги) и влажнее `AUTUMN_MIN_HUMIDITY`.
+const AUTUMN_MAX_TEMPERATURE: f32 = -0.06;
+const AUTUMN_MIN_HUMIDITY: f32 = 0.02;
 
 /// Полосы терракоты бесплодных земель снизу вверх; повторяются по высоте.
 const BANDS: [BlockId; 18] = [
@@ -388,7 +408,17 @@ impl TerrainGenerator {
             };
         }
         if temperature < -0.18 {
-            return Biome::Taiga;
+            // Старая тайга — массивами среди обычной, где посырее.
+            let old_growth = self.forests.fbm2(fx / 500.0 - 40.0, fz / 500.0 + 73.0, 2);
+            return if old_growth > 0.05 && humidity > -0.1 {
+                Biome::OldGrowthTaiga
+            } else {
+                Biome::Taiga
+            };
+        }
+        // Прохладная полоса между тайгой и лиственным лесом.
+        if temperature < AUTUMN_MAX_TEMPERATURE && humidity > AUTUMN_MIN_HUMIDITY {
+            return Biome::AutumnForest;
         }
         if temperature > 0.22 && humidity < 0.15 {
             return Biome::Savanna;
@@ -465,7 +495,8 @@ impl TerrainGenerator {
         }
         match biome {
             Biome::Savanna => Surface::DryGrass,
-            Biome::Taiga => Surface::Podzol,
+            Biome::Taiga | Biome::AutumnForest => Surface::Podzol,
+            Biome::OldGrowthTaiga => Surface::ForestFloor,
             Biome::SnowyTaiga | Biome::SnowyPlains => Surface::Snowy,
             _ => Surface::Grass,
         }
@@ -503,8 +534,22 @@ impl TerrainGenerator {
                     BlockId::GRASS
                 }
             }
+            Surface::ForestFloor if depth == 0 => {
+                let spots = spots();
+                if spots > 0.3 {
+                    BlockId::MOSS_BLOCK
+                } else if spots > -0.25 {
+                    BlockId::PODZOL
+                } else {
+                    BlockId::GRASS
+                }
+            }
             Surface::Snowy | Surface::SnowySand | Surface::Snow if depth == 0 => BlockId::SNOW,
-            Surface::Grass | Surface::DryGrass | Surface::Podzol | Surface::Snowy => BlockId::DIRT,
+            Surface::Grass
+            | Surface::DryGrass
+            | Surface::Podzol
+            | Surface::ForestFloor
+            | Surface::Snowy => BlockId::DIRT,
             Surface::Sand | Surface::Desert | Surface::SnowySand => BlockId::SAND,
             Surface::Seabed | Surface::Riverbed => {
                 let spots = spots();
@@ -522,7 +567,8 @@ impl TerrainGenerator {
 
     /// Множители цвета травы, листвы и воды по климату (как цветовые карты Minecraft):
     /// сухо и жарко — трава желтее, влажно и тепло — сочнее, влажно и прохладно — болотный
-    /// цвет и мутная зелёная вода, холодно — сизый и вода синее. Листва темнее и спокойнее
+    /// цвет и мутная зелёная вода, в полосе осеннего леса — пожелтевшая трава, холодно —
+    /// сизый и вода синее. Листва темнее и спокойнее
     /// травы. Плавно, без границ биомов. Порядок — как слои карты (`TINT_LAYERS`).
     pub fn climate_tints(&self, x: i32, z: i32) -> [[f32; 3]; 3] {
         let (fx, fz) = (x as f32, z as f32);
@@ -533,10 +579,15 @@ impl TerrainGenerator {
         let jungle = smoothstep(0.1, 0.2, temperature) * smoothstep(0.15, 0.25, humidity);
         let swamp = smoothstep(0.15, 0.3, humidity) * (1.0 - smoothstep(0.1, 0.2, temperature));
         let cold = smoothstep(-0.1, -0.3, temperature);
+        let (warmest, driest) = (AUTUMN_MAX_TEMPERATURE, AUTUMN_MIN_HUMIDITY);
+        let autumn = smoothstep(-0.2, -0.16, temperature)
+            * smoothstep(warmest + 0.03, warmest - 0.01, temperature)
+            * smoothstep(driest - 0.02, driest + 0.03, humidity);
         // Оттенок — произведение множителей климатов, каждый со своим весом.
-        let mix = |colors: [[f32; 3]; 4]| -> [f32; 3] {
+        let mix = |colors: [[f32; 3]; 5]| -> [f32; 3] {
             let mut tint = [1.0f32; 3];
-            for (weight, color) in [savanna, jungle, swamp, cold].into_iter().zip(colors) {
+            let weights = [savanna, jungle, swamp, cold, autumn];
+            for (weight, color) in weights.into_iter().zip(colors) {
                 for (channel, target) in tint.iter_mut().zip(color) {
                     *channel *= 1.0 + (target - 1.0) * weight;
                 }
@@ -549,18 +600,21 @@ impl TerrainGenerator {
                 [0.82, 1.15, 0.75],
                 [0.75, 0.85, 0.6],
                 [0.82, 0.95, 0.98],
+                [1.3, 1.0, 0.55],
             ]),
             mix([
                 [1.2, 1.0, 0.55],
                 [0.75, 1.1, 0.65],
                 [0.68, 0.78, 0.55],
                 [0.78, 0.92, 0.95],
+                [1.25, 0.95, 0.55],
             ]),
             mix([
                 [1.0, 1.05, 0.95],
                 [0.85, 1.08, 0.95],
                 [0.85, 0.95, 0.5],
                 [0.85, 0.95, 1.1],
+                [1.0, 1.0, 1.0],
             ]),
         ]
     }

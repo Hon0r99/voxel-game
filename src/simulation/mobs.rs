@@ -1150,8 +1150,10 @@ fn find_spot(
 fn animals_of(biome: Biome) -> &'static [MobKind] {
     use MobKind::{Cow, Deer, Goat, Pig, Sheep};
     match biome {
-        Biome::Taiga | Biome::SnowyTaiga => &[Deer, Deer, Sheep],
-        Biome::Forest | Biome::BirchForest | Biome::DarkForest => &[Pig, Cow, Deer, Deer],
+        Biome::Taiga | Biome::OldGrowthTaiga | Biome::SnowyTaiga => &[Deer, Deer, Sheep],
+        Biome::Forest | Biome::BirchForest | Biome::DarkForest | Biome::AutumnForest => {
+            &[Pig, Cow, Deer, Deer]
+        }
         Biome::AlpineMeadow
         | Biome::StonyPeaks
         | Biome::SnowySlopes

@@ -55,9 +55,10 @@ pub fn toggle_door(world: &mut World, door: Door) -> bool {
     open
 }
 
-/// Лестница в `cell` на стене `wall` (клетка, к которой прицелились) и лицом от неё:
-/// стена — непрозрачный куб, сбоку от него свободно. `None` — поставить нельзя.
-pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
+/// Лестница или лиана (`block` — любое её состояние) в `cell` на стене `wall` (клетка, к
+/// которой прицелились) и лицом от неё: стена — непрозрачный куб, сбоку от него свободно.
+/// `None` — поставить нельзя.
+pub fn ladder_for(world: &World, block: BlockId, wall: IVec3, cell: IVec3) -> Option<BlockId> {
     let offset = cell - wall;
     let facing = Facing::from_face(
         super::block::Face::ALL
@@ -66,16 +67,17 @@ pub fn ladder_for(world: &World, wall: IVec3, cell: IVec3) -> Option<BlockId> {
     )?;
     let support = world.block(wall);
     let wall_ok = support.is_opaque() && support.def().shape == BlockShape::Cube;
-    (wall_ok && world.block(cell).is_replaceable()).then_some(BlockId::ladder(facing))
+    (wall_ok && world.block(cell).is_replaceable()).then_some(block.base().with(facing))
 }
 
-/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы на его боках,
-/// дверь и фонарь, стоящие на нём, подвесной фонарь и цепь под ним.
+/// Клетки, которые держатся на `pos` и ломаются вместе с ним: лестницы и лианы на его
+/// боках, дверь, фонарь и сталагмит, стоящие на нём, подвесной фонарь, цепь, сталактит и
+/// пещерная лиана под ним.
 pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for facing in [Facing::North, Facing::South, Facing::West, Facing::East] {
         let cell = pos + IVec3::from(facing.face().normal());
-        if world.block(cell) == BlockId::ladder(facing) {
+        if world.block(cell).def().shape == (BlockShape::Ladder { facing }) {
             cells.push(cell);
         }
     }
@@ -84,11 +86,18 @@ pub fn supported_by(world: &World, pos: IVec3) -> Vec<IVec3> {
         cells.push(above);
     }
     // Фонарь стоит на блоке; подвесной фонарь и цепь висят под ним.
-    if world.block(above) == BlockId::LANTERN {
+    if matches!(world.block(above), BlockId::LANTERN | BlockId::STALAGMITE) {
         cells.push(above);
     }
     let below = pos - IVec3::Y;
-    if matches!(world.block(below), BlockId::LANTERN_HANGING | BlockId::CHAIN) {
+    if matches!(
+        world.block(below),
+        BlockId::LANTERN_HANGING
+            | BlockId::CHAIN
+            | BlockId::STALACTITE
+            | BlockId::CAVE_VINE
+            | BlockId::CAVE_VINE_BERRIES
+    ) {
         cells.push(below);
     }
     cells
@@ -155,14 +164,14 @@ mod tests {
         let wall = IVec3::new(0, 70, 0);
         world.set_block(wall, BlockId::STONE);
         assert_eq!(
-            ladder_for(&world, wall, wall + IVec3::X),
+            ladder_for(&world, BlockId::LADDER, wall, wall + IVec3::X),
             Some(BlockId::ladder(Facing::East))
         );
         // На верх стены и на стекло лестницу не ставят.
-        assert_eq!(ladder_for(&world, wall, wall + IVec3::Y), None);
+        assert_eq!(ladder_for(&world, BlockId::LADDER, wall, wall + IVec3::Y), None);
         world.set_block(wall + IVec3::Z, BlockId::GLASS);
         assert_eq!(
-            ladder_for(&world, wall + IVec3::Z, wall + IVec3::new(1, 0, 1)),
+            ladder_for(&world, BlockId::LADDER, wall + IVec3::Z, wall + IVec3::new(1, 0, 1)),
             None
         );
 

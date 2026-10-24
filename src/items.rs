@@ -375,6 +375,15 @@ crate::registry::named_ids!(#[allow(dead_code)] ItemId, ITEM_NAMES {
     RAW_DUCK = 155,
     COOKED_DUCK = 156,
     GLOW_MARK = 157,
+    MOSS_BLOCK = 161,
+    VINE = 162,
+    GLOW_BERRIES = 163,
+    DRIPSTONE_BLOCK = 164,
+    /// Натёчный шип: ставится сталагмитом, под потолок — сталактитом.
+    POINTED_DRIPSTONE = 165,
+    CALCITE = 166,
+    AMETHYST_BLOCK = 167,
+    AMETHYST_CLUSTER = 168,
 });
 
 impl ItemId {
@@ -486,7 +495,7 @@ impl ItemId {
 }
 
 /// Предметов, записанных строками; за ними — формы строительных материалов.
-const BASE_ITEM_COUNT: usize = 158;
+const BASE_ITEM_COUNT: usize = 169;
 const ITEM_COUNT: usize = BASE_ITEM_COUNT + NEW_SLABS + 2 * BUILDING_MATERIALS;
 
 /// Все предметы: `BASE_ITEMS` и за ними формы строительных материалов по материалам
@@ -866,6 +875,17 @@ const BASE_ITEMS: [ItemDef; BASE_ITEM_COUNT] = [
     ItemDef::food("Сырая утятина", 2, TextureId::RawDuck),
     ItemDef::food("Жареная утятина", 6, TextureId::CookedDuck),
     ItemDef::block_icon("Светящаяся метка", BlockId::GLOW_MARK, TextureId::GlowMark),
+    ItemDef::block("Красная листва", BlockId::RED_LEAVES),
+    ItemDef::block("Оранжевая листва", BlockId::ORANGE_LEAVES),
+    ItemDef::block("Жёлтая листва", BlockId::YELLOW_LEAVES),
+    ItemDef::block("Мох", BlockId::MOSS_BLOCK),
+    ItemDef::block_icon("Лиана", BlockId::VINE, TextureId::Vine),
+    ItemDef::food("Светящиеся ягоды", 2, TextureId::GlowBerries),
+    ItemDef::block("Натёчный камень", BlockId::DRIPSTONE_BLOCK),
+    ItemDef::block_icon("Натёчный шип", BlockId::STALAGMITE, TextureId::Stalagmite),
+    ItemDef::block("Кальцит", BlockId::CALCITE),
+    ItemDef::block("Аметист", BlockId::AMETHYST_BLOCK),
+    ItemDef::block_icon("Друза аметиста", BlockId::AMETHYST_CLUSTER, TextureId::AmethystCluster),
 ];
 
 /// Что выпадает из сломанного блока (`BlockDef::loot`). `roll` — случайное число места:

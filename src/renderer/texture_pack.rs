@@ -233,6 +233,10 @@ fn source(texture: TextureId) -> Option<Source> {
         JungleLogSide => tinted("log_side.png", [1.15, 1.0, 0.7]),
         JungleLeaves => tinted("leaves.png", [0.85, 1.25, 0.7]),
         PalmLeaves => tinted("leaves.png", [1.1, 1.35, 0.8]),
+        // Осенней листвы в паке нет — сильно тонированная зелёная.
+        RedLeaves => tinted("leaves.png", [3.5, 0.5, 0.6]),
+        OrangeLeaves => tinted("leaves.png", [4.1, 1.08, 0.6]),
+        YellowLeaves => tinted("leaves.png", [4.2, 1.75, 1.0]),
         MossyCobblestone => tinted("cobblestone.png", [0.85, 1.12, 0.78]),
         Fern => tinted("tall_grass.png", [0.75, 1.0, 0.8]),
         DeadBush => file("dead_bush.png"),
@@ -259,6 +263,16 @@ fn source(texture: TextureId) -> Option<Source> {
         | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots | IronHelmet | IronChestplate
         | IronLeggings | IronBoots | DiamondHelmet | DiamondChestplate | DiamondLeggings
         | DiamondBoots => None,
+        // Мха, лиан, натёчного камня и аметиста в паке нет: блоки — тонированные текстуры
+        // пака, лианы с ягодами, шипы и друзы — процедурные спрайты.
+        MossBlock => tinted("grass_top.png", [0.95, 1.05, 0.55]),
+        Vine => tinted("leaves.png", [0.85, 1.1, 0.75]),
+        DripstoneBlock => tinted("stone.png", [1.1, 0.9, 0.72]),
+        Calcite => tinted("stone.png", [1.65, 1.62, 1.55]),
+        AmethystBlock => tinted("stone.png", [1.15, 0.8, 1.55]),
+        CaveVine | CaveVineBerries | GlowBerries | Stalagmite | Stalactite | AmethystCluster => {
+            None
+        }
     }
 }
 

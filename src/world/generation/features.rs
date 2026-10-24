@@ -582,10 +582,12 @@ impl TerrainGenerator {
                 Biome::FlowerMeadow => (0.2, 0.3, BlockId::TALL_GRASS, 0.75),
                 Biome::Forest | Biome::BirchForest => (0.12, 0.02, BlockId::TALL_GRASS, 0.6),
                 Biome::DarkForest => (0.1, 0.0, BlockId::FERN, 0.45),
+                Biome::AutumnForest => (0.1, 0.02, BlockId::TALL_GRASS, 0.5),
                 Biome::Jungle => (0.4, 0.0, BlockId::FERN, 0.5),
                 Biome::Swamp => (0.3, 0.0, BlockId::TALL_GRASS, 0.6),
                 Biome::Savanna => (0.45, 0.0, BlockId::TALL_GRASS, 0.6),
                 Biome::Taiga | Biome::SnowyTaiga => (0.12, 0.0, BlockId::FERN, 0.45),
+                Biome::OldGrowthTaiga => (0.22, 0.0, BlockId::FERN, 0.4),
                 Biome::AlpineMeadow => (0.25, 0.12, BlockId::TALL_GRASS, 0.65),
                 Biome::Crags => (0.05, 0.0, BlockId::TALL_GRASS, 0.35),
                 Biome::Desert | Biome::Badlands => (0.02, 0.0, BlockId::DEAD_BUSH, 0.0),
@@ -603,7 +605,7 @@ impl TerrainGenerator {
             } else {
                 matches!(
                     column.get(ground),
-                    Some(BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL)
+                    Some(BlockId::GRASS | BlockId::DRY_GRASS | BlockId::PODZOL | BlockId::MOSS_BLOCK)
                 )
             };
             if !soil || column.get(ground + IVec3::Y) != Some(BlockId::AIR) {
@@ -704,11 +706,18 @@ impl TerrainGenerator {
             let Some(soil) = column.get(ground) else {
                 continue;
             };
-            let grassy = matches!(soil, BlockId::GRASS | BlockId::PODZOL | BlockId::DIRT);
+            let grassy = matches!(
+                soil,
+                BlockId::GRASS | BlockId::PODZOL | BlockId::DIRT | BlockId::MOSS_BLOCK
+            );
             let stony = matches!(soil, BlockId::STONE | BlockId::GRAVEL | BlockId::ANDESITE);
             let sandy = matches!(soil, BlockId::SAND);
             // Черничные кусты в тайге — до остальной мелочи, на траве и подзоле.
-            if matches!(info.biome, Biome::Taiga | Biome::SnowyTaiga) && grassy {
+            if matches!(
+                info.biome,
+                Biome::Taiga | Biome::OldGrowthTaiga | Biome::SnowyTaiga
+            ) && grassy
+            {
                 let hash = hash2(derive_seed(self.seed, 812), x, z);
                 if (hash & 0xffff) as f32 / 65535.0 < BERRY_BUSHES {
                     let bush = if hash & 0x10000 == 0 {
@@ -724,6 +733,8 @@ impl TerrainGenerator {
             let (twigs, mushrooms, clover, pebbles) = match info.biome {
                 Biome::Forest | Biome::BirchForest => (0.015, 0.004, 0.01, 0.003),
                 Biome::DarkForest | Biome::Taiga => (0.02, 0.012, 0.0, 0.003),
+                Biome::OldGrowthTaiga => (0.03, 0.025, 0.0, 0.002),
+                Biome::AutumnForest => (0.03, 0.012, 0.0, 0.003),
                 Biome::Jungle => (0.02, 0.004, 0.0, 0.0),
                 Biome::Swamp => (0.005, 0.015, 0.0, 0.0),
                 Biome::Plains | Biome::FlowerMeadow | Biome::AlpineMeadow => {
@@ -781,12 +792,19 @@ impl TerrainGenerator {
             }
         }
 
-        // Сначала вся листва (только в воздух), потом древесина: результат не зависит
-        // от порядка деревьев.
+        // Сначала вся листва и лианы (только в воздух), потом древесина: результат не
+        // зависит от порядка деревьев.
         for blueprint in &blueprints {
             for &(pos, leaves) in &blueprint.leaves {
                 if column.get(pos) == Some(BlockId::AIR) {
                     column.set(pos, leaves);
+                }
+            }
+        }
+        for blueprint in &blueprints {
+            for &(pos, vine) in &blueprint.vines {
+                if column.get(pos) == Some(BlockId::AIR) {
+                    column.set(pos, vine);
                 }
             }
         }
@@ -825,6 +843,7 @@ impl TerrainGenerator {
                 BlockId::DARK_OAK_LEAVES,
                 BlockId::DARK_OAK_TRUNK,
             ),
+            Biome::AutumnForest => (0.15, 0.04, 0.1, BlockId::ORANGE_LEAVES, BlockId::OAK_TRUNK),
             Biome::Jungle => (
                 0.5,
                 0.0,
@@ -836,6 +855,14 @@ impl TerrainGenerator {
                 0.05,
                 0.1,
                 0.1,
+                BlockId::SPRUCE_LEAVES,
+                BlockId::SPRUCE_TRUNK,
+            ),
+            // Старая тайга: замшелые валуны и много поваленных стволов.
+            Biome::OldGrowthTaiga => (
+                0.06,
+                0.14,
+                0.2,
                 BlockId::SPRUCE_LEAVES,
                 BlockId::SPRUCE_TRUNK,
             ),
@@ -889,7 +916,12 @@ impl TerrainGenerator {
             // Валун наполовину в земле; в сырых лесах — замшелый.
             let mossy = matches!(
                 biome,
-                Biome::Taiga | Biome::SnowyTaiga | Biome::DarkForest | Biome::Forest
+                Biome::Taiga
+                    | Biome::OldGrowthTaiga
+                    | Biome::SnowyTaiga
+                    | Biome::DarkForest
+                    | Biome::Forest
+                    | Biome::AutumnForest
             );
             let block = match rng.next() % 3 {
                 0 if mossy => BlockId::MOSSY_COBBLESTONE,
@@ -1029,27 +1061,44 @@ impl TerrainGenerator {
     /// Густота деревьев в биоме и порода дерева клетки (`hash` — её случайность).
     fn tree_choice(info: &ColumnInfo, hash: u64) -> Option<(f32, TreeKind)> {
         let birch = (hash >> 40) & 1 == 1;
-        // Один дуб из шестнадцати — старый, с полным стволом.
-        let oak = if (hash >> 44).is_multiple_of(16) {
-            TreeKind::OldOak
-        } else {
-            TreeKind::Oak
+        // Из 32 дубов два — старые, с полным стволом, и один — гигант.
+        let oak = match (hash >> 44) % 32 {
+            0 => TreeKind::GiantOak,
+            1 | 2 => TreeKind::OldOak,
+            _ => TreeKind::Oak,
         };
         // Равнина и лес различаются влажностью: густота деревьев растёт с ней плавно,
         // без скачка на границе биомов.
         let leafy = 0.06 + 0.64 * smoothstep(-0.02, 0.2, info.humidity);
         Some(match info.biome {
-            Biome::Plains => (leafy, oak),
+            // На открытой равнине одинокие деревья — чаще старые и гиганты.
+            Biome::Plains => (
+                leafy,
+                match (hash >> 44) % 10 {
+                    0 => TreeKind::GiantOak,
+                    1 | 2 => TreeKind::OldOak,
+                    _ => TreeKind::Oak,
+                },
+            ),
             Biome::FlowerMeadow => (0.03, if birch { TreeKind::Birch } else { oak }),
             Biome::Forest => (leafy, if birch { TreeKind::Birch } else { oak }),
             Biome::BirchForest => (0.65, TreeKind::Birch),
-            // Тёмный лес — густой: тёмные дубы, среди них старые дубы.
+            // Осенний лес: красные и оранжевые дубы, четверть — жёлтые берёзы, редкие ели.
+            Biome::AutumnForest => (
+                0.65,
+                match (hash >> 40) % 8 {
+                    0 => TreeKind::Spruce,
+                    1 | 2 => TreeKind::AutumnBirch,
+                    _ => TreeKind::AutumnOak,
+                },
+            ),
+            // Тёмный лес — густой: тёмные дубы, среди них старые и гигантские дубы.
             Biome::DarkForest => (
                 0.85,
-                if (hash >> 44).is_multiple_of(4) {
-                    TreeKind::OldOak
-                } else {
-                    TreeKind::DarkOak
+                match (hash >> 44) % 12 {
+                    0 => TreeKind::GiantOak,
+                    1..=3 => TreeKind::OldOak,
+                    _ => TreeKind::DarkOak,
                 },
             ),
             // Джунгли: самые густые, каждое пятое дерево — гигант.
@@ -1065,6 +1114,15 @@ impl TerrainGenerator {
             Biome::Savanna => (0.05, TreeKind::Acacia),
             Biome::Beach if info.temperature > 0.15 => (0.06, TreeKind::Palm),
             Biome::Taiga | Biome::SnowyTaiga => (0.7, TreeKind::Spruce),
+            // Старая тайга: каждая третья ель — гигант.
+            Biome::OldGrowthTaiga => (
+                0.75,
+                if (hash >> 44).is_multiple_of(3) {
+                    TreeKind::GiantSpruce
+                } else {
+                    TreeKind::Spruce
+                },
+            ),
             Biome::SnowyPlains => (0.02, TreeKind::Spruce),
             Biome::AlpineMeadow if info.height < STONE_LEVEL => (0.06, TreeKind::Spruce),
             Biome::Desert => (0.07, TreeKind::Cactus),

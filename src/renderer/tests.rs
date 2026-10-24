@@ -693,7 +693,7 @@ fn landscape_preview() {
     println!("пейзаж: {}", path.display());
 }
 
-/// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`.
+/// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`, `-3.png`.
 /// `cargo test --release trees_preview -- --ignored`.
 #[test]
 #[ignore]
@@ -713,7 +713,7 @@ fn trees_preview() {
     let mut renderer = Renderer::headless(device, queue, width, height);
     let mut world = World::default();
     for z in -24..24 {
-        for x in -24..184 {
+        for x in -24..240 {
             for y in 60..64 {
                 world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
             }
@@ -727,17 +727,17 @@ fn trees_preview() {
         }
     }
     for cz in -2..=1 {
-        for cx in -2..=11 {
+        for cx in -2..=15 {
             let column = glam::IVec2::new(cx, cz);
             let light = compute_column_light(&LightRegion::gather(&world, column));
             world.set_column_light(column, light);
         }
     }
     for cz in -1..=0 {
-        for cx in -1..=10 {
+        for cx in -1..=14 {
             let column = glam::IVec2::new(cx, cz);
             let light = world.column_light(column).unwrap().clone();
-            for cy in 3..6 {
+            for cy in 3..8 {
                 let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
                 if world.chunk(pos).is_some() {
                     let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
@@ -757,10 +757,10 @@ fn trees_preview() {
         sun_angle: 1.1,
         ..Atmosphere::default()
     });
-    // Два кадра: первые пять пород и остальные.
-    for (half, center) in [(1, 32.0), (2, 112.0)] {
+    // Четыре кадра по четыре породы; гиганты — в третьем, осенние — в четвёртом.
+    for (half, center) in [(1, 24.0), (2, 88.0), (3, 152.0), (4, 216.0)] {
         let camera =
-            Camera::looking_at(Vec3::new(center, 78.0, 38.0), Vec3::new(center, 72.0, 0.0));
+            Camera::looking_at(Vec3::new(center, 84.0, 48.0), Vec3::new(center, 80.0, 0.0));
         let pixels = renderer.render_to_pixels(&camera);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("target/trees-preview-{half}.png"));
