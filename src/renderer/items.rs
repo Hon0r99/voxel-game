@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3, Vec4};
 
 use super::texture::{BLOCK_TEXTURE_SIZE, DEPTH_FORMAT};
+use crate::world::pixel_plate::{PLATE_SIZE, PixelMask, PlateSide, pixel_plate};
 
 const SHADER: &str = include_str!("../../shaders/items.wgsl");
 
@@ -278,72 +279,33 @@ pub fn hand_projection(position: Vec3, forward: Vec3, aspect: f32) -> Mat4 {
     squeeze * projection * view
 }
 
-/// Пластина иконки: лицевая и задняя стороны целиком (прозрачное отбрасывает шейдер) и
-/// боковые грани по краям непрозрачных пикселей — цвет своего пикселя.
-fn flat_model(layer: u32, mask: [u16; BLOCK_TEXTURE_SIZE as usize]) -> Vec<LocalVertex> {
-    let size = BLOCK_TEXTURE_SIZE as i32;
-    let texel = 1.0 / size as f32;
-    let half_depth = texel * 0.5;
-    let opaque = |x: i32, y: i32| {
-        (0..size).contains(&x) && (0..size).contains(&y) && mask[y as usize] >> x & 1 == 1
-    };
+/// Пластина иконки толщиной в тексель из непрозрачных пикселей (`pixel_plate`): стенки —
+/// цвет своих пикселей.
+fn flat_model(layer: u32, mask: PixelMask) -> Vec<LocalVertex> {
+    let texel = 1.0 / PLATE_SIZE as f32;
     let mut vertices = Vec::new();
-    let mut quad = |corners: [Vec3; 4], uvs: [[f32; 2]; 4], shade: f32| {
+    for quad in pixel_plate(&mask) {
+        let shade = match quad.side {
+            PlateSide::Right => FACE_SHADE[0],
+            PlateSide::Left => FACE_SHADE[1],
+            PlateSide::Top => FACE_SHADE[2],
+            PlateSide::Bottom => FACE_SHADE[3],
+            PlateSide::Front => FACE_SHADE[4],
+            PlateSide::Back => FACE_SHADE[5],
+        };
         for index in [0, 1, 2, 0, 2, 3] {
+            let [x, y, z] = quad.corners[index];
+            let [u, v] = quad.uv[index];
             vertices.push(LocalVertex {
-                position: corners[index],
-                uv: uvs[index],
+                position: Vec3::new(
+                    x as f32 * texel - 0.5,
+                    y as f32 * texel - 0.5,
+                    (z as f32 - 0.5) * texel,
+                ),
+                uv: [u * texel, v * texel],
                 layer,
                 shade,
             });
-        }
-    };
-    let full_uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-    for (z, shade) in [(half_depth, FACE_SHADE[4]), (-half_depth, FACE_SHADE[5])] {
-        quad(
-            [
-                Vec3::new(-0.5, -0.5, z),
-                Vec3::new(0.5, -0.5, z),
-                Vec3::new(0.5, 0.5, z),
-                Vec3::new(-0.5, 0.5, z),
-            ],
-            full_uv,
-            shade,
-        );
-    }
-    for y in 0..size {
-        for x in 0..size {
-            if !opaque(x, y) {
-                continue;
-            }
-            let uv = [(x as f32 + 0.5) * texel, (y as f32 + 0.5) * texel];
-            let left = -0.5 + x as f32 * texel;
-            let right = left + texel;
-            let top = 0.5 - y as f32 * texel;
-            let bottom = top - texel;
-            let (front, back) = (half_depth, -half_depth);
-            // (сосед, две точки ребра в плоскости XY, затенение)
-            let edges = [
-                (opaque(x - 1, y), [left, top], [left, bottom], FACE_SHADE[1]),
-                (opaque(x + 1, y), [right, bottom], [right, top], FACE_SHADE[0]),
-                (opaque(x, y - 1), [right, top], [left, top], FACE_SHADE[2]),
-                (opaque(x, y + 1), [left, bottom], [right, bottom], FACE_SHADE[3]),
-            ];
-            for (covered, a, b, shade) in edges {
-                if covered {
-                    continue;
-                }
-                quad(
-                    [
-                        Vec3::new(a[0], a[1], back),
-                        Vec3::new(b[0], b[1], back),
-                        Vec3::new(b[0], b[1], front),
-                        Vec3::new(a[0], a[1], front),
-                    ],
-                    [uv; 4],
-                    shade,
-                );
-            }
         }
     }
     vertices
@@ -411,9 +373,9 @@ mod tests {
         let mut mask = [0u16; BLOCK_TEXTURE_SIZE as usize];
         mask[0] = 1;
         assert_eq!(flat_model(3, mask).len(), 6 * (2 + 4));
-        // Два соседних пикселя: общая сторона не рисуется.
+        // Два соседних пикселя: общая сторона не рисуется, верх и низ сливаются.
         mask[0] = 0b11;
-        assert_eq!(flat_model(3, mask).len(), 6 * (2 + 6));
+        assert_eq!(flat_model(3, mask).len(), 6 * (2 + 4));
     }
 
     /// Глубина руки — у ближней плоскости, ближе любой геометрии мира дальше 0.15 блока.

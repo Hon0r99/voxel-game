@@ -70,7 +70,7 @@
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (жители) |
-| [plans/pixel-geometry.md](plans/pixel-geometry.md) | Геометрия из пикселей текстуры у ближних блоков: растения, листва, снег, рамы (G1–G5) |
+| [plans/pixel-geometry.md](plans/pixel-geometry.md) | Геометрия из пикселей текстуры у ближних блоков: растения, листва, снег, рамы (G1 сделан, дальше G2) |
 | [plans/engagement.md](plans/engagement.md) | Игра на сотни часов: фильтр механик, направления E1–E7 (карта разведки, сценарии находок, живой мир, функциональные постройки), вопросы |
 
 ## Задача → документы
@@ -107,7 +107,7 @@
 | `src/storage/mod.rs`, `src/storage/format.rs`, `src/storage/legacy.rs`, `src/registry.rs` | [storage.md](storage.md) |
 | `src/world/mod.rs`, `block.rs`, `chunk.rs`, `shape.rs`, `raycast.rs`, `fixtures.rs` | [world-blocks-chunks.md](world-blocks-chunks.md), [gameplay.md](gameplay.md) |
 | `src/world/lighting.rs`, `src/world/relight.rs` | [world-lighting.md](world-lighting.md) |
-| `src/world/meshing.rs`, `src/world/visibility.rs` | [world-meshing.md](world-meshing.md) |
+| `src/world/meshing.rs`, `src/world/visibility.rs`, `src/world/pixel_plate.rs` | [world-meshing.md](world-meshing.md) |
 | `src/world/generation/*`, `src/world/noise.rs`, `src/world/map.rs` | [world-generation.md](world-generation.md) |
 | `src/world/structure.rs`, `src/server/dev.rs`, `assets/structures/` | [structures.md](structures.md) |
 | `src/renderer/mod.rs`, `frame.rs`, `pipelines.rs`, `tests.rs`, `camera.rs`, `chunk_pool.rs`, `cull_regions.rs`, `occlusion.rs`, `hzb.rs`, `gpu_timer.rs`, `cracks.rs`, `shaders/cracks.wgsl`, `shaders/hzb.wgsl` | [renderer.md](renderer.md) |

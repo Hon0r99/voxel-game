@@ -7,6 +7,7 @@ pub mod lod;
 pub mod map;
 pub mod meshing;
 pub mod noise;
+pub mod pixel_plate;
 pub mod raycast;
 mod relight;
 pub mod shape;
