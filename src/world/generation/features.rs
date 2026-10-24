@@ -1427,7 +1427,8 @@ mod tests {
     }
 
     /// Декор берегов, океана и пустынь: плавник на пляже, валуны на дне, сухие деревья и
-    /// песчаниковые валуны в пустыне, терракотовые — в бесплодных землях.
+    /// песчаниковые валуны в пустыне, терракотовые — в бесплодных землях (если месы включены,
+    /// `MESA_ENABLED`).
     #[test]
     fn shores_seas_and_deserts_get_decor() {
         let generator = TerrainGenerator::new(42);
@@ -1460,6 +1461,9 @@ mod tests {
             (Biome::Desert, BlockId::ACACIA_TRUNK),
             (Biome::Badlands, BlockId::TERRACOTTA),
         ] {
+            if wanted.0 == Biome::Badlands && !super::super::terrain::MESA_ENABLED {
+                continue;
+            }
             assert!(found.contains(&wanted), "{wanted:?}");
         }
     }
