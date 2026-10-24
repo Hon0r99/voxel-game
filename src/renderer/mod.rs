@@ -16,6 +16,7 @@ mod map_view;
 mod models;
 mod occlusion;
 mod outline;
+mod palette;
 mod particles;
 mod material_maps;
 mod placeholder_textures;

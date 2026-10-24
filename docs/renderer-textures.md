@@ -2,7 +2,8 @@
 
 Все текстуры блоков и иконки предметов — слои одного `texture_2d_array` 16×16 с мипмапами.
 Источник — PNG текстурного пака (Pixel Perfection), отдельные текстуры — из unused-textures
-(CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки.
+(CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки. Слои не из пака
+при загрузке подтягиваются к его палитре.
 Рядом — второй массив той же формы с картами материалов (рельеф, гладкость, высота).
 Отдельно — карты оттенков травы, листвы и воды по климату.
 
@@ -10,6 +11,7 @@
 [`src/renderer/texture_pack.rs`](../src/renderer/texture_pack.rs) (таблица `TextureId` → файл) ·
 [`src/renderer/placeholder_textures.rs`](../src/renderer/placeholder_textures.rs) (заглушки) ·
 [`src/renderer/material_maps.rs`](../src/renderer/material_maps.rs) (карты материалов) ·
+[`src/renderer/palette.rs`](../src/renderer/palette.rs) (единая палитра) ·
 [`src/renderer/biome_tint.rs`](../src/renderer/biome_tint.rs) (карта оттенков) ·
 `TextureId` — [`src/world/block.rs`](../src/world/block.rs) ·
 [`assets/textures/`](../assets/textures) (PNG и `LICENSE.md` — **CC BY-SA 4.0 / CC BY 4.0 / CC0, авторство
@@ -39,6 +41,31 @@
   `sample_crisp` в шейдере.
 - Группа привязок 1 у всех пайплайнов мира; весь массив (`view`) нужен и интерфейсу для иконок.
   Binding 3 — массив карт материалов (ниже); шейдеры, которым он не нужен, его не объявляют.
+
+## Единая палитра (`palette.rs`)
+
+`texture_pack::load_all` загружает все слои (пак, иначе `placeholder_textures`) и вызывает
+`palette::unify` — до карт материалов, `bleed_colors` и мипов; в игре и в превью — одно и
+то же. Образцы — слои основного пака (`texture_pack::origin` → `Origin::Pack`, включая
+тонированные из него); подтягиваются файлы других наборов (`FOREIGN_FILES` — те же, что в
+«Других источниках» `assets/textures/LICENSE.md`) и процедурные слои.
+
+- Сравнение — внутри группы по `TextureId::surface`: камень, кладка, почва, дерево,
+  растения, иконки предметов; ткань, кристаллы, снег и полированное — с общей группой
+  блоков. У камня и листвы контраст разный, общий диапазон ничего не говорит.
+- Не трогаются и не служат образцом: окраска по климату в шейдере (в текстуре — серое),
+  светящееся, вода и лава, трещины, слитное стекло.
+- В Oklab: контраст (разброс светлоты) и средняя насыщенность слоя приводятся в диапазон
+  5–95-го перцентиля группы пака (множитель ≤ `MAX_GAIN` = 2.5), светлота — вокруг средней,
+  которая не меняется; затем угол оттенка пикселя поворачивается на `HUE_PULL` = 0.5 к
+  ближайшему цвету пака той же группы (насыщенность сохраняется, почти серые —
+  `MIN_HUE_CHROMA` — не поворачиваются). У общей группы блоков оттенка нет: красная ткань
+  кровати (в паке ткань только белая) иначе уходила в терракоту.
+- Слой внутри диапазона почти не меняется; заметно — плоская кора акации и ростки пшеницы
+  (контраст выше), яркие мясо, золотая броня, светящиеся ягоды-иконки (насыщенность к
+  иконкам пака), смола и черничный пирог (оттенок к ягодам и мёду пака).
+- Проверка — `cargo test textures_preview -- --ignored`: `target/palette-preview.png` —
+  изменённые слои парами «до | после».
 
 ## Карты материалов (`material_maps.rs`)
 
@@ -211,7 +238,9 @@
 - **Текстура из другого набора**: только CC0 / CC BY / CC BY-SA (не NC — например, Futureazoo
   TextureRepository под CC BY-NC-SA не подходит; Foreck's Textures и Kompy-Textures не берём:
   в их LICENSE.txt заявлена CC BY 4.0, а приложен текст CC BY-NC-SA 4.0); файл 16×16 под игровым именем, строка в
-  `assets/textures/LICENSE.md` (автор, репозиторий, коммит, оригинальный путь) и в `CREDITS.md`.
+  `assets/textures/LICENSE.md` (автор, репозиторий, коммит, оригинальный путь), в `CREDITS.md` и
+  имя файла — в `FOREIGN_FILES` (иначе он станет образцом палитры, а не подтянется к ней;
+  сверяет `foreign_files_are_listed_in_the_license`).
 - **Заменить пак** — заменить файлы в `assets/textures` с теми же именами (и лицензию).
 
 ## Отвергнутое
@@ -225,6 +254,10 @@
   пористость.
 - **Блеск у выпавших предметов и в руке** (2026-10-24): предмет — несколько пикселей экрана со
   своим шейдером и освещением (`items.wgsl`); искра блика на иконке мешает, а не украшает.
+- **Палитра: сдвиг цвета пикселя к ближайшему цвету пака** (2026-10-24) — тянул и
+  насыщенность: в палитре иконок мало ярких цветов, мясо, золото и красная ткань выцветали.
+  Теперь поворачивается только угол оттенка. Узкий диапазон (10–90-й перцентиль) двигал
+  слишком много слоёв — взят 5–95-й.
 - **Окраска по климату у блока, а не у текстуры** — не нужна: шейдер знает слой текстуры, а не
   блок, и одна текстура везде выглядит одинаково (`TextureId::tint`).
 
@@ -232,7 +265,11 @@
 
 `every_listed_texture_file_loads`, `overlay_keeps_opaque_pixels_and_fills_holes`, `recolored_flower_keeps_stem_and_shading`;
 `layer_flags_in_shaders_match_textures` (флаги окраски травы, листвы и воды в четырёх шейдерах);
-`cargo test textures_preview -- --ignored` → `target/textures-preview.png` (все слои).
+`cargo test textures_preview -- --ignored` → `target/textures-preview.png` (все слои, как в
+игре), `-raw` (без единой палитры), `target/palette-preview.png` (изменённые палитрой «до |
+после»). Палитра: `lab_round_trip_keeps_colors`, `flat_layer_gains_contrast_of_the_pack`,
+`layer_inside_the_pack_range_keeps_its_pixels_close`, `transparent_pixels_stay_untouched`,
+`foreign_and_procedural_layers_have_a_reference_group`, `foreign_files_are_listed_in_the_license`.
 Карты материалов: `flat_texture_has_flat_normals`, `dark_seam_is_lower_and_slopes_toward_it`,
 `relief_wraps_across_the_edge`, `plain_surfaces_are_flat_and_matte`,
 `mips_are_never_steeper_or_smoother`, `ore_grains_are_smoother_than_stone`,

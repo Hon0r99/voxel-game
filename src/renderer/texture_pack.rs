@@ -305,6 +305,38 @@ fn source(texture: TextureId) -> Option<Source> {
     }
 }
 
+/// Файлы не из основного пака — из других наборов (`assets/textures/LICENSE.md`, «Другие
+/// источники»): их и процедурные текстуры подтягивает к паку `palette`.
+pub const FOREIGN_FILES: [&str; 8] = [
+    "raw_porkchop.png",
+    "cooked_porkchop.png",
+    "raw_beef.png",
+    "cooked_beef.png",
+    "deepslate.png",
+    "mud.png",
+    "dead_bush.png",
+    "acacia_log.png",
+];
+
+/// Откуда пиксели слоя.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Основной пак (и тонированные текстуры из него).
+    Pack,
+    /// Файл другого набора (`FOREIGN_FILES`).
+    Foreign,
+    /// Нарисован кодом (`placeholder_textures`).
+    Procedural,
+}
+
+pub fn origin(texture: TextureId) -> Origin {
+    match source(texture) {
+        None => Origin::Procedural,
+        Some(source) if FOREIGN_FILES.contains(&source.file) => Origin::Foreign,
+        Some(_) => Origin::Pack,
+    }
+}
+
 /// RGBA8 sRGB-пиксели текстуры `size × size` из каталога `dir`; `None` — у текстуры нет
 /// файла или он не читается (тогда берётся процедурная).
 #[cfg(test)]
@@ -319,6 +351,35 @@ pub struct Layer {
     /// Альфа накладки по пикселю — у накладок поверх другой текстуры (руды); для карт
     /// материалов (`material_maps`).
     pub overlay: Option<Vec<u8>>,
+}
+
+/// Все слои по порядку `TextureId::ALL`: из пака, иначе процедурные
+/// (`placeholder_textures`); `unify` — единая палитра (`palette::unify`). Второе — сколько
+/// слоёв нашлось в паке.
+pub fn load_all(dir: &Path, size: u32, unify: bool) -> (Vec<Layer>, usize) {
+    let mut loaded = 0;
+    let mut layers: Vec<Layer> = TextureId::ALL
+        .into_iter()
+        .map(|texture| match load_layer(dir, texture, size) {
+            Some(layer) => {
+                loaded += 1;
+                layer
+            }
+            None => Layer {
+                pixels: super::placeholder_textures::generate(texture, size),
+                overlay: None,
+            },
+        })
+        .collect();
+    if unify {
+        let mut pixels: Vec<Vec<u8>> =
+            layers.iter_mut().map(|layer| std::mem::take(&mut layer.pixels)).collect();
+        super::palette::unify(&mut pixels);
+        for (layer, pixels) in layers.iter_mut().zip(pixels) {
+            layer.pixels = pixels;
+        }
+    }
+    (layers, loaded)
 }
 
 /// Как `load`, но с маской накладки.

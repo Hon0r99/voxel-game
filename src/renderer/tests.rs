@@ -1939,20 +1939,16 @@ fn render_hud_preview(device: &wgpu::Device, queue: &wgpu::Queue, variant: usize
 }
 
 /// Минимальный кодировщик PNG для превью в тестах: RGBA 8 бит, deflate без сжатия.
-/// Сетка всех текстур блоков ×8 на шахматном фоне (видна прозрачность) —
-/// `target/textures-preview.png`. Запуск: `cargo test textures_preview -- --ignored`.
-#[test]
-#[ignore]
-fn textures_preview() {
-    use crate::world::block::TextureId;
-
+/// Сетка ячеек по `columns` в ряд; в ячейке — плитки RGBA 16×16 рядом, ×8 на шахматном
+/// фоне (видна прозрачность). Возвращает ширину, высоту и пиксели.
+fn texture_grid(cells: &[Vec<&[u8]>], columns: u32) -> (u32, u32, Vec<u8>) {
     const SIZE: u32 = 16;
     const ZOOM: u32 = 8;
-    const COLUMNS: u32 = 7;
-    let cell = SIZE * ZOOM + 4;
-    let rows = (TextureId::ALL.len() as u32).div_ceil(COLUMNS);
-    let (width, height) = (COLUMNS * cell, rows * cell);
-
+    let tiles = cells.iter().map(Vec::len).max().unwrap_or(1) as u32;
+    let tile = SIZE * ZOOM;
+    let (cell_width, cell_height) = (tiles * tile + 4, tile + 4);
+    let rows = (cells.len() as u32).div_ceil(columns);
+    let (width, height) = (columns * cell_width, rows * cell_height);
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     for y in 0..height {
         for x in 0..width {
@@ -1961,33 +1957,62 @@ fn textures_preview() {
             pixels[i..i + 4].copy_from_slice(&[light, light, light, 255]);
         }
     }
-    for (index, texture) in TextureId::ALL.into_iter().enumerate() {
-        let texels = texture_pack::load(
-            std::path::Path::new(texture_pack::TEXTURES_DIR),
-            texture,
-            SIZE,
-        )
-        .unwrap_or_else(|| placeholder_textures::generate(texture, SIZE));
-        let (ox, oy) = (
-            (index as u32 % COLUMNS) * cell,
-            (index as u32 / COLUMNS) * cell,
+    for (index, cell) in cells.iter().enumerate() {
+        let (cx, oy) = (
+            (index as u32 % columns) * cell_width,
+            (index as u32 / columns) * cell_height,
         );
-        for y in 0..SIZE * ZOOM {
-            for x in 0..SIZE * ZOOM {
-                let t = (((y / ZOOM) * SIZE + x / ZOOM) * 4) as usize;
-                if texels[t + 3] == 0 {
-                    continue;
+        for (n, texels) in cell.iter().enumerate() {
+            let ox = cx + n as u32 * tile;
+            for y in 0..tile {
+                for x in 0..tile {
+                    let t = (((y / ZOOM) * SIZE + x / ZOOM) * 4) as usize;
+                    if texels[t + 3] == 0 {
+                        continue;
+                    }
+                    let i = (((oy + y) * width + ox + x) * 4) as usize;
+                    pixels[i..i + 3].copy_from_slice(&texels[t..t + 3]);
                 }
-                let i = (((oy + y) * width + ox + x) * 4) as usize;
-                pixels[i..i + 3].copy_from_slice(&texels[t..t + 3]);
             }
         }
     }
+    (width, height, pixels)
+}
 
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/textures-preview.png");
-    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
-    println!("{}", path.display());
+/// Все слои текстур, как в игре (с единой палитрой), — `target/textures-preview.png`;
+/// без неё — `target/textures-preview-raw.png`; изменённые палитрой слои парами «до | после» —
+/// `target/palette-preview.png`. Запуск: `cargo test textures_preview -- --ignored`.
+#[test]
+#[ignore]
+fn textures_preview() {
+    let dir = std::path::Path::new(texture_pack::TEXTURES_DIR);
+    let (raw, _) = texture_pack::load_all(dir, 16, false);
+    let (unified, _) = texture_pack::load_all(dir, 16, true);
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let save = |name: &str, cells: Vec<Vec<&[u8]>>, columns: u32| {
+        let (width, height, pixels) = texture_grid(&cells, columns);
+        let path = target.join(name);
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("{}", path.display());
+    };
+    save(
+        "textures-preview.png",
+        unified.iter().map(|l| vec![l.pixels.as_slice()]).collect(),
+        7,
+    );
+    save(
+        "textures-preview-raw.png",
+        raw.iter().map(|l| vec![l.pixels.as_slice()]).collect(),
+        7,
+    );
+    let changed: Vec<Vec<&[u8]>> = raw
+        .iter()
+        .zip(&unified)
+        .filter(|(r, u)| r.pixels != u.pixels)
+        .map(|(r, u)| vec![r.pixels.as_slice(), u.pixels.as_slice()])
+        .collect();
+    println!("изменено палитрой: {}", changed.len());
+    save("palette-preview.png", changed, 5);
 }
 
 /// Карты материалов всех слоёв: у каждой текстуры три плитки ×8 — цвет, рельеф (освещён

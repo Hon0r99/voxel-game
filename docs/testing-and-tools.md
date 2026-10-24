@@ -103,7 +103,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
 | `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
-| `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур |
+| `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур, как в игре; `-raw` — без единой палитры; `target/palette-preview.png` — изменённые палитрой слои «до \| после» |
 | `cargo test materials_preview -- --ignored` | `target/materials-preview.png` — карты материалов всех слоёв: цвет, рельеф, гладкость и высота |
 | `cargo test --release materials_scene_preview -- --ignored` | `target/materials-scene-{low,low-off,high}-{1,2}.png` — стенка и пол из кладки, дерева, руд и камня при низком солнце (с материалами и без) и высоком; `-glare`, `-glare-off` — против низкого солнца (блики); `-wet`, `-wet-off` — то же после дождя (мокрое, лужи) |
 | `cargo test --release relief_map -- --ignored` (`MAP_SCALE=n`, по умолчанию 8) | `target/relief-map.png` — гипсометрическая карта 1024² |

@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::{material_maps, placeholder_textures, texture_pack};
+use super::{material_maps, texture_pack};
 use crate::world::block::{TextureId, Tint};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -135,16 +135,10 @@ impl BlockTextures {
         let mut data = Vec::new();
         let mut material_data = Vec::new();
         let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
-        let mut loaded = 0;
         let mut opaque_masks = Vec::with_capacity(TextureId::ALL.len());
-        for texture in TextureId::ALL {
-            let (mut level, overlay) = match texture_pack::load_layer(pack, texture, BLOCK_TEXTURE_SIZE) {
-                Some(layer) => {
-                    loaded += 1;
-                    (layer.pixels, layer.overlay)
-                }
-                None => (placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE), None),
-            };
+        let (layers, loaded) = texture_pack::load_all(pack, BLOCK_TEXTURE_SIZE, true);
+        for (texture, layer) in TextureId::ALL.into_iter().zip(layers) {
+            let (mut level, overlay) = (layer.pixels, layer.overlay);
             material_data.extend(material_maps::layer_levels(
                 texture,
                 &level,
@@ -460,9 +454,13 @@ mod tests {
 
     /// Пиксели текстуры, как они попадут в массив слоёв.
     fn pixels(texture: TextureId) -> Vec<u8> {
-        let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
-        texture_pack::load(pack, texture, BLOCK_TEXTURE_SIZE)
-            .unwrap_or_else(|| placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE))
+        static LAYERS: std::sync::OnceLock<Vec<texture_pack::Layer>> = std::sync::OnceLock::new();
+        let layers = LAYERS.get_or_init(|| {
+            let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
+            texture_pack::load_all(pack, BLOCK_TEXTURE_SIZE, true).0
+        });
+        let index = TextureId::ALL.iter().position(|t| *t == texture).unwrap();
+        layers[index].pixels.clone()
     }
 
     /// Грани текстур без `has_holes` рисуются в тени и проход глубины без фрагментного
