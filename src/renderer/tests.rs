@@ -117,6 +117,10 @@ fn layer_flags_in_shaders_match_textures() {
     assert!(SHADER.contains(&format!("const LAYER_RELIEF: u32 = {}u;", texture::LAYER_RELIEF)));
     assert!(SHADER.contains(&format!("const LAYER_METAL: u32 = {}u;", texture::LAYER_METAL)));
     assert!(SHADER.contains(&format!(
+        "const LAYER_POROSITY_SHIFT: u32 = {}u;",
+        texture::LAYER_POROSITY_SHIFT
+    )));
+    assert!(SHADER.contains(&format!(
         "const LAYER_SMOOTHNESS_SHIFT: u32 = {}u;",
         texture::LAYER_SMOOTHNESS_SHIFT
     )));
@@ -882,14 +886,21 @@ fn materials_scene_preview() {
             println!("материалы: {}", path.display());
         }
     }
-    // Против низкого солнца вдоль пола: блики на кладке, рудах и дереве.
-    for (name, materials) in [("glare", true), ("glare-off", false)] {
+    // Против низкого солнца вдоль пола: блики на кладке, рудах и дереве; после дождя
+    // (`wet`) — мокрое и лужи.
+    for (name, materials, wetness) in [
+        ("glare", true, 0.0),
+        ("glare-off", false, 0.0),
+        ("wet", true, 1.0),
+        ("wet-off", false, 1.0),
+    ] {
         renderer.set_quality(RenderQuality {
             materials,
             ..RenderQuality::default()
         });
         renderer.set_atmosphere(Atmosphere {
             sun_angle: 0.3,
+            wetness,
             ..Atmosphere::default()
         });
         let camera =

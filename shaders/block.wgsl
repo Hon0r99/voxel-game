@@ -103,6 +103,8 @@ const LAYER_RELIEF: u32 = 64u;
 // В слое есть металл: пиксели глаже `METAL_MIN_SMOOTHNESS` (`texture::LAYER_METAL`).
 const LAYER_METAL: u32 = 128u;
 const METAL_MIN_SMOOTHNESS: f32 = 0.45;
+// Биты 8–15 слова слоя — пористость × 255 (`texture::LAYER_POROSITY_SHIFT`).
+const LAYER_POROSITY_SHIFT: u32 = 8u;
 // Биты 16–23 слова слоя — гладкость слоя без рельефа × 255 (`texture::LAYER_SMOOTHNESS_SHIFT`).
 const LAYER_SMOOTHNESS_SHIFT: u32 = 16u;
 
@@ -542,10 +544,12 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
         rgb *= emission(color.rgb, flicker(input));
     }
     if !emissive && input.layer != WATER_LAYER {
-        rgb = wet_surface(rgb, input.world_position, input.face, openness);
         if frame.materials.x > 0.5 && input.face < 6u {
+            let soaked = soak(input, relief, openness);
             let gate = smoothstep(0.0, 0.1, facing);
-            rgb = gloss(rgb, albedo, input, relief, sunlit * gate, openness);
+            rgb = gloss(rgb * soaked.darken, albedo, input, soaked.relief, sunlit * gate, openness);
+        } else {
+            rgb = wet_surface(rgb, input.world_position, input.face, openness);
         }
     }
     // Под водой дно и стены под открытым небом ловят каустику (сверху её добавляет вода).
@@ -558,8 +562,51 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     return Shaded(rgb, alpha, sunlit, light);
 }
 
+// Намокшая поверхность по материалу (с картами материалов вместо `wet_surface`).
+struct Soaked {
+    relief: Relief,
+    // Множитель цвета: мокрое темнее.
+    darken: f32,
+};
+
+// Гладкость намокшей плотной поверхности (пористость 0); пористая не глянцевеет.
+const WET_SMOOTHNESS: f32 = 0.75;
+// Гладкость лужи.
+const PUDDLE_SMOOTHNESS: f32 = 0.9;
+
+// Дождь на открытой небу грани: пористое (земля, дерево) темнеет сильнее и остаётся
+// матовым, плотное (камень, кладка) темнеет слабо и глянцевеет. Сверху — лужи: уровень
+// воды — пятна шума, и низкие пиксели рельефа (швы, щели) заливаются раньше выступов.
+// Блеск мокрого и луж считает `gloss`.
+fn soak(input: VertexOutput, relief: Relief, openness: f32) -> Soaked {
+    let wet = frame.weather.x * smoothstep(0.7, 0.95, openness);
+    if wet <= 0.0 {
+        return Soaked(relief, 1.0);
+    }
+    let flags = layer_flags[input.layer / 4u][input.layer % 4u];
+    let porosity = f32((flags >> LAYER_POROSITY_SHIFT) & 255u) / 255.0;
+    var darken = 1.0 - wet * (0.1 + 0.35 * porosity);
+    var smoothness = mix(relief.smoothness,
+        max(relief.smoothness, WET_SMOOTHNESS * (1.0 - porosity)), wet);
+    var normal = relief.normal;
+    if input.face == 2u {
+        // Шум — по центру текселя: край лужи идёт ступеньками пикселей, как всё в мире.
+        let texel = (floor(input.world_position.xz * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
+        let spots = smoothstep(0.35, 0.8, value_noise(texel * 0.35));
+        // Почва впитывает: луж на ней меньше.
+        let level = wet * (0.15 + 0.7 * spots) * (1.0 - 0.25 * porosity);
+        let puddle = smoothstep(-0.03, 0.03, level - relief.height);
+        smoothness = mix(smoothness, PUDDLE_SMOOTHNESS, puddle);
+        normal = normalize(mix(normal, FACE_NORMAL[2], puddle));
+        darken *= 1.0 - 0.15 * puddle;
+    }
+    return Soaked(Relief(normal, smoothness, relief.height), darken);
+}
+
 // Ярче этого (× свет светила) блик не бывает: одиночный пиксель не вспыхивает искрой.
 const MAX_SPECULAR: f32 = 3.0;
+// Наибольшая доля отражённого неба.
+const MAX_SKY_REFLECTION: f32 = 0.5;
 // Глаже этого — блестит; почва (0.05) и ткань (0.02) пропускаются.
 const MIN_GLOSS: f32 = 0.1;
 const PI: f32 = 3.14159265;
@@ -588,7 +635,8 @@ fn gloss(rgb: vec3<f32>, albedo: vec3<f32>, input: VertexOutput, relief: Relief,
     if !metal {
         let fresnel_sky = 0.04 + (max(smoothness, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
         let sky = fresnel_sky * smoothness * smoothness * smoothstep(0.55, 1.0, openness);
-        result = mix(rgb, frame.fog_color.rgb, sky);
+        // Не больше половины: лужа под скользящим взглядом не превращается в серую плиту.
+        result = mix(rgb, frame.fog_color.rgb, min(sky, MAX_SKY_REFLECTION));
     }
 
     let l = frame.light_direction.xyz;
