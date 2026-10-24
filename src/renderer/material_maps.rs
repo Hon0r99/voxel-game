@@ -40,6 +40,11 @@ pub const fn params(surface: Surface) -> Params {
     }
 }
 
+/// В слое с `LAYER_METAL` металл — пиксели глаже этого (камень вокруг крупинок — ≤ 0.31).
+/// Порог живёт в block.wgsl; здесь — для тестов, которые его сверяют.
+#[cfg(test)]
+pub const METAL_MIN_SMOOTHNESS: f32 = 0.45;
+
 /// Высота пикселя = 0.5 + разница его яркости со средней по слою × это число.
 const HEIGHT_CONTRAST: f32 = 2.0;
 /// Насколько пиксели накладки другой поверхности (крупинки руды) выше основы.
@@ -84,6 +89,17 @@ pub fn layer_levels(texture: TextureId, color: &[u8], overlay: Option<&[u8]>, si
 pub fn has_relief(texture: TextureId) -> bool {
     params(texture.surface()).relief > 0.0
         || texture.overlay_surface().is_some_and(|surface| params(surface).relief > 0.0)
+}
+
+/// Есть ли в слое металл (флаг `LAYER_METAL`): в шейдере металл — гладкие пиксели такого
+/// слоя (гладкость выше `METAL_MIN_SMOOTHNESS`).
+pub fn has_metal(texture: TextureId) -> bool {
+    texture.surface() == Surface::Metal || texture.overlay_surface() == Some(Surface::Metal)
+}
+
+/// Гладкость слоя на средней высоте — для слоёв без рельефа (`layer_flags`).
+pub fn smoothness(texture: TextureId) -> f32 {
+    params(texture.surface()).smoothness
 }
 
 /// Пористость слоя для `layer_flags`.
@@ -321,6 +337,28 @@ mod tests {
                     level.iter().map(|t| t[2] as f32).sum::<f32>() / level.len() as f32
                 };
                 assert!(mean_smooth(far) <= mean_smooth(near) + 1.0, "{texture:?}");
+            }
+        }
+    }
+
+    /// Шейдер отличает металл от камня в одном слое по порогу гладкости.
+    #[test]
+    fn metal_pixels_pass_the_threshold_and_stone_does_not() {
+        let threshold = (METAL_MIN_SMOOTHNESS * 255.0) as u8;
+        for texture in [TextureId::IronOre, TextureId::GoldOre] {
+            let (color, overlay) = pack_layer(texture);
+            let overlay = overlay.unwrap();
+            let data = layer_levels(texture, &color, Some(&overlay), SIZE);
+            for (i, alpha) in overlay.iter().enumerate() {
+                let smoothness = data[i * 4 + 2];
+                assert_eq!(*alpha >= 128, smoothness > threshold, "{texture:?} пиксель {i}");
+            }
+        }
+        let (color, _) = pack_layer(TextureId::Chain);
+        let data = layer_levels(TextureId::Chain, &color, None, SIZE);
+        for (i, pixel) in color.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] >= 128 {
+                assert!(data[i * 4 + 2] > threshold, "цепь, пиксель {i}");
             }
         }
     }

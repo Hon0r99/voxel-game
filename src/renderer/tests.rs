@@ -115,6 +115,16 @@ fn layer_flags_in_shaders_match_textures() {
         }
     }
     assert!(SHADER.contains(&format!("const LAYER_RELIEF: u32 = {}u;", texture::LAYER_RELIEF)));
+    assert!(SHADER.contains(&format!("const LAYER_METAL: u32 = {}u;", texture::LAYER_METAL)));
+    assert!(SHADER.contains(&format!(
+        "const LAYER_SMOOTHNESS_SHIFT: u32 = {}u;",
+        texture::LAYER_SMOOTHNESS_SHIFT
+    )));
+    assert!(SHADER.contains(&format!(
+        "const METAL_MIN_SMOOTHNESS: f32 = {:?};",
+        super::material_maps::METAL_MIN_SMOOTHNESS
+    )));
+    assert_ne!(texture::layer_flags()[TextureId::IronOre.layer() as usize] & texture::LAYER_METAL, 0);
     let flags = texture::layer_flags();
     assert_ne!(flags[TextureId::Cobblestone.layer() as usize] & texture::LAYER_RELIEF, 0);
     assert_ne!(flags[TextureId::IronOre.layer() as usize] & texture::LAYER_RELIEF, 0);
@@ -871,6 +881,24 @@ fn materials_scene_preview() {
             std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
             println!("материалы: {}", path.display());
         }
+    }
+    // Против низкого солнца вдоль пола: блики на кладке, рудах и дереве.
+    for (name, materials) in [("glare", true), ("glare-off", false)] {
+        renderer.set_quality(RenderQuality {
+            materials,
+            ..RenderQuality::default()
+        });
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle: 0.3,
+            ..Atmosphere::default()
+        });
+        let camera =
+            Camera::looking_at(Vec3::new(5.0, 66.5, 4.0), Vec3::new(17.0, 64.5, 1.0));
+        let pixels = renderer.render_to_pixels(&camera);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/materials-scene-{name}.png"));
+        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+        println!("материалы: {}", path.display());
     }
 }
 

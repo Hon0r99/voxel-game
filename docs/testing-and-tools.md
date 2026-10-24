@@ -105,7 +105,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
 | `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур |
 | `cargo test materials_preview -- --ignored` | `target/materials-preview.png` — карты материалов всех слоёв: цвет, рельеф, гладкость и высота |
-| `cargo test --release materials_scene_preview -- --ignored` | `target/materials-scene-{low,low-off,high}-{1,2}.png` — стенка и пол из кладки, дерева, руд и камня при низком солнце (с материалами и без) и высоком |
+| `cargo test --release materials_scene_preview -- --ignored` | `target/materials-scene-{low,low-off,high}-{1,2}.png` — стенка и пол из кладки, дерева, руд и камня при низком солнце (с материалами и без) и высоком; `-glare`, `-glare-off` — против низкого солнца (блики) |
 | `cargo test --release relief_map -- --ignored` (`MAP_SCALE=n`, по умолчанию 8) | `target/relief-map.png` — гипсометрическая карта 1024² |
 | `cargo test --release world_map -- --ignored` (`MAP_CENTER=x,z`, `MAP_SCALE=n`) | `target/world-map.png` — карта мира как в игре |
 | `cargo test --release terrain_histogram -- --ignored --nocapture` | распределение высот 8×8 км |

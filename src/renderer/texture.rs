@@ -23,8 +23,13 @@ pub const LAYER_TINT_WATER: u32 = 32;
 /// У слоя есть рельеф (`material_maps::has_relief`): шейдер читает карту материала только
 /// у таких слоёв.
 pub const LAYER_RELIEF: u32 = 64;
+/// В слое есть металл (крупинки железа и золота, цепь): блик окрашен цветом пикселя.
+pub const LAYER_METAL: u32 = 128;
 /// Биты 8–15 слова слоя — пористость поверхности × 255 (`material_maps::porosity`).
 pub const LAYER_POROSITY_SHIFT: u32 = 8;
+/// Биты 16–23 — гладкость слоя × 255 (`material_maps::smoothness`): блик у слоёв без
+/// рельефа, которые карту не читают.
+pub const LAYER_SMOOTHNESS_SHIFT: u32 = 16;
 
 /// Флаги всех слоёв: окраска (`TextureId::tint`), `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
@@ -39,8 +44,13 @@ pub fn layer_flags() -> [u32; MAX_LAYERS] {
         };
         let porosity = (material_maps::porosity(texture) * 255.0).round() as u32;
         flags[texture.layer() as usize] |= porosity << LAYER_POROSITY_SHIFT;
+        let smoothness = (material_maps::smoothness(texture) * 255.0).round() as u32;
+        flags[texture.layer() as usize] |= smoothness << LAYER_SMOOTHNESS_SHIFT;
         if material_maps::has_relief(texture) {
             flags[texture.layer() as usize] |= LAYER_RELIEF;
+        }
+        if material_maps::has_metal(texture) {
+            flags[texture.layer() as usize] |= LAYER_METAL;
         }
     }
     let lists: [(&[TextureId], u32); 2] = [
