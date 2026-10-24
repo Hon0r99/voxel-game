@@ -20,15 +20,18 @@ pub struct Params {
 pub const fn params(surface: Surface) -> Params {
     let (relief, smoothness, porosity) = match surface {
         Surface::Plain => (0.0, 0.0, 0.0),
-        Surface::Stone => (1.2, 0.25, 0.2),
-        Surface::Polished => (0.5, 0.6, 0.05),
-        Surface::Soil => (0.6, 0.05, 0.9),
+        // Рельеф — только у текстур со швами и щелями: у природного камня, почвы, снега и
+        // ткани пятна мелкие, и наклон каждого пикселя рассыпал пиксель-арт в шум.
+        Surface::Stone => (0.0, 0.25, 0.2),
+        Surface::Masonry => (1.2, 0.25, 0.3),
+        Surface::Polished => (0.0, 0.6, 0.05),
+        Surface::Soil => (0.0, 0.05, 0.9),
         Surface::Wood => (1.0, 0.15, 0.6),
         Surface::Foliage => (0.0, 0.2, 0.3),
-        Surface::Cloth => (0.4, 0.02, 1.0),
+        Surface::Cloth => (0.0, 0.02, 1.0),
         Surface::Metal => (0.5, 0.7, 0.0),
         Surface::Crystal => (0.4, 0.85, 0.0),
-        Surface::Snow => (0.4, 0.3, 0.5),
+        Surface::Snow => (0.0, 0.3, 0.5),
     };
     Params {
         relief,
@@ -77,6 +80,12 @@ pub fn layer_levels(texture: TextureId, color: &[u8], overlay: Option<&[u8]>, si
     }
 }
 
+/// Есть ли у слоя рельеф — у основы или у крупинок накладки (флаг `LAYER_RELIEF`).
+pub fn has_relief(texture: TextureId) -> bool {
+    params(texture.surface()).relief > 0.0
+        || texture.overlay_surface().is_some_and(|surface| params(surface).relief > 0.0)
+}
+
 /// Пористость слоя для `layer_flags`.
 pub fn porosity(texture: TextureId) -> f32 {
     params(texture.surface()).porosity
@@ -110,6 +119,10 @@ fn first_level(texture: TextureId, color: &[u8], overlay: Option<&[u8]>, size: u
 
     let height: Vec<f32> = (0..count)
         .map(|i| {
+            // Без рельефа (листва) — и без щелей: высота ровная.
+            if params(surface(i)).relief == 0.0 {
+                return 0.5;
+            }
             let lift = if grain(i) { OVERLAY_LIFT } else { 0.0 };
             (0.5 + (luma[i] - mean) * HEIGHT_CONTRAST + lift).clamp(0.0, 1.0)
         })
@@ -128,8 +141,14 @@ fn first_level(texture: TextureId, color: &[u8], overlay: Option<&[u8]>, size: u
             }
             let (x, y) = (i as i32 % size, i as i32 / size);
             let params = params(surface(i));
-            let du = (at(x + 1, y, i) - at(x - 1, y, i)) * 0.5;
-            let dv = (at(x, y + 1, i) - at(x, y - 1, i)) * 0.5;
+            // Собель: разность соседей, сглаженная поперёк — одиночный пиксель не дёргает
+            // нормаль, а пятна и швы читаются как выпуклости.
+            let du = (at(x + 1, y - 1, i) + 2.0 * at(x + 1, y, i) + at(x + 1, y + 1, i)
+                - at(x - 1, y - 1, i) - 2.0 * at(x - 1, y, i) - at(x - 1, y + 1, i))
+                / 8.0;
+            let dv = (at(x - 1, y + 1, i) + 2.0 * at(x, y + 1, i) + at(x + 1, y + 1, i)
+                - at(x - 1, y - 1, i) - 2.0 * at(x, y - 1, i) - at(x + 1, y - 1, i))
+                / 8.0;
             let normal = normalize([-params.relief * du, -params.relief * dv, 1.0]);
             // Впадины чуть шероховатее выступов.
             let smoothness = (params.smoothness * (0.75 + 0.5 * height[i])).clamp(0.0, 1.0);

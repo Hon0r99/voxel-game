@@ -24,7 +24,7 @@
 |-------|-----------|
 | `new(display, window, vsync)` | Адаптер HighPerformance, устройство с фичами `TIMESTAMP_QUERY` и `INDIRECT_FIRST_INSTANCE` (если есть) и **лимитами адаптера** (буферы мешей больше лимитов WebGPU по умолчанию) |
 | `resize`, `set_vsync` | Поверхность, глубина, HDR-цели, интерфейс |
-| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, разрешение 3D (`None` — «авто»), число каскадов теней; собирает `Settings::render_quality` |
+| `set_quality(RenderQuality)` | Всё, что меняют настройки графики: SSAO, объёмные облака, цветокоррекция, FXAA, ветер, материалы, разрешение 3D (`None` — «авто»), число каскадов теней; собирает `Settings::render_quality` |
 | `upload_chunk_mesh(pos, mesh, with_decor)` / `remove_chunk_mesh(pos)` | Меш чанка в пул (заменяет прежний); пустой меш — удаление |
 | `set_chunk_visibility(pos, vis)` | Связность чанка без меша — для отсечения |
 | `needs_decor(pos)` | Меш есть, но построен без травы |
@@ -121,6 +121,7 @@ GPU прошлого кадра, отправляет команды и пока
 | `debug_view` | x — отладочный режим `DebugView` (F5): `debug_color` в `block.wgsl` |
 | `underwater` | x = 1 — камера под водой, y — высота поверхности воды над ней (`Atmosphere::water_surface`, каустика) |
 | `wind` | x — сила ветра в растительности (`RenderQuality::wind`, «Эффекты: минимум» — 0) |
+| `materials` | x = 1 — рельеф карт материалов (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
 **Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс

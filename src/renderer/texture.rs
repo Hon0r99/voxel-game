@@ -20,6 +20,9 @@ pub const LAYER_TINT_MASK: u32 = 8;
 pub const LAYER_TINT_FOLIAGE: u32 = 16;
 /// Окраска по слою воды карты оттенков (`Tint::Water`).
 pub const LAYER_TINT_WATER: u32 = 32;
+/// У слоя есть рельеф (`material_maps::has_relief`): шейдер читает карту материала только
+/// у таких слоёв.
+pub const LAYER_RELIEF: u32 = 64;
 /// Биты 8–15 слова слоя — пористость поверхности × 255 (`material_maps::porosity`).
 pub const LAYER_POROSITY_SHIFT: u32 = 8;
 
@@ -36,6 +39,9 @@ pub fn layer_flags() -> [u32; MAX_LAYERS] {
         };
         let porosity = (material_maps::porosity(texture) * 255.0).round() as u32;
         flags[texture.layer() as usize] |= porosity << LAYER_POROSITY_SHIFT;
+        if material_maps::has_relief(texture) {
+            flags[texture.layer() as usize] |= LAYER_RELIEF;
+        }
     }
     let lists: [(&[TextureId], u32); 2] = [
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),

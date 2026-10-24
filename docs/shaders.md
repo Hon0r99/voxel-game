@@ -12,10 +12,10 @@
 
 | Шейдер | Rust | Точки входа | Привязки |
 |--------|------|-------------|----------|
-| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/pipelines.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `vs_quad` (упакованные квады), `fs_depth` (проход глубины), `fs_main` (opaque), `fs_main_prepassed` (после прохода глубины), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`vs_shadow_quad`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер + `layer_flags` + карты материалов (binding 3, пока не читаются); 2: карты теней + сэмплер сравнения; 3: binding 0–1 (только translucent) — копия кадра + глубина ([water.md](water.md)), binding 2 (только квады) — `quads`, storage `PackedQuad` ([world-meshing.md](world-meshing.md#упакованный-квад-packedquad-12-байт)) |
+| `block.wgsl` + `shadow.wgsl` + `surface.wgsl` + `water.wgsl` | `renderer/pipelines.rs` (`WorldPipelines`), `shadows.rs` | `vs_main`, `vs_quad` (упакованные квады), `fs_depth` (проход глубины), `fs_main` (opaque), `fs_main_prepassed` (после прохода глубины), `fs_translucent` (вода с кадром под ней), `vs_shadow`/`vs_shadow_quad`/`fs_shadow` | 0: `Frame` + `tint_map` + сэмплер; 1: texture array + сэмплер + `layer_flags` + карты материалов (binding 3, только `block.wgsl`); 2: карты теней + сэмплер сравнения; 3: binding 0–1 (только translucent) — копия кадра + глубина ([water.md](water.md)), binding 2 (только квады) — `quads`, storage `PackedQuad` ([world-meshing.md](world-meshing.md#упакованный-квад-packedquad-12-байт)) |
 | `lod.wgsl` + `shadow.wgsl` + `surface.wgsl` | `renderer/terrain_lod.rs` | `vs_main`/`fs_main`, `vs_shadow` | как у `block.wgsl` |
 | `shadow.wgsl` | дописывается к двум выше | `shadow()`, `cascade_point`, `cascade_light` | группа 2 |
-| `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
+| `surface.wgsl` | дописывается к `block.wgsl` и `lod.wgsl` | `sample_crisp`, `crisp_uv`, `far_terrain_here` (переход чанки → LOD), `water_normal`, `water_surface` | `frame`, `block_textures` шейдера-хозяина |
 | `sky.wgsl` | `renderer/sky.rs` | `vs_gradient`/`fs_gradient` (полноэкранный), `vs_main`/`fs_main` (солнце, луна, звёзды) | 0: `Sky` |
 | `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: `drift` — x: дробный сдвиг, y: облачность |
 | `cloud_volume.wgsl` | `renderer/cloud_volume.rs` | `vs_main`, `fs_march` | 0: `Clouds` + глубина + 3D-шум + сэмплер |
@@ -42,7 +42,7 @@
 
 | Шейдер | Объявляет `Frame` до поля |
 |--------|---------------------------|
-| `block.wgsl` | `wind` (самый длинный) |
+| `block.wgsl` | `materials` (самый длинный) |
 | `lod.wgsl` | `ambient_bounce` (`ambient_tint` из `surface.wgsl`) |
 | `models.wgsl` | `shadow_view_proj` |
 | `clouds.wgsl`, `outline.wgsl`, `weather.wgsl` | `time` |

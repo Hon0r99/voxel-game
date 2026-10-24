@@ -553,10 +553,11 @@ impl TextureId {
     pub const fn surface(self) -> Surface {
         use TextureId::*;
         match self {
-            Stone | Bedrock | Cobblestone | MossyCobblestone | SandstoneTop | SandstoneSide
+            Cobblestone | MossyCobblestone | Bricks | FurnaceFront => Surface::Masonry,
+            Stone | Bedrock | SandstoneTop | SandstoneSide
             | Granite | Diorite | Andesite | Deepslate | Terracotta | WhiteTerracotta
             | OrangeTerracotta | YellowTerracotta | RedTerracotta | BrownTerracotta | BasaltTop
-            | BasaltSide | Bricks | FurnaceFront | DripstoneBlock | Stalagmite
+            | BasaltSide | DripstoneBlock | Stalagmite
             | Stalactite | BoneBlockSide | BoneBlockTop | CoalOre | IronOre | GoldOre
             | DiamondOre => Surface::Stone,
             Obsidian | Calcite => Surface::Polished,
@@ -700,7 +701,10 @@ pub enum Tint {
 pub enum Surface {
     /// Без рельефа и блеска: светящееся, вода, трещины, иконки.
     Plain,
+    /// Природный камень: пятна мелкие, рельеф слабый (иначе пиксель-арт рассыпается в шум).
     Stone,
+    /// Кладка со швами: булыжник, кирпич — рельеф сильный.
+    Masonry,
     /// Гладкий камень: обсидиан, кальцит.
     Polished,
     /// Земля, песок, гравий: матовые и впитывают воду.

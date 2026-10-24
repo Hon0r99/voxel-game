@@ -125,6 +125,7 @@ impl MenuMode {
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)
                     | SettingChange::ToggleAntialiasing
+                    | SettingChange::ToggleMaterials
                     | SettingChange::RenderScale(_) => {
                         let quality = self.shell.settings.render_quality();
                         self.shell.renderer.set_quality(quality);

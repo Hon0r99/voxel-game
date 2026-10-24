@@ -36,6 +36,8 @@ pub struct Settings {
     pub color_grading: bool,
     /// Сглаживание краёв (FXAA).
     pub antialiasing: bool,
+    /// Карты материалов: рельеф пикселей (`renderer::material_maps`).
+    pub materials: bool,
     /// Эффекты: 2 — полные, 1 — средние (вдвое меньше частиц), 0 — минимум (пятая часть
     /// частиц, без ветра в растительности).
     pub effects: i32,
@@ -68,6 +70,7 @@ impl Default for Settings {
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
+            materials: true,
             effects: 2,
             render_scale: 100,
             auto_render_scale: false,
@@ -95,6 +98,7 @@ pub enum SettingChange {
     ToggleClouds,
     ToggleGrading,
     ToggleAntialiasing,
+    ToggleMaterials,
     /// Шаг `RENDER_SCALE_STEP` процентов; за 100 % — «авто».
     RenderScale(i32),
 }
@@ -210,6 +214,7 @@ impl Settings {
             SettingChange::ToggleClouds => self.volumetric_clouds = !self.volumetric_clouds,
             SettingChange::ToggleGrading => self.color_grading = !self.color_grading,
             SettingChange::ToggleAntialiasing => self.antialiasing = !self.antialiasing,
+            SettingChange::ToggleMaterials => self.materials = !self.materials,
             SettingChange::RenderScale(delta) => {
                 let max = Self::RENDER_SCALE_RANGE.1;
                 if self.auto_render_scale {
@@ -275,6 +280,7 @@ impl Settings {
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
             wind: self.wind(),
+            materials: self.materials,
             render_scale: (!self.auto_render_scale).then(|| self.render_scale as f32 / 100.0),
             shadow_cascades: Self::SHADOW_CASCADES[self.shadows as usize],
         }
@@ -300,6 +306,7 @@ mod tests {
             volumetric_clouds: false,
             color_grading: false,
             antialiasing: false,
+            materials: true,
             effects: 1,
             render_scale: 70,
             auto_render_scale: true,

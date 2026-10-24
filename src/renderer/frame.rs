@@ -245,6 +245,7 @@ impl Renderer {
                 0.0,
             ],
             wind: [f32::from(u8::from(self.quality.wind)), 0.0, 0.0, 0.0],
+            materials: [f32::from(u8::from(self.quality.materials)), 0.0, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers

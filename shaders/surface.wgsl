@@ -29,11 +29,16 @@ fn sample_crisp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
 // То же с заданными производными UV — когда выборка идёт после ветвления (производные
 // берутся до него).
 fn sample_crisp_grad(uv: vec2<f32>, layer: u32, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    return textureSampleGrad(block_textures, block_sampler, crisp_uv(uv, ddx, ddy), layer, ddx, ddy);
+}
+
+// UV «чётких пикселей»: внутри текселя — его центр, на шве — переход шириной в пиксель экрана.
+// Общая для цвета и карт материалов (block.wgsl `sample_material`).
+fn crisp_uv(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec2<f32> {
     let texel = uv * TEXTURE_SIZE;
     let seam = floor(texel + 0.5);
     let width = max((abs(ddx) + abs(ddy)) * TEXTURE_SIZE, vec2<f32>(1e-5));
-    let crisp = (seam + clamp((texel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / TEXTURE_SIZE;
-    return textureSampleGrad(block_textures, block_sampler, crisp, layer, ddx, ddy);
+    return (seam + clamp((texel - seam) / width, vec2<f32>(-0.5), vec2<f32>(0.5))) / TEXTURE_SIZE;
 }
 
 // Переход от чанков к дальнему рельефу (`frame.lod`: центр загруженного мира, край чанков

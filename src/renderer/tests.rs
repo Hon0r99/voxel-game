@@ -114,7 +114,11 @@ fn layer_flags_in_shaders_match_textures() {
             assert!(shader.contains(&line), "{line}");
         }
     }
+    assert!(SHADER.contains(&format!("const LAYER_RELIEF: u32 = {}u;", texture::LAYER_RELIEF)));
     let flags = texture::layer_flags();
+    assert_ne!(flags[TextureId::Cobblestone.layer() as usize] & texture::LAYER_RELIEF, 0);
+    assert_ne!(flags[TextureId::IronOre.layer() as usize] & texture::LAYER_RELIEF, 0);
+    assert_eq!(flags[TextureId::Water.layer() as usize] & texture::LAYER_RELIEF, 0);
     assert_ne!(flags[TextureId::Clover.layer() as usize] & texture::LAYER_TINTED, 0);
     assert_ne!(flags[TextureId::GrassSide.layer() as usize] & texture::LAYER_TINT_MASK, 0);
     assert_ne!(flags[TextureId::Leaves.layer() as usize] & texture::LAYER_TINT_FOLIAGE, 0);
@@ -766,6 +770,107 @@ fn trees_preview() {
             .join(format!("target/trees-preview-{half}.png"));
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("деревья: {}", path.display());
+    }
+}
+
+/// Стенка и пол из блоков с разными поверхностями (кладка, дерево, руды, камень) при
+/// низком и высоком солнце, с картами материалов и без — `target/materials-scene-*.png`.
+/// Запуск: `cargo test --release materials_scene_preview -- --ignored`.
+#[test]
+#[ignore]
+fn materials_scene_preview() {
+    use crate::world::{
+        World,
+        block::BlockId,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let mut world = World::default();
+    for z in -16..32 {
+        for x in -16..48 {
+            for y in 60..64 {
+                world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
+            }
+            world.set_block(glam::IVec3::new(x, 64, z), BlockId::GRASS);
+        }
+    }
+    // Полосы по 2 блока: стенка высотой 4 вдоль x (лицом к +z) и пол перед ней.
+    let blocks = [
+        BlockId::COBBLESTONE,
+        BlockId::MOSSY_COBBLESTONE,
+        BlockId::BRICKS,
+        BlockId::PLANKS,
+        BlockId::OAK_LOG,
+        BlockId::IRON_ORE,
+        BlockId::GOLD_ORE,
+        BlockId::DIAMOND_ORE,
+        BlockId::COAL_ORE,
+        BlockId::STONE,
+        BlockId::DIORITE,
+        BlockId::SAND,
+    ];
+    for (i, block) in blocks.into_iter().enumerate() {
+        for dx in 0..2 {
+            let x = i as i32 * 2 + dx;
+            for y in 65..69 {
+                world.set_block(glam::IVec3::new(x, y, 0), block);
+            }
+            for z in 1..4 {
+                world.set_block(glam::IVec3::new(x, 64, z), block);
+            }
+        }
+    }
+    for cz in -2..=2 {
+        for cx in -2..=3 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = compute_column_light(&LightRegion::gather(&world, column));
+            world.set_column_light(column, light);
+        }
+    }
+    for cz in -1..=1 {
+        for cx in -1..=2 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = world.column_light(column).unwrap().clone();
+            for cy in 3..6 {
+                let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                if world.chunk(pos).is_some() {
+                    let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                    renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build()), false);
+                }
+            }
+        }
+    }
+    renderer.set_lod_clip(glam::Vec2::new(16.0, 8.0), 1000.0, 32.0);
+    renderer.set_fog_range(200.0, 400.0);
+    let shots = [("low", 0.25, true), ("low-off", 0.25, false), ("high", 1.2, true)];
+    for (name, sun_angle, materials) in shots {
+        renderer.set_quality(RenderQuality {
+            materials,
+            ..RenderQuality::default()
+        });
+        renderer.set_atmosphere(Atmosphere {
+            sun_angle,
+            ..Atmosphere::default()
+        });
+        // Две половины ряда вблизи: левые шесть полос и правые шесть.
+        for (half, center) in [(1, 6.0), (2, 18.0)] {
+            let camera = Camera::looking_at(
+                Vec3::new(center, 69.0, 8.5),
+                Vec3::new(center, 66.0, 0.0),
+            );
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/materials-scene-{name}-{half}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("материалы: {}", path.display());
+        }
     }
 }
 

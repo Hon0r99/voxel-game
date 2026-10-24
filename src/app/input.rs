@@ -157,6 +157,7 @@ impl State {
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)
                     | SettingChange::ToggleAntialiasing
+                    | SettingChange::ToggleMaterials
                     | SettingChange::RenderScale(_) => {
                         self.renderer.set_quality(self.settings.render_quality());
                     }

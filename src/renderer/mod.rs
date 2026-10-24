@@ -222,6 +222,8 @@ struct FrameUniform {
     underwater: [f32; 4],
     /// x — сила ветра в растительности (0 — настройка «Эффекты: минимум»).
     wind: [f32; 4],
+    /// x = 1 — карты материалов включены (рельеф пикселей, `material_maps`).
+    materials: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -235,16 +237,19 @@ pub enum DebugView {
     BlockLight,
     Lighting,
     Chunks,
+    /// Карты материалов: гладкость — красный, высота пикселя — зелёный.
+    Materials,
 }
 
 impl DebugView {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Normal,
         Self::Normals,
         Self::Occlusion,
         Self::SkyLight,
         Self::BlockLight,
         Self::Lighting,
+        Self::Materials,
         Self::Chunks,
     ];
 
@@ -261,6 +266,7 @@ impl DebugView {
             Self::BlockLight => "свет блоков",
             Self::Lighting => "освещение",
             Self::Chunks => "чанки",
+            Self::Materials => "материалы",
         }
     }
 }
@@ -484,6 +490,8 @@ pub struct RenderQuality {
     pub antialiasing: bool,
     /// Растительность качается на ветру.
     pub wind: bool,
+    /// Карты материалов: рельеф пикселей в прямом свете.
+    pub materials: bool,
     /// Доля разрешения 3D (0.5–1, `set_render_scale`); `None` — «авто» по времени GPU.
     pub render_scale: Option<f32>,
     /// Сколько каскадов теней рисуется (0 — тени выключены, `CASCADE_COUNT` — все).
@@ -498,6 +506,7 @@ impl Default for RenderQuality {
             color_grading: true,
             antialiasing: false,
             wind: true,
+            materials: true,
             render_scale: Some(1.0),
             shadow_cascades: CASCADE_COUNT,
         }

@@ -1551,6 +1551,14 @@ pub fn settings_rows<A>(
         ),
         (
             format!(
+                "Материалы: {}",
+                if settings.materials { "вкл" } else { "выкл" }
+            ),
+            None,
+            Some(wrap(SettingChange::ToggleMaterials)),
+        ),
+        (
+            format!(
                 "Эффекты: {}",
                 ["минимум", "средние", "полные"][settings.effects.clamp(0, 2) as usize]
             ),

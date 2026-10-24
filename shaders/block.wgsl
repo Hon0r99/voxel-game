@@ -47,6 +47,8 @@ struct Frame {
     underwater: vec4<f32>,
     // x — сила ветра в растительности (0 — настройка «Эффекты: минимум»).
     wind: vec4<f32>,
+    // x = 1 — карты материалов включены (рельеф пикселей).
+    materials: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -96,6 +98,13 @@ const LAYER_TINT_FOLIAGE: u32 = 16u;
 const LAYER_TINT_WATER: u32 = 32u;
 const LAYER_EMISSIVE: u32 = 2u;
 const LAYER_FLOWING: u32 = 4u;
+// У слоя есть рельеф в карте материала (`texture::LAYER_RELIEF`).
+const LAYER_RELIEF: u32 = 64u;
+
+// Карты материалов (`renderer/material_maps.rs`), слои — как у `block_textures`: rg — наклон
+// нормали по u и v (0.5 — плоско), b — гладкость, a — высота пикселя.
+@group(1) @binding(3)
+var material_maps: texture_2d_array<f32>;
 
 fn layer_has(layer: u32, flag: u32) -> bool {
     return (layer_flags[layer / 4u][layer % 4u] & flag) != 0u;
@@ -433,7 +442,58 @@ fn occlusion_at(pixel: vec2<f32>) -> vec2<f32> {
     return textureSampleLevel(screen_occlusion, tint_sampler, uv, 0.0).rg;
 }
 
-fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
+// Пиксель с картой материала: нормаль с рельефом (мировая), гладкость и высота.
+struct Relief {
+    normal: vec3<f32>,
+    smoothness: f32,
+    height: f32,
+};
+
+// Насколько темнее рассеянный свет и свет блоков в самой глубокой щели (высота 0).
+const CAVITY: f32 = 0.25;
+
+// Ось мира, ближайшая к `v` в плоскости грани: UV граней повёрнуты только на 90°, а
+// производные мировой позиции вдали от начала координат шумят — направление важнее точности.
+fn snap_axis(v: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let along = v - normal * dot(v, normal);
+    let a = abs(along);
+    if a.x >= a.y && a.x >= a.z {
+        return vec3<f32>(sign(along.x), 0.0, 0.0);
+    }
+    if a.y >= a.z {
+        return vec3<f32>(0.0, sign(along.y), 0.0);
+    }
+    return vec3<f32>(0.0, 0.0, sign(along.z));
+}
+
+// Карта материала пикселя. Вызывается первой во фрагментном шейдере: производные — до
+// любых ветвлений и `discard`.
+fn relief(input: VertexOutput) -> Relief {
+    let duv_dx = dpdx(input.uv);
+    let duv_dy = dpdy(input.uv);
+    let dp_dx = dpdx(input.world_position);
+    let dp_dy = dpdy(input.world_position);
+    let normal = FACE_NORMAL[input.face];
+    // Без рельефа: настройка выключена, растения и декор, слой без рельефа (в том числе
+    // вода — у неё свои нормали). Карта не читается.
+    if frame.materials.x < 0.5 || input.face >= 6u || !layer_has(input.layer, LAYER_RELIEF) {
+        return Relief(normal, 0.0, 0.5);
+    }
+    let texel = textureSampleGrad(material_maps, block_sampler, crisp_uv(input.uv, duv_dx, duv_dy),
+        input.layer, duv_dx, duv_dy);
+    // Касательные dP/du и dP/dv — обращение матрицы производных UV по экрану.
+    let det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+    let flip = select(1.0, -1.0, det < 0.0);
+    let tangent = snap_axis((dp_dx * duv_dy.y - dp_dy * duv_dx.y) * flip, normal);
+    let bitangent = snap_axis((dp_dy * duv_dx.x - dp_dx * duv_dy.x) * flip, normal);
+    // В мипах наклон не нормирован (рельеф вдали плоский): z — по длине.
+    let slope = texel.rg * 2.0 - vec2<f32>(1.0);
+    let up = sqrt(max(1.0 - dot(slope, slope), 0.0));
+    let bumped = normalize(tangent * slope.x + bitangent * slope.y + normal * up);
+    return Relief(bumped, texel.b, texel.a);
+}
+
+fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Relief) -> Shaded {
     // Затенение из кадра — только для непрозрачного: под водой в нём дно, а не поверхность.
     let screen = select(vec2<f32>(1.0), occlusion_at(input.clip_position.xy), use_occlusion);
 
@@ -442,8 +502,10 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
     let normal = FACE_NORMAL[input.face];
 
     // Рассеянный свет неба — по открытости (flood-fill света) и стороне грани.
+    // Щели рельефа темнее в рассеянном свете и свете блоков (прямой свет — по нормали).
+    let cavity = 1.0 - CAVITY * max(1.0 - 2.0 * relief.height, 0.0);
     let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[input.face] * screen.x
-        * ambient_tint(normal, input.face >= 6u);
+        * ambient_tint(normal, input.face >= 6u) * cavity;
     // Прямой свет светила — только под открытым небом и не в тени.
     let toward_light = frame.light_direction.xyz;
     let facing = select(max(dot(normal, toward_light), 0.0), 0.6, input.face >= 6u);
@@ -453,12 +515,16 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool) -> Shaded {
         sunlit *= shadow(input.world_position, normal);
     }
     sunlit *= screen.y * cloud_shadow(input.world_position);
-    let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
+    // Рельеф меняет прямой свет только на освещённой грани: отвёрнутая не загорается от
+    // наклона пикселя. На декоре нормаль рельефа — сама грань.
+    let lambert = select(max(dot(relief.normal, toward_light), 0.0) * smoothstep(0.0, 0.1, facing),
+        facing, input.face >= 6u);
+    let direct = frame.light_color.rgb * frame.light_direction.w * lambert * sunlit;
     let sky = (ambient + direct) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
     let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));
-    var light = max(max(sky, block_light * ao * screen.x * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    var light = max(max(sky, block_light * ao * screen.x * cavity * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
     let emissive = is_emissive(input.layer);
     if emissive {
         light = max(light, vec3<f32>(1.0));
@@ -494,11 +560,14 @@ fn is_water_top(input: VertexOutput) -> bool {
 
 // Отладочные режимы (F5): нормали, AO, небесный свет, свет блоков, итоговое освещение,
 // чанки разными цветами. Без тумана и текстур (кроме режима чанков).
-fn debug_color(input: VertexOutput, shaded: Shaded) -> vec3<f32> {
+fn debug_color(input: VertexOutput, shaded: Shaded, relief: Relief) -> vec3<f32> {
     let mode = u32(frame.debug_view.x + 0.5);
     switch mode {
         case 1u: {
-            return FACE_NORMAL[input.face] * 0.5 + vec3<f32>(0.5);
+            return relief.normal * 0.5 + vec3<f32>(0.5);
+        }
+        case 7u: {
+            return vec3<f32>(relief.smoothness, relief.height, 0.0);
         }
         case 2u: {
             return vec3<f32>(input.light.y);
@@ -532,7 +601,8 @@ fn fs_wire(input: VertexOutput) -> @location(0) vec4<f32> {
 // Непрозрачный проход (и запасной для воды без кадра под ней).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return opaque_color(input, surface_color(input));
+    let relief = relief(input);
+    return opaque_color(input, surface_color(input), relief);
 }
 
 // Непрозрачный проход по готовой глубине (сравнение на равенство, без записи): пиксели,
@@ -540,13 +610,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // перекрытое отбрасывается до шейдера.
 @fragment
 fn fs_main_prepassed(input: VertexOutput) -> @location(0) vec4<f32> {
-    return opaque_color(input, surface_texture(input));
+    let relief = relief(input);
+    return opaque_color(input, surface_texture(input), relief);
 }
 
-fn opaque_color(input: VertexOutput, color: vec4<f32>) -> vec4<f32> {
-    let shaded = shade(input, color, true);
+fn opaque_color(input: VertexOutput, color: vec4<f32>, relief: Relief) -> vec4<f32> {
+    let shaded = shade(input, color, true, relief);
     if frame.debug_view.x > 0.5 {
-        return vec4<f32>(debug_color(input, shaded), shaded.alpha);
+        return vec4<f32>(debug_color(input, shaded, relief), shaded.alpha);
     }
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
@@ -562,7 +633,8 @@ fn opaque_color(input: VertexOutput, color: vec4<f32>) -> vec4<f32> {
 // (water.wgsl) — преломление, цвет по глубине, пена, отражения в экранном пространстве.
 @fragment
 fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade(input, surface_color(input), false);
+    let relief = relief(input);
+    let shaded = shade(input, surface_color(input), false, relief);
     var rgb = shaded.rgb;
     var alpha = shaded.alpha;
     if is_water_top(input) {

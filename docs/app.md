@@ -198,7 +198,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | F | Playing, творческий | полёт |
 | Q | Playing | выбросить предмет (`Action::Throw`) |
 | F4 | Playing | выживание ↔ творческий (`Action::ToggleMode`, решает сервер) |
-| F5 | любой | отладка: режим отображения чанков (`DebugView`: нормали, AO, свет неба, свет блоков, освещение, чанки) |
+| F5 | любой | отладка: режим отображения чанков (`DebugView`: нормали с рельефом, AO, свет неба, свет блоков, освещение, материалы — гладкость красным и высота зелёным, чанки) |
 | F6 | любой | отладка: каркас чанков (`renderer.set_wireframe`; нужна `POLYGON_MODE_LINE`) |
 | F7 | любой | отладка: границы чанков вокруг камеры |
 | F8 | любой | отладка: пауза загрузки мира (`ChunkStreamer`, LOD, декор, оттенки не обновляются) |
@@ -280,6 +280,7 @@ R — следующая погода — команды серверу (`Action
 | `lod_detail` | 2 | 1–3 (кольцо нулевого уровня 8/16/24 столбца) |
 | `lod_blend` | 2 чанка | 0–4 (0 — резкий край) |
 | `antialiasing` | false | FXAA (+0.7 мс в 5K) |
+| `materials` | true | «Материалы»: рельеф пикселей у кладки, дерева и руд (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)); ≈ +0.3 мс в 5K |
 | `shadows` | 3 | «Тени»: 0 — выкл, 1 — низкие, 2 — средние, 3 — высокие; каскадов `SHADOW_CASCADES` = 0/2/3/4 (`RenderQuality::shadow_cascades`, [renderer-shadows.md](renderer-shadows.md)) |
 | `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
