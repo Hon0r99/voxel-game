@@ -17,6 +17,7 @@ mod models;
 mod occlusion;
 mod outline;
 mod particles;
+mod material_maps;
 mod placeholder_textures;
 mod pipelines;
 mod post;

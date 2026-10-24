@@ -548,6 +548,71 @@ impl TextureId {
         }
     }
 
+    /// Поверхность текстуры: из неё и пикселей текстуры считаются рельеф, гладкость и
+    /// пористость (`renderer/material_maps.rs`). Без `_`: новая текстура требует решения.
+    pub const fn surface(self) -> Surface {
+        use TextureId::*;
+        match self {
+            Stone | Bedrock | Cobblestone | MossyCobblestone | SandstoneTop | SandstoneSide
+            | Granite | Diorite | Andesite | Deepslate | Terracotta | WhiteTerracotta
+            | OrangeTerracotta | YellowTerracotta | RedTerracotta | BrownTerracotta | BasaltTop
+            | BasaltSide | Bricks | FurnaceFront | DripstoneBlock | Stalagmite
+            | Stalactite | BoneBlockSide | BoneBlockTop | CoalOre | IronOre | GoldOre
+            | DiamondOre => Surface::Stone,
+            Obsidian | Calcite => Surface::Polished,
+            GrassTop | GrassSide | Dirt | Sand | Gravel | Clay | RedSand | PodzolTop | Mud
+            | DryGrassTop | DryGrassSide | FarmlandTop | FarmlandWetTop | PathTop | MossBlock => {
+                Surface::Soil
+            }
+            LogTop | LogSide | BirchLogSide | SpruceLogSide | AcaciaLogSide | DarkOakLogSide
+            | JungleLogSide | Planks | CraftingTableTop | CraftingTableSide | ChestTop
+            | ChestSide | Ladder | DoorLower | DoorUpper | Trapdoor | BookshelfSide | BarrelTop
+            | BarrelSide => Surface::Wood,
+            Leaves | BirchLeaves | SpruceLeaves | AcaciaLeaves | DarkOakLeaves | JungleLeaves
+            | PalmLeaves | RedLeaves | OrangeLeaves | YellowLeaves | CactusTop | CactusSide
+            | TallGrass | YellowFlower | RedFlower | Fern | DeadBush | WheatStage0
+            | WheatStage1 | WheatStage2 | WheatStage3 | WheatStage4 | WheatStage5
+            | WheatStage6 | WheatStage7 | Clover | BrownMushroom | RedMushroom | Vine
+            | CaveVine | BerryBush | BerryBushRipe | LilyPad | Cornflower | Daisy | Bellflower
+            | Tulip => Surface::Foliage,
+            Wool | BedHeadTop | BedHeadSide | BedFootTop | BedFootSide | BedHeadEnd
+            | BedFootEnd => Surface::Cloth,
+            Chain => Surface::Metal,
+            Ice | PackedIce | Glass | AmethystBlock | Icicle => Surface::Crystal,
+            Snow => Surface::Snow,
+            // Вода — свои нормали (water.wgsl); светящееся и трещины — без материала.
+            Water | Lava | Torch | FurnaceFrontLit | CampfireFlame | Lantern | GlowMark
+            | CaveVineBerries | AmethystCluster | GlowMushroom | Crack0 | Crack1 | Crack2
+            | Crack3 | Crack4 | Crack5 | Crack6 | Crack7 | Crack8 | Crack9 => Surface::Plain,
+            // Иконки предметов: в мире — только выпавшие и в руке (свой шейдер).
+            Stick | Coal | IronIngot | GoldIngot | Diamond | Apple | WoodenPickaxe | WoodenAxe
+            | WoodenShovel | WoodenSword | StonePickaxe | StoneAxe | StoneShovel | StoneSword
+            | IronPickaxe | IronAxe | IronShovel | IronSword | DiamondPickaxe | DiamondAxe
+            | DiamondShovel | DiamondSword | RawPorkchop | CookedPorkchop | RawBeef
+            | CookedBeef | BedItem | WoodenHoe | StoneHoe | IronHoe | DiamondHoe | Seeds
+            | Wheat | Bread | DoorItem | FenceItem | CampfireItem | Bucket | WaterBucket
+            | LavaBucket | Leather | LeatherHelmet | LeatherChestplate | LeatherLeggings
+            | LeatherBoots | GoldHelmet | GoldChestplate | GoldLeggings | GoldBoots
+            | IronHelmet | IronChestplate | IronLeggings | IronBoots | DiamondHelmet
+            | DiamondChestplate | DiamondLeggings | DiamondBoots | RawMutton | CookedMutton
+            | RottenFlesh | RawVenison | CookedVenison | Resin | Bedroll | DivingHelmet
+            | ObsidianBoots | Glider | BrickItem | ClayBall | Bone | BoneMeal | Blueberries
+            | BerryPie | RawDuck | CookedDuck | GlowBerries => Surface::Plain,
+        }
+    }
+
+    /// Поверхность пикселей накладки (`texture_pack::over`), если он не такой, как у основы:
+    /// крупинки руды блестят, камень вокруг — нет.
+    pub const fn overlay_surface(self) -> Option<Surface> {
+        use TextureId::*;
+        match self {
+            CoalOre => Some(Surface::Polished),
+            IronOre | GoldOre => Some(Surface::Metal),
+            DiamondOre => Some(Surface::Crystal),
+            _ => None,
+        }
+    }
+
     /// Соседние блоки с этой текстурой сливаются: рамки между ними нет (стекло).
     pub const fn connects(self) -> bool {
         matches!(self, TextureId::Glass)
@@ -627,6 +692,27 @@ pub enum Tint {
     Foliage,
     /// Вся текстура по карте воды: в болоте вода мутно-зелёная.
     Water,
+}
+
+/// Поверхность текстуры (`TextureId::surface`) для карт материалов; числа —
+/// `material_maps::params`. Не путать с `Material` блока (звук, добыча).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// Без рельефа и блеска: светящееся, вода, трещины, иконки.
+    Plain,
+    Stone,
+    /// Гладкий камень: обсидиан, кальцит.
+    Polished,
+    /// Земля, песок, гравий: матовые и впитывают воду.
+    Soil,
+    Wood,
+    Foliage,
+    /// Ткань: шерсть, кровать.
+    Cloth,
+    Metal,
+    /// Лёд, стекло, кристаллы.
+    Crystal,
+    Snow,
 }
 
 /// Компактный ID типа блока. Свойства блока берутся из общей таблицы, а не хранятся в каждом блоке.

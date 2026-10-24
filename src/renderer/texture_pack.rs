@@ -307,7 +307,22 @@ fn source(texture: TextureId) -> Option<Source> {
 
 /// RGBA8 sRGB-пиксели текстуры `size × size` из каталога `dir`; `None` — у текстуры нет
 /// файла или он не читается (тогда берётся процедурная).
+#[cfg(test)]
 pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
+    load_layer(dir, texture, size).map(|layer| layer.pixels)
+}
+
+/// Слой текстуры из пака.
+pub struct Layer {
+    /// RGBA8 `size × size`.
+    pub pixels: Vec<u8>,
+    /// Альфа накладки по пикселю — у накладок поверх другой текстуры (руды); для карт
+    /// материалов (`material_maps`).
+    pub overlay: Option<Vec<u8>>,
+}
+
+/// Как `load`, но с маской накладки.
+pub fn load_layer(dir: &Path, texture: TextureId, size: u32) -> Option<Layer> {
     let source = source(texture)?;
     let read = |name: &str| match read_png(&dir.join(name), size) {
         Ok(pixels) => Some(pixels),
@@ -333,16 +348,19 @@ pub fn load(dir: &Path, texture: TextureId, size: u32) -> Option<Vec<u8>> {
         let base = read(under)?;
         blend_over(&mut pixels, &base);
     }
+    let overlay = source.under.map(|_| overlay_alpha);
     if source.mask {
-        for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(overlay_alpha) {
-            pixel[3] = alpha;
+        if let Some(alpha) = &overlay {
+            for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
+                pixel[3] = *alpha;
+            }
         }
-        return Some(pixels);
+        return Some(Layer { pixels, overlay });
     }
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = pixel[3].max(source.min_alpha);
     }
-    Some(pixels)
+    Some(Layer { pixels, overlay })
 }
 
 /// Лепестки — непрозрачные пиксели, где красного больше зелёного, — в цвет `color`:

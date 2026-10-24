@@ -3,11 +3,13 @@
 Все текстуры блоков и иконки предметов — слои одного `texture_2d_array` 16×16 с мипмапами.
 Источник — PNG текстурного пака (Pixel Perfection), отдельные текстуры — из unused-textures
 (CC BY 4.0) и Minecraft-Textures (CC0); чего нет — процедурные заглушки.
+Рядом — второй массив той же формы с картами материалов (рельеф, гладкость, высота).
 Отдельно — карты оттенков травы, листвы и воды по климату.
 
 **Файлы:** [`src/renderer/texture.rs`](../src/renderer/texture.rs) (`BlockTextures`, `DepthTexture`, `layer_flags`) ·
 [`src/renderer/texture_pack.rs`](../src/renderer/texture_pack.rs) (таблица `TextureId` → файл) ·
 [`src/renderer/placeholder_textures.rs`](../src/renderer/placeholder_textures.rs) (заглушки) ·
+[`src/renderer/material_maps.rs`](../src/renderer/material_maps.rs) (карты материалов) ·
 [`src/renderer/biome_tint.rs`](../src/renderer/biome_tint.rs) (карта оттенков) ·
 `TextureId` — [`src/world/block.rs`](../src/world/block.rs) ·
 [`assets/textures/`](../assets/textures) (PNG и `LICENSE.md` — **CC BY-SA 4.0 / CC BY 4.0 / CC0, авторство
@@ -36,6 +38,36 @@
   внутри слоя — без протечек соседей, как было бы в атласе); чёткие пиксели вблизи даёт
   `sample_crisp` в шейдере.
 - Группа привязок 1 у всех пайплайнов мира; весь массив (`view`) нужен и интерфейсу для иконок.
+  Binding 3 — массив карт материалов (ниже); шейдеры, которым он не нужен, его не объявляют.
+
+## Карты материалов (`material_maps.rs`)
+
+Второй `texture_2d_array` в `BlockTextures` — те же слои и мипы, формат `Rgba8Unorm`
+(линейный), группа 1, binding 3. Своих файлов нет: `layer_levels` считает карту из пикселей
+слоя (до `bleed_colors`) и поверхности текстуры. Шейдеры карты пока не читают — свет с
+рельефом, блики и намокание по материалу — [plans/materials.md](plans/materials.md).
+
+| Канал | Что |
+|-------|-----|
+| R, G | Наклон нормали по u и v: `0.5 + 0.5·n` (0.5 — плоско; v растёт вниз по картинке, нормаль наклонена под уклон) |
+| B | Гладкость (0 — матовая, 1 — зеркальная) |
+| A | Высота пикселя (0.5 — средняя) |
+
+- Поверхность — `TextureId::surface()` → `Surface` (исчерпывающий `match`: новая текстура
+  требует решения), числа — `material_maps::params` (`Params`: `relief`, `smoothness`,
+  `porosity`). Не путать с `Material` блока (звуки).
+- Высота = 0.5 + (яркость пикселя − средняя по непрозрачным) × `HEIGHT_CONTRAST`: тёмное —
+  щель, светлое — выступ. Нормаль — разность высот соседей (с повтором через край; у
+  прозрачного соседа высота своя) × `relief`. Гладкость — `smoothness` × (0.75 + 0.5·высота):
+  впадины шероховатее.
+- Накладки другой поверхности (`TextureId::overlay_surface`: руды) — по маске накладки
+  `texture_pack::Layer::overlay`: крупинки берут свою поверхность и приподняты на
+  `OVERLAY_LIFT`.
+- `Surface::Plain` (вода, светящееся, трещины, иконки) — плоско, гладкость 0, высота 0.5.
+- Мипы: среднее по непрозрачным текселям; нормали складываются без нормировки (вдали рельеф
+  плоский), а укорочение среднего расширяет блик (Toksvig: α² += (1 − |n|) / |n|) — без искр
+  вдали.
+- Пористость — на весь слой: биты 8–15 `layer_flags` (`LAYER_POROSITY_SHIFT`, × 255).
 
 ## Текстурный пак (`texture_pack.rs`)
 
@@ -109,7 +141,8 @@
 ## Как сделать
 
 - **Новая текстура**: вариант в конец `TextureId` + в `TextureId::ALL` (размер массива),
-  строка в `texture_pack::source`, запасная процедурная в `placeholder_textures::generate`.
+  строка в `texture_pack::source`, запасная процедурная в `placeholder_textures::generate`,
+  поверхность в `TextureId::surface` (для руды-накладки — и `overlay_surface`).
   Если тонируется по климату — ветка в `TextureId::tint` (`Whole` или `Masked` с
   `masked_over`); если светится — в `EMISSIVE_TEXTURES`.
   Проверка — тест `every_listed_texture_file_loads` и превью `textures_preview`.
@@ -132,3 +165,9 @@
 `every_listed_texture_file_loads`, `overlay_keeps_opaque_pixels_and_fills_holes`, `recolored_flower_keeps_stem_and_shading`;
 `layer_flags_in_shaders_match_textures` (флаги окраски травы, листвы и воды в четырёх шейдерах);
 `cargo test textures_preview -- --ignored` → `target/textures-preview.png` (все слои).
+Карты материалов: `flat_texture_has_flat_normals`, `dark_seam_is_lower_and_slopes_toward_it`,
+`relief_wraps_across_the_edge`, `plain_surfaces_are_flat_and_matte`,
+`mips_are_never_steeper_or_smoother`, `ore_grains_are_smoother_than_stone`,
+`every_layer_has_full_mip_chain`; `cargo test materials_preview -- --ignored` →
+`target/materials-preview.png` (цвет, рельеф при свете слева сверху, гладкость — красный и
+высота — зелёный).

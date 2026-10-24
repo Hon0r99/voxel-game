@@ -66,6 +66,7 @@
 
 | Документ | О чём |
 |----------|-------|
+| [plans/materials.md](plans/materials.md) | Карты материалов: рельеф, блеск и пористость из пиксель-арта (M1 сделан, дальше M2–M5) |
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
@@ -113,7 +114,7 @@
 | `src/renderer/render_bench.rs` | [testing-and-tools.md](testing-and-tools.md), [plans/performance.md](plans/performance.md) |
 | `src/renderer/shadows.rs`, `shaders/shadow.wgsl` | [renderer-shadows.md](renderer-shadows.md) |
 | `src/renderer/sky.rs`, `clouds.rs`, `post.rs`, `shafts.rs`, `dynamic_resolution.rs`, `src/simulation/time.rs` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
-| `src/renderer/texture.rs`, `texture_pack.rs`, `placeholder_textures.rs`, `biome_tint.rs`, `assets/textures/` | [renderer-textures.md](renderer-textures.md) |
+| `src/renderer/texture.rs`, `texture_pack.rs`, `placeholder_textures.rs`, `material_maps.rs`, `biome_tint.rs`, `assets/textures/` | [renderer-textures.md](renderer-textures.md) |
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |
 | `src/renderer/cloud_volume.rs`, `shaders/cloud_volume.wgsl`, `shaders/cloud_composite.wgsl` | [clouds.md](clouds.md) |

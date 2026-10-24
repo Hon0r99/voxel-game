@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use super::{placeholder_textures, texture_pack};
+use super::{material_maps, placeholder_textures, texture_pack};
 use crate::world::block::{TextureId, Tint};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -20,6 +20,8 @@ pub const LAYER_TINT_MASK: u32 = 8;
 pub const LAYER_TINT_FOLIAGE: u32 = 16;
 /// Окраска по слою воды карты оттенков (`Tint::Water`).
 pub const LAYER_TINT_WATER: u32 = 32;
+/// Биты 8–15 слова слоя — пористость поверхности × 255 (`material_maps::porosity`).
+pub const LAYER_POROSITY_SHIFT: u32 = 8;
 
 /// Флаги всех слоёв: окраска (`TextureId::tint`), `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
@@ -32,6 +34,8 @@ pub fn layer_flags() -> [u32; MAX_LAYERS] {
             Tint::Foliage => LAYER_TINT_FOLIAGE,
             Tint::Water => LAYER_TINT_WATER,
         };
+        let porosity = (material_maps::porosity(texture) * 255.0).round() as u32;
+        flags[texture.layer() as usize] |= porosity << LAYER_POROSITY_SHIFT;
     }
     let lists: [(&[TextureId], u32); 2] = [
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
@@ -97,6 +101,7 @@ impl DepthTexture {
 /// В отличие от атласа, `Repeat`-адресация работает внутри слоя и соседние текстуры не просвечивают.
 pub struct BlockTextures {
     _texture: wgpu::Texture,
+    _materials: wgpu::Texture,
     /// Весь массив слоёв — для иконок предметов в интерфейсе.
     pub view: wgpu::TextureView,
     pub bind_group_layout: wgpu::BindGroupLayout,
@@ -112,17 +117,24 @@ impl BlockTextures {
 
         // Порядок LayerMajor: для каждого слоя подряд все его мип-уровни.
         let mut data = Vec::new();
+        let mut material_data = Vec::new();
         let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
         let mut loaded = 0;
         let mut opaque_masks = Vec::with_capacity(TextureId::ALL.len());
         for texture in TextureId::ALL {
-            let mut level = match texture_pack::load(pack, texture, BLOCK_TEXTURE_SIZE) {
-                Some(pixels) => {
+            let (mut level, overlay) = match texture_pack::load_layer(pack, texture, BLOCK_TEXTURE_SIZE) {
+                Some(layer) => {
                     loaded += 1;
-                    pixels
+                    (layer.pixels, layer.overlay)
                 }
-                None => placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE),
+                None => (placeholder_textures::generate(texture, BLOCK_TEXTURE_SIZE), None),
             };
+            material_data.extend(material_maps::layer_levels(
+                texture,
+                &level,
+                overlay.as_deref(),
+                BLOCK_TEXTURE_SIZE,
+            ));
             // Альфа маски окраски — не прозрачность: текстура сплошная, цвет не растекается
             // и усредняется весь.
             let masked = texture.tint() == Tint::Masked;
@@ -182,6 +194,28 @@ impl BlockTextures {
             ..Default::default()
         });
 
+        // Карты материалов — те же слои и мипы, линейный формат (не цвет).
+        let materials = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("material-maps"),
+                size: texture.size(),
+                mip_level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::wgt::TextureDataOrder::LayerMajor,
+            &material_data,
+        );
+        let materials_view = materials.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("material-maps-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+
         // Линейная фильтрация с анизотропией убирает рябь вдали и под острым углом;
         // пиксельность вблизи сохраняют шейдеры (`sample_crisp`).
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -226,6 +260,17 @@ impl BlockTextures {
                     },
                     count: None,
                 },
+                // Карты материалов (`material_maps`): рельеф, гладкость, высота.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let flags = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -250,11 +295,16 @@ impl BlockTextures {
                     binding: 2,
                     resource: flags.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&materials_view),
+                },
             ],
         });
 
         Self {
             _texture: texture,
+            _materials: materials,
             view,
             bind_group_layout,
             bind_group,

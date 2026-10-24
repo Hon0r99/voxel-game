@@ -1846,6 +1846,69 @@ fn textures_preview() {
     println!("{}", path.display());
 }
 
+/// Карты материалов всех слоёв: у каждой текстуры три плитки ×8 — цвет, рельеф (освещён
+/// слева сверху) и гладкость с высотой (красный — гладкость, зелёный — высота) —
+/// `target/materials-preview.png`. Запуск: `cargo test materials_preview -- --ignored`.
+#[test]
+#[ignore]
+fn materials_preview() {
+    use crate::world::block::TextureId;
+
+    const SIZE: u32 = 16;
+    const ZOOM: u32 = 6;
+    const COLUMNS: u32 = 4;
+    let tile = SIZE * ZOOM;
+    let cell_width = tile * 3 + 12;
+    let cell_height = tile + 4;
+    let rows = (TextureId::ALL.len() as u32).div_ceil(COLUMNS);
+    let (width, height) = (COLUMNS * cell_width, rows * cell_height);
+    let mut pixels = vec![40u8; (width * height * 4) as usize];
+    let light = {
+        let (x, y, z) = (-0.5f32, -0.5f32, 0.7f32);
+        let length = (x * x + y * y + z * z).sqrt();
+        [x / length, y / length, z / length]
+    };
+    let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
+    for (index, texture) in TextureId::ALL.into_iter().enumerate() {
+        let (color, overlay) = match texture_pack::load_layer(pack, texture, SIZE) {
+            Some(layer) => (layer.pixels, layer.overlay),
+            None => (placeholder_textures::generate(texture, SIZE), None),
+        };
+        let maps = super::material_maps::layer_levels(texture, &color, overlay.as_deref(), SIZE);
+        let (ox, oy) = (
+            (index as u32 % COLUMNS) * cell_width,
+            (index as u32 / COLUMNS) * cell_height,
+        );
+        for y in 0..tile {
+            for x in 0..tile {
+                let t = (((y / ZOOM) * SIZE + x / ZOOM) * 4) as usize;
+                let (nx, ny) = (maps[t] as f32 / 127.5 - 1.0, maps[t + 1] as f32 / 127.5 - 1.0);
+                let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                let lit = (nx * light[0] + ny * light[1] + nz * light[2]).max(0.0);
+                let shade = (lit * 230.0) as u8;
+                let tiles = [
+                    [color[t], color[t + 1], color[t + 2]],
+                    [shade, shade, shade],
+                    [maps[t + 2], maps[t + 3], 0],
+                ];
+                for (n, rgb) in tiles.into_iter().enumerate() {
+                    let px = ox + n as u32 * (tile + 4) + x;
+                    let i = (((oy + y) * width + px) * 4) as usize;
+                    pixels[i..i + 3].copy_from_slice(&rgb);
+                    pixels[i + 3] = 255;
+                }
+            }
+        }
+    }
+    for alpha in pixels.chunks_mut(4) {
+        alpha[3] = 255;
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/materials-preview.png");
+    std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+    println!("{}", path.display());
+}
+
 mod png {
     pub fn encode_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         // Каждая строка изображения начинается с байта фильтра (0 — без фильтра).
