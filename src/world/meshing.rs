@@ -314,6 +314,8 @@ const SHAPED: u8 = 1 << 3;
 const CROSS: u8 = 1 << 4;
 /// Пучки травы декора (`build_decor`).
 const TUFTS: u8 = 1 << 5;
+/// Соединяемое стекло (`TextureId::connects`): рядом с игроком — рама из пикселей.
+const FRAMED: u8 = 1 << 6;
 
 /// `MESH_FLAGS` по номеру блока.
 static MESH_FLAGS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
@@ -356,6 +358,10 @@ fn mesh_flags(block: BlockId) -> u8 {
         (def.liquid.is_some() || (textured && shaped), SHAPED),
         (cross, CROSS),
         (matches!(def.shape, BlockShape::Tufts), TUFTS),
+        (
+            cube && def.textures.is_some_and(|textures| textures[0].connects()),
+            FRAMED,
+        ),
     ]
     .into_iter()
     .fold(0, |flags, (set, bit)| if set { flags | bit } else { flags })
@@ -872,6 +878,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
     // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно; жидкости —
     // течение ниже клетки и полоски над более низкой своей жидкостью.
     let mut drifts = Vec::new();
+    let mut thin_plates = Vec::new();
     for cell in cells_with(SHAPED) {
         let block = neighborhood.get(cell);
         let def = block.def();
@@ -903,7 +910,30 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
             drifts.push((cell, level, textures));
             continue;
         }
+        // Пластина с просветами (лестница, окно двери, люк) рядом с игроком — из пикселей.
+        if let Some(plate) = detail.and_then(|_| thin_plate(neighborhood, cell, &textures)) {
+            thin_plates.push((cell, plate, textures));
+            continue;
+        }
         push_shape(&mut parts, neighborhood, cell, &textures);
+    }
+
+    // Пластины с просветами: лицевые стороны — в вырезанном (тени как у прежней пластины),
+    // стенки по краям пикселей — в порции без теней. Не влезает в меш — прежняя форма.
+    let mut plates = PlateCache::default();
+    for (cell, plate, textures) in thin_plates {
+        let quads = match detail.and_then(|masks| masks.get(plate.layer)) {
+            Some(mask) => plates.full(plate.layer, mask),
+            None => &[][..],
+        };
+        if quads.is_empty() || parts.vertex_count() + quads.len() * 4 > MAX_MESH_VERTICES {
+            push_shape(&mut parts, neighborhood, cell, &textures);
+            continue;
+        }
+        parts
+            .cutout()
+            .push_face_plate(quads, cell, &plate, PlateSide::is_face);
+        parts.0[DETAIL_PART].push_face_plate(quads, cell, &plate, |side| !side.is_face());
     }
 
     // Сугробы: верх слоя снега по пикселям. Все сугробы чанка не влезают в индексы меша —
@@ -924,7 +954,6 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
     // диагональные плоскости, видимые с обеих сторон. Растения — последний проход: что
     // осталось от 16-битных индексов меша, всё доступно пластинам.
     let mut room = MAX_MESH_VERTICES.saturating_sub(parts.vertex_count());
-    let mut plates = PlateCache::default();
     for cell in cells_with(CROSS) {
         let def = neighborhood.get(cell).def();
         // Пламя горящего костра — тот же «крестик» над брёвнами.
@@ -990,7 +1019,49 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
                 }
                 room -= needed;
                 let height = 2 + (jitter >> (24 + 2 * spot)) as i32 % 3;
-                parts.0[DETAIL_PART].push_leaf_spot(quads, cell, face, height, layer, corners);
+                let plate = FacePlate {
+                    face,
+                    offset: leaf_offsets(cell, face).1,
+                    height,
+                    layer,
+                    corners,
+                    sway: true,
+                };
+                parts.0[DETAIL_PART].push_face_plate(quads, cell, &plate, |side| {
+                    side != PlateSide::Back
+                });
+            }
+        }
+    }
+
+    // Рамы стекла: непрозрачные пиксели грани (рамка, блики) выступают на 1/16; у краёв,
+    // за которыми такое же стекло (`FaceKey::joins`), рамки нет — как и на самой грани.
+    if let Some(masks) = detail {
+        'frames: for cell in cells_with(FRAMED) {
+            for face in Face::ALL {
+                let Some(key) = visible_face(neighborhood, cell, face) else {
+                    continue;
+                };
+                let Some(mask) = masks.get(key.layer) else {
+                    continue;
+                };
+                let quads = plates.joined(key.layer, mask, key.joins);
+                let needed = quads.iter().filter(|quad| quad.side != PlateSide::Back).count() * 4;
+                if needed > room {
+                    break 'frames;
+                }
+                room -= needed;
+                let plate = FacePlate {
+                    face,
+                    offset: 0,
+                    height: 1,
+                    layer: key.layer,
+                    corners: key.corners,
+                    sway: false,
+                };
+                parts.0[DETAIL_PART].push_face_plate(quads, cell, &plate, |side| {
+                    side != PlateSide::Back
+                });
             }
         }
     }
@@ -1441,6 +1512,61 @@ fn push_pixel_drift(
     }
 }
 
+/// Блок из одной пластины во всю клетку с просветами в текстуре (лестница, окно двери, люк):
+/// пластина из пикселей на положительной стороне оси толщины — задняя сторона у `min`,
+/// лицевая у `max`. Лестница в 1/16 — толщиной 2/16: перекладины выступают от стены.
+fn thin_plate(neighborhood: &ChunkNeighborhood, cell: IVec3, textures: &[TextureId; 6]) -> Option<FacePlate> {
+    let block = neighborhood.get(cell);
+    let connections = shape::connections(block, cell, |p| neighborhood.get(p));
+    let cuboids = shape::cuboids(block.def().shape, connections);
+    let mut all = cuboids.iter();
+    let cuboid = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    let full = SUB as u8;
+    let mut thin = (0..3).filter(|&axis| cuboid.max[axis] - cuboid.min[axis] < full);
+    let axis = thin.next()?;
+    let whole = (0..3).all(|i| i == axis || (cuboid.min[i] == 0 && cuboid.max[i] == full));
+    if thin.next().is_some() || !whole {
+        return None;
+    }
+    let face = Face::ALL.into_iter().find(|face| face.normal()[axis] == 1)?;
+    let texture = textures[face.index()];
+    if !texture.has_holes() {
+        return None;
+    }
+    let (mut min, mut max) = (i32::from(cuboid.min[axis]), i32::from(cuboid.max[axis]));
+    if max - min == 1 {
+        if max == SUB as i32 {
+            min -= 1;
+        } else {
+            max += 1;
+        }
+    }
+    Some(FacePlate {
+        face,
+        offset: min - SUB as i32,
+        height: max - min,
+        layer: texture.layer(),
+        corners: [CornerLight::cell(neighborhood.light(cell)); 4],
+        sway: false,
+    })
+}
+
+/// Пиксельная пластина на грани клетки (`MeshData::push_face_plate`): сторона грани, сдвиг
+/// задней стороны от плоскости грани и толщина в 1/16, слой текстуры, свет углов грани и
+/// качание.
+#[derive(Clone, Copy)]
+struct FacePlate {
+    face: Face,
+    offset: i32,
+    height: i32,
+    layer: u32,
+    corners: [CornerLight; 4],
+    sway: bool,
+}
+
 /// Больше вершин в одном меше чанка не адресуют 16-битные индексы.
 const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
 
@@ -1460,6 +1586,7 @@ struct Plant {
 #[derive(Default)]
 struct PlateCache {
     full: std::collections::HashMap<u32, Vec<PlateQuad>>,
+    joined: std::collections::HashMap<(u32, u8), Vec<PlateQuad>>,
     windows: std::collections::HashMap<(u32, u8, u8, u8), Vec<PlateQuad>>,
     blobs: std::collections::HashMap<(u32, u8, u8), Vec<PlateQuad>>,
 }
@@ -1481,6 +1608,27 @@ impl PlateCache {
         self.windows
             .entry((layer, x0, width, height))
             .or_insert_with(|| pixel_plate(&mask_window(mask, x0, width, height)))
+    }
+
+    /// Маска без крайних рядов у соединённых краёв `joins` (`FaceKey::joins`).
+    fn joined(&mut self, layer: u32, mask: &PixelMask, joins: u8) -> &[PlateQuad] {
+        self.joined.entry((layer, joins)).or_insert_with(|| {
+            let last = PLATE_SIZE - 1;
+            let mut mask = *mask;
+            for (row, bits) in mask.iter_mut().enumerate() {
+                let hidden_row = (joins & 4 != 0 && row == 0) || (joins & 8 != 0 && row == last);
+                if hidden_row {
+                    *bits = 0;
+                }
+                if joins & 1 != 0 {
+                    *bits &= !1;
+                }
+                if joins & 2 != 0 {
+                    *bits &= !(1 << last);
+                }
+            }
+            pixel_plate(&mask)
+        })
     }
 
     /// Пятно маски вокруг пикселя `seed` (`mask_blob`).
@@ -1882,25 +2030,32 @@ impl MeshData {
             .extend(indices.into_iter().map(|offset| base + offset));
     }
 
-    /// Пятно листвы над пышной гранью стороны `face`: пиксельная пластина `quads` (без задней
-    /// стороны — она лежит на грани) высотой `height` 1/16 над её плоскостью. Пиксели
-    /// пятна стоят над теми же пикселями грани (UV грани растут от её угла с UV (0, 0) в
-    /// шаге 1/16), свет — билинейно от углов грани, стенки — темнее на ступень AO.
-    fn push_leaf_spot(
+    /// Пиксельная пластина `quads` на грани стороны `face` клетки: оси пластины x, y, z
+    /// идут в u, −v грани (UV растут от её угла с UV (0, 0), `CORNER_UVS`) и нормаль, задняя
+    /// сторона — в `plate.offset` 1/16 от плоскости грани клетки, лицевая — на `plate.height`
+    /// дальше. Пиксели пластины стоят над теми же пикселями грани; свет — билинейно от
+    /// `plate.corners`, стенки — темнее на ступень AO, сторона вершины — своя у каждой
+    /// стенки. Берутся только квады сторон, для которых `keep` верно.
+    fn push_face_plate(
         &mut self,
         quads: &[PlateQuad],
         cell: IVec3,
-        face: Face,
-        height: i32,
-        layer: u32,
-        corners: [CornerLight; 4],
+        plate: &FacePlate,
+        keep: impl Fn(PlateSide) -> bool,
     ) {
+        let FacePlate {
+            face,
+            offset,
+            height,
+            layer,
+            corners,
+            sway,
+        } = *plate;
         // Углы грани с UV (0, 1), (1, 0) и (0, 0) — `CORNER_UVS`.
         let [c0, _, c2, c3] = FACE_CORNERS[face.index()].map(|c| UVec3::from(c).as_ivec3());
         let (u_axis, v_axis) = (c2 - c3, c0 - c3);
         let normal = IVec3::from(face.normal());
-        let (_, push) = leaf_offsets(cell, face);
-        let origin = (cell + c3) * SUB as i32 + normal * push;
+        let origin = (cell + c3) * SUB as i32 + normal * offset;
         // Оси пластины x, y, z идут в u, −v и нормаль грани; при отражении обход обратный.
         let flipped = u_axis.dot((-v_axis).cross(normal)) < 0;
         let indices = if flipped {
@@ -1909,9 +2064,10 @@ impl MeshData {
             [0, 1, 2, 0, 2, 3]
         };
         let size = PLATE_SIZE as i32;
-        for quad in quads.iter().filter(|quad| quad.side != PlateSide::Back) {
+        for quad in quads.iter().filter(|quad| keep(quad.side)) {
             let outward = match quad.side {
-                PlateSide::Front | PlateSide::Back => normal,
+                PlateSide::Front => normal,
+                PlateSide::Back => -normal,
                 PlateSide::Left => -u_axis,
                 PlateSide::Right => u_axis,
                 PlateSide::Top => -v_axis,
@@ -1920,13 +2076,13 @@ impl MeshData {
             let side = Face::ALL
                 .into_iter()
                 .find(|face| IVec3::from(face.normal()) == outward)
-                .expect("стенка пятна — по оси");
+                .expect("сторона пластины — по оси");
             let base = self.vertices.len() as u16;
             for (corner, uv) in quad.corners.iter().zip(quad.uv) {
                 let [x, y, z] = corner.map(i32::from);
                 let position = origin + u_axis * x + v_axis * (size - y) + normal * (z * height);
                 let mut light = face_light_at(corners, x, size - y);
-                if quad.side != PlateSide::Front {
+                if !quad.side.is_face() {
                     light.occlusion = (light.occlusion + 1).min(3);
                 }
                 let [u, v] = uv.map(|c| (c * 16.0).round() as u32);
@@ -1937,7 +2093,7 @@ impl MeshData {
                         side.index() as u32,
                         layer,
                         light,
-                        true,
+                        sway,
                     )
                     .with_uv_fraction([u % 16, v % 16]),
                 );
@@ -3031,6 +3187,64 @@ mod tests {
         }
         assert!(faces > 2 * 100 * 6, "{faces}");
         assert_eq!(sum, IVec3::ZERO);
+    }
+
+    /// Рядом с игроком лестница, окно двери и люк — пиксельные пластины в своей клетке
+    /// (лестница — 2/16 от стены), у стекла — рама из пикселей, на стыке двух стёкол её нет;
+    /// грани обходятся снаружи. Вдали — прежние формы без стенок пластин.
+    #[test]
+    fn frames_near_the_player_are_pixel_plates() {
+        let mut world = World::default();
+        let ladder = IVec3::new(4, 4, 4);
+        world.set_block(ladder, BlockId::ladder(Facing::North));
+        world.set_block(IVec3::new(6, 4, 4), BlockId::door(false, Facing::East, false));
+        world.set_block(IVec3::new(6, 5, 4), BlockId::door(true, Facing::East, false));
+        world.set_block(IVec3::new(8, 4, 4), BlockId::trapdoor(Facing::North, false));
+        world.set_block(IVec3::new(10, 4, 4), BlockId::GLASS);
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let near = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+        let detail_start = near.opaque_parts[CUTOUT_PART] as usize;
+        let cutout_start = near.opaque_parts[CUTOUT_PART - 1] as usize;
+        let mut layers = Vec::new();
+        for (index, triangle) in near.opaque.indices.chunks(3).enumerate() {
+            if index * 3 < cutout_start {
+                continue;
+            }
+            let [a, b, c] = [0, 1, 2].map(|k| near.opaque.vertices[triangle[k] as usize]);
+            let [pa, pb, pc] = [a, b, c].map(|v| sub_position(&v));
+            let face = Face::ALL[a.face()];
+            let normal = (pb - pa).cross(pc - pa);
+            assert_eq!(normal.signum(), IVec3::from(face.normal()), "{face:?}");
+            let texture = TextureId::ALL[a.layer() as usize];
+            if index * 3 >= detail_start {
+                layers.push(texture);
+            }
+            if texture == TextureId::Ladder {
+                for p in [pa, pb, pc] {
+                    let local = p - ladder * SUB as i32;
+                    assert!(local.min_element() >= 0 && local.max_element() <= 16, "{local}");
+                    assert!(local.z >= 14, "{local}");
+                }
+            }
+        }
+        for texture in [TextureId::Ladder, TextureId::DoorUpper, TextureId::Trapdoor, TextureId::Glass] {
+            assert!(layers.contains(&texture), "{texture:?}");
+        }
+        assert!(!layers.contains(&TextureId::DoorLower));
+        // У пары стёкол рама только снаружи: треугольников меньше, чем у двух одиночных.
+        let glass_frames = |cells: &[IVec3]| {
+            let mut world = World::default();
+            for &cell in cells {
+                world.set_block(cell, BlockId::GLASS);
+            }
+            let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+            mesh.opaque_parts[DETAIL_PART] - mesh.opaque_parts[CUTOUT_PART]
+        };
+        let single = glass_frames(&[IVec3::new(5, 5, 5)]);
+        let pair = glass_frames(&[IVec3::new(5, 5, 5), IVec3::new(6, 5, 5)]);
+        assert!(single > 0 && pair < 2 * single, "{single} {pair}");
+        let far = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
+        assert_eq!(far.opaque_parts[DETAIL_PART], far.opaque_parts[CUTOUT_PART]);
     }
 
     /// Углы части грани параллелепипеда у целой грани — те же UV, что у `CORNER_UVS`:

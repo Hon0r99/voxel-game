@@ -2357,3 +2357,102 @@ fn snow_preview() {
         }
     }
 }
+
+/// Рамы и пластины с просветами рядом с игроком: лестница на стене, двери (закрытая и
+/// открытая), люки, стеклянная стена 3 × 2 и одиночное стекло — из пикселей и прежними
+/// формами, как вдали (`-flat`) — `target/frames-preview-*.png`.
+/// Запуск: `cargo test --release frames_preview -- --ignored`.
+#[test]
+#[ignore]
+fn frames_preview() {
+    use crate::world::{
+        World,
+        block::{BlockId, Facing},
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let masks = renderer.pixel_masks();
+    let mut world = World::default();
+    for z in -16..32 {
+        for x in -16..48 {
+            for y in 60..64 {
+                world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
+            }
+            world.set_block(glam::IVec3::new(x, 64, z), BlockId::GRASS);
+        }
+    }
+    // Стена из досок вдоль x на z = 8, лицом к −z.
+    for x in 0..16 {
+        for y in 65..69 {
+            world.set_block(glam::IVec3::new(x, y, 8), BlockId::PLANKS);
+        }
+    }
+    for y in 65..69 {
+        world.set_block(glam::IVec3::new(2, y, 7), BlockId::ladder(Facing::North));
+    }
+    // Дверные проёмы: закрытая и открытая двери.
+    for (x, open) in [(5, false), (7, true)] {
+        world.set_block(glam::IVec3::new(x, 65, 8), BlockId::door(false, Facing::North, open));
+        world.set_block(glam::IVec3::new(x, 66, 8), BlockId::door(true, Facing::North, open));
+    }
+    // Стеклянное окно 3 × 2 в стене и одиночное стекло перед ней.
+    for x in 10..13 {
+        for y in 66..68 {
+            world.set_block(glam::IVec3::new(x, y, 8), BlockId::GLASS);
+        }
+    }
+    world.set_block(glam::IVec3::new(12, 65, 5), BlockId::GLASS);
+    // Люки: закрытый на земле, открытый у стены.
+    world.set_block(glam::IVec3::new(8, 65, 5), BlockId::trapdoor(Facing::North, false));
+    world.set_block(glam::IVec3::new(9, 65, 7), BlockId::trapdoor(Facing::North, true));
+    for cz in -2..=2 {
+        for cx in -2..=3 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = compute_column_light(&LightRegion::gather(&world, column));
+            world.set_column_light(column, light);
+        }
+    }
+    renderer.set_lod_clip(glam::Vec2::new(16.0, 8.0), 1000.0, 32.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.8,
+        ..Atmosphere::default()
+    });
+    let shots = [
+        ("front", Vec3::new(7.0, 67.0, 1.0), Vec3::new(7.0, 66.5, 8.0)),
+        ("ladder", Vec3::new(4.5, 67.0, 5.5), Vec3::new(2.5, 66.5, 7.8)),
+        ("doors", Vec3::new(3.5, 66.8, 5.0), Vec3::new(7.0, 66.0, 8.0)),
+        ("glass", Vec3::new(14.5, 67.0, 4.0), Vec3::new(11.0, 66.5, 7.0)),
+    ];
+    for (suffix, detail) in [("", true), ("-flat", false)] {
+        for cz in -1..=1 {
+            for cx in -1..=2 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = world.column_light(column).unwrap().clone();
+                for cy in 3..6 {
+                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                    if world.chunk(pos).is_some() {
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        let mesh =
+                            build_chunk_mesh(&snapshot.build(), detail.then_some(&masks));
+                        renderer.upload_chunk_mesh(pos, &mesh, false);
+                    }
+                }
+            }
+        }
+        for (name, eye, target) in shots {
+            let pixels = renderer.render_to_pixels(&Camera::looking_at(eye, target));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/frames-preview-{name}{suffix}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("рамы: {}", path.display());
+        }
+    }
+}
