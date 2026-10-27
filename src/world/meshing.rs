@@ -446,6 +446,8 @@ impl NeighborhoodSnapshot {
 /// Блоки и небесный свет чанка с рамкой в один блок из всех 26 соседей.
 /// Самодостаточная копия данных: мешинг не обращается к `World` и идёт в рабочем потоке.
 pub struct ChunkNeighborhood {
+    /// Мировой угол чанка — для узоров от мировых координат (сугробы).
+    origin: IVec3,
     blocks: Box<[BlockId]>,
     light: Box<[u8]>,
     /// `MESH_FLAGS`.
@@ -477,6 +479,7 @@ impl ChunkNeighborhood {
         }
 
         Self {
+            origin: pos.origin(),
             blocks: blocks.into_boxed_slice(),
             light: lights.into_boxed_slice(),
             flags: &MESH_FLAGS,
@@ -868,6 +871,7 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
 
     // Блоки неполной формы (полублоки, стволы): каждый параллелепипед отдельно; жидкости —
     // течение ниже клетки и полоски над более низкой своей жидкостью.
+    let mut drifts = Vec::new();
     for cell in cells_with(SHAPED) {
         let block = neighborhood.get(cell);
         let def = block.def();
@@ -894,24 +898,32 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
             );
             continue;
         }
-        let connections = shape::connections(block, cell, |p| neighborhood.get(p));
-        for (index, cuboid) in shape::cuboids(def.shape, connections).iter().enumerate() {
-            MeshData::push_cuboid(
-                &mut parts,
-                neighborhood,
-                cell,
-                cuboid,
-                CuboidRole::of(def.shape, index, connections),
-                connections,
-                &textures,
-            );
+        // Слой снега рядом с игроком — сугроб из пикселей, после остальных форм.
+        if let (Some(_), Some(level)) = (detail, snow_level(block)) {
+            drifts.push((cell, level, textures));
+            continue;
+        }
+        push_shape(&mut parts, neighborhood, cell, &textures);
+    }
+
+    // Сугробы: верх слоя снега по пикселям. Все сугробы чанка не влезают в индексы меша —
+    // у всех прежний слой: стенки сугроба рассчитаны на соседа-сугроб, иначе на стыке щели.
+    let mut drift = OpaqueParts::default();
+    for &(cell, level, textures) in &drifts {
+        push_snow_drift(&mut drift, neighborhood, cell, level, &textures);
+    }
+    if parts.vertex_count() + drift.vertex_count() <= MAX_MESH_VERTICES {
+        parts.append(drift);
+    } else {
+        for (cell, _, textures) in drifts {
+            push_shape(&mut parts, neighborhood, cell, &textures);
         }
     }
 
     // Растения: рядом с игроком — пластины из пикселей, иначе «крестики» — две
     // диагональные плоскости, видимые с обеих сторон. Растения — последний проход: что
     // осталось от 16-битных индексов меша, всё доступно пластинам.
-    let mut room = MAX_MESH_VERTICES - parts.vertex_count();
+    let mut room = MAX_MESH_VERTICES.saturating_sub(parts.vertex_count());
     let mut plates = PlateCache::default();
     for cell in cells_with(CROSS) {
         let def = neighborhood.get(cell).def();
@@ -1045,6 +1057,387 @@ fn push_liquid_faces(
             texture.layer(),
             corners,
         );
+    }
+}
+
+/// Параллелепипеды блока неполной формы (`shape::cuboids`) — `push_cuboid` каждого.
+fn push_shape(
+    parts: &mut OpaqueParts,
+    neighborhood: &ChunkNeighborhood,
+    cell: IVec3,
+    textures: &[TextureId; 6],
+) {
+    let block = neighborhood.get(cell);
+    let shape = block.def().shape;
+    let connections = shape::connections(block, cell, |p| neighborhood.get(p));
+    for (index, cuboid) in shape::cuboids(shape, connections).iter().enumerate() {
+        MeshData::push_cuboid(
+            parts,
+            neighborhood,
+            cell,
+            cuboid,
+            CuboidRole::of(shape, index, connections),
+            connections,
+            textures,
+        );
+    }
+}
+
+/// Шаг спуска сугроба к более низкому соседу: на столько 1/16 выше соседа каждый следующий
+/// от края пиксель.
+const DRIFT_STEP: i32 = 2;
+/// Уровень слоя снега в 1/16 (непрозрачный `BlockShape::Layer`; лужа — не снег).
+fn snow_level(block: BlockId) -> Option<i32> {
+    let def = block.def();
+    match def.shape {
+        BlockShape::Layer { height } if def.layer != RenderLayer::Translucent => {
+            Some(i32::from(height))
+        }
+        _ => None,
+    }
+}
+
+/// Высота, к которой сугроб спускается у стороны `face` с соседом `neighbor`: слой снега —
+/// его уровень, закрывающий эту сторону блок — без спуска, иначе (воздух, растение) — 0.
+fn drift_target(neighbor: BlockId, face: Face) -> Option<i32> {
+    match snow_level(neighbor) {
+        Some(level) => Some(level),
+        None if neighbor.is_opaque() || shape::covers(neighbor, face.opposite()) => None,
+        None => Some(0),
+    }
+}
+
+/// Намёт на слое снега клетки (мировые координаты `world`): у двух клеток из трёх —
+/// прямоугольник 3–6 × 3–6 пикселей на 1/16 выше слоя, `[x0, z0, x1, z1)` в клетке. Рисунок
+/// крупный: мелкий шум давал сотни ступенек на клетку и не помещался в меш.
+fn drift_bump(world: IVec3) -> Option<[i32; 4]> {
+    let hash = cell_hash(world.as_uvec3(), 0x5e0);
+    if hash.is_multiple_of(3) {
+        return None;
+    }
+    let size = |shift: u32| 3 + (hash >> shift) as i32 % 4;
+    let (width, depth) = (size(2), size(4));
+    let x0 = 1 + (hash >> 6) as i32 % (15 - width);
+    let z0 = 1 + (hash >> 10) as i32 % (15 - depth);
+    Some([x0, z0, x0 + width, z0 + depth])
+}
+
+/// Стороны клетки, у которых сугроб спускается к соседу, — порядок `DriftCell::targets`.
+const DRIFT_SIDES: [Face; 4] = [Face::PosX, Face::NegX, Face::PosZ, Face::NegZ];
+
+/// Сугроб клетки: уровень слоя, намёт (`drift_bump`) и высоты, к которым он спускается у
+/// сторон `DRIFT_SIDES` (`drift_target`). Соседи спрашиваются один раз на клетку.
+struct DriftCell {
+    level: i32,
+    bump: Option<[i32; 4]>,
+    targets: [Option<i32>; 4],
+}
+
+impl DriftCell {
+    /// `away` — сторона, соседа за которой не спрашивать: у клетки за краем чанка его нет в
+    /// окрестности, а до её пикселей у нашего края спуск с той стороны не достаёт.
+    /// Нет соседа, к которому клетка спускается: верх — уровень слоя и намёт.
+    fn is_flat(&self) -> bool {
+        self.targets
+            .iter()
+            .flatten()
+            .all(|target| target + DRIFT_STEP >= self.level)
+    }
+
+    fn new(neighborhood: &ChunkNeighborhood, cell: IVec3, level: i32, away: Option<Face>) -> Self {
+        let targets = DRIFT_SIDES.map(|face| {
+            if Some(face) == away || DRIFT_STEP > level {
+                return None;
+            }
+            drift_target(neighborhood.get(cell + IVec3::from(face.normal())), face)
+        });
+        Self {
+            level,
+            bump: drift_bump(neighborhood.origin + cell),
+            targets,
+        }
+    }
+
+    /// Высота столбика пикселя (`x`, `z` — 0..16 в клетке): уровень, на намёте — на 1/16
+    /// выше, у края с более низким соседом — не выше его высоты плюс `DRIFT_STEP` на каждый
+    /// пиксель от края. От 1 до 16.
+    fn height(&self, x: i32, z: i32) -> i32 {
+        let last = SUB as i32 - 1;
+        let bump = self
+            .bump
+            .is_some_and(|[x0, z0, x1, z1]| (x0..x1).contains(&x) && (z0..z1).contains(&z));
+        let distances = [last - x, x, last - z, z];
+        let height = self
+            .targets
+            .iter()
+            .zip(distances)
+            .filter_map(|(target, distance)| target.map(|t| t + DRIFT_STEP * (distance + 1)))
+            .fold(self.level + i32::from(bump), i32::min);
+        height.clamp(1, SUB as i32)
+    }
+}
+
+/// Что за стороной `face` клетки для стенок сугроба: сугроб соседа или постоянная высота
+/// (закрывающий блок — 16, иначе 0).
+enum DriftBeyond {
+    Drift(DriftCell),
+    Height(i32),
+}
+
+impl DriftBeyond {
+    fn new(neighborhood: &ChunkNeighborhood, cell: IVec3, face: Face) -> Self {
+        let front = cell + IVec3::from(face.normal());
+        let neighbor = neighborhood.get(front);
+        match snow_level(neighbor) {
+            Some(level) => Self::Drift(DriftCell::new(neighborhood, front, level, Some(face))),
+            None if neighbor.is_opaque() || shape::covers(neighbor, face.opposite()) => {
+                Self::Height(SUB as i32)
+            }
+            None => Self::Height(0),
+        }
+    }
+
+    /// Высота столбика соседа рядом с пикселем (`x`, `z`) своей клетки у стороны `face`.
+    fn height(&self, face: Face, x: i32, z: i32) -> i32 {
+        let last = SUB as i32 - 1;
+        match self {
+            Self::Height(height) => *height,
+            Self::Drift(drift) => match face {
+                Face::PosX => drift.height(0, z),
+                Face::NegX => drift.height(last, z),
+                Face::PosZ => drift.height(x, 0),
+                _ => drift.height(x, last),
+            },
+        }
+    }
+}
+
+/// Сугроб на месте слоя снега `level`: верх — прямоугольники одной высоты столбиков
+/// (`DriftCell::height`), стенки — где столбик выше соседнего (внутри клетки или за её краем),
+/// подряд одинаковые сливаются; низ — как у слоя. Свет — билинейно от углов граней.
+fn push_snow_drift(
+    parts: &mut OpaqueParts,
+    neighborhood: &ChunkNeighborhood,
+    cell: IVec3,
+    level: i32,
+    textures: &[TextureId; 6],
+) {
+    let own = DriftCell::new(neighborhood, cell, level, None);
+    let lights = |light_cell: IVec3, face: Face| -> [CornerLight; 4] {
+        std::array::from_fn(|corner| corner_light(neighborhood, light_cell, face, corner))
+    };
+    let beyond = DRIFT_SIDES.map(|face| DriftBeyond::new(neighborhood, cell, face));
+    if own.is_flat() {
+        push_flat_drift(parts, cell, &own, &beyond, textures, lights);
+    } else {
+        push_pixel_drift(parts, cell, &own, &beyond, textures, lights);
+    }
+
+    // Низ — как у слоя: если снизу не закрыто.
+    let below = neighborhood.get(cell - IVec3::Y);
+    if !below.is_opaque() && !shape::covers(below, Face::PosY) {
+        let full = SUB;
+        parts.for_texture(Face::NegY, false).push_box_face(
+            cell,
+            [0, 0, 0],
+            [full, level as u32, full],
+            Face::NegY,
+            textures[Face::NegY.index()].layer(),
+            lights(cell - IVec3::Y, Face::NegY),
+        );
+    }
+}
+
+/// Ровный сугроб (`DriftCell::is_flat`): верх на уровне слоя, намёт — на 1/16 выше с
+/// четырьмя стенками (свет — как у верха: стенка в 1/16 внутри клетки), вокруг него — четыре
+/// прямоугольника верха; по краям — стенки над более низкими столбиками соседа.
+fn push_flat_drift(
+    parts: &mut OpaqueParts,
+    cell: IVec3,
+    own: &DriftCell,
+    beyond: &[DriftBeyond; 4],
+    textures: &[TextureId; 6],
+    lights: impl Fn(IVec3, Face) -> [CornerLight; 4],
+) {
+    let full = SUB;
+    let top = lights(cell, Face::PosY);
+    let top_layer = textures[Face::PosY.index()].layer();
+    let level = own.level as u32;
+    let last = full - 1;
+    // Края: столбики ровной клетки у края — ровно `level` (намёт края не касается).
+    for (face, beyond) in DRIFT_SIDES.into_iter().zip(beyond) {
+        if let DriftBeyond::Height(height) = beyond
+            && *height >= own.level
+        {
+            continue;
+        }
+        let other: [i32; SUB as usize] = std::array::from_fn(|i| {
+            let i = i as i32;
+            beyond.height(face, i, i)
+        });
+        let mut corners = None;
+        let mut start = 0;
+        while start < SUB as usize {
+            let low = other[start];
+            if low >= own.level {
+                start += 1;
+                continue;
+            }
+            let end = start + other[start..].iter().take_while(|&&h| h == low).count();
+            let (a, b, low) = (start as u32, end as u32, low as u32);
+            let (min, max) = match face {
+                Face::PosX => ([last, low, a], [full, level, b]),
+                Face::NegX => ([0, low, a], [1, level, b]),
+                Face::PosZ => ([a, low, last], [b, level, full]),
+                _ => ([a, low, 0], [b, level, 1]),
+            };
+            let corners =
+                *corners.get_or_insert_with(|| lights(cell + IVec3::from(face.normal()), face));
+            parts.for_texture(face, false).push_box_part(
+                cell,
+                min,
+                max,
+                face,
+                textures[face.index()].layer(),
+                corners,
+            );
+            start = end;
+        }
+    }
+    let mut push_top = |x0: u32, z0: u32, x1: u32, z1: u32, height: u32| {
+        if x0 < x1 && z0 < z1 {
+            parts.for_texture(Face::PosY, false).push_box_part(
+                cell,
+                [x0, 0, z0],
+                [x1, height, z1],
+                Face::PosY,
+                top_layer,
+                top,
+            );
+        }
+    };
+    let Some(bump) = own.bump else {
+        push_top(0, 0, full, full, level);
+        return;
+    };
+    let [x0, z0, x1, z1] = bump.map(|c| c as u32);
+    push_top(0, 0, full, z0, level);
+    push_top(0, z1, full, full, level);
+    push_top(0, z0, x0, z1, level);
+    push_top(x1, z0, full, z1, level);
+    push_top(x0, z0, x1, z1, level + 1);
+    for face in DRIFT_SIDES {
+        let (min, max) = match face {
+            Face::PosX => ([x1 - 1, level, z0], [x1, level + 1, z1]),
+            Face::NegX => ([x0, level, z0], [x0 + 1, level + 1, z1]),
+            Face::PosZ => ([x0, level, z1 - 1], [x1, level + 1, z1]),
+            _ => ([x0, level, z0], [x1, level + 1, z0 + 1]),
+        };
+        parts.for_texture(face, false).push_box_part(
+            cell,
+            min,
+            max,
+            face,
+            textures[face.index()].layer(),
+            top,
+        );
+    }
+}
+
+/// Сугроб по пикселям: верх — прямоугольники одной высоты столбиков, стенки — где столбик
+/// выше соседнего (внутри клетки или за её краем), подряд одинаковые сливаются.
+fn push_pixel_drift(
+    parts: &mut OpaqueParts,
+    cell: IVec3,
+    own: &DriftCell,
+    beyond: &[DriftBeyond; 4],
+    textures: &[TextureId; 6],
+    lights: impl Fn(IVec3, Face) -> [CornerLight; 4],
+) {
+    const N: usize = SUB as usize;
+    let heights: [[i32; N]; N] =
+        std::array::from_fn(|z| std::array::from_fn(|x| own.height(x as i32, z as i32)));
+
+    // Верх: жадно — вправо, потом вглубь.
+    let top = lights(cell, Face::PosY);
+    let top_layer = textures[Face::PosY.index()].layer();
+    let mut done = [[false; N]; N];
+    for z in 0..N {
+        for x in 0..N {
+            if done[z][x] {
+                continue;
+            }
+            let height = heights[z][x];
+            let same = |zz: usize, xx: usize| !done[zz][xx] && heights[zz][xx] == height;
+            let width = (x..N).take_while(|&xx| same(z, xx)).count();
+            let depth = (z..N)
+                .take_while(|&zz| (x..x + width).all(|xx| same(zz, xx)))
+                .count();
+            for row in &mut done[z..z + depth] {
+                row[x..x + width].fill(true);
+            }
+            parts.for_texture(Face::PosY, false).push_box_part(
+                cell,
+                [x as u32, 0, z as u32],
+                [(x + width) as u32, height as u32, (z + depth) as u32],
+                Face::PosY,
+                top_layer,
+                top,
+            );
+        }
+    }
+
+    // Стенки: по рядам поперёк стороны (ряд без перепада — одним сравнением), вдоль ряда —
+    // слияние одинаковых; свет граней — только у сторон со стенками.
+    for (face, beyond) in DRIFT_SIDES.into_iter().zip(beyond) {
+        let mut inside = None;
+        let mut border = None;
+        let layer = textures[face.index()].layer();
+        let along_x = face.axis() == 2;
+        let positive = face.normal()[face.axis()] > 0;
+        for line in 0..N {
+            // Высоты ряда и соседнего ряда (за краем — соседа) вдоль стороны.
+            let row = |index: usize| -> [i32; N] {
+                std::array::from_fn(|i| if along_x { heights[index][i] } else { heights[i][index] })
+            };
+            let own = row(line);
+            let edge = if positive { line == N - 1 } else { line == 0 };
+            let other: [i32; N] = if edge {
+                std::array::from_fn(|i| {
+                    let (x, z) = if along_x { (i, line) } else { (line, i) };
+                    beyond.height(face, x as i32, z as i32)
+                })
+            } else {
+                row(if positive { line + 1 } else { line - 1 })
+            };
+            if own.iter().zip(&other).all(|(own, other)| own <= other) {
+                continue;
+            }
+            let corners = if edge {
+                *border.get_or_insert_with(|| lights(cell + IVec3::from(face.normal()), face))
+            } else {
+                *inside.get_or_insert_with(|| lights(cell, face))
+            };
+            let mut start = 0;
+            while start < N {
+                let wall = |i: usize| (other[i] < own[i]).then_some((other[i], own[i]));
+                let Some((low, high)) = wall(start) else {
+                    start += 1;
+                    continue;
+                };
+                let end = (start..N).take_while(|&i| wall(i) == Some((low, high))).count() + start;
+                let (a, b, l) = (start as u32, end as u32, line as u32);
+                let (min, max) = if along_x {
+                    ([a, low as u32, l], [b, high as u32, l + 1])
+                } else {
+                    ([l, low as u32, a], [l + 1, high as u32, b])
+                };
+                parts
+                    .for_texture(face, false)
+                    .push_box_part(cell, min, max, face, layer, corners);
+                start = end;
+            }
+        }
     }
 }
 
@@ -1192,6 +1585,16 @@ impl OpaqueParts {
 
     fn vertex_count(&self) -> usize {
         self.0.iter().map(|part| part.vertices.len()).sum()
+    }
+
+    /// Дописать порции `other` к своим.
+    fn append(&mut self, other: OpaqueParts) {
+        for (part, extra) in self.0.iter_mut().zip(other.0) {
+            let base = part.vertices.len() as u16;
+            part.vertices.extend(extra.vertices);
+            part.indices
+                .extend(extra.indices.into_iter().map(|index| base + index));
+        }
     }
 
     /// Порции подряд в одном меше и конец каждой в его индексах.
@@ -1373,6 +1776,44 @@ fn bed_uv(uv: &mut [u32; 2], face: Face, facing: Facing, local: [u32; 3]) {
 fn is_foliage(def: &super::block::BlockDef) -> bool {
     def.waves && matches!(def.shape, BlockShape::Cube)
 }
+
+/// Углы грани `face` параллелепипеда `min..max` (в 1/16 клетки) в порядке `FACE_CORNERS` и
+/// их UV: текстура привязана к блоку, как у целой грани куба.
+#[inline]
+fn box_face_corners(min: [u32; 3], max: [u32; 3], face: Face) -> [([u32; 3], [u32; 2]); 4] {
+    let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
+    let [flip_u, flip_v] = BOX_UV_FLIPS[face.index()];
+    let mut out = [([0; 3], [0; 2]); 4];
+    for (slot, corner) in out.iter_mut().zip(FACE_CORNERS[face.index()]) {
+        let local = [0, 1, 2].map(|i| if corner[i] == 1 { max[i] } else { min[i] });
+        let along = |axis: usize, flip: bool| if flip { SUB - local[axis] } else { local[axis] };
+        *slot = (local, [along(u_axis, flip_u), along(v_axis, flip_v)]);
+    }
+    out
+}
+
+/// Отражены ли u и v грани относительно её осей (`FACE_UV_AXES`): у угла с координатой 0 по
+/// оси UV равна 1 (`CORNER_UVS`).
+const BOX_UV_FLIPS: [[bool; 2]; 6] = {
+    let mut flips = [[false; 2]; 6];
+    let mut face = 0;
+    while face < 6 {
+        let axes = [FACE_UV_AXES[face].0, FACE_UV_AXES[face].1];
+        let mut k = 0;
+        while k < 4 {
+            let mut a = 0;
+            while a < 2 {
+                if FACE_CORNERS[face][k][axes[a]] == 0 && CORNER_UVS[k][a] == 1 {
+                    flips[face][a] = true;
+                }
+                a += 1;
+            }
+            k += 1;
+        }
+        face += 1;
+    }
+    flips
+};
 
 /// Пышная грань листвы клетки: полуприрост стороны и вынос наружу, в 1/16.
 fn leaf_offsets(cell: IVec3, face: Face) -> (i32, i32) {
@@ -1655,27 +2096,24 @@ impl MeshData {
         layer: u32,
         corners: [CornerLight; 4],
     ) {
+        self.push_box_corners(cell, box_face_corners(min, max, face), face, layer, corners);
+    }
+
+    /// Квад грани по углам `box_face_corners`.
+    fn push_box_corners(
+        &mut self,
+        cell: IVec3,
+        box_corners: [([u32; 3], [u32; 2]); 4],
+        face: Face,
+        layer: u32,
+        corners: [CornerLight; 4],
+    ) {
         let base = self.vertices.len() as u16;
-        let (u_axis, v_axis) = FACE_UV_AXES[face.index()];
-        let face_corners = FACE_CORNERS[face.index()];
-        let flip_u = face_corners
-            .iter()
-            .zip(CORNER_UVS)
-            .any(|(corner, uv)| corner[u_axis] == 0 && uv[0] == 1);
-        let flip_v = face_corners
-            .iter()
-            .zip(CORNER_UVS)
-            .any(|(corner, uv)| corner[v_axis] == 0 && uv[1] == 1);
         let origin = cell.as_uvec3() * SUB;
-        for (corner, light) in face_corners.iter().zip(corners) {
-            let local: [u32; 3] =
-                std::array::from_fn(|i| if corner[i] == 1 { max[i] } else { min[i] });
-            let along = |axis: usize, flip: bool| {
-                if flip { SUB - local[axis] } else { local[axis] }
-            };
+        for ((local, uv), light) in box_corners.into_iter().zip(corners) {
             self.vertices.push(BlockVertex::new(
                 (origin + UVec3::from(local)).as_ivec3(),
-                [along(u_axis, flip_u), along(v_axis, flip_v)],
+                uv,
                 face.index() as u32,
                 layer,
                 light,
@@ -1685,6 +2123,22 @@ impl MeshData {
         let indices = quad_indices(split_through_1_3(&corners));
         self.indices
             .extend(indices.into_iter().map(|offset| base + offset));
+    }
+
+    /// Часть грани `face` параллелепипеда (`push_box_face`), свет углов — билинейно от
+    /// `corners` целой грани клетки.
+    fn push_box_part(
+        &mut self,
+        cell: IVec3,
+        min: [u32; 3],
+        max: [u32; 3],
+        face: Face,
+        layer: u32,
+        corners: [CornerLight; 4],
+    ) {
+        let box_corners = box_face_corners(min, max, face);
+        let lights = box_corners.map(|(_, [u, v])| face_light_at(corners, u as i32, v as i32));
+        self.push_box_corners(cell, box_corners, face, layer, lights);
     }
 
     /// Две пиксельные пластины толщиной 1/16 «плюсом»: первая — вдоль X (лицом к +Z), вторая —
@@ -2497,6 +2951,100 @@ mod tests {
         );
     }
 
+    /// Рядом с игроком слой снега — сугроб: верх закрывает каждый пиксель клетки один раз,
+    /// в середине поля высота — уровень ±1/16, у края с воздухом — спуск к нулю; грани
+    /// обходятся снаружи. Вдали — ровный слой.
+    #[test]
+    fn snow_layers_near_the_player_become_pixel_drifts() {
+        let mut world = World::default();
+        let (lo, hi) = (2, 7);
+        for z in 0..9 {
+            for x in 0..9 {
+                world.set_block(IVec3::new(x, 4, z), BlockId::STONE);
+            }
+        }
+        for z in lo..hi {
+            for x in lo..hi {
+                world.set_block(IVec3::new(x, 5, z), BlockId::snow_layer(4));
+            }
+        }
+        let cells = (hi - lo) * (hi - lo);
+        let level = 8;
+        let base = 5 * SUB as i32;
+        let masks = crate::renderer::pixel_masks_from_pack();
+        for detail in [Some(&masks), None] {
+            let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), detail);
+            let mut top_area = 0;
+            for triangle in mesh.opaque.indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| mesh.opaque.vertices[triangle[k] as usize]);
+                let [pa, pb, pc] = [a, b, c].map(|v| sub_position(&v));
+                let face = Face::ALL[a.face()];
+                let normal = (pb - pa).cross(pc - pa);
+                assert_eq!(normal.signum(), IVec3::from(face.normal()), "{face:?}");
+                if face != Face::PosY {
+                    continue;
+                }
+                top_area += normal.y;
+                let height = pa.y - base;
+                let corner = pa.min(pb).min(pc) / SUB as i32;
+                let column = glam::IVec2::new(corner.x, corner.z);
+                let inner = column.cmpge(glam::IVec2::splat(lo + 1)).all()
+                    && column.cmplt(glam::IVec2::splat(hi - 1)).all();
+                if detail.is_none() {
+                    assert_eq!(height, level);
+                } else if inner {
+                    assert!((level - 1..=level + 1).contains(&height), "{height}");
+                } else if pa.x.min(pb.x).min(pc.x) == lo * SUB as i32 {
+                    // Пиксели у края с воздухом — не выше шага спуска.
+                    let row = [pa, pb, pc].iter().all(|p| p.x <= lo * SUB as i32 + 1);
+                    if row {
+                        assert!(height <= DRIFT_STEP, "{height}");
+                    }
+                }
+            }
+            // Удвоенная площадь треугольников — по пикселю на каждый.
+            assert_eq!(top_area, 2 * cells * (SUB * SUB) as i32, "{}", detail.is_some());
+        }
+    }
+
+    /// Поле сугробов разной глубины в воздухе замкнуто: сумма векторов площадей граней — ноль
+    /// (ровные клетки и клетки со ступенями стыкуются без щелей и наложений).
+    #[test]
+    fn snow_drifts_of_mixed_depth_are_watertight() {
+        let mut world = World::default();
+        let mut rng = crate::world::noise::SplitMix64(5);
+        for z in 2..12 {
+            for x in 2..12 {
+                let eighths = 1 + (rng.next() % 4) as u8;
+                world.set_block(IVec3::new(x, 5, z), BlockId::snow_layer(eighths));
+            }
+        }
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+        let mut sum = IVec3::ZERO;
+        let mut faces = 0;
+        for triangle in mesh.opaque.indices.chunks(3) {
+            let [pa, pb, pc] =
+                [0, 1, 2].map(|k| sub_position(&mesh.opaque.vertices[triangle[k] as usize]));
+            sum += (pb - pa).cross(pc - pa);
+            faces += 1;
+        }
+        assert!(faces > 2 * 100 * 6, "{faces}");
+        assert_eq!(sum, IVec3::ZERO);
+    }
+
+    /// Углы части грани параллелепипеда у целой грани — те же UV, что у `CORNER_UVS`:
+    /// свет части (`face_light_at`) совпадает со светом углов целой грани.
+    #[test]
+    fn box_face_corners_of_a_whole_face_follow_corner_uvs() {
+        for face in Face::ALL {
+            let corners = box_face_corners([0; 3], [SUB; 3], face);
+            for (k, (_, uv)) in corners.into_iter().enumerate() {
+                assert_eq!(uv, CORNER_UVS[k].map(|c| c * SUB), "{face:?}");
+            }
+        }
+    }
+
     /// Стенки пластины берут цвет из центра пикселя: дробная часть UV — половина текселя.
     #[test]
     fn plate_walls_sample_pixel_centers() {
@@ -2750,4 +3298,7 @@ mod tests {
         Face::ALL[index].axis()
     }
 }
+
+
+
 

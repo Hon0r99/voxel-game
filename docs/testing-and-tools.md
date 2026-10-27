@@ -103,6 +103,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
 | `cargo test --release plants_preview -- --ignored` | `target/plants-preview-{side,grazing,above}.png` — луг (трава, папоротник, цветы, пучки) и поле пшеницы всех стадий сбоку, под острым углом и сверху; `-flat` — те же кадры «крестиками» вдали от игрока |
+| `cargo test --release snow_preview -- --ignored` | `target/snow-preview-{slope,wall,edge}.png` — поле слоёв снега разной глубины с бугром, снег у стены и на краю обрыва; `-flat` — те же кадры ровными слоями (как вдали) |
 | `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
 | `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур, как в игре; `-raw` — без единой палитры; `target/palette-preview.png` — изменённые палитрой слои «до \| после» |
 | `cargo test materials_preview -- --ignored` | `target/materials-preview.png` — карты материалов всех слоёв: цвет, рельеф, гладкость и высота |
