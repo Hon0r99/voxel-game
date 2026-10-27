@@ -81,6 +81,26 @@ fn opaque_mask(pixels: &[u8]) -> [u16; BLOCK_TEXTURE_SIZE as usize] {
     })
 }
 
+/// Маски пикселей всех слоёв, как у `BlockTextures` (у маски окраски — сплошная), без GPU.
+#[cfg(test)]
+pub fn pixel_masks_from_pack() -> crate::world::pixel_plate::PixelMasks {
+    let pack = std::path::Path::new(texture_pack::TEXTURES_DIR);
+    let (layers, _) = texture_pack::load_all(pack, BLOCK_TEXTURE_SIZE, true);
+    crate::world::pixel_plate::PixelMasks(
+        TextureId::ALL
+            .into_iter()
+            .zip(layers)
+            .map(|(texture, layer)| {
+                if texture.tint() == Tint::Masked {
+                    [u16::MAX; BLOCK_TEXTURE_SIZE as usize]
+                } else {
+                    opaque_mask(&layer.pixels)
+                }
+            })
+            .collect(),
+    )
+}
+
 pub struct DepthTexture {
     _texture: wgpu::Texture,
     pub view: wgpu::TextureView,

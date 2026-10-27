@@ -21,7 +21,7 @@
 |--------|------|-----------------|-----------|
 | `Generate(column)` | `ColumnPos` | `generator.generate_column(cx, cz)` | `Generated { column, chunks }` |
 | `Light { column, revision, region }` | `Box<LightRegion>` (ссылки `Arc<Chunk>` 3×3 столбцов) | `lighting::compute_column_light` | `Lit { column, revision, light }` |
-| `Mesh { pos, revision, neighborhood, decor }` | `Box<NeighborhoodSnapshot>` (27 `Arc<Chunk>` + свет) | `snapshot.build()` → `build_chunk_mesh`; при `decor` — `build_decor`; `ChunkVisibility::of(center)` | `Meshed { pos, revision, mesh, decor }` |
+| `Mesh { pos, revision, neighborhood, decor }` | `Box<NeighborhoodSnapshot>` (27 `Arc<Chunk>` + свет) | `snapshot.build()` → `build_chunk_mesh` (с масками `decor` — пластины растений); при `decor` — `build_decor`; `ChunkVisibility::of(center)` | `Meshed { pos, revision, mesh, decor }` |
 | `Lod(tile)` | `LodTile` | `lod::build_tile` | `Lod { tile, mesh }` |
 | `FoliageTint(origin)` | угол карты (x, z) | `generator.climate_tint_maps(origin, 256, 4, 2.0)` (три слоя) | `FoliageTint { origin, pixels }` |
 
@@ -140,8 +140,9 @@ finish_load:
   меш не нужен: вернуть позицию для `remove_chunk_mesh` и связность для отсечения
   (`ChunkVisibility::of(chunk)` для отрисовываемого, иначе `ALL`);
 - нет света столбца — пропуск: когда свет придёт, `set_column_light` пометит чанк снова;
-- иначе ревизия, `NeighborhoodSnapshot::gather` (27 `Arc` + свет), флаг `decor`
-  (`|column − center|² ≤ DECOR_RADIUS²`), `submit`.
+- иначе ревизия, `NeighborhoodSnapshot::gather` (27 `Arc` + свет), маски пикселей
+  `decor` (`Arc<PixelMasks>` из `MeshScheduler::new`) — только при
+  `|column − center|² ≤ DECOR_RADIUS²`, `submit`.
 
 `accept(pos, revision)` — как у света.
 

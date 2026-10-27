@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use glam::IVec3;
 
@@ -10,6 +13,7 @@ use crate::world::{
     CoordMap, World,
     chunk::ChunkPos,
     meshing::{self, DECOR_RADIUS, NeighborhoodSnapshot},
+    pixel_plate::PixelMasks,
     visibility::ChunkVisibility,
 };
 
@@ -22,9 +26,18 @@ pub struct MeshScheduler {
     /// Последняя отправленная ревизия для каждого чанка, чей меш ещё строится.
     in_flight: CoordMap<ChunkPos, u64>,
     next_revision: u64,
+    /// Маски пикселей текстур: чанки рядом с игроком строятся с пиксельными растениями.
+    pixel_masks: Arc<PixelMasks>,
 }
 
 impl MeshScheduler {
+    pub fn new(pixel_masks: PixelMasks) -> Self {
+        Self {
+            pixel_masks: Arc::new(pixel_masks),
+            ..Self::default()
+        }
+    }
+
     pub fn in_flight(&self) -> usize {
         self.in_flight.len()
     }
@@ -76,7 +89,8 @@ impl MeshScheduler {
                 pos,
                 revision,
                 neighborhood: Box::new(NeighborhoodSnapshot::gather(world, pos, light)),
-                decor: (column_of(pos) - center).length_squared() <= DECOR_RADIUS * DECOR_RADIUS,
+                decor: ((column_of(pos) - center).length_squared() <= DECOR_RADIUS * DECOR_RADIUS)
+                    .then(|| self.pixel_masks.clone()),
             };
             let priority = job_priority(&job, center);
             tasks.submit(job, priority);

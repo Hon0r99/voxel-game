@@ -62,7 +62,7 @@ cargo test --release bench_ -- --ignored --nocapture --test-threads=1
 | `bench_streaming_frames` (`VIEW_DISTANCE=N`, по умолчанию 32) | streaming/mod.rs | загрузка ≤ 1.5 с, p99 главного потока ≤ 7 мс, память блоков+света ≤ 100 МБ | 1.0 с, 3.6 мс, 50 + 32 МБ (2026-10-18; до — 1.7 с, 5.2 мс) |
 | `bench_generation` | world/generation/mod.rs | ≤ 0.7 мс на столбец (+ разбивка по фазам), 1024 столбца после прогрева | 0.57 мс (2026-10-18: рельеф 0.11, блоки и пещеры 0.32; прежние 0.94 — замер 64 столбцов без прогрева) |
 | `bench_generated_column_light` | world/lighting.rs | ≤ 0.8 мс на столбец | 0.50 мс (2026-10-18; до — 1.1 мс) |
-| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности | 0.11 мс (2026-10-18; до — 0.30 мс) |
+| `bench_meshing` | world/meshing.rs | ≤ 0.25 мс на чанк с копией окрестности | 0.12 мс, ближний чанк с пластинами и пучками — +0.10 мс (2026-10-28) |
 | `bench_occlusion` | renderer/occlusion.rs | ≤ 0.5 мс обход | 0.26 мс с поверхности, 0.007 мс из пещеры |
 | `bench_lod_tile` | world/lod.rs | ≤ 6 мс на плитку каждого уровня | — |
 | `bench_render` | renderer/render_bench.rs | кадр без окна: время GPU по участкам, CPU, треугольники — см. ниже | [plans/performance.md](plans/performance.md#результаты-по-этапам) |
@@ -102,6 +102,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png` … `-4.png` — все породы деревьев по четыре |
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
+| `cargo test --release plants_preview -- --ignored` | `target/plants-preview-{side,grazing,above}.png` — луг (трава, папоротник, цветы, пучки) и поле пшеницы всех стадий сбоку, под острым углом и сверху; `-flat` — те же кадры «крестиками» вдали от игрока |
 | `cargo test --release hand_preview -- --ignored` (`HAND_SWING=0.4` — кадр замаха) | `target/hand-preview.png` — сетка 4 × 2: кирка, меч, топор, лопата, палка, факел, яблоко, земля в своей руке |
 | `cargo test textures_preview -- --ignored` | `target/textures-preview.png` — все слои текстур, как в игре; `-raw` — без единой палитры; `target/palette-preview.png` — изменённые палитрой слои «до \| после» |
 | `cargo test materials_preview -- --ignored` | `target/materials-preview.png` — карты материалов всех слоёв: цвет, рельеф, гладкость и высота |

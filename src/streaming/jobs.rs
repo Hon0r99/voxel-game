@@ -11,6 +11,7 @@ use crate::{
         lighting::{self, ColumnLight, LightRegion},
         lod::{self, LodMesh, LodTile},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},
+        pixel_plate::PixelMasks,
         visibility::ChunkVisibility,
     },
 };
@@ -27,8 +28,8 @@ pub enum WorldJob {
         pos: ChunkPos,
         revision: u64,
         neighborhood: Box<NeighborhoodSnapshot>,
-        /// Строить ли травяной декор (чанк рядом с игроком).
-        decor: bool,
+        /// Чанк рядом с игроком: травяной декор и пиксельные растения по маскам текстур.
+        decor: Option<Arc<PixelMasks>>,
     },
     /// Плитка дальнего рельефа.
     Lod(LodTile),
@@ -103,9 +104,9 @@ pub fn spawn_world_tasks_with(
         } => {
             let snapshot = neighborhood;
             let neighborhood = snapshot.build();
-            let mut mesh = meshing::build_chunk_mesh(&neighborhood);
-            if decor {
-                mesh.decor = meshing::build_decor(&neighborhood, pos.origin());
+            let mut mesh = meshing::build_chunk_mesh(&neighborhood, decor.as_deref());
+            if let Some(masks) = &decor {
+                mesh.decor = meshing::build_decor(&neighborhood, pos.origin(), masks);
             }
             if let Some(chunk) = snapshot.center() {
                 mesh.visibility = ChunkVisibility::of(chunk);
@@ -114,7 +115,7 @@ pub fn spawn_world_tasks_with(
                 pos,
                 revision,
                 mesh,
-                decor,
+                decor: decor.is_some(),
             }
         }
         WorldJob::Lod(tile) => WorldJobResult::Lod {

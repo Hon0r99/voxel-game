@@ -37,6 +37,8 @@ mod weather;
 
 use biome_tint::BiomeTint;
 pub use camera::Camera;
+#[cfg(test)]
+pub use texture::pixel_masks_from_pack;
 use camera::{Cull, Frustum};
 pub use chunk_pool::PoolMemory;
 use chunk_pool::{ChunkPool, DrawIndexedIndirectArgs, MeshRange, QuadRange};
@@ -57,7 +59,9 @@ use crate::world::{
     block::TextureId,
     chunk::{CHUNK_SIZE, ChunkPos},
     lod::{LodMesh, LodTile},
-    meshing::{BlockVertex, CUTOUT_PART, ChunkMesh, DECOR_DISTANCE, OPAQUE_PARTS, SIDE_ORDER},
+    meshing::{
+        BlockVertex, CUTOUT_PART, ChunkMesh, DECOR_DISTANCE, DETAIL_PART, OPAQUE_PARTS, SIDE_ORDER,
+    },
     visibility::ChunkVisibility,
 };
 use cloud_volume::{CloudLight, CloudVolume};
@@ -377,14 +381,14 @@ impl GpuChunkMesh {
     }
 
     /// Порции непрозрачного меша, видимые из точки `eye`: стороны, повёрнутые к ней хотя бы
-    /// у части граней чанка, и вырезанное (оно рисуется с обеих сторон).
+    /// у части граней чанка, вырезанное (оно рисуется с обеих сторон) и стенки пластин.
     fn sides_seen_from(&self, eye: Vec3) -> u32 {
         let min = self.origin;
         let max = self.origin + Vec3::splat(CHUNK_SIZE as f32);
         SIDE_ORDER
             .iter()
             .enumerate()
-            .fold(1 << CUTOUT_PART, |mask, (part, face)| {
+            .fold(1 << CUTOUT_PART | 1 << DETAIL_PART, |mask, (part, face)| {
                 let seen = match face {
                     Face::PosX => eye.x > min.x,
                     Face::NegX => eye.x < max.x,
@@ -433,7 +437,7 @@ fn sides_toward_light(toward_light: Vec3) -> u32 {
     })
 }
 
-/// Все порции сплошных граней (без вырезанного).
+/// Все порции сплошных граней (без вырезанного и стенок пластин).
 const SOLID_PARTS: u32 = (1 << CUTOUT_PART) - 1;
 
 /// Глубина прохода глубины нужна только затенению SSAO, а его нет дальше `AO_DISTANCE`.
@@ -1224,11 +1228,30 @@ impl Renderer {
         self.set_map_rect(None);
     }
 
+    /// Маски непрозрачных пикселей слоёв текстур — для пиксельных растений в мешинге.
+    pub fn pixel_masks(&self) -> crate::world::pixel_plate::PixelMasks {
+        crate::world::pixel_plate::PixelMasks(self.block_textures.opaque_masks.clone())
+    }
+
     /// Нужно ли перестроить меш чанка с травяным декором: он есть на GPU, но без декора.
     pub fn needs_decor(&self, pos: ChunkPos) -> bool {
         self.chunk_index
             .get(&pos)
             .is_some_and(|&index| !self.chunk_meshes[index].decor_built)
+    }
+
+    /// Чанки с декором и пиксельными растениями, чей столбец дальше `radius` от `center`, —
+    /// их перестраивают без них: дорогая геометрия не копится там, где игрок уже прошёл.
+    pub fn decor_chunks_outside(&self, center: glam::IVec2, radius: i32) -> Vec<ChunkPos> {
+        self.chunk_index
+            .iter()
+            .filter(|(pos, index)| {
+                let column = glam::IVec2::new(pos.0.x, pos.0.z);
+                self.chunk_meshes[**index].decor_built
+                    && (column - center).length_squared() > radius * radius
+            })
+            .map(|(pos, _)| *pos)
+            .collect()
     }
 
     /// Загружает меш чанка на GPU, заменяя предыдущий. Пустой меш удаляет чанк из отрисовки.

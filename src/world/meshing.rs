@@ -7,6 +7,7 @@ use super::{
     block::{BlockId, BlockShape, Face, Facing, RenderLayer, TextureId},
     chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lighting::{self, ColumnLight},
+    pixel_plate::{PLATE_SIZE, PixelMask, PixelMasks, PlateQuad, PlateSide, pixel_plate},
     shape::{self, Cuboid},
     visibility::ChunkVisibility,
 };
@@ -25,10 +26,13 @@ const POSITION_BIAS: i32 = SUB as i32;
 /// (`Face::index`, или `CROSS_FACE` для растений-«крестиков»).
 /// `uv`: биты 0–9 — u, 10–19 — v (повторение текстуры — по целым блокам), 20–23 — края
 /// грани, за которыми такой же блок (`joins`: u = 0, u = 1, v = 0, v = 1) — у стекла там
-/// нет рамки.
+/// нет рамки; 24–27 и 28–31 — шестнадцатые доли текселя u и v (стенки пиксельных
+/// пластин берут цвет из центра пикселя).
 /// `lighting`: биты 0–7 — слой texture array, 8–11 — небесный свет вершины (целые уровни
 /// 0–15), 12–15 — свет от блоков, 16–17 — затенение AO (0 — нет, 3 — максимальное),
-/// 18 — вершина качается на ветру, 19–20 и 21–22 — четверти уровня неба и блоков.
+/// 18 — вершина качается на ветру, 19–20 и 21–22 — четверти уровня неба и блоков,
+/// 23–26 — ослабление качания в шестнадцатых (у пластины растения — по высоте вершины над
+/// основанием: стенки на средней высоте качаются вместе с лицевой стороной).
 /// Раскладка должна совпадать с распаковкой в `block.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -42,6 +46,20 @@ impl BlockVertex {
     /// Та же вершина с маской соединённых краёв грани (`FaceKey::joins`).
     fn with_joins(mut self, joins: u8) -> Self {
         self.uv |= u32::from(joins) << 20;
+        self
+    }
+
+    /// Та же вершина с дробной частью UV в шестнадцатых текселя (0–15).
+    fn with_uv_fraction(mut self, fraction: [u32; 2]) -> Self {
+        debug_assert!(fraction[0] < 16 && fraction[1] < 16);
+        self.uv |= fraction[0] << 24 | fraction[1] << 28;
+        self
+    }
+
+    /// Та же вершина с ослаблением качания на `fade` шестнадцатых (0 — в полную силу).
+    fn with_sway_fade(mut self, fade: u32) -> Self {
+        debug_assert!(fade < 16);
+        self.lighting |= fade << 23;
         self
     }
 
@@ -224,10 +242,14 @@ pub struct MeshData {
     pub indices: Vec<u16>,
 }
 
-/// Число порций непрозрачного меша: шесть сторон сплошных граней и вырезанное.
-pub const OPAQUE_PARTS: usize = 7;
-/// Порция граней с альфа-вырезом (листва, растения, стекло) — последняя.
+/// Число порций непрозрачного меша: шесть сторон сплошных граней, вырезанное и стенки
+/// пиксельных пластин.
+pub const OPAQUE_PARTS: usize = 8;
+/// Порция граней с альфа-вырезом (листва, растения, стекло) — после сторон.
 pub const CUTOUT_PART: usize = 6;
+/// Порция стенок пиксельных пластин растений — последняя: в основном проходе и проходе
+/// глубины рисуется с вырезанным, в карты теней не идёт (тень формы дают лицевые стороны).
+pub const DETAIL_PART: usize = 7;
 /// Порядок сторон в непрозрачном меше: по кругу +X, +Y, +Z, −X, −Y, −Z. Видимые из камеры
 /// стороны (по одной на ось) чаще всего лежат подряд и рисуются одной отрисовкой.
 pub const SIDE_ORDER: [Face; 6] = [
@@ -714,7 +736,9 @@ fn corner_light(
 
 /// Строит меш чанка жадным объединением: для каждой стороны и каждого слоя вдоль её нормали
 /// собирается маска видимых граней, и совпадающие соседние грани сливаются в прямоугольники.
-pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
+/// `detail` — маски пикселей текстур у чанка рядом с игроком: растения строятся объёмными
+/// пластинами из пикселей (`push_plant_plates`), иначе — плоским «крестиком».
+pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelMasks>) -> ChunkMesh {
     const SIZE: usize = CHUNK_SIZE;
     let mut mesh = ChunkMesh::default();
     let mut parts = OpaqueParts::default();
@@ -878,7 +902,11 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
         }
     }
 
-    // Растения-«крестики»: две диагональные плоскости, видимые с обеих сторон.
+    // Растения: рядом с игроком — пластины из пикселей, иначе «крестики» — две
+    // диагональные плоскости, видимые с обеих сторон. Растения — последний проход: что
+    // осталось от 16-битных индексов меша, всё доступно пластинам.
+    let mut room = MAX_MESH_VERTICES - parts.vertex_count();
+    let mut plates = PlateCache::default();
     for cell in cells_with(CROSS) {
         let def = neighborhood.get(cell).def();
         // Пламя горящего костра — тот же «крестик» над брёвнами.
@@ -893,9 +921,34 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood) -> ChunkMesh {
             neighborhood.get(cell - IVec3::Y).def().shape,
             BlockShape::Slab
         );
-        parts
-            .cutout()
-            .push_cross(cell.as_uvec3(), layer, light, def.waves, lowered);
+        let base = cell * SUB as i32 - IVec3::Y * if lowered { SUB as i32 / 2 } else { 0 };
+        let quads = match (detail.and_then(|masks| masks.get(layer)), def.shape) {
+            (Some(mask), BlockShape::Cross) => plates.full(layer, mask),
+            _ => &[][..],
+        };
+        let needed = 2 * quads.len() * 4;
+        if !quads.is_empty() && needed <= room {
+            room -= needed;
+            let center = base + IVec3::new(SUB as i32 / 2, 0, SUB as i32 / 2);
+            let plant = Plant {
+                face: CROSS_FACE,
+                layer,
+                light,
+                sway: def.waves,
+                base_y: base.y,
+            };
+            let pivot = PLATE_SIZE as i32 / 2;
+            parts
+                .cutout()
+                .push_plus_plates(quads, center, pivot, 0, &plant, PlateSide::is_face);
+            parts.0[DETAIL_PART].push_plus_plates(quads, center, pivot, 0, &plant, |side| {
+                !side.is_face()
+            });
+        } else {
+            parts
+                .cutout()
+                .push_cross(cell.as_uvec3(), layer, light, def.waves, lowered);
+        }
     }
 
     (mesh.opaque, mesh.opaque_parts) = parts.concat();
@@ -963,6 +1016,66 @@ fn push_liquid_faces(
     }
 }
 
+/// Больше вершин в одном меше чанка не адресуют 16-битные индексы.
+const MAX_MESH_VERTICES: usize = u16::MAX as usize + 1;
+
+/// Растение из пиксельных пластин: сторона в вершине (`CROSS_FACE` или `DECOR_FACE`),
+/// слой текстуры, свет клетки, качается ли и основание в 1/16 чанка (от него — ослабление
+/// качания по высоте).
+struct Plant {
+    face: u32,
+    layer: u32,
+    light: CornerLight,
+    sway: bool,
+    base_y: i32,
+}
+
+/// Квады пластин на время сборки меша: целые маски слоёв и окна маски пучков травы —
+/// `pixel_plate` на каждое растение заново считался бы дольше всего мешинга.
+#[derive(Default)]
+struct PlateCache {
+    full: std::collections::HashMap<u32, Vec<PlateQuad>>,
+    windows: std::collections::HashMap<(u32, u8, u8, u8), Vec<PlateQuad>>,
+}
+
+impl PlateCache {
+    fn full(&mut self, layer: u32, mask: &PixelMask) -> &[PlateQuad] {
+        self.full.entry(layer).or_insert_with(|| pixel_plate(mask))
+    }
+
+    /// Окно маски: столбцы `x0..x0 + width`, нижние `height` строк.
+    fn window(
+        &mut self,
+        layer: u32,
+        mask: &PixelMask,
+        x0: u8,
+        width: u8,
+        height: u8,
+    ) -> &[PlateQuad] {
+        self.windows
+            .entry((layer, x0, width, height))
+            .or_insert_with(|| pixel_plate(&mask_window(mask, x0, width, height)))
+    }
+}
+
+/// Пиксели маски в столбцах `x0..x0 + width` и нижних `height` строках.
+fn mask_window(mask: &PixelMask, x0: u8, width: u8, height: u8) -> PixelMask {
+    let columns = (((1u32 << width) - 1) << x0) as u16;
+    std::array::from_fn(|row| {
+        if row >= PLATE_SIZE - height as usize {
+            mask[row] & columns
+        } else {
+            0
+        }
+    })
+}
+
+/// Поворот смещения в плоскости XZ на `turns` четвертей оборота вокруг Y (без отражения:
+/// обход углов граней сохраняется).
+fn rotate_xz(offset: IVec3, turns: u32) -> IVec3 {
+    (0..turns % 4).fold(offset, |o, _| IVec3::new(o.z, o.y, -o.x))
+}
+
 /// Непрозрачный меш, пока он строится: порции по отдельности (`OPAQUE_PARTS`).
 #[derive(Default)]
 struct OpaqueParts([MeshData; OPAQUE_PARTS]);
@@ -979,6 +1092,10 @@ impl OpaqueParts {
 
     fn cutout(&mut self) -> &mut MeshData {
         &mut self.0[CUTOUT_PART]
+    }
+
+    fn vertex_count(&self) -> usize {
+        self.0.iter().map(|part| part.vertices.len()).sum()
     }
 
     /// Порции подряд в одном меше и конец каждой в его индексах.
@@ -1053,16 +1170,20 @@ impl CuboidRole {
     }
 }
 
-/// Пучки травы на открытых сверху травяных блоках и полублоках: 2–4 на блок, разной высоты,
-/// под случайным углом, изредка цветок. Каждый пучок — две скрещённые плоскости, верх качается.
-/// Случайность — от мировых координат, поэтому при перестройке меша пучки не прыгают.
-pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData {
+/// Пучки низкой травы (`BlockShape::Tufts`) у чанка рядом с игроком: 2–4 на клетку (центр
+/// не ближе 5/16 к краю — пучок не торчит из клетки), каждый —
+/// две пиксельные пластины «плюсом» из окна текстуры травы 1:1 (нижние 6–11 строк, 6–10
+/// столбцов: травинки растут из земли, их верх — свои кончики пикселей); 1/40 — цветок
+/// целиком. Случайность — от мировых координат: при перестройке пучки не прыгают.
+/// Вершин больше, чем адресуют индексы меша, — оставшиеся пучки не строятся.
+pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3, masks: &PixelMasks) -> MeshData {
     use super::noise::{SplitMix64, hash2};
 
     let mut mesh = MeshData::default();
     if neighborhood.present_flags() & TUFTS == 0 {
         return mesh;
     }
+    let mut plates = PlateCache::default();
     for y in 0..CHUNK_SIZE as i32 {
         for z in 0..CHUNK_SIZE as i32 {
             for x in 0..CHUNK_SIZE as i32 {
@@ -1076,60 +1197,59 @@ pub fn build_decor(neighborhood: &ChunkNeighborhood, origin: IVec3) -> MeshData 
                     BlockShape::Slab
                 );
                 let base_y = y * SUB as i32 - if lowered { SUB as i32 / 2 } else { 0 };
-                let packed = neighborhood.light(cell);
-                let light = CornerLight::cell(packed);
+                let light = CornerLight::cell(neighborhood.light(cell));
                 // Тот же узор, что был у декора на блоке травы под этой клеткой.
                 let world = origin + cell - IVec3::Y;
                 let mut rng = SplitMix64(hash2(0x6772_6173, world.x, world.z) ^ world.y as u64);
-                let tufts = 2 + rng.next() % 3;
+                let roll = |rng: &mut SplitMix64, low: i32, high: i32| {
+                    low + (rng.next() % (high - low + 1) as u64) as i32
+                };
+                let tufts = roll(&mut rng, 2, 4);
                 for _ in 0..tufts {
-                    let roll = |rng: &mut SplitMix64, low: i32, high: i32| {
-                        low + (rng.next() % (high - low + 1) as u64) as i32
-                    };
                     let center = IVec3::new(
-                        x * SUB as i32 + roll(&mut rng, 2, 14),
+                        x * SUB as i32 + roll(&mut rng, 5, 11),
                         base_y,
-                        z * SUB as i32 + roll(&mut rng, 2, 14),
+                        z * SUB as i32 + roll(&mut rng, 5, 11),
                     );
-                    let angle = roll(&mut rng, 0, 15) as f32 * std::f32::consts::PI / 16.0;
-                    let half_width = roll(&mut rng, 4, 6) as f32;
-                    let height = roll(&mut rng, 6, 13);
-                    let layer = match rng.next() % 40 {
-                        0 => TextureId::YellowFlower,
-                        1 => TextureId::RedFlower,
-                        _ => TextureId::TallGrass,
-                    }
-                    .layer();
-                    for turn in [0.0, std::f32::consts::FRAC_PI_2] {
-                        let (sin, cos) = (angle + turn).sin_cos();
-                        let side = IVec3::new(
-                            (cos * half_width).round() as i32,
-                            0,
-                            (sin * half_width).round() as i32,
-                        );
-                        let up = IVec3::new(0, height, 0);
-                        let corners = [
-                            center - side,
-                            center + side,
-                            center + side + up,
-                            center - side + up,
-                        ];
-                        let base = mesh.vertices.len() as u16;
-                        for (index, (corner, uv)) in corners.into_iter().zip(CORNER_UVS).enumerate()
-                        {
-                            mesh.vertices.push(BlockVertex::new(
-                                corner,
-                                uv.map(|c| c * SUB),
-                                DECOR_FACE,
-                                layer,
-                                light,
-                                index >= 2,
-                            ));
+                    let turns = roll(&mut rng, 0, 3) as u32;
+                    let flower = match rng.next() % 40 {
+                        0 => Some(TextureId::YellowFlower),
+                        1 => Some(TextureId::RedFlower),
+                        _ => None,
+                    };
+                    let width = roll(&mut rng, 6, 10) as u8;
+                    let height = roll(&mut rng, 6, 11) as u8;
+                    let shift = roll(&mut rng, 0, 15) as u8;
+                    let layer = flower.unwrap_or(TextureId::TallGrass).layer();
+                    let Some(mask) = masks.get(layer) else {
+                        continue;
+                    };
+                    let (quads, pivot) = if flower.is_some() {
+                        (plates.full(layer, mask), PLATE_SIZE as i32 / 2)
+                    } else {
+                        // Окно — внутри столбцов, где у травы есть пиксели.
+                        let columns = mask.iter().fold(0u16, |all, row| all | row);
+                        if columns == 0 {
+                            continue;
                         }
-                        mesh.indices.extend(
-                            [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|offset| base + offset),
-                        );
+                        let first = columns.trailing_zeros() as u8;
+                        let last = 15 - columns.leading_zeros() as u8;
+                        let width = width.min(last - first + 1);
+                        let x0 = first + shift % (last - first + 2 - width);
+                        let pivot = x0 as i32 + width as i32 / 2;
+                        (plates.window(layer, mask, x0, width, height), pivot)
+                    };
+                    if mesh.vertices.len() + 2 * quads.len() * 4 > MAX_MESH_VERTICES {
+                        return mesh;
                     }
+                    let plant = Plant {
+                        face: DECOR_FACE,
+                        layer,
+                        light,
+                        sway: true,
+                        base_y,
+                    };
+                    mesh.push_plus_plates(quads, center, pivot, turns, &plant, |_| true);
                 }
             }
         }
@@ -1404,6 +1524,64 @@ impl MeshData {
             .extend(indices.into_iter().map(|offset| base + offset));
     }
 
+    /// Две пиксельные пластины толщиной 1/16 «плюсом»: первая — вдоль X (лицом к +Z), вторая —
+    /// она же, повёрнутая на четверть оборота; обе — ещё на `turns` четвертей. `center` —
+    /// середина основания в 1/16 чанка; пластина стоит пикселем `pivot` (по x) на центре, а
+    /// по толщине — сразу перед ним (сетка 1/16 не делит толщину пополам). Квады
+    /// односторонние: у пластины есть и лицевая, и задняя сторона. Берутся только квады
+    /// сторон, для которых `keep` верно.
+    fn push_plus_plates(
+        &mut self,
+        quads: &[PlateQuad],
+        center: IVec3,
+        pivot: i32,
+        turns: u32,
+        plant: &Plant,
+        keep: impl Fn(PlateSide) -> bool,
+    ) {
+        for turn in [turns, turns + 1] {
+            for quad in quads.iter().filter(|quad| keep(quad.side)) {
+                let base = self.vertices.len() as u16;
+                // Стенки темнее лицевой стороны (верхние — нет): объём виден и в тени.
+                let occlusion = match quad.side {
+                    PlateSide::Front | PlateSide::Back | PlateSide::Top => 0,
+                    PlateSide::Left | PlateSide::Right => 1,
+                    PlateSide::Bottom => 2,
+                };
+                let light = CornerLight {
+                    occlusion,
+                    ..plant.light
+                };
+                for (corner, uv) in quad.corners.iter().zip(quad.uv) {
+                    let local = IVec3::new(
+                        corner[0] as i32 - pivot,
+                        corner[1] as i32,
+                        corner[2] as i32 - 1,
+                    );
+                    let position = center + rotate_xz(local, turn);
+                    // UV пластины — в текселях с шагом 1/16: целые и шестнадцатые доли.
+                    let [u, v] = uv.map(|c| (c * 16.0).round() as u32);
+                    let height = (position.y - plant.base_y).clamp(0, SUB as i32) as u32;
+                    let sway = plant.sway && height > 0;
+                    self.vertices.push(
+                        BlockVertex::new(
+                            position,
+                            [u / 16, v / 16],
+                            plant.face,
+                            plant.layer,
+                            light,
+                            sway,
+                        )
+                        .with_uv_fraction([u % 16, v % 16])
+                        .with_sway_fade(if sway { SUB - height } else { 0 }),
+                    );
+                }
+                self.indices
+                    .extend([0, 1, 2, 0, 2, 3].map(|offset| base + offset));
+            }
+        }
+    }
+
     fn push_cross(
         &mut self,
         cell: UVec3,
@@ -1486,7 +1664,7 @@ mod tests {
 
     /// Меш с развёрнутыми квадами: их вершины — в начале `opaque`, как до упаковки.
     fn mesh_of(world: &World, chunk: IVec3) -> ChunkMesh {
-        expanded(build_chunk_mesh(&neighborhood(world, chunk)))
+        expanded(build_chunk_mesh(&neighborhood(world, chunk), None))
     }
 
     fn expanded(mut mesh: ChunkMesh) -> ChunkMesh {
@@ -1540,8 +1718,12 @@ mod tests {
                 }
             }
         }
+        let masks = crate::renderer::pixel_masks_from_pack();
         let (mut copy, mut build, mut decor) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let mut detailed = Duration::ZERO;
         let (mut meshed, mut skipped, mut quads_total) = (0, 0, 0);
+        // Треугольники вырезанного без пластин и с ними, вершины декора; наибольший меш рядом.
+        let (mut cutout, mut cutout_near, mut decor_vertices, mut largest) = (0, 0, 0, 0);
         for cz in -1..=1 {
             for cx in -1..=1 {
                 let column = glam::IVec2::new(cx, cz);
@@ -1557,11 +1739,24 @@ mod tests {
                     let neighborhood = snapshot.build();
                     copy += started.elapsed();
                     let started = Instant::now();
-                    let mesh = build_chunk_mesh(&neighborhood);
+                    let mesh = build_chunk_mesh(&neighborhood, None);
                     build += started.elapsed();
                     let started = Instant::now();
-                    std::hint::black_box(build_decor(&neighborhood, pos.origin()));
+                    let near = build_chunk_mesh(&neighborhood, Some(&masks));
+                    detailed += started.elapsed();
+                    let started = Instant::now();
+                    let tufts = build_decor(&neighborhood, pos.origin(), &masks);
                     decor += started.elapsed();
+                    let cutout_of = |mesh: &ChunkMesh| {
+                        let start = mesh.opaque_parts[CUTOUT_PART - 1] as usize;
+                        (mesh.opaque_parts[DETAIL_PART] as usize - start) / 3
+                    };
+                    cutout += cutout_of(&mesh);
+                    cutout_near += cutout_of(&near);
+                    decor_vertices += tufts.vertices.len();
+                    largest = largest
+                        .max(near.opaque.vertices.len())
+                        .max(tufts.vertices.len());
                     meshed += 1;
                     quads_total += mesh.quads.len()
                         + (mesh.opaque.indices.len() + mesh.translucent.indices.len()) / 6;
@@ -1575,6 +1770,15 @@ mod tests {
             copy / n,
             build / n,
             decor / n
+        );
+        println!(
+            "рядом с игроком: меш с пиксельными растениями {:?} на чанк; треугольников \
+             вырезанного {} → {}, вершин декора {} в среднем; наибольший меш {} вершин (предел {MAX_MESH_VERTICES})",
+            detailed / n,
+            cutout / meshed,
+            cutout_near / meshed,
+            decor_vertices / meshed,
+            largest
         );
         crate::bench::report_time(
             "меш чанка с копией окрестности",
@@ -1705,14 +1909,14 @@ mod tests {
         world.set_block(IVec3::new(3, 4, 5), BlockId::GRASS);
         world.set_block(IVec3::new(3, 5, 5), BlockId::SHORT_GRASS);
         let around = neighborhood(&world, IVec3::ZERO);
-        let mesh = build_chunk_mesh(&around);
-        let decor = build_decor(&around, IVec3::ZERO);
+        let mesh = build_chunk_mesh(&around, None);
+        let decor = build_decor(&around, IVec3::ZERO, &crate::renderer::pixel_masks_from_pack());
         assert!(!decor.vertices.is_empty());
         assert!(decor.vertices.iter().all(|vertex| vertex.face() == DECOR_FACE as usize));
         let before = mesh.opaque.vertices.len();
 
         world.set_block(IVec3::new(8, 5, 5), BlockId::PEBBLES);
-        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
         assert!(mesh.opaque.vertices.len() > before);
     }
 
@@ -1722,7 +1926,7 @@ mod tests {
         let mut world = World::default();
         world.set_block(IVec3::new(4, 4, 4), BlockId::GLASS);
         world.set_block(IVec3::new(5, 4, 4), BlockId::GLASS);
-        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
         let joins: Vec<u32> = mesh
             .opaque
             .vertices
@@ -1746,7 +1950,7 @@ mod tests {
         world.set_block(IVec3::new(3, 4, 10), BlockId::OAK_LEAVES);
         world.set_block(IVec3::new(8, 4, 10), BlockId::GLASS);
         world.set_block(IVec3::new(12, 4, 10), BlockId::TALL_GRASS);
-        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
         assert_eq!(
             *mesh.opaque_parts.last().unwrap() as usize,
             mesh.opaque.indices.len()
@@ -1776,7 +1980,10 @@ mod tests {
                 .iter()
                 .map(|&index| mesh.opaque.vertices[index as usize])
                 .collect();
-            if part == CUTOUT_PART {
+            if part == DETAIL_PART {
+                // Без масок пикселей стенок пластин нет.
+                assert!(vertices.is_empty());
+            } else if part == CUTOUT_PART {
                 assert!(vertices.iter().all(holes));
                 assert!(!vertices.is_empty());
             } else {
@@ -2020,6 +2227,118 @@ mod tests {
         assert_eq!(side_quads(&mesh.opaque, Face::PosY).len(), 1);
     }
 
+    /// Позиция вершины в 1/16 чанка (может быть ниже клетки — растение на полублоке).
+    fn sub_position(vertex: &BlockVertex) -> IVec3 {
+        IVec3::new(
+            (vertex.position & 511) as i32,
+            ((vertex.position >> 9) & 511) as i32,
+            ((vertex.position >> 18) & 511) as i32,
+        ) - IVec3::splat(POSITION_BIAS)
+    }
+
+    fn sway_fade(vertex: &BlockVertex) -> Option<u32> {
+        ((vertex.lighting >> 18) & 1 == 1).then_some((vertex.lighting >> 23) & 15)
+    }
+
+    /// Рядом с игроком растение — две пиксельные пластины в своей клетке, а не «крестик»;
+    /// качание ослаблено по высоте вершины, у основания — не качается.
+    #[test]
+    fn plants_near_the_player_are_pixel_plates_inside_their_cell() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::STONE);
+        world.set_block(IVec3::new(3, 5, 5), BlockId::TALL_GRASS);
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+        let plant: Vec<_> = mesh
+            .opaque
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.face() == CROSS_FACE as usize)
+            .collect();
+        let quads = pixel_plate(masks.get(TextureId::TallGrass.layer()).unwrap()).len();
+        assert_eq!(plant.len(), 2 * quads * 4);
+        let cell = IVec3::new(3, 5, 5) * SUB as i32;
+        for vertex in &plant {
+            let position = sub_position(vertex);
+            let local = position - cell;
+            assert!(local.min_element() >= 0 && local.max_element() <= SUB as i32, "{local}");
+            let height = local.y as u32;
+            match sway_fade(vertex) {
+                Some(fade) => assert_eq!(fade, SUB - height, "{local}"),
+                None => assert_eq!(height, 0, "{local}"),
+            }
+        }
+        // Лицевые стороны — в вырезанном (дают тень), стенки — в порции без теней.
+        let cutout_start = mesh.opaque_parts[CUTOUT_PART - 1] as usize;
+        let detail_start = mesh.opaque_parts[CUTOUT_PART] as usize;
+        let detail_end = mesh.opaque_parts[DETAIL_PART] as usize;
+        assert_eq!(detail_end, mesh.opaque.indices.len());
+        assert_eq!(detail_start - cutout_start, 2 * 2 * 6);
+        assert_eq!(detail_end - detail_start, 2 * (quads - 2) * 6);
+        // Вдали — прежний «крестик».
+        let far = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
+        let crosses = far.opaque.vertices.iter().filter(|v| v.face() == CROSS_FACE as usize);
+        assert_eq!(crosses.count(), 8);
+    }
+
+    /// Стенки пластины берут цвет из центра пикселя: дробная часть UV — половина текселя.
+    #[test]
+    fn plate_walls_sample_pixel_centers() {
+        let mut world = World::default();
+        world.set_block(IVec3::new(3, 4, 5), BlockId::STONE);
+        world.set_block(IVec3::new(3, 5, 5), BlockId::TALL_GRASS);
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+        let halves = mesh
+            .opaque
+            .vertices
+            .iter()
+            .filter(|v| (v.uv >> 24) & 15 == 8 || (v.uv >> 28) & 15 == 8)
+            .count();
+        assert!(halves > 0);
+    }
+
+    /// Поворот четвертями без отражения: обход углов (а с ним лицевая сторона) сохраняется.
+    #[test]
+    fn plate_rotation_keeps_winding() {
+        for turns in 0..4 {
+            let x = rotate_xz(IVec3::X, turns);
+            let z = rotate_xz(IVec3::Z, turns);
+            assert_eq!(x.cross(z), IVec3::X.cross(IVec3::Z), "{turns}");
+            assert_eq!(rotate_xz(IVec3::Y, turns), IVec3::Y);
+        }
+    }
+
+    /// Пучки — окна текстуры 1:1 в своей клетке: на сетке 1/16, не выше 11/16.
+    #[test]
+    fn tufts_stay_inside_their_cell() {
+        let mut world = World::default();
+        for x in 0..16 {
+            for z in 0..16 {
+                world.set_block(IVec3::new(x, 4, z), BlockId::GRASS);
+                world.set_block(IVec3::new(x, 5, z), BlockId::SHORT_GRASS);
+            }
+        }
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let decor = build_decor(&neighborhood(&world, IVec3::ZERO), IVec3::new(32, 0, 48), &masks);
+        assert!(!decor.vertices.is_empty());
+        assert!(decor.vertices.len() <= MAX_MESH_VERTICES);
+        // Одна клетка при разных мировых координатах (узор пучков — от них).
+        let mut single = World::default();
+        single.set_block(IVec3::new(3, 4, 5), BlockId::GRASS);
+        single.set_block(IVec3::new(3, 5, 5), BlockId::SHORT_GRASS);
+        let around = neighborhood(&single, IVec3::ZERO);
+        let cell = IVec3::new(3, 5, 5) * SUB as i32;
+        for origin in 0..64 {
+            let decor = build_decor(&around, IVec3::new(origin * 16, 0, origin * 7), &masks);
+            assert!(!decor.vertices.is_empty());
+            for vertex in &decor.vertices {
+                let local = sub_position(vertex) - cell;
+                assert!(local.min_element() >= 0 && local.max_element() <= SUB as i32, "{local}");
+            }
+        }
+    }
+
     #[test]
     fn fences_join_with_rails_and_doors_and_ladders_keep_holes_in_cutout() {
         let mut world = World::default();
@@ -2040,7 +2359,7 @@ mod tests {
             IVec3::new(8, 5, 4),
             BlockId::door(true, Facing::East, false),
         );
-        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO));
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
         let layers_in = |range: std::ops::Range<usize>| -> Vec<TextureId> {
             mesh.opaque.indices[range]
                 .iter()
@@ -2048,7 +2367,7 @@ mod tests {
                 .collect()
         };
         let cutout_start = mesh.opaque_parts[CUTOUT_PART - 1] as usize;
-        let cutout = layers_in(cutout_start..mesh.opaque.indices.len());
+        let cutout = layers_in(cutout_start..mesh.opaque_parts[CUTOUT_PART] as usize);
         let solid = layers_in(0..cutout_start);
         assert!(cutout.contains(&TextureId::Ladder));
         assert!(cutout.contains(&TextureId::DoorUpper));
@@ -2186,7 +2505,7 @@ mod tests {
             }
         }
 
-        let mesh = expanded(build_chunk_mesh(&neighborhood));
+        let mesh = expanded(build_chunk_mesh(&neighborhood, None));
         let mut actual: HashMap<(usize, u32), u32> = HashMap::new();
         for part in [&mesh.opaque, &mesh.translucent] {
             for quad in part.vertices.chunks(4) {

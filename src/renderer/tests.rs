@@ -70,6 +70,7 @@ fn chunk_sides_face_the_viewer_and_the_light() {
             | bit(Face::PosZ)
             | bit(Face::NegZ)
             | 1 << CUTOUT_PART
+            | 1 << DETAIL_PART
     );
     assert!(chunk.inside_lod_clip([0.0, 0.0, 40.0, 10.0]));
     assert!(!chunk.inside_lod_clip([0.0, 0.0, 30.0, 10.0]));
@@ -604,6 +605,7 @@ pub(super) fn load_preview_world(
     for (&column, light) in inner.iter().zip(lights) {
         world.set_column_light(column, light);
     }
+    let masks = renderer.pixel_masks();
     // Меши — порциями: все сразу заняли бы гигабайты памяти при большой дальности.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     for part in inner.chunks(threads * 8) {
@@ -616,16 +618,21 @@ pub(super) fn load_preview_world(
                     let visibility = ChunkVisibility::of(chunk);
                     let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
                     let neighborhood = snapshot.build();
-                    let mut mesh = build_chunk_mesh(&neighborhood);
-                    mesh.decor =
-                        crate::world::meshing::build_decor(&neighborhood, pos.origin());
+                    // Как в игре: декор и пиксельные растения — только в радиусе декора.
+                    let near = (column - center).length_squared()
+                        <= crate::world::meshing::DECOR_RADIUS.pow(2);
+                    let mut mesh = build_chunk_mesh(&neighborhood, near.then_some(&masks));
+                    if near {
+                        mesh.decor =
+                            crate::world::meshing::build_decor(&neighborhood, pos.origin(), &masks);
+                    }
                     mesh.visibility = visibility;
-                    Some((pos, mesh))
+                    Some((pos, mesh, near))
                 })
                 .collect::<Vec<_>>()
         });
-        for (pos, mesh) in meshes.into_iter().flatten() {
-            renderer.upload_chunk_mesh(pos, &mesh, true);
+        for (pos, mesh, near) in meshes.into_iter().flatten() {
+            renderer.upload_chunk_mesh(pos, &mesh, near);
         }
     }
     world
@@ -761,7 +768,7 @@ fn trees_preview() {
                     let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
                     renderer.upload_chunk_mesh(
                         pos,
-                        &build_chunk_mesh(&snapshot.build()),
+                        &build_chunk_mesh(&snapshot.build(), None),
                         false,
                     );
                 }
@@ -856,7 +863,7 @@ fn materials_scene_preview() {
                 let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
                 if world.chunk(pos).is_some() {
                     let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
-                    renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build()), false);
+                    renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build(), None), false);
                 }
             }
         }
@@ -910,6 +917,104 @@ fn materials_scene_preview() {
             .join(format!("target/materials-scene-{name}.png"));
         std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
         println!("материалы: {}", path.display());
+    }
+}
+
+/// Луг вблизи: высокая трава, папоротник, цветы, пучки низкой травы и поле пшеницы на
+/// пашне. Снимки сбоку (`side`), под острым углом вдоль ряда (`grazing`) и сверху наискосок
+/// (`above`) — с пиксельными растениями и с плоскими «крестиками», как вдали (`-flat`) —
+/// `target/plants-preview-*.png`. Запуск: `cargo test --release plants_preview -- --ignored`.
+#[test]
+#[ignore]
+fn plants_preview() {
+    use crate::world::{
+        World,
+        block::BlockId,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh, build_decor},
+    };
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let masks = renderer.pixel_masks();
+    let mut world = World::default();
+    for z in -16..32 {
+        for x in -16..48 {
+            for y in 60..64 {
+                world.set_block(glam::IVec3::new(x, y, z), BlockId::DIRT);
+            }
+            world.set_block(glam::IVec3::new(x, 64, z), BlockId::GRASS);
+        }
+    }
+    let mut rng = crate::world::noise::SplitMix64(7);
+    for z in 0..12 {
+        for x in 0..14 {
+            let plant = match rng.next() % 12 {
+                0..=3 => BlockId::SHORT_GRASS,
+                4..=6 => BlockId::TALL_GRASS,
+                7 => BlockId::FERN,
+                8 => BlockId::YELLOW_FLOWER,
+                9 => BlockId::RED_FLOWER,
+                10 => BlockId::CORNFLOWER,
+                _ => continue,
+            };
+            world.set_block(glam::IVec3::new(x, 65, z), plant);
+        }
+    }
+    // Поле пшеницы всех стадий — по столбцу на стадию, по два ряда.
+    for z in 0..12 {
+        for x in 16..24 {
+            world.set_block(glam::IVec3::new(x, 64, z), BlockId::FARMLAND);
+            world.set_block(glam::IVec3::new(x, 65, z), BlockId::wheat((x - 16) as u8));
+        }
+    }
+    for cz in -2..=2 {
+        for cx in -2..=3 {
+            let column = glam::IVec2::new(cx, cz);
+            let light = compute_column_light(&LightRegion::gather(&world, column));
+            world.set_column_light(column, light);
+        }
+    }
+    renderer.set_lod_clip(glam::Vec2::new(16.0, 8.0), 1000.0, 32.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.6,
+        ..Atmosphere::default()
+    });
+    let shots = [
+        ("side", Vec3::new(7.0, 65.9, -2.5), Vec3::new(7.0, 65.4, 4.0)),
+        // Вдоль ряда наискосок — «крестик» здесь виден с ребра.
+        ("grazing", Vec3::new(-1.5, 65.5, -1.5), Vec3::new(8.0, 65.3, 8.0)),
+        ("above", Vec3::new(4.0, 69.0, -4.0), Vec3::new(10.0, 65.0, 5.0)),
+    ];
+    for (suffix, detail) in [("", true), ("-flat", false)] {
+        for cz in -1..=1 {
+            for cx in -1..=2 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = world.column_light(column).unwrap().clone();
+                for cy in 3..6 {
+                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                    if world.chunk(pos).is_some() {
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        let neighborhood = snapshot.build();
+                        let mut mesh = build_chunk_mesh(&neighborhood, detail.then_some(&masks));
+                        mesh.decor = build_decor(&neighborhood, pos.origin(), &masks);
+                        renderer.upload_chunk_mesh(pos, &mesh, true);
+                    }
+                }
+            }
+        }
+        for (name, eye, target) in shots {
+            let pixels = renderer.render_to_pixels(&Camera::looking_at(eye, target));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/plants-preview-{name}{suffix}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("растения: {}", path.display());
+        }
     }
 }
 

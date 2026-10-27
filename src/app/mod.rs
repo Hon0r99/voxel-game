@@ -608,6 +608,7 @@ impl State {
             occluded,
         } = shell;
         renderer.set_crosshair_visible(true);
+        let pixel_masks = renderer.pixel_masks();
         window.set_title(&format!("{WINDOW_TITLE} - {}", welcome.world_name));
 
         let seed = welcome.seed;
@@ -687,7 +688,7 @@ impl State {
             streaming: Streaming {
                 streamer: ChunkStreamer::remote(view_distance),
                 light_scheduler: LightScheduler::default(),
-                mesh_scheduler: MeshScheduler::default(),
+                mesh_scheduler: MeshScheduler::new(pixel_masks),
                 lod: LodStreamer::new(),
                 tasks,
                 decor_center: None,
@@ -1315,7 +1316,8 @@ impl State {
     }
 
     /// Игрок перешёл в другой столбец: чанки, вошедшие в радиус декора без травы,
-    /// перестраиваются с ней.
+    /// перестраиваются с ней (и с пиксельными растениями); вышедшие дальше радиуса на
+    /// столбец (запас — чтобы на границе не перестраивать туда-обратно) — без них.
     fn request_decor(&mut self) {
         let center = self.streaming.streamer.center();
         if center == self.streaming.decor_center {
@@ -1337,6 +1339,9 @@ impl State {
                     }
                 }
             }
+        }
+        for pos in self.renderer.decor_chunks_outside(center, DECOR_RADIUS + 1) {
+            self.world.mark_dirty_if_loaded(pos);
         }
     }
 

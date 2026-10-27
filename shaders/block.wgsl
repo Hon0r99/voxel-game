@@ -116,9 +116,11 @@ fn layer_has(layer: u32, flag: u32) -> bool {
 // в surface.wgsl, он тоже дописывается к этому шейдеру.
 
 // Упакованная вершина, раскладка как в `BlockVertex` (meshing.rs), координаты в 1/16 блока:
-// `position`: биты 0–26 — x, y, z (по 9 бит); 27–29 — сторона. `uv`: по 10 бит u и v.
+// `position`: биты 0–26 — x, y, z (по 9 бит); 27–29 — сторона. `uv`: по 10 бит u и v,
+// 20–23 — края `joins`, 24–31 — доли текселя.
 // `lighting`: биты 0–7 — слой текстуры; 8–11 — небесный свет; 12–15 — свет от блоков;
-// 16–17 — затенение AO; 18 — качается на ветру; 19–20 и 21–22 — четверти уровня неба и блоков.
+// 16–17 — затенение AO; 18 — качается на ветру; 19–20 и 21–22 — четверти уровня неба и блоков;
+// 23–26 — ослабление качания в шестнадцатых. `uv` 24–27, 28–31 — шестнадцатые доли текселя.
 struct VertexInput {
     @location(0) position: u32,
     @location(1) uv: u32,
@@ -207,13 +209,17 @@ fn decode(input: VertexInput) -> Decoded {
     // Координаты упакованы со сдвигом на блок (`POSITION_BIAS` в meshing.rs).
     let local = vec3<f32>(f32(p & 511u), f32((p >> 9u) & 511u), f32((p >> 18u) & 511u)) / SUB - 1.0;
     var out: Decoded;
-    out.uv = vec2<f32>(f32(input.uv & 1023u), f32((input.uv >> 10u) & 1023u)) / SUB;
+    // Целые шестнадцатые блока (тексели) и их шестнадцатые доли (биты 24–31).
+    let fraction = vec2<f32>(f32((input.uv >> 24u) & 15u), f32((input.uv >> 28u) & 15u)) / 16.0;
+    out.uv = (vec2<f32>(f32(input.uv & 1023u), f32((input.uv >> 10u) & 1023u)) + fraction) / SUB;
     out.face = (p >> 27u) & 7u;
     out.joins = (input.uv >> 20u) & 15u;
     out.layer = input.lighting & 0xffu;
     out.world_position = input.chunk_origin + local;
     if ((input.lighting >> 18u) & 1u) == 1u {
-        out.world_position += sway(out.world_position, out.face >= 6u);
+        // Ослабление в шестнадцатых (биты 23–26): у пластины растения — по высоте вершины.
+        let strength = 1.0 - f32((input.lighting >> 23u) & 15u) / 16.0;
+        out.world_position += sway(out.world_position, out.face >= 6u) * strength;
     }
     return out;
 }

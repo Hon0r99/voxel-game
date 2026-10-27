@@ -139,7 +139,7 @@ CPU/GPU-времени (F3 или `--log-frames`).
 
 ```
 streamer.update(world, tasks, camera.position)     // I/O-результаты, выгрузка, заказ столбцов
-request_decor()                                    // радиус травяного декора при смене столбца
+request_decor()                                    // радиус декора и пластин растений при смене столбца
 request_foliage_tint()                             // карта оттенков при отходе на 1/4 стороны
 lod.update(streamer.center(), tasks) → remove_lod_tile(...)   // только плитки, чьё место уже закрыто
 renderer.set_lod_clip(центр, edge (или ∞ без LOD), blend)     // lod_blend(settings)

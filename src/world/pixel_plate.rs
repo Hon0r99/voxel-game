@@ -7,10 +7,23 @@ pub const PLATE_SIZE: usize = 16;
 
 /// На сколько текселей концы стенки по её длине сдвинуты внутрь в UV: ровно на шве с
 /// прозрачным соседом выборка смешивается с ним (альфа 0.5 — на грани отбрасывания).
-const UV_INSET: f32 = 1.0 / 64.0;
+/// Шестнадцатая доля — её точно хранит вершина мира (`BlockVertex`).
+const UV_INSET: f32 = 1.0 / 16.0;
 
 /// Маска непрозрачных пикселей: бит `x` в строке `y` (строка 0 — верх текстуры).
 pub type PixelMask = [u16; PLATE_SIZE];
+
+/// Маски непрозрачных пикселей всех слоёв текстур по номеру слоя — из загруженных
+/// текстур рендера (`BlockTextures::opaque_masks`); по ним мешинг строит пиксельные
+/// растения рядом с игроком.
+#[derive(Clone, Debug, Default)]
+pub struct PixelMasks(pub Vec<PixelMask>);
+
+impl PixelMasks {
+    pub fn get(&self, layer: u32) -> Option<&PixelMask> {
+        self.0.get(layer as usize)
+    }
+}
 
 /// Сторона пластины: лицевая (+Z), задняя (−Z) и стенки по краям пикселей.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +41,11 @@ pub enum PlateSide {
 }
 
 impl PlateSide {
+    /// Лицевая или задняя сторона (не стенка по краю пикселей).
+    pub fn is_face(self) -> bool {
+        matches!(self, PlateSide::Front | PlateSide::Back)
+    }
+
     /// Наружная нормаль в координатах пластины.
     #[cfg(test)]
     pub const fn normal(self) -> [i32; 3] {
