@@ -758,23 +758,6 @@ fn trees_preview() {
             world.set_column_light(column, light);
         }
     }
-    for cz in -1..=0 {
-        for cx in -1..=14 {
-            let column = glam::IVec2::new(cx, cz);
-            let light = world.column_light(column).unwrap().clone();
-            for cy in 3..8 {
-                let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
-                if world.chunk(pos).is_some() {
-                    let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
-                    renderer.upload_chunk_mesh(
-                        pos,
-                        &build_chunk_mesh(&snapshot.build(), None),
-                        false,
-                    );
-                }
-            }
-        }
-    }
     // Без дальнего рельефа: чанки видны до тумана.
     renderer.set_lod_clip(glam::Vec2::new(80.0, 0.0), 1000.0, 32.0);
     renderer.set_fog_range(300.0, 620.0);
@@ -782,15 +765,43 @@ fn trees_preview() {
         sun_angle: 1.1,
         ..Atmosphere::default()
     });
-    // Четыре кадра по четыре породы; гиганты — в третьем, осенние — в четвёртом.
-    for (half, center) in [(1, 24.0), (2, 88.0), (3, 152.0), (4, 216.0)] {
-        let camera =
-            Camera::looking_at(Vec3::new(center, 84.0, 48.0), Vec3::new(center, 80.0, 0.0));
-        let pixels = renderer.render_to_pixels(&camera);
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/trees-preview-{half}.png"));
-        std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
-        println!("деревья: {}", path.display());
+    // Все чанки — как рядом с игроком (пятна листвы), `-flat` — как вдали.
+    let masks = renderer.pixel_masks();
+    for (suffix, detail) in [("", Some(&masks)), ("-flat", None)] {
+        for cz in -1..=0 {
+            for cx in -1..=14 {
+                let column = glam::IVec2::new(cx, cz);
+                let light = world.column_light(column).unwrap().clone();
+                for cy in 3..8 {
+                    let pos = ChunkPos(glam::IVec3::new(cx, cy, cz));
+                    if world.chunk(pos).is_some() {
+                        let snapshot = NeighborhoodSnapshot::gather(&world, pos, light.clone());
+                        renderer.upload_chunk_mesh(
+                            pos,
+                            &build_chunk_mesh(&snapshot.build(), detail),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        // Четыре кадра по четыре породы; гиганты — в третьем, осенние — в четвёртом;
+        // `close` — крона дуба вблизи.
+        let shots = [
+            ("1", Vec3::new(24.0, 84.0, 48.0), Vec3::new(24.0, 80.0, 0.0)),
+            ("2", Vec3::new(88.0, 84.0, 48.0), Vec3::new(88.0, 80.0, 0.0)),
+            ("3", Vec3::new(152.0, 84.0, 48.0), Vec3::new(152.0, 80.0, 0.0)),
+            ("4", Vec3::new(216.0, 84.0, 48.0), Vec3::new(216.0, 80.0, 0.0)),
+            ("close", Vec3::new(3.5, 70.5, 6.0), Vec3::new(1.0, 69.5, 0.0)),
+            ("edge", Vec3::new(9.0, 71.5, 3.0), Vec3::new(-6.0, 71.0, 2.0)),
+        ];
+        for (name, eye, target) in shots {
+            let pixels = renderer.render_to_pixels(&Camera::looking_at(eye, target));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/trees-preview-{name}{suffix}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("деревья: {}", path.display());
+        }
     }
 }
 

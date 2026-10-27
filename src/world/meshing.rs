@@ -836,6 +836,9 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
 
     // Листва: наружные грани — увеличенные и вынесенные наружу пластины, силуэт кроны
     // неровный и «лохматый»; на части верхних граней — наклонная пластинка для объёма.
+    // Рядом с игроком у граней (кроме нижних) — ещё выдвинутые пятна пикселей, их строит
+    // последний проход: что осталось от вершин меша.
+    let mut leaf_spots = Vec::new();
     for cell in cells_with(FOLIAGE) {
         let block = neighborhood.get(cell);
         let Some(textures) = block.def().textures else {
@@ -856,6 +859,9 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
             parts.cutout().push_leaf_face(cell, face, layer, corners);
             if face == Face::PosY {
                 parts.cutout().push_leaf_card(cell, layer, corners[0]);
+            }
+            if detail.is_some() && face != Face::NegY {
+                leaf_spots.push((cell, face, layer, corners));
             }
         }
     }
@@ -951,6 +957,32 @@ pub fn build_chunk_mesh(neighborhood: &ChunkNeighborhood, detail: Option<&PixelM
         }
     }
 
+    // Пятна листвы: на грань 2–3 связных кусочка маски вокруг пикселя по хешу клетки,
+    // выдвинутые над гранью на 2–4/16, — силуэт кроны неровный из пикселей. В тени не идут.
+    if let Some(masks) = detail {
+        'spots: for (cell, face, layer, corners) in leaf_spots {
+            let Some(mask) = masks.get(layer) else {
+                continue;
+            };
+            let opaque: u32 = mask.iter().map(|row| row.count_ones()).sum();
+            if opaque == 0 {
+                continue;
+            }
+            let jitter = cell_hash(cell.as_uvec3(), 17 + face.index() as u32);
+            for spot in 0..2 + jitter % 2 {
+                let seed = nth_pixel(mask, (jitter >> (2 + 7 * spot)) % opaque);
+                let quads = plates.blob(layer, mask, seed);
+                let needed = quads.iter().filter(|quad| quad.side != PlateSide::Back).count() * 4;
+                if needed > room {
+                    break 'spots;
+                }
+                room -= needed;
+                let height = 2 + (jitter >> (24 + 2 * spot)) as i32 % 3;
+                parts.0[DETAIL_PART].push_leaf_spot(quads, cell, face, height, layer, corners);
+            }
+        }
+    }
+
     (mesh.opaque, mesh.opaque_parts) = parts.concat();
     for (side, end) in quads.into_iter().zip(&mut mesh.quad_parts) {
         mesh.quads.extend(side);
@@ -1036,6 +1068,7 @@ struct Plant {
 struct PlateCache {
     full: std::collections::HashMap<u32, Vec<PlateQuad>>,
     windows: std::collections::HashMap<(u32, u8, u8, u8), Vec<PlateQuad>>,
+    blobs: std::collections::HashMap<(u32, u8, u8), Vec<PlateQuad>>,
 }
 
 impl PlateCache {
@@ -1055,6 +1088,69 @@ impl PlateCache {
         self.windows
             .entry((layer, x0, width, height))
             .or_insert_with(|| pixel_plate(&mask_window(mask, x0, width, height)))
+    }
+
+    /// Пятно маски вокруг пикселя `seed` (`mask_blob`).
+    fn blob(&mut self, layer: u32, mask: &PixelMask, seed: (u8, u8)) -> &[PlateQuad] {
+        self.blobs
+            .entry((layer, seed.0, seed.1))
+            .or_insert_with(|| pixel_plate(&mask_blob(mask, seed)))
+    }
+}
+
+/// Пятно: непрозрачные пиксели маски, связные (по сторонам) с пикселем `seed` = (столбец,
+/// строка) и не дальше 2 от него по каждой оси — кусочек не больше 5×5.
+fn mask_blob(mask: &PixelMask, seed: (u8, u8)) -> PixelMask {
+    let (sx, sy) = (seed.0 as i32, seed.1 as i32);
+    let size = PLATE_SIZE as i32;
+    let mut blob = [0u16; PLATE_SIZE];
+    let mut stack = vec![(sx, sy)];
+    while let Some((x, y)) = stack.pop() {
+        if (x - sx).abs() > 2
+            || (y - sy).abs() > 2
+            || !(0..size).contains(&x)
+            || !(0..size).contains(&y)
+            || mask[y as usize] >> x & 1 == 0
+            || blob[y as usize] >> x & 1 == 1
+        {
+            continue;
+        }
+        blob[y as usize] |= 1 << x;
+        stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+    }
+    blob
+}
+
+/// `n`-й непрозрачный пиксель маски (по строкам сверху, в строке — по столбцам) как
+/// (столбец, строка); `n` меньше числа непрозрачных пикселей.
+fn nth_pixel(mask: &PixelMask, mut n: u32) -> (u8, u8) {
+    for (row, &bits) in mask.iter().enumerate() {
+        let count = bits.count_ones();
+        if n < count {
+            let rest = (0..n).fold(bits, |bits, _| bits & (bits - 1));
+            return (rest.trailing_zeros() as u8, row as u8);
+        }
+        n -= count;
+    }
+    unreachable!("в маске меньше непрозрачных пикселей, чем {n}")
+}
+
+/// Свет точки грани (`u`, `v` в текселях 0..=16): небо и блоки — билинейно от углов
+/// (`CORNER_UVS`), AO — ближайшего угла.
+fn face_light_at(corners: [CornerLight; 4], u: i32, v: i32) -> CornerLight {
+    let (u, v) = (u.clamp(0, 16) as u32, v.clamp(0, 16) as u32);
+    let weights = CORNER_UVS.map(|[cu, cv]| {
+        (if cu == 1 { u } else { 16 - u }) * (if cv == 1 { v } else { 16 - v })
+    });
+    let mix = |level: fn(&CornerLight) -> u8| {
+        let sum: u32 = (0..4).map(|k| weights[k] * level(&corners[k]) as u32).sum();
+        ((sum + 128) / 256) as u8
+    };
+    let nearest = (0..4).max_by_key(|&k| weights[k]).unwrap_or(0);
+    CornerLight {
+        sky: mix(|corner| corner.sky),
+        block: mix(|corner| corner.block),
+        occlusion: corners[nearest].occlusion,
     }
 }
 
@@ -1278,6 +1374,12 @@ fn is_foliage(def: &super::block::BlockDef) -> bool {
     def.waves && matches!(def.shape, BlockShape::Cube)
 }
 
+/// Пышная грань листвы клетки: полуприрост стороны и вынос наружу, в 1/16.
+fn leaf_offsets(cell: IVec3, face: Face) -> (i32, i32) {
+    let jitter = cell_hash(cell.as_uvec3(), face.index() as u32);
+    (5 + (jitter % 3) as i32, 2 + ((jitter >> 4) % 3) as i32)
+}
+
 /// Псевдослучайное число для клетки — разброс пышных граней листвы.
 fn cell_hash(cell: UVec3, salt: u32) -> u32 {
     let mut h = cell.x.wrapping_mul(0x9e37_79b1)
@@ -1293,10 +1395,7 @@ impl MeshData {
     /// Пышная грань листвы: квадрат грани, увеличенный примерно в 1.35 раза и вынесенный
     /// наружу на 2–4 шестнадцатых (у каждой клетки по-своему — соседние не совпадают).
     fn push_leaf_face(&mut self, cell: IVec3, face: Face, layer: u32, corners: [CornerLight; 4]) {
-        let local = cell.as_uvec3();
-        let jitter = cell_hash(local, face.index() as u32);
-        let grow = 5 + (jitter % 3) as i32; // полуприрост стороны в 1/16
-        let push = 2 + ((jitter >> 4) % 3) as i32;
+        let (grow, push) = leaf_offsets(cell, face);
         let axis = face.axis();
         let sign = face.normal()[axis];
         let base = self.vertices.len() as u16;
@@ -1340,6 +1439,70 @@ impl MeshData {
         };
         self.indices
             .extend(indices.into_iter().map(|offset| base + offset));
+    }
+
+    /// Пятно листвы над пышной гранью стороны `face`: пиксельная пластина `quads` (без задней
+    /// стороны — она лежит на грани) высотой `height` 1/16 над её плоскостью. Пиксели
+    /// пятна стоят над теми же пикселями грани (UV грани растут от её угла с UV (0, 0) в
+    /// шаге 1/16), свет — билинейно от углов грани, стенки — темнее на ступень AO.
+    fn push_leaf_spot(
+        &mut self,
+        quads: &[PlateQuad],
+        cell: IVec3,
+        face: Face,
+        height: i32,
+        layer: u32,
+        corners: [CornerLight; 4],
+    ) {
+        // Углы грани с UV (0, 1), (1, 0) и (0, 0) — `CORNER_UVS`.
+        let [c0, _, c2, c3] = FACE_CORNERS[face.index()].map(|c| UVec3::from(c).as_ivec3());
+        let (u_axis, v_axis) = (c2 - c3, c0 - c3);
+        let normal = IVec3::from(face.normal());
+        let (_, push) = leaf_offsets(cell, face);
+        let origin = (cell + c3) * SUB as i32 + normal * push;
+        // Оси пластины x, y, z идут в u, −v и нормаль грани; при отражении обход обратный.
+        let flipped = u_axis.dot((-v_axis).cross(normal)) < 0;
+        let indices = if flipped {
+            [0, 2, 1, 0, 3, 2]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
+        let size = PLATE_SIZE as i32;
+        for quad in quads.iter().filter(|quad| quad.side != PlateSide::Back) {
+            let outward = match quad.side {
+                PlateSide::Front | PlateSide::Back => normal,
+                PlateSide::Left => -u_axis,
+                PlateSide::Right => u_axis,
+                PlateSide::Top => -v_axis,
+                PlateSide::Bottom => v_axis,
+            };
+            let side = Face::ALL
+                .into_iter()
+                .find(|face| IVec3::from(face.normal()) == outward)
+                .expect("стенка пятна — по оси");
+            let base = self.vertices.len() as u16;
+            for (corner, uv) in quad.corners.iter().zip(quad.uv) {
+                let [x, y, z] = corner.map(i32::from);
+                let position = origin + u_axis * x + v_axis * (size - y) + normal * (z * height);
+                let mut light = face_light_at(corners, x, size - y);
+                if quad.side != PlateSide::Front {
+                    light.occlusion = (light.occlusion + 1).min(3);
+                }
+                let [u, v] = uv.map(|c| (c * 16.0).round() as u32);
+                self.vertices.push(
+                    BlockVertex::new(
+                        position,
+                        [u / 16, v / 16],
+                        side.index() as u32,
+                        layer,
+                        light,
+                        true,
+                    )
+                    .with_uv_fraction([u % 16, v % 16]),
+                );
+            }
+            self.indices.extend(indices.map(|offset| base + offset));
+        }
     }
 
     /// Наклонная пластинка листвы над верхом кроны (на половине клеток): разбивает плоскую
@@ -2281,6 +2444,59 @@ mod tests {
         assert_eq!(crosses.count(), 8);
     }
 
+    /// Рядом с игроком у граней листвы (кроме нижних) — пятна пикселей над гранью: в порции
+    /// без теней, обход снаружи по своей стороне, пиксели лица пятна — над теми же пикселями
+    /// грани. Вдали пятен нет.
+    #[test]
+    fn leaf_spots_stand_over_the_same_pixels_of_their_face() {
+        let mut world = World::default();
+        let cell = IVec3::new(5, 6, 7);
+        world.set_block(cell, BlockId::OAK_LEAVES);
+        let masks = crate::renderer::pixel_masks_from_pack();
+        let mesh = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), Some(&masks));
+        let start = mesh.opaque_parts[CUTOUT_PART] as usize;
+        let detail = &mesh.opaque.indices[start..mesh.opaque_parts[DETAIL_PART] as usize];
+        assert!(!detail.is_empty());
+        let mut fronts = [0; 6];
+        for triangle in detail.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.opaque.vertices[triangle[k] as usize]);
+            let [pa, pb, pc] = [a, b, c].map(|v| sub_position(&v));
+            let face = Face::ALL[a.face()];
+            let normal = (pb - pa).cross(pc - pa);
+            assert_eq!(normal.signum(), IVec3::from(face.normal()), "{face:?}");
+            for p in [pa, pb, pc] {
+                let local = p - cell * SUB as i32;
+                assert!(local.min_element() >= -8 && local.max_element() <= 24, "{local}");
+            }
+            let (_, push) = leaf_offsets(cell, face);
+            let n = IVec3::from(face.normal());
+            let plane = (cell + UVec3::from(FACE_CORNERS[face.index()][3]).as_ivec3()) * SUB as i32;
+            let height = (pa - plane).dot(n) - push;
+            // Лицо пятна — UV в целых текселях (у стенок — центр пикселя поперёк).
+            if [a, b, c].iter().all(|vertex| vertex.uv >> 24 == 0) {
+                // UV — те же, что у грани под ним.
+                fronts[face.index()] += 1;
+                assert!((2..=4).contains(&height), "{height}");
+                let [c0, _, c2, c3] =
+                    FACE_CORNERS[face.index()].map(|c| UVec3::from(c).as_ivec3());
+                for vertex in [a, b, c] {
+                    let offset = sub_position(&vertex) - (cell + c3) * SUB as i32;
+                    let u = (vertex.uv & 1023) as i32;
+                    let v = ((vertex.uv >> 10) & 1023) as i32;
+                    assert_eq!(u, offset.dot(c2 - c3), "{face:?}");
+                    assert_eq!(v, offset.dot(c0 - c3), "{face:?}");
+                }
+            }
+        }
+        assert_eq!(fronts[Face::NegY.index()], 0);
+        assert!(fronts.iter().filter(|&&count| count > 0).count() == 5);
+        let far = build_chunk_mesh(&neighborhood(&world, IVec3::ZERO), None);
+        assert_eq!(
+            far.opaque_parts[DETAIL_PART],
+            far.opaque_parts[CUTOUT_PART]
+        );
+    }
+
     /// Стенки пластины берут цвет из центра пикселя: дробная часть UV — половина текселя.
     #[test]
     fn plate_walls_sample_pixel_centers() {
@@ -2534,3 +2750,4 @@ mod tests {
         Face::ALL[index].axis()
     }
 }
+
