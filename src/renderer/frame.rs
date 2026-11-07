@@ -95,9 +95,14 @@ impl Renderer {
             });
         // Начало кадра (`Mark::Start`) — на первом проходе.
         let mut frame_started = self.encode_shadows(&mut encoder, &draws, timer_slot);
-        if self.quality.ssao {
+        if self.quality.ssao || self.gi.ready() {
             self.encode_depth_prepass(&mut encoder, &setup, &draws, timer_slot, frame_started);
             frame_started = true;
+        }
+        if self.gi.ready() {
+            let compute_marks = |begin, end| marks(timer_slot.zip(self.gpu_timer.as_ref()), begin, end)
+                .map(|t| wgpu::ComputePassTimestampWrites { query_set: t.query_set, beginning_of_pass_write_index: t.beginning_of_pass_write_index, end_of_pass_write_index: t.end_of_pass_write_index });
+            self.gi.encode(&mut encoder, (compute_marks(Some(Mark::GiStart), None), compute_marks(None, Some(Mark::GiEnd))));
         }
         self.encode_world(&mut encoder, &setup, &draws, timer_slot, frame_started);
         self.encode_clouds(&mut encoder, timer_slot);
@@ -136,6 +141,14 @@ impl Renderer {
         } else {
             light_strength
         };
+        self.gi.prepare(
+            &self.queue,
+            view_projection.inverse(),
+            camera.position,
+            toward_light,
+            light_color,
+            (light_strength, atmosphere.daylight),
+        );
         self.ssao.prepare(
             &self.queue,
             view_projection,
@@ -246,6 +259,7 @@ impl Renderer {
             ],
             wind: [f32::from(u8::from(self.quality.wind)), 0.0, 0.0, 0.0],
             materials: [f32::from(u8::from(self.quality.materials)), 0.0, 0.0, 0.0],
+            gi: [f32::from(u8::from(self.gi.ready())), [0.0, 16.0, 24.0, 32.0][self.quality.gi.min(3) as usize], 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
@@ -267,6 +281,7 @@ impl Renderer {
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&uniform));
         if !self.hand_list.is_empty() {
             let hand = FrameUniform {
+                gi: [0.0; 4],
                 view_proj: items::hand_projection(camera.position, camera.forward(), aspect)
                     .to_cols_array_2d(),
                 ..uniform
@@ -377,7 +392,7 @@ impl Renderer {
         let mut far_shaded = ChunkDraws::default();
         let mut far_cutout = ChunkDraws::default();
         let cull_wanted = self.quality.ssao && self.hzb.wanted();
-        let opaque = if self.quality.ssao {
+        let opaque = if self.quality.ssao || self.gi.ready() {
             let reach = PREPASS_DISTANCE * PREPASS_DISTANCE;
             let mut prepassed = Vec::with_capacity(seen.len());
             let mut near_plain = Vec::new();
@@ -649,8 +664,10 @@ impl Renderer {
             self.lod.use_culled();
         }
         let timer = timer_slot.zip(self.gpu_timer.as_ref());
-        self.ssao
-            .encode(encoder, marks(timer, None, Some(Mark::SsaoEnd)));
+        if self.quality.ssao {
+            self.ssao
+                .encode(encoder, marks(timer, None, Some(Mark::SsaoEnd)));
+        }
     }
 
     /// Основной проход мира: небо, непрозрачные чанки, дальний рельеф, трещины, модели,
@@ -684,7 +701,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.depth.view,
                 depth_ops: Some(wgpu::Operations {
-                    load: if self.quality.ssao {
+                    load: if self.quality.ssao || self.gi.ready() {
                         wgpu::LoadOp::Load
                     } else {
                         wgpu::LoadOp::Clear(0.0)
@@ -717,7 +734,7 @@ impl Renderer {
         draws.opaque.draw(
             &self.chunk_pool,
             &mut pass,
-            if self.quality.ssao {
+            if self.quality.ssao || self.gi.ready() {
                 &self.pipelines.opaque_prepassed
             } else {
                 &self.pipelines.opaque

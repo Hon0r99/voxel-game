@@ -204,6 +204,7 @@ fn chunk_pool_grows_and_draws() {
         &BiomeTint::new(&device),
         ssao.output(),
         &cloud_volume,
+        &gi::Gi::new(&device).view,
     );
 
     let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
@@ -1902,6 +1903,7 @@ fn shaders_and_pipelines_pass_validation() {
     let _particles = ParticleRenderer::new(&device, &pipelines.layout, format);
     let ssao_depth = DepthTexture::new(&device, 64, 64);
     let ssao = Ssao::new(&device, &ssao_depth.view, 64, 64);
+    let _gi = gi::Gi::new(&device);
     let mut ssao_encoder = device.create_command_encoder(&Default::default());
     ssao.encode(&mut ssao_encoder, None);
     let clouds = CloudVolume::new(&device, &queue, &ssao_depth.view, 64, 64);
@@ -2511,6 +2513,215 @@ fn frames_preview() {
                 .join(format!("target/frames-preview-{name}{suffix}.png"));
             std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
             println!("рамы: {}", path.display());
+        }
+    }
+}
+
+/// Комната для сравнения GI: цветная стена, окно и лава за камерой.
+fn gi_fixture(renderer: &mut Renderer, lava: bool) -> crate::world::World {
+    use crate::world::{
+        World,
+        block::BlockId,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+    use glam::{IVec2, IVec3};
+    let mut world = World::default();
+    for z in 0..16 {
+        for x in 0..16 {
+            world.set_block(IVec3::new(x, 64, z), BlockId::STONE);
+            world.set_block(IVec3::new(x, 73, z), BlockId::STONE);
+            for y in 65..73 {
+                if x == 0 || x == 15 || z == 0 || z == 15 {
+                    let window = !lava && z == 0 && (5..10).contains(&x) && (67..72).contains(&y);
+                    if !window {
+                        world.set_block(
+                            IVec3::new(x, y, z),
+                            if x == 0 {
+                                BlockId::RED_TERRACOTTA
+                            } else {
+                                BlockId::STONE
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if lava {
+        for z in 12..15 {
+            for x in 2..14 {
+                world.set_block(IVec3::new(x, 65, z), BlockId::LAVA);
+            }
+        }
+    }
+    for cz in -2..=2 {
+        for cx in -2..=2 {
+            let column = IVec2::new(cx, cz);
+            world.set_column_light(
+                column,
+                compute_column_light(&LightRegion::gather(&world, column)),
+            );
+        }
+    }
+    for cy in 3..5 {
+        let pos = ChunkPos(IVec3::new(0, cy, 0));
+        if world.chunk(pos).is_some() {
+            let snapshot = NeighborhoodSnapshot::gather(
+                &world,
+                pos,
+                world.column_light(pos.column()).unwrap().clone(),
+            );
+            renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build(), None), false);
+        }
+    }
+    renderer.set_crosshair_visible(false);
+    renderer.set_lod_clip(glam::Vec2::splat(8.0), 1000.0, 0.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        time: 0.0,
+        held_light: 0,
+        ..Atmosphere::default()
+    });
+    world
+}
+
+#[test]
+fn gi_changes_offscreen_lighting_and_switches_cleanly() {
+    use crate::world::block::BlockId;
+    use glam::{IVec3, Vec3};
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    let mut world = gi_fixture(&mut renderer, true);
+    renderer.set_quality(RenderQuality {
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    let camera = Camera::looking_at(Vec3::new(8.0, 68.0, 10.0), Vec3::new(5.0, 66.0, 3.0));
+    let base = renderer.render_to_pixels(&camera);
+    for level in 1..=3 {
+        renderer.set_quality(RenderQuality {
+            gi: level,
+            volumetric_clouds: false,
+            ssao: level != 2,
+            ..RenderQuality::default()
+        });
+        for _ in 0..8 {
+            renderer.update_gi_world(&world, camera.position);
+        }
+        let on = renderer.render_to_pixels(&camera);
+        assert_ne!(on, base, "GI не изменило свет от источника за камерой");
+        assert_eq!(
+            on,
+            renderer.render_to_pixels(&camera),
+            "неподвижный свет нестабилен"
+        );
+    }
+    // Меняется только мир трассировки: меш источника остаётся прежним и вне поля зрения.
+    let lit = renderer.render_to_pixels(&camera);
+    // Стена вне кадра отсекает источник: проверяем пересечения, а не изменение его меша.
+    for y in 65..73 {
+        for x in 1..15 {
+            world.set_block(IVec3::new(x, y, 11), BlockId::STONE);
+        }
+    }
+    renderer.update_gi_world(&world, camera.position);
+    assert_eq!(
+        base,
+        renderer.render_to_pixels(&camera),
+        "GI проходит через сплошную стену"
+    );
+    for y in 65..73 {
+        for x in 1..15 {
+            world.set_block(IVec3::new(x, y, 11), BlockId::AIR);
+        }
+    }
+    renderer.update_gi_world(&world, camera.position);
+    assert_eq!(
+        lit,
+        renderer.render_to_pixels(&camera),
+        "после удаления стены свет не восстановился"
+    );
+    // Перемещение через отрицательные координаты не сохраняет сетку прошлого места.
+    renderer.update_gi_world(&world, Vec3::new(-40.0, 68.0, -40.0));
+    for _ in 0..8 {
+        renderer.update_gi_world(&world, camera.position);
+    }
+    assert_eq!(lit, renderer.render_to_pixels(&camera));
+    for z in 12..15 {
+        for x in 2..14 {
+            world.set_block(IVec3::new(x, 65, z), BlockId::AIR);
+        }
+    }
+    renderer.update_gi_world(&world, camera.position);
+    let removed = renderer.render_to_pixels(&camera);
+    assert_ne!(lit, removed, "после правки остался прежний свет");
+    renderer.set_quality(RenderQuality {
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    assert!(!renderer.gi.ready());
+    assert_eq!(
+        base,
+        renderer.render_to_pixels(&camera),
+        "выключение GI меняет исходный кадр"
+    );
+    renderer.set_quality(RenderQuality {
+        gi: 1,
+        ..RenderQuality::default()
+    });
+    renderer.update_gi_world(&world, camera.position);
+    renderer.resize(320, 240);
+    renderer.update_gi_world(&world, camera.position);
+    assert_eq!(renderer.render_to_pixels(&camera).len(), 320 * 240 * 4);
+    renderer.clear_world();
+    assert!(!renderer.gi.ready(), "сетка предыдущего мира не сброшена");
+}
+
+#[test]
+#[ignore]
+fn gi_preview() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    for (name, lava) in [("lava", true), ("window", false)] {
+        renderer.clear_world();
+        let world = gi_fixture(&mut renderer, lava);
+        let camera = Camera::looking_at(Vec3::new(8.0, 68.0, 10.0), Vec3::new(4.0, 67.0, 3.0));
+        for quality in [0, 1, 2, 3] {
+            renderer.set_quality(RenderQuality {
+                gi: quality,
+                volumetric_clouds: false,
+                ..RenderQuality::default()
+            });
+            for _ in 0..8 {
+                renderer.update_gi_world(&world, camera.position);
+            }
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = format!(
+                "{}/target/gi-{name}-{quality}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("превью: {path}");
+        }
+        // Короткая последовательность для проверки движения камеры.
+        for frame in 0..12 {
+            let eye = Vec3::new(8.0 + frame as f32 * 0.2, 68.0, 10.0);
+            let camera = Camera::looking_at(eye, Vec3::new(4.0, 67.0, 3.0));
+            renderer.update_gi_world(&world, camera.position);
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = format!(
+                "{}/target/gi-{name}-move-{frame:02}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            std::fs::write(path, png::encode_rgba(width, height, &pixels)).unwrap();
         }
     }
 }

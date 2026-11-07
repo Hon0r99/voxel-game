@@ -27,21 +27,25 @@ pub enum Mark {
     ShadowsEnd,
     PrepassEnd,
     SsaoEnd,
+    GiEnd,
     WorldEnd,
     CloudsEnd,
     TranslucentEnd,
     EffectsEnd,
     End,
+    /// Дополнительная граница начала compute: не отдельный участок кадра.
+    GiStart,
 }
 
-const MARKS: usize = 9;
+const MARKS: usize = 11;
 
 /// Участки кадра: участок `i` — от предыдущей записанной метки до метки `i + 1`.
-pub const SECTIONS: usize = MARKS - 1;
+pub const SECTIONS: usize = Mark::End as usize;
 pub const SECTION_NAMES: [&str; SECTIONS] = [
     "тени",
     "глубина",
     "SSAO",
+    "GI",
     "мир",
     "облака",
     "копия+вода",
@@ -227,11 +231,15 @@ fn frame_time(ticks: &[u64; MARKS], written: u16, period_ns: f64) -> Option<GpuF
     };
     let mut sections = [Duration::ZERO; SECTIONS];
     let mut previous = ticks[Mark::Start as usize];
-    for index in 1..MARKS {
+    for index in 1..=Mark::End as usize {
         if !is_written(index) {
             continue;
         }
-        let tick = ticks[index];
+        // На Metal конец SSAO может записаться после начала следующего compute.
+        // Начало GI отделяет его стоимость от предыдущих перекрывающихся проходов.
+        let tick = if index < Mark::GiEnd as usize && is_written(Mark::GiStart as usize) {
+            ticks[index].min(ticks[Mark::GiStart as usize])
+        } else { ticks[index] };
         sections[index - 1] = duration(previous, tick);
         previous = previous.max(tick);
     }
@@ -244,6 +252,17 @@ fn frame_time(ticks: &[u64; MARKS], written: u16, period_ns: f64) -> Option<GpuF
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compute_start_keeps_gi_out_of_overlapping_ssao_time() {
+        let mut ticks = [0; MARKS];
+        for (mark, value) in [(Mark::Start, 10), (Mark::PrepassEnd, 30), (Mark::SsaoEnd, 80), (Mark::GiStart, 50), (Mark::GiEnd, 90), (Mark::End, 110)] { ticks[mark as usize] = value; }
+        let written = (1 << Mark::Start as u16) | (1 << Mark::PrepassEnd as u16) | (1 << Mark::SsaoEnd as u16) | (1 << Mark::GiStart as u16) | (1 << Mark::GiEnd as u16) | (1 << Mark::End as u16);
+        let time = frame_time(&ticks, written, 1.0).unwrap();
+        assert_eq!(time.sections[Mark::SsaoEnd as usize - 1], Duration::from_nanos(20));
+        assert_eq!(time.sections[Mark::GiEnd as usize - 1], Duration::from_nanos(40));
+        assert_eq!(time.sections.iter().sum::<Duration>(), time.total);
+    }
 
     #[test]
     fn missing_marks_fold_into_the_next_section() {

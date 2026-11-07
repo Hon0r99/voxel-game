@@ -1498,6 +1498,11 @@ pub fn settings_rows<A>(
             Some(wrap(SettingChange::ToggleVsync)),
         ),
         (
+            format!("Непрямой свет: {}", ["выкл", "низкий", "средний", "высокий"][settings.gi as usize]),
+            Some((wrap(SettingChange::Gi(-1)), wrap(SettingChange::Gi(1)))),
+            None,
+        ),
+        (
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
             None,
             Some(wrap(SettingChange::ToggleSsao)),

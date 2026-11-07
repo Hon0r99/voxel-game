@@ -1549,6 +1549,8 @@ impl State {
         let camera_block = self.camera.position.floor().as_ivec3();
         self.renderer
             .set_occlusion_enabled(!self.world.block(camera_block).is_opaque());
+        self.renderer
+            .update_gi_world(&self.world, self.camera.position);
         self.stats.render_stats = self.renderer.render(&self.camera);
         if let Some(time) = self.stats.render_stats.occlusion_time {
             self.stats.occlusion_time = time;

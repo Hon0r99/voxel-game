@@ -162,6 +162,7 @@ fn measure(
     camera: &Camera,
     view: &wgpu::TextureView,
     redraw_shadows: bool,
+    world: &World,
 ) -> Measured {
     let frames: usize = env_or("BENCH_FRAMES", 120);
     let mut measured = Measured::default();
@@ -186,6 +187,7 @@ fn measure(
         }
         let mut stats = super::RenderStats::default();
         let cpu_started = Instant::now();
+        renderer.update_gi_world(world, camera.position);
         let submission = renderer.submit_frame(camera, view, &mut stats);
         measured.cpu += cpu_started.elapsed();
         if let Some(gpu) = stats.gpu_time {
@@ -268,6 +270,7 @@ fn bench_render() {
     let quality = |variant: &str| super::RenderQuality {
         ssao: variant != "без-ssao",
         volumetric_clouds: variant == "облака",
+        gi: variant.strip_prefix("gi-").and_then(|s| s.parse().ok()).unwrap_or(0),
         render_scale: Some(
             variant
                 .strip_prefix("3d-")
@@ -395,7 +398,7 @@ fn bench_render() {
                 let mut camera = Camera::looking_at(scene.eye, scene.target);
                 camera.fov_y = (settings.fov as f32).to_radians();
                 camera.z_far = fog_end * 1.5;
-                let measured = measure(&mut renderer, &camera, &view, variant == "тени");
+                let measured = measure(&mut renderer, &camera, &view, variant == "тени", &world);
                 let sections = SECTION_NAMES
                     .iter()
                     .zip(measured.sections)

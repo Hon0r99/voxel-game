@@ -75,6 +75,11 @@ impl State {
             None => lines.push(String::from("FPS -")),
         }
 
+        if self.settings.gi > 0 {
+            lines.push(format!("GI: прототип, уровень {}, радиус {} блоков; без мобов и отростков форм",
+                self.settings.gi, [0, 16, 24, 32][self.settings.gi as usize]));
+        }
+
         let RenderStats {
             visible_chunks,
             total_chunks,

@@ -369,3 +369,14 @@ frustum (`without_near_plane_keeps_boxes_before_it`), регионы отсеч�
 `bench_occlusion` (≤ 0.5 мс). `Renderer::headless` (тесты) рисует в
 текстуру — превью `world_preview`, `landscape_preview`, `trees_preview`, `structures_preview`, `hud_preview`, `animation_preview`,
 `textures_preview` ([testing-and-tools.md](testing-and-tools.md)).
+
+## GI в конвейере кадра
+
+При `RenderQuality::gi` > 0 клиент передаёт мир через `update_gi_world`.
+Если локальная сетка подготовлена, проход глубины выполняется независимо от SSAO,
+затем идут вычислительная трассировка и пространственный фильтр GI, после них —
+основной проход мира. Результат — binding 6 группы кадра; собственная рука его
+не читает. `FrameUniform::gi` дописан после `materials`. Таймер отмечает конец
+фильтра как `GiEnd`, участок «GI» включает оба вычислительных прохода.
+Алгоритм, настройки, ограничения и проверки —
+[непрямое освещение](renderer-atmosphere-post.md#локальное-непрямое-освещение-gi).

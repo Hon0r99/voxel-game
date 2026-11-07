@@ -49,6 +49,7 @@ struct Frame {
     wind: vec4<f32>,
     // x = 1 — карты материалов включены (рельеф пикселей).
     materials: vec4<f32>,
+    gi: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -70,6 +71,8 @@ var cloud_noise: texture_3d<f32>;
 
 @group(0) @binding(5)
 var cloud_sampler: sampler;
+
+@group(0) @binding(6) var indirect_light: texture_2d<f32>;
 
 // Слой облаков, масштабы шума и сетка колонок — как в cloud_volume.wgsl.
 const CLOUD_BOTTOM: f32 = 180.0;
@@ -492,6 +495,30 @@ fn relief(input: VertexOutput) -> Relief {
     return Relief(bumped, texel.b, texel.a);
 }
 
+// Восстановление в масштабе глубины: выборки с другой плоскости не смешиваются.
+fn indirect_at(input: VertexOutput, normal: vec3<f32>) -> vec3<f32> {
+    if frame.gi.x < 0.5 || input.face >= 6u || distance(input.world_position, frame.camera_position.xyz) >= frame.gi.y { return vec3<f32>(0.0); }
+    let size = vec2<i32>(textureDimensions(indirect_light));
+    let uv = input.clip_position.xy / frame.screen.xy;
+    let base = vec2<i32>(floor(uv * vec2<f32>(size) - 0.5));
+    var total = vec3<f32>(0.0);
+    var weights = 0.0;
+    for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) {
+        let pixel = clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1);
+        let value = textureLoad(indirect_light, pixel, 0);
+        if value.a <= 0.0 { continue; }
+        let sample_uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(size);
+        let depth_uv = (floor(sample_uv * frame.screen.xy) + 0.5) / frame.screen.xy;
+        let h = frame.inverse_view_proj * vec4<f32>(depth_uv.x*2.0-1.0, 1.0-depth_uv.y*2.0, 1.0, 1.0);
+        let ray = normalize(h.xyz/h.w - frame.camera_position.xyz);
+        let p = frame.camera_position.xyz + ray * value.a;
+        let plane_error = abs(dot(p - input.world_position, normal));
+        let w = (1.0-smoothstep(0.04, 0.2, plane_error)) / (0.1 + distance(sample_uv * vec2<f32>(size), uv * vec2<f32>(size)));
+        total += value.rgb * w; weights += w;
+    }}
+    return total / max(weights, 0.0001);
+}
+
 fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Relief) -> Shaded {
     // Затенение из кадра — только для непрозрачного: под водой в нём дно, а не поверхность.
     let screen = select(vec2<f32>(1.0), occlusion_at(input.clip_position.xy), use_occlusion);
@@ -519,7 +546,7 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     let lambert = select(max(dot(relief.normal, toward_light), 0.0) * smoothstep(0.0, 0.1, facing),
         facing, input.face >= 6u);
     let direct = frame.light_color.rgb * frame.light_direction.w * lambert * sunlit;
-    let sky = (ambient + direct) * ao;
+    let sky = (ambient + direct + indirect_at(input, normal) * cavity) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
     let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));

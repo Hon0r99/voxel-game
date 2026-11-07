@@ -27,6 +27,8 @@ pub struct Settings {
     pub lod_blend: i32,
     /// Затенение углов (SSAO) и контактные тени.
     pub ssao: bool,
+    /// Непрямое освещение: 0 — выкл, 1–3 — качество.
+    pub gi: i32,
     /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
     /// 3 — высокие (до километра, `SHADOW_CASCADES`).
     pub shadows: i32,
@@ -66,6 +68,7 @@ impl Default for Settings {
             lod_detail: 2,
             lod_blend: 2,
             ssao: true,
+            gi: 0,
             shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
@@ -93,6 +96,7 @@ pub enum SettingChange {
     LodDetail(i32),
     LodBlend(i32),
     ToggleSsao,
+    Gi(i32),
     Shadows(i32),
     Effects(i32),
     ToggleClouds,
@@ -208,6 +212,7 @@ impl Settings {
             }
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
+            SettingChange::Gi(delta) => self.gi += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
@@ -254,6 +259,7 @@ impl Settings {
         let (min, max) = Self::RENDER_SCALE_RANGE;
         self.render_scale = self.render_scale.clamp(min, max);
         self.effects = self.effects.clamp(0, 2);
+        self.gi = self.gi.clamp(0, 3);
         self.shadows = self
             .shadows
             .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
@@ -276,6 +282,7 @@ impl Settings {
     pub fn render_quality(&self) -> RenderQuality {
         RenderQuality {
             ssao: self.ssao,
+            gi: self.gi as u32,
             volumetric_clouds: self.volumetric_clouds,
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
@@ -292,6 +299,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gi_settings_keep_old_defaults_and_persist_quality() {
+        assert_eq!(Settings::parse("ssao=false").gi, 0);
+        let mut settings = Settings::parse("gi=99");
+        assert_eq!(settings.gi, 3);
+        assert_eq!(Settings::parse(&settings.serialize()).gi, 3);
+        settings.change(SettingChange::Gi(-9));
+        assert_eq!(settings.render_quality().gi, 0);
+        settings.change(SettingChange::Gi(1));
+        assert_eq!(settings.render_quality().gi, 1);
+    }
+
+    #[test]
     fn round_trips_and_clamps() {
         let settings = Settings {
             view_distance: 20,
@@ -302,6 +321,7 @@ mod tests {
             lod_detail: 3,
             lod_blend: 0,
             ssao: false,
+            gi: 0,
             shadows: 3,
             volumetric_clouds: false,
             color_grading: false,

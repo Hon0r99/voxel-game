@@ -153,6 +153,7 @@ impl State {
                         self.apply_lod();
                     }
                     SettingChange::ToggleSsao
+                    | SettingChange::Gi(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)

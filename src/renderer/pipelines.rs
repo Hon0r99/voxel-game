@@ -34,6 +34,7 @@ pub(super) fn frame_bind_group(
     tint: &BiomeTint,
     occlusion: &wgpu::TextureView,
     clouds: &CloudVolume,
+    gi: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let (noise, noise_sampler) = clouds.noise();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -63,6 +64,10 @@ pub(super) fn frame_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(noise_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(gi),
             },
         ],
     })
@@ -108,7 +113,12 @@ impl ChunkDraws {
         }
     }
 
-    pub(super) fn draw(&self, pool: &ChunkPool, pass: &mut wgpu::RenderPass<'_>, pipelines: &PipelinePair) {
+    pub(super) fn draw(
+        &self,
+        pool: &ChunkPool,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &PipelinePair,
+    ) {
         if !self.vertices.is_empty() {
             pass.set_pipeline(&pipelines.vertices);
             pool.draw(pass, self.vertices.clone());
@@ -221,6 +231,16 @@ impl WorldPipelines {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -363,7 +383,11 @@ fn create_block_pipeline(
     })];
     let (label, entry, targets): (_, _, &[Option<wgpu::ColorTargetState>]) = match pass {
         BlockPass::Depth => ("block-depth-pipeline", "fs_depth", &[]),
-        BlockPass::DepthInWorld => ("block-depth-in-world-pipeline", "fs_depth", &depth_only_target),
+        BlockPass::DepthInWorld => (
+            "block-depth-in-world-pipeline",
+            "fs_depth",
+            &depth_only_target,
+        ),
         BlockPass::DepthPlain => ("block-depth-plain-pipeline", "", &[]),
         BlockPass::Opaque => ("block-opaque-pipeline", "fs_main", &color_target),
         BlockPass::OpaquePrepassed => (

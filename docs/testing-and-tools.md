@@ -17,6 +17,7 @@ cargo test
 | Тест | Что ловит |
 |------|-----------|
 | `renderer::tests::shaders_and_pipelines_pass_validation` | Несовместимость шейдеров с раскладками (настоящий GPU без окна; без GPU пропускается) |
+| `renderer::tests::gi_changes_offscreen_lighting_and_switches_cleanly` | GI от источника за камерой, обновление после правки, переключение, resize и очистка мира |
 | `renderer::tests::chunk_pool_grows_and_draws` | Рост общих буферов и multi-draw |
 | `renderer::tests::occlusion_culling_keeps_the_image` | Отсечение по глубине не меняет кадр (у земли, сверху, в пещере); в пещере LOD отсекается |
 | `water_layer_in_shader_matches_texture_table`, `decor_constants_in_shader_match_mesher`, `shadow_constants_in_shader_match_cascades` | Константы, продублированные в WGSL |
@@ -82,6 +83,7 @@ cargo test --release bench_render -- --ignored --nocapture
 в круге как в игре; сцены «горизонт», «сверху», «вода», «пещера»; варианты «максимум», «3d-70»
 (любое `3d-N` — разрешение 3D N %), «облака», «без-ssao», «тени» (дальние каскады теней
 перерисовываются каждый кадр, как при ходьбе и подгрузке — со стоящей камерой они в кэше),
+«gi-1», «gi-2», «gi-3» (ступени GI; загрузка данных мира включена во время CPU),
 «без-lod» (последний — всегда в конце: плитки выгружаются); размеры 5120×2880 и
 2560×1440. Кадры идут подряд (не больше 2 в работе у GPU) в текстуру — без компоновщика macOS и
 ограничения частотой монитора. Переменные: `BENCH_SIZES=5120x2880,2560x1440`, `BENCH_VARIANTS`,
@@ -102,6 +104,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release animation_preview -- --ignored` | `target/animation-preview.png` — лист кадров анимаций мобов: строки — виды и детёныш свиньи, столбцы — покой, шаг, бег, моргание, удар, действие, прыжок; `-2.png` — другой игрок: покой, шаг, замах, добыча, прыжок, падение, в воде, спит; `-3.png` — морды крупно ([simulation.md](simulation.md#модели-мобов-mob_models--renderermodelsrs)) |
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png` … `-4.png` — все породы деревьев по четыре; `-close`, `-edge` — крона дуба вблизи и вдоль грани; `-flat` — те же кадры без пятен листвы (как вдали) |
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
+| `cargo test gi_preview -- --ignored --nocapture` | `target/gi-{lava,window}-{0,1,2,3}.png` — без GI и три качества; `gi-{lava,window}-move-NN.png` — последовательности движения |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
 | `cargo test --release plants_preview -- --ignored` | `target/plants-preview-{side,grazing,above}.png` — луг (трава, папоротник, цветы, пучки) и поле пшеницы всех стадий сбоку, под острым углом и сверху; `-flat` — те же кадры «крестиками» вдали от игрока |
 | `cargo test --release snow_preview -- --ignored` | `target/snow-preview-{slope,wall,edge}.png` — поле слоёв снега разной глубины с бугром, снег у стены и на краю обрыва; `-flat` — те же кадры ровными слоями (как вдали) |

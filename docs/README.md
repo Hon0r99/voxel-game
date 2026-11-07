@@ -67,6 +67,7 @@
 | Документ | О чём |
 |----------|-------|
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
+| [plans/advanced-lighting.md](plans/advanced-lighting.md) | Поэтапные GI, отражения мира и объёмный свет на Apple Silicon; настройки качества, эксперименты с Metal RT и MetalFX |
 | [plans/lod-from-chunks.md](plans/lod-from-chunks.md) | Дальний рельеф из изменённых чанков: сжатие столбца, плитки с правками, дальний запрос столбцов у сервера |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
@@ -118,6 +119,7 @@
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |
 | `src/renderer/cloud_volume.rs`, `shaders/cloud_volume.wgsl`, `shaders/cloud_composite.wgsl` | [clouds.md](clouds.md) |
+| `src/renderer/gi.rs`, `shaders/gi.wgsl` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
 | `src/renderer/ssao.rs`, `shaders/ssao.wgsl` | [ssao.md](ssao.md) |
 | `src/renderer/water.rs`, `shaders/water.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |

@@ -9,6 +9,7 @@ mod cull_regions;
 mod dynamic_resolution;
 mod font;
 mod frame;
+mod gi;
 mod gpu_timer;
 mod hzb;
 mod items;
@@ -229,6 +230,8 @@ struct FrameUniform {
     wind: [f32; 4],
     /// x = 1 — карты материалов включены (рельеф пикселей, `material_maps`).
     materials: [f32; 4],
+    /// x — GI рассчитано, y — дальность эффекта в блоках.
+    gi: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -398,7 +401,8 @@ impl GpuChunkMesh {
                     Face::NegZ => eye.z < max.z,
                 };
                 mask | (seen as u32) << part
-            })
+            },
+        )
     }
 
     /// Расстояние по горизонтали от точки (x, z) до ближайшей точки столбца чанка.
@@ -485,8 +489,10 @@ pub struct RenderStats {
 /// применяет `Renderer::set_quality`: новая настройка графики — поле здесь и строка там.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderQuality {
-    /// Затенение углов (SSAO) и контактные тени; без них нет и прохода глубины.
+    /// Затенение углов (SSAO) и контактные тени; проход глубины также нужен GI.
     pub ssao: bool,
+    /// Непрямое освещение: 0 — выкл, 1–3 — качество.
+    pub gi: u32,
     /// Объёмные облака с тенями на земле или плоский слой `clouds`.
     pub volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
@@ -507,6 +513,7 @@ impl Default for RenderQuality {
     fn default() -> Self {
         Self {
             ssao: true,
+            gi: 0,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -553,6 +560,7 @@ pub struct Renderer {
     scene: SceneCopy,
     /// Затенение углов и контактные тени по проходу глубины.
     ssao: Ssao,
+    gi: gi::Gi,
     /// Отсечение перекрытого по глубине прохода глубины.
     hzb: Hzb,
     /// Что включено настройками графики (`set_quality`).
@@ -720,6 +728,7 @@ impl Renderer {
         let biome_tint = BiomeTint::new(&device);
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
+        let gi = gi::Gi::new(&device);
         let hzb = Hzb::new(&device, &depth.view, config.width, config.height);
         let cloud_volume =
             CloudVolume::new(&device, &queue, &depth.view, config.width, config.height);
@@ -730,6 +739,7 @@ impl Renderer {
             &biome_tint,
             ssao.output(),
             &cloud_volume,
+            &gi.view,
         );
         let cascade_buffers: [_; CASCADE_COUNT] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -747,6 +757,7 @@ impl Renderer {
                 &biome_tint,
                 ssao.output(),
                 &cloud_volume,
+                &gi.view,
             )
         });
 
@@ -763,6 +774,7 @@ impl Renderer {
             &biome_tint,
             ssao.output(),
             &cloud_volume,
+            &gi.view,
         );
 
         let gpu_timer = GpuTimer::new(&device, &queue);
@@ -833,6 +845,7 @@ impl Renderer {
             depth,
             scene,
             ssao,
+            gi,
             hzb,
             quality: RenderQuality::default(),
             render_scale: 1.0,
@@ -910,6 +923,16 @@ impl Renderer {
 
     /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
     pub fn set_quality(&mut self, quality: RenderQuality) {
+        if quality.gi != self.quality.gi {
+            self.gi.configure(
+                &self.device,
+                &self.depth.view,
+                &self.block_textures.view,
+                self.scene_size(),
+                quality.gi,
+            );
+            self.rebuild_frame_bind_groups();
+        }
         self.quality = quality;
         self.post.antialiasing = quality.antialiasing;
         self.set_auto_render_scale(quality.render_scale.is_none());
@@ -974,6 +997,13 @@ impl Renderer {
             .resize(&self.device, &self.depth.view, width, height);
         self.cloud_volume
             .resize(&self.device, &self.depth.view, width, height);
+        self.gi.configure(
+            &self.device,
+            &self.depth.view,
+            &self.block_textures.view,
+            (width, height),
+            self.quality.gi,
+        );
         self.rebuild_frame_bind_groups();
     }
 
@@ -1050,6 +1080,7 @@ impl Renderer {
             &self.biome_tint,
             self.ssao.output(),
             &self.cloud_volume,
+            &self.gi.view,
         );
         self.hand_bind_group = frame_bind_group(
             &self.device,
@@ -1058,6 +1089,7 @@ impl Renderer {
             &self.biome_tint,
             self.ssao.output(),
             &self.cloud_volume,
+            &self.gi.view,
         );
         for (group, buffer) in self
             .cascade_bind_groups
@@ -1071,6 +1103,7 @@ impl Renderer {
                 &self.biome_tint,
                 self.ssao.output(),
                 &self.cloud_volume,
+                &self.gi.view,
             );
         }
     }
@@ -1206,9 +1239,21 @@ impl Renderer {
         self.chunk_pool.release_slot(chunk.slot);
     }
 
-    /// Забывает всё, что относится к миру: меши чанков, дальний рельеф, оттенки, спрайты,
-    /// модели, карту. Пайплайны и текстуры остаются — следующий мир открывается без них.
+    /// Обновляет локальную сетку GI из текущего мира клиента.
+    pub fn update_gi_world(&mut self, world: &crate::world::World, camera: Vec3) {
+        self.gi.update_world(&self.queue, world, camera);
+    }
+
+    /// Забывает меши, локальный свет, дальний рельеф, спрайты и карту текущего мира.
     pub fn clear_world(&mut self) {
+        self.gi.configure(
+            &self.device,
+            &self.depth.view,
+            &self.block_textures.view,
+            self.scene_size(),
+            self.quality.gi,
+        );
+        self.rebuild_frame_bind_groups();
         for chunk in std::mem::take(&mut self.chunk_meshes) {
             self.release(chunk);
         }
