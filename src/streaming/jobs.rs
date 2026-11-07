@@ -120,7 +120,7 @@ pub fn spawn_world_tasks_with(
         }
         WorldJob::Lod(tile) => WorldJobResult::Lod {
             tile,
-            mesh: lod::build_tile(&generator, tile),
+            mesh: lod::build_tile(&generator, tile, &lod::LodEdits::new()),
         },
         WorldJob::FoliageTint(origin) => WorldJobResult::FoliageTint {
             origin,

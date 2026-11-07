@@ -23,6 +23,7 @@ pub use biomes::{
     Biome, Precipitation, Soundscape, TINT_LAYERS, TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL,
 };
 pub use structures::{BlockAccess, STRUCTURE_KINDS, Siting, build_structure};
+pub(crate) use biomes::SOIL_DEPTH;
 use biomes::{BiomeInput, Surface};
 
 use glam::IVec3;
@@ -172,8 +173,14 @@ impl TerrainGenerator {
     }
 
     /// Высота верхнего твёрдого блока столбца (без учёта пещер).
-    #[cfg(test)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "нужна сжатию правок LOD, его подключит этап Д2")
+    )]
     pub fn height(&self, x: i32, z: i32) -> i32 {
+        if self.options.flat {
+            return FLAT_HEIGHT;
+        }
         self.terrain(x, z).0
     }
 

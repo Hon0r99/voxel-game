@@ -273,7 +273,7 @@ impl Surface {
 }
 
 /// Толщина почвы над камнем.
-pub(super) const SOIL_DEPTH: i32 = 3;
+pub(crate) const SOIL_DEPTH: i32 = 3;
 /// В пустыне под песком — песчаник такой толщины.
 const SANDSTONE_DEPTH: i32 = 4;
 /// Ниже этой высоты (с разбросом в 8 блоков) камень — глубинный сланец.

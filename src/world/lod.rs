@@ -6,15 +6,27 @@
 //! поэтому клетка на экране остаётся примерно одного размера.
 //! Плитки уровня — узлы квадродерева (`streaming::lod`): они не перекрываются, а щели на
 //! стыке уровней закрывают «юбки» по краю плитки.
-//! Высота и верхний блок клетки берутся из чистых функций генератора, поэтому
-//! плитки не зависят от загруженных чанков (и не видят правок игрока — издалека их не видно).
+//! Высота и верхний блок клетки берутся из чистых функций генератора; в изменённых
+//! столбцах — из сжатых правок (`edits`): земля вместо выборки и коробки над ней.
 //! Клетка — «столбик»: верхняя грань и стенки к более низким соседям, как у блоков; стенки
 //! окрашены по слоям — верхний блок, почва под ним, камень. Соседние одинаковые грани
 //! сливаются: текстура в шейдере берётся по мировым координатам, а не по вершинам.
 //! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до коробок ствола и
 //! кроны по габаритам чертежа; на грубых уровнях их нет — они мельче клетки.
 
-use glam::{IVec2, Vec3};
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "сжатие правок подключит стриминг (этап Д2 плана lod-from-chunks)")
+)]
+mod edits;
+
+#[cfg(test)]
+pub use edits::set_block_in;
+pub use edits::LodEdits;
+#[cfg(test)]
+pub use edits::EditedColumn;
+
+use glam::{IVec2, IVec3, Vec3Swizzles, Vec3};
 
 use super::{
     block::{BlockId, Face},
@@ -191,7 +203,24 @@ struct Wall {
     bottom: f32,
 }
 
-pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
+/// Столбец чанков, в котором лежит блок (x, z).
+fn column_of(block: IVec2) -> IVec2 {
+    block.div_euclid(IVec2::splat(CHUNK_SIZE as i32))
+}
+
+/// Клетка с центром в (x, z): из правки, если столбец изменён, иначе из генератора.
+fn cell_at(generator: &TerrainGenerator, edits: &LodEdits, level: u8, x: i32, z: i32) -> Cell {
+    let block = IVec2::new(x, z);
+    let column = column_of(block);
+    match edits.get(&column) {
+        Some(edit) => edit.cell(level, block - column * CHUNK_SIZE as i32),
+        None => sample(generator, x, z),
+    }
+}
+
+/// Плитка из генератора и сжатых правок (`edits` — изменённые столбцы на площади плитки с
+/// рамкой в клетку; остальные не нужны). Без правок плитка та же, что из одного генератора.
+pub fn build_tile(generator: &TerrainGenerator, tile: LodTile, edits: &LodEdits) -> LodMesh {
     let origin = tile.origin();
     let step = tile.step();
     // Клетки плитки с рамкой в одну клетку: стенки по краю смотрят на соседнюю плитку.
@@ -201,7 +230,7 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
         for cx in -1..=CELLS {
             let x = origin.x + cx * step + step / 2;
             let z = origin.y + cz * step + step / 2;
-            cells.push(sample(generator, x, z));
+            cells.push(cell_at(generator, edits, tile.level, x, z));
         }
     }
     let cell = |cx: i32, cz: i32| cells[((cz + 1) as usize) * side + (cx + 1) as usize];
@@ -303,12 +332,20 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
         mesh.finish();
         return mesh;
     }
-    // Постройки — коробками по карте высот, на тех же уровнях, что деревья.
+    // Постройки — коробками по карте высот, на тех же уровнях, что деревья. Деревья и
+    // постройки генератора в изменённых столбцах пропускаются: там они — в коробках правок
+    // (или срублены и разобраны).
+    let edited = |block: IVec3| edits.contains_key(&column_of(block.xz()));
     for part in generator.structure_boxes(origin, origin + IVec2::splat(tile.blocks())) {
-        mesh.cuboid(part.min.as_vec3(), part.max.as_vec3(), part.block);
+        if !edited(part.min) {
+            mesh.cuboid(part.min.as_vec3(), part.max.as_vec3(), part.block);
+        }
     }
     let round = tile.level < ROUND_CROWN_LEVELS;
     for tree in generator.tree_boxes(origin, origin + IVec2::splat(tile.blocks())) {
+        if edited(tree.trunk.0) {
+            continue;
+        }
         if tile.level < TRUNK_LEVELS {
             let (low, high) = tree.trunk;
             mesh.cuboid(low.as_vec3(), high.as_vec3(), tree.wood);
@@ -330,9 +367,33 @@ pub fn build_tile(generator: &TerrainGenerator, tile: LodTile) -> LodMesh {
             mesh.cuboid(center - half, center + half, leaves);
         }
     }
+
+    // Коробки правок: столбцы чанков целиком внутри плитки (сторона плитки кратна столбцу).
+    // Индексы u16: коробки сверх предела отбрасываются — так бывает только в густом лесу,
+    // где изменена вся плитка.
+    let mut room = MAX_QUADS.saturating_sub(mesh.quads());
+    let first = column_of(origin);
+    let columns = (tile.blocks() / CHUNK_SIZE as i32).max(1);
+    'columns: for dz in 0..columns {
+        for dx in 0..columns {
+            let Some(edit) = edits.get(&(first + IVec2::new(dx, dz))) else {
+                continue;
+            };
+            for part in edit.boxes(tile.level) {
+                if room < 6 {
+                    break 'columns;
+                }
+                room -= 6;
+                mesh.cuboid(part.min.as_vec3(), part.max.as_vec3(), part.block);
+            }
+        }
+    }
     mesh.finish();
     mesh
 }
+
+/// Наибольшее число квадов плитки: индексы вершин — u16.
+const MAX_QUADS: usize = (u16::MAX as usize + 1) / 4;
 
 impl LodMesh {
     /// Стенка от `wall.bottom` до верха клетки между точками `ends` (x, z) — один квад;
@@ -409,6 +470,11 @@ impl LodMesh {
         self.sides[side_part(face)].push(corners.map(|position| LodVertex { position, data }));
     }
 
+    /// Число квадов до `finish`.
+    fn quads(&self) -> usize {
+        self.sides.iter().map(Vec::len).sum()
+    }
+
     /// Собирает квады в буферы по сторонам (`SIDE_ORDER`).
     fn finish(&mut self) {
         for (part, quads) in std::mem::take(&mut self.sides).into_iter().enumerate() {
@@ -433,7 +499,7 @@ mod tests {
         for level in 0..MAX_LEVELS as u8 {
             for pos in [IVec2::ZERO, IVec2::new(-7, 12)] {
                 let tile = LodTile { level, pos };
-                let mesh = build_tile(&generator, tile);
+                let mesh = build_tile(&generator, tile, &LodEdits::new());
                 assert!(mesh.vertices.len() < u16::MAX as usize);
                 // Верх плитки закрыт целиком: площадь верхних граней — вся плитка.
                 let area: f32 = mesh
@@ -484,6 +550,7 @@ mod tests {
                     level,
                     pos: IVec2::new(3, -2),
                 },
+                &LodEdits::new(),
             );
             assert_eq!(mesh.side_ends[5] as usize, mesh.indices.len());
             for (quad, indices) in mesh.indices.as_chunks::<6>().0.iter().enumerate() {
@@ -554,7 +621,7 @@ mod bench {
             let mut vertices = 0;
             for i in 0..32 {
                 let pos = IVec2::new(i % 8 - 4, i / 8 - 2);
-                vertices += build_tile(&generator, LodTile { level, pos })
+                vertices += build_tile(&generator, LodTile { level, pos }, &LodEdits::new())
                     .vertices
                     .len();
             }

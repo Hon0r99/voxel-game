@@ -67,6 +67,7 @@
 | Документ | О чём |
 |----------|-------|
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
+| [plans/lod-from-chunks.md](plans/lod-from-chunks.md) | Дальний рельеф из изменённых чанков: сжатие столбца, плитки с правками, дальний запрос столбцов у сервера |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (жители) |
@@ -102,7 +103,7 @@
 | `src/app/remote.rs`, `src/server/*`, `src/net/*` | [multiplayer.md](multiplayer.md) |
 | `src/bench.rs`, `src/docs_check.rs` | [testing-and-tools.md](testing-and-tools.md) |
 | `src/tasks.rs`, `src/streaming/mod.rs`, `jobs.rs`, `light_scheduler.rs`, `mesh_scheduler.rs` | [streaming.md](streaming.md) |
-| `src/streaming/lod.rs`, `src/world/lod.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |
+| `src/streaming/lod.rs`, `src/world/lod.rs`, `src/world/lod/edits.rs`, `src/renderer/terrain_lod.rs`, `shaders/lod.wgsl`, `shaders/surface.wgsl` | [lod.md](lod.md) |
 | `src/storage/mod.rs`, `src/storage/format.rs`, `src/storage/legacy.rs`, `src/registry.rs` | [storage.md](storage.md) |
 | `src/world/mod.rs`, `block.rs`, `chunk.rs`, `shape.rs`, `raycast.rs`, `fixtures.rs` | [world-blocks-chunks.md](world-blocks-chunks.md), [gameplay.md](gameplay.md) |
 | `src/world/lighting.rs`, `src/world/relight.rs` | [world-lighting.md](world-lighting.md) |

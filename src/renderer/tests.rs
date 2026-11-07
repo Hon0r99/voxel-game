@@ -425,6 +425,7 @@ fn occlusion_culling_keeps_the_image() {
         PREVIEW_RINGS,
         (edge, CHUNK_SIZE as f32 * 2.0),
         3,
+        &lod::LodEdits::new(),
     );
     renderer.set_view_distance(radius);
     renderer.set_fog_range(600.0, 2400.0);
@@ -489,6 +490,7 @@ pub(super) fn load_preview_lod(
     rings: lod::LodRings,
     (edge, blend): (f32, f32),
     levels: usize,
+    edits: &lod::LodEdits,
 ) -> Vec<LodTile> {
     let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
     renderer.set_lod_clip(middle, edge, blend);
@@ -507,7 +509,7 @@ pub(super) fn load_preview_lod(
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|&tile| (tile, lod::build_tile(generator, tile)))
+                        .map(|&tile| (tile, lod::build_tile(generator, tile, edits)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -520,6 +522,50 @@ pub(super) fn load_preview_lod(
         renderer.upload_lod_tile(*tile, mesh);
     }
     tiles
+}
+
+/// Правки у `spot` для превью дальнего рельефа: башня 8×8 высотой 50 из булыжника, карьер
+/// 40×40 глубиной 25 восточнее, площадка 20×20 из досок на высоте 30 западнее.
+fn preview_edits(
+    generator: &crate::world::generation::TerrainGenerator,
+    spot: glam::IVec2,
+) -> lod::LodEdits {
+    use crate::world::{block::BlockId, lod::set_block_in};
+    use glam::IVec3;
+
+    let first = (spot - 48).div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
+    let last = (spot + 48).div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
+    let mut edits = lod::LodEdits::new();
+    for cz in first.y..=last.y {
+        for cx in first.x..=last.x {
+            let column = glam::IVec2::new(cx, cz);
+            let mut chunks = generator.generate_column(cx, cz);
+            let origin = column * CHUNK_SIZE as i32;
+            for z in origin.y..origin.y + 16 {
+                for x in origin.x..origin.x + 16 {
+                    let (dx, dz) = (x - spot.x, z - spot.y);
+                    let ground = generator.height(x, z);
+                    let base = generator.height(spot.x, spot.y);
+                    if (-4..4).contains(&dx) && (-4..4).contains(&dz) {
+                        for y in ground + 1..=base + 50 {
+                            set_block_in(&mut chunks, IVec3::new(x, y, z), BlockId::COBBLESTONE);
+                        }
+                    }
+                    if (8..48).contains(&dx) && (-20..20).contains(&dz) {
+                        for y in ground - 25..=ground + 40 {
+                            set_block_in(&mut chunks, IVec3::new(x, y, z), BlockId::AIR);
+                        }
+                    }
+                    if (-48..-28).contains(&dx) && (-10..10).contains(&dz) {
+                        set_block_in(&mut chunks, IVec3::new(x, base + 30, z), BlockId::PLANKS);
+                    }
+                }
+            }
+            let edit = lod::EditedColumn::from_chunks(generator, column, &chunks);
+            edits.insert(column, std::sync::Arc::new(edit));
+        }
+    }
+    edits
 }
 
 /// Граница чанков и LOD превью: чанки в квадрате `radius` столбцов, полоса в два чанка.
@@ -667,6 +713,16 @@ fn landscape_preview() {
     let center = target.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
     let radius = 16;
     load_preview_world(&mut renderer, &generator, center, radius, false, &[]);
+    // `LANDSCAPE_EDIT=N` — правки дальнего рельефа в N блоках за целью (от камеры): башня,
+    // карьер и висящая площадка — как изменённые игроком столбцы.
+    let edits = std::env::var("LANDSCAPE_EDIT")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .map(|away| {
+            let spot = target + (-glam::Vec2::new(200.0, 260.0).normalize() * away).as_ivec2();
+            preview_edits(&generator, spot)
+        })
+        .unwrap_or_default();
     load_preview_lod(
         &mut renderer,
         &generator,
@@ -674,6 +730,7 @@ fn landscape_preview() {
         PREVIEW_RINGS,
         preview_lod_edge(radius),
         lod::MAX_LEVELS,
+        &edits,
     );
     // Туман как в игре: до края дальнего рельефа (app.rs, `apply_lod`).
     let fog_end = (PREVIEW_RINGS.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
@@ -1341,6 +1398,7 @@ fn world_preview() {
         PREVIEW_RINGS,
         preview_lod_edge(radius),
         3,
+        &lod::LodEdits::new(),
     );
 
     let ground = generator.height(8, 8) as f32;

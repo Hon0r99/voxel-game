@@ -303,6 +303,7 @@ fn bench_render() {
         rings,
         (edge, blend),
         crate::world::lod::MAX_LEVELS,
+        &crate::world::lod::LodEdits::new(),
     );
     let lod_fog_end = (rings.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
     let side =
