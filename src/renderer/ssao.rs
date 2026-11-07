@@ -203,7 +203,7 @@ impl Ssao {
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        mut timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         for (label, pipeline, bind_group, target) in [
             (
@@ -231,11 +231,20 @@ impl Ssao {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: if label == "ssao-blur-pass" {
-                    timestamps.take()
-                } else {
-                    None
-                },
+                // Начало — у первого прохода, конец — у размытия.
+                timestamp_writes: timestamps.as_ref().map(|t| wgpu::RenderPassTimestampWrites {
+                    query_set: t.query_set,
+                    beginning_of_pass_write_index: if label == "ssao-pass" {
+                        t.beginning_of_pass_write_index
+                    } else {
+                        None
+                    },
+                    end_of_pass_write_index: if label == "ssao-blur-pass" {
+                        t.end_of_pass_write_index
+                    } else {
+                        None
+                    },
+                }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

@@ -666,7 +666,7 @@ impl Renderer {
         let timer = timer_slot.zip(self.gpu_timer.as_ref());
         if self.quality.ssao {
             self.ssao
-                .encode(encoder, marks(timer, None, Some(Mark::SsaoEnd)));
+                .encode(encoder, marks(timer, Some(Mark::SsaoStart), Some(Mark::SsaoEnd)));
         }
     }
 

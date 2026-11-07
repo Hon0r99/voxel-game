@@ -4,6 +4,8 @@
 //! между соседними записанными метками. Отметки внутри прохода на GPU Apple недоступны,
 //! поэтому работа вне проходов (копии, вычисления между ними) попадает в следующий участок.
 //! На тайловом GPU проходы частично перекрываются — разбивка приблизительная, сумма точна.
+//! SSAO и GI после прохода глубины идут одновременно: их общий отрезок делится по
+//! собственным длительностям (`CONCURRENT`), а не по порядку концов.
 //!
 //! Результаты читаются асинхронно с задержкой в несколько кадров: кадр никогда не ждёт GPU.
 //! У каждого слота свой набор меток, а разрешаются они только в следующем кадре: на тайловых
@@ -33,11 +35,17 @@ pub enum Mark {
     TranslucentEnd,
     EffectsEnd,
     End,
-    /// Дополнительная граница начала compute: не отдельный участок кадра.
+    /// Начала SSAO и GI — не границы участков: по ним меряется собственная длительность
+    /// одновременных проходов (`CONCURRENT`).
+    SsaoStart,
     GiStart,
 }
 
-const MARKS: usize = 11;
+const MARKS: usize = 12;
+
+/// Проходы после прохода глубины, которые только читают её (SSAO и GI): GPU выполняет их
+/// одновременно, и их концы не делят кадр на последовательные участки. Пары начало–конец.
+const CONCURRENT: [(Mark, Mark); 2] = [(Mark::SsaoStart, Mark::SsaoEnd), (Mark::GiStart, Mark::GiEnd)];
 
 /// Участки кадра: участок `i` — от предыдущей записанной метки до метки `i + 1`.
 pub const SECTIONS: usize = Mark::End as usize;
@@ -219,8 +227,9 @@ impl GpuTimer {
 }
 
 /// Время кадра по меткам: участок без своей метки — ноль, следующий считается от последней
-/// записанной; метка раньше предыдущей (перекрытие проходов) тоже даёт ноль. `None` — нет
-/// начала или конца.
+/// записанной; метка раньше предыдущей (перекрытие проходов) тоже даёт ноль. Одновременные
+/// проходы (`CONCURRENT`) делят общий отрезок — до позднего из их концов — пропорционально
+/// собственным длительностям. `None` — нет начала или конца.
 fn frame_time(ticks: &[u64; MARKS], written: u16, period_ns: f64) -> Option<GpuFrameTime> {
     let is_written = |index: usize| written & (1 << index) != 0;
     if !is_written(Mark::Start as usize) || !is_written(Mark::End as usize) {
@@ -231,15 +240,41 @@ fn frame_time(ticks: &[u64; MARKS], written: u16, period_ns: f64) -> Option<GpuF
     };
     let mut sections = [Duration::ZERO; SECTIONS];
     let mut previous = ticks[Mark::Start as usize];
+    let concurrent = |index: usize| CONCURRENT.iter().any(|&(_, end)| end as usize == index);
     for index in 1..=Mark::End as usize {
-        if !is_written(index) {
+        if index == CONCURRENT[0].1 as usize {
+            let group: Vec<_> = CONCURRENT
+                .iter()
+                .filter(|&&(_, end)| is_written(end as usize))
+                .map(|&(start, end)| {
+                    let own = if is_written(start as usize) {
+                        ticks[end as usize].saturating_sub(ticks[start as usize])
+                    } else {
+                        0
+                    };
+                    (end as usize, own as f64)
+                })
+                .collect();
+            let Some(group_end) = group.iter().map(|&(end, _)| ticks[end]).max() else {
+                continue;
+            };
+            let span = duration(previous, group_end);
+            let own_total: f64 = group.iter().map(|&(_, own)| own).sum();
+            for &(end, own) in &group {
+                let share = if own_total > 0.0 {
+                    own / own_total
+                } else {
+                    1.0 / group.len() as f64
+                };
+                sections[end - 1] = span.mul_f64(share);
+            }
+            previous = previous.max(group_end);
             continue;
         }
-        // На Metal конец SSAO может записаться после начала следующего compute.
-        // Начало GI отделяет его стоимость от предыдущих перекрывающихся проходов.
-        let tick = if index < Mark::GiEnd as usize && is_written(Mark::GiStart as usize) {
-            ticks[index].min(ticks[Mark::GiStart as usize])
-        } else { ticks[index] };
+        if concurrent(index) || !is_written(index) {
+            continue;
+        }
+        let tick = ticks[index];
         sections[index - 1] = duration(previous, tick);
         previous = previous.max(tick);
     }
@@ -253,15 +288,38 @@ fn frame_time(ticks: &[u64; MARKS], written: u16, period_ns: f64) -> Option<GpuF
 mod tests {
     use super::*;
 
+    /// SSAO и GI идут одновременно, а конец SSAO — после начала GI: обе стоимости
+    /// видны, сумма участков равна кадру.
     #[test]
-    fn compute_start_keeps_gi_out_of_overlapping_ssao_time() {
+    fn concurrent_ssao_and_gi_share_their_span() {
+        let marks = [
+            (Mark::Start, 10),
+            (Mark::PrepassEnd, 30),
+            (Mark::SsaoStart, 30),
+            (Mark::GiStart, 30),
+            (Mark::SsaoEnd, 50),
+            (Mark::GiEnd, 90),
+            (Mark::WorldEnd, 100),
+            (Mark::End, 110),
+        ];
         let mut ticks = [0; MARKS];
-        for (mark, value) in [(Mark::Start, 10), (Mark::PrepassEnd, 30), (Mark::SsaoEnd, 80), (Mark::GiStart, 50), (Mark::GiEnd, 90), (Mark::End, 110)] { ticks[mark as usize] = value; }
-        let written = (1 << Mark::Start as u16) | (1 << Mark::PrepassEnd as u16) | (1 << Mark::SsaoEnd as u16) | (1 << Mark::GiStart as u16) | (1 << Mark::GiEnd as u16) | (1 << Mark::End as u16);
+        let mut written = 0;
+        for (mark, value) in marks {
+            ticks[mark as usize] = value;
+            written |= 1 << mark as u16;
+        }
+        let time = frame_time(&ticks, written, 1.0).unwrap();
+        let section = |mark: Mark| time.sections[mark as usize - 1];
+        assert_eq!(section(Mark::SsaoEnd), Duration::from_nanos(15));
+        assert_eq!(section(Mark::GiEnd), Duration::from_nanos(45));
+        assert_eq!(section(Mark::WorldEnd), Duration::from_nanos(10));
+        assert_eq!(time.sections.iter().sum::<Duration>(), time.total);
+
+        // Без GI участок SSAO — от конца прохода глубины до своего конца, как раньше.
+        let written = written & !(1 << Mark::GiStart as u16) & !(1 << Mark::GiEnd as u16);
         let time = frame_time(&ticks, written, 1.0).unwrap();
         assert_eq!(time.sections[Mark::SsaoEnd as usize - 1], Duration::from_nanos(20));
-        assert_eq!(time.sections[Mark::GiEnd as usize - 1], Duration::from_nanos(40));
-        assert_eq!(time.sections.iter().sum::<Duration>(), time.total);
+        assert_eq!(time.sections[Mark::WorldEnd as usize - 1], Duration::from_nanos(50));
     }
 
     #[test]

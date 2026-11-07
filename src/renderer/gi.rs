@@ -18,6 +18,11 @@ const CHUNKS: i32 = SIDE / 16;
 const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
 const UNKNOWN: u32 = u32::MAX;
 const UPLOADS: usize = 8;
+/// Флаги слова клетки (как в `gi.wgsl`): у блока есть геометрия для лучей, он сплошной
+/// куб без вырезов, весь кирпич 4³ вокруг известен и без геометрии.
+const GEOMETRY: u32 = 1 << 20;
+const FULL_CUBE: u32 = 1 << 21;
+const EMPTY_BRICK: u32 = 1 << 22;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -115,6 +120,8 @@ pub(super) struct Gi {
     filter: wgpu::ComputePipeline,
     uniform: wgpu::Buffer,
     materials: wgpu::Buffer,
+    /// `GEOMETRY` / `FULL_CUBE` по номеру `BlockId`.
+    cell_flags: Vec<u32>,
     pub view: wgpu::TextureView,
     active: Option<Active>,
     size: (u32, u32),
@@ -129,9 +136,18 @@ impl Gi {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let table = materials();
+        let cell_flags = table
+            .iter()
+            .map(|m| {
+                let geometry = if m.layers[6] > 0 { GEOMETRY } else { 0 };
+                let full = if m.layers[7] & 1024 != 0 { FULL_CUBE } else { 0 };
+                geometry | full
+            })
+            .collect();
         let materials = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("gi-materials"),
-            contents: bytemuck::cast_slice(&materials()),
+            contents: bytemuck::cast_slice(&table),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -230,6 +246,7 @@ impl Gi {
             filter,
             uniform,
             materials,
+            cell_flags,
             view: target(device, (1, 1)),
             active: None,
             size: (1, 1),
@@ -366,16 +383,18 @@ impl Gi {
                             let sky = light
                                 .as_ref()
                                 .map_or(0, |l| l.packed(x, pos.origin().y + y, z) & 15);
-                            data[((y * 16 + z) * 16 + x) as usize] = chunk
+                            let id = chunk
                                 .as_ref()
                                 .map_or(BlockId::AIR, |c| c.get_local(local))
-                                .0
-                                as u32
-                                | ((sky as u32) << 16);
+                                .0;
+                            data[((y * 16 + z) * 16 + x) as usize] = u32::from(id)
+                                | ((sky as u32) << 16)
+                                | self.cell_flags.get(usize::from(id)).copied().unwrap_or(0);
                         }
                     }
                 }
             }
+            mark_empty_bricks(&mut data);
             queue.write_buffer(&active.voxels, offset, bytemuck::cast_slice(&data));
             active.snapshots[index] = Snapshot {
                 chunk,
@@ -447,6 +466,24 @@ impl Gi {
 
     pub fn ready(&self) -> bool {
         self.active.as_ref().is_some_and(|a| a.origin.is_some())
+    }
+}
+
+/// Ставит `EMPTY_BRICK` всем клеткам кирпича 4³, если все его клетки известны и без
+/// геометрии: луч перескакивает такой кирпич одним шагом.
+fn mark_empty_bricks(data: &mut [u32; 4096]) {
+    let index = |x: usize, y: usize, z: usize| (y * 16 + z) * 16 + x;
+    for brick in 0..64 {
+        let (bx, by, bz) = (brick % 4 * 4, brick / 16 * 4, brick / 4 % 4 * 4);
+        let cells = (0..64).map(|c| index(bx + c % 4, by + c / 16, bz + c / 4 % 4));
+        if cells
+            .clone()
+            .all(|i| data[i] != UNKNOWN && data[i] & GEOMETRY == 0)
+        {
+            for i in cells {
+                data[i] |= EMPTY_BRICK;
+            }
+        }
     }
 }
 

@@ -12,11 +12,16 @@ struct Material { layers: array<u32, 8>, boxes: array<vec4<f32>, 18> };
 @group(0) @binding(5) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var raw_light: texture_2d<f32>;
 
+// Слово клетки: биты 0–15 — блок, 16–19 — небесный свет, флаги ниже; все биты — неизвестно.
+const UNKNOWN: u32 = 0xffffffffu;
+const GEOMETRY: u32 = 0x100000u;
+const FULL_CUBE: u32 = 0x200000u;
+const EMPTY_BRICK: u32 = 0x400000u;
 struct Hit { color: vec3<f32>, emission: f32, point: vec3<f32>, sky: f32, normal: vec3<f32>, found: u32 };
 fn empty_hit() -> Hit { return Hit(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0u); }
 fn voxel(cell: vec3<i32>) -> u32 {
     let p = cell - gi.origin.xyz;
-    if any(p < vec3<i32>(0)) || any(p >= vec3<i32>(64)) { return 0xffffffffu; }
+    if any(p < vec3<i32>(0)) || any(p >= vec3<i32>(64)) { return UNKNOWN; }
     let c = p / 16;
     let l = p % 16;
     return cells[u32((c.y * 16 + c.z * 4 + c.x) * 4096 + (l.y * 16 + l.z) * 16 + l.x)];
@@ -49,11 +54,13 @@ fn trace(start: vec3<f32>, direction: vec3<f32>, reach: f32) -> Hit {
         if travelled > reach { break; }
         let packed = voxel(cell);
         // Неизвестное не считается открытым небом и не пропускает свет.
-        if packed == 0xffffffffu { var unknown = empty_hit(); unknown.found = 2u; return unknown; }
+        if packed == UNKNOWN { var unknown = empty_hit(); unknown.found = 2u; return unknown; }
+        // Флаги в самой клетке: в пустоте шаг — одно чтение памяти, материал — только у геометрии.
+        if (packed & GEOMETRY) != 0u {
         let material_id = packed & 65535u;
         var closest = reach + 1.0;
         var hit_normal = vec3<f32>(0.0);
-        let full_cube = (materials[material_id].layers[7] & 1024u) != 0u;
+        let full_cube = (packed & FULL_CUBE) != 0u;
         if full_cube && iteration > 0u { closest = travelled; hit_normal = entry_normal; }
         for (var part = 0u; part < select(materials[material_id].layers[6], 0u, full_cube); part++) {
             let low = (vec3<f32>(cell) + materials[material_id].boxes[part * 2u].xyz - start) * inv;
@@ -87,8 +94,22 @@ fn trace(start: vec3<f32>, direction: vec3<f32>, reach: f32) -> Hit {
                 color *= mix(vec3<f32>(1.0), vec3<f32>(0.48, 0.72, 0.32), strength);
             }
             let adjacent = voxel(cell + vec3<i32>(hit_normal));
-            let sky = select(f32((adjacent >> 16u) & 15u) / 15.0, 0.0, adjacent == 0xffffffffu);
+            let sky = select(f32((adjacent >> 16u) & 15u) / 15.0, 0.0, adjacent == UNKNOWN);
             return Hit(color, f32(materials[material_id].layers[7] & 255u) / 15.0, point, sky, hit_normal, 1u);
+        }
+        } else if (packed & EMPTY_BRICK) != 0u {
+            // Пустой кирпич 4³ проходится одним шагом до его выхода.
+            let low = cell & vec3<i32>(-4);
+            let exits = (vec3<f32>(low) + select(vec3<f32>(0.0), vec3<f32>(4.0), d > vec3<f32>(0.0)) - start) * inv;
+            let t = min(min(exits.x, exits.y), exits.z);
+            var next = clamp(vec3<i32>(floor(start + d * t)), low, low + vec3<i32>(3));
+            if exits.x <= exits.y && exits.x <= exits.z { next.x = select(low.x - 1, low.x + 4, d.x > 0.0); entry_normal = vec3<f32>(-sign(d.x), 0.0, 0.0); }
+            else if exits.y <= exits.z { next.y = select(low.y - 1, low.y + 4, d.y > 0.0); entry_normal = vec3<f32>(0.0, -sign(d.y), 0.0); }
+            else { next.z = select(low.z - 1, low.z + 4, d.z > 0.0); entry_normal = vec3<f32>(0.0, 0.0, -sign(d.z)); }
+            cell = next;
+            travelled = t;
+            edge = (vec3<f32>(cell) + select(vec3<f32>(0.0), vec3<f32>(1.0), d > vec3<f32>(0.0)) - start) * inv;
+            continue;
         }
         if edge.x <= edge.y && edge.x <= edge.z { travelled = edge.x; edge.x += delta.x; cell.x += step.x; entry_normal = vec3<f32>(-sign(d.x),0.0,0.0); }
         else if edge.y <= edge.z { travelled = edge.y; edge.y += delta.y; cell.y += step.y; entry_normal = vec3<f32>(0.0,-sign(d.y),0.0); }
