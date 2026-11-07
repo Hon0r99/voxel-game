@@ -1514,6 +1514,17 @@ pub fn settings_rows<A>(
             None,
         ),
         (
+            format!(
+                "Объёмный свет: {}",
+                ["выкл", "низкий", "средний", "высокий"][settings.volumetric_light.clamp(0, 3) as usize]
+            ),
+            Some((
+                wrap(SettingChange::VolumetricLight(-1)),
+                wrap(SettingChange::VolumetricLight(1)),
+            )),
+            None,
+        ),
+        (
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
             None,
             Some(wrap(SettingChange::ToggleSsao)),

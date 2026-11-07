@@ -10,6 +10,14 @@ use glam::Mat4;
 
 use super::*;
 
+/// Плотность воздуха для объёмного света на блок в ясный день (`volume.wgsl`).
+const VOLUME_DENSITY: f32 = 0.003;
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Общее для проходов кадра: матрицы камеры, цвет тумана, направление на светило, каскады.
 struct FrameSetup {
     view_projection: Mat4,
@@ -261,6 +269,7 @@ impl Renderer {
             materials: [f32::from(u8::from(self.quality.materials)), 0.0, 0.0, 0.0],
             // Кэш GI гаснет к 24 блокам по наибольшей оси — по прямой это до 24·√3.
             gi: [f32::from(u8::from(self.gi.ready())), gi::REACH, 0.0, 0.0],
+            volume: self.volume_uniform(light_strength, toward_light, &atmosphere),
             reflections: match (self.quality.reflections, self.gi.origin()) {
                 (2, Some(origin)) => [2.0, origin.x as f32, origin.y as f32, origin.z as f32],
                 (2, None) => [1.0, 0.0, 0.0, 0.0],
@@ -884,6 +893,30 @@ impl Renderer {
         self.items.draw_hand(&mut pass);
     }
 
+    /// Объёмный свет рисуется: включён и есть тени (без карт теней воздух светился бы
+    /// весь); иначе — прежние экранные лучи.
+    pub(super) fn volume_active(&self) -> bool {
+        self.quality.volumetric_light > 0 && self.quality.shadow_cascades > 0
+    }
+
+    /// Данные объёмного света на кадр (`FrameUniform::volume`): сила прямого света, плотность
+    /// воздуха (гуще в дымке биома, на рассвете и закате, в непогоду), шаги и дальность
+    /// ступени качества. Под водой — выключен.
+    fn volume_uniform(&self, strength: f32, toward_light: Vec3, atmosphere: &Atmosphere) -> [f32; 4] {
+        if !self.volume_active() || atmosphere.underwater {
+            return [0.0; 4];
+        }
+        let (steps, reach) = match self.quality.volumetric_light {
+            1 => (12.0, 64.0),
+            2 => (20.0, 96.0),
+            _ => (32.0, 128.0),
+        };
+        let haze = (1.0 / atmosphere.haze_density.max(0.05)).clamp(1.0, 3.0);
+        let low_sun = 1.0 - smoothstep(0.1, 0.45, toward_light.y.abs());
+        let density = VOLUME_DENSITY * haze * (1.0 + 2.0 * low_sun) * (1.0 + atmosphere.overcast);
+        [strength, density, steps, reach]
+    }
+
     /// Эффекты кадра (bloom, лучи), тональная кривая в цвета экрана, поверх — прицел, карта
     /// и интерфейс (они уже в sRGB).
     fn encode_post(
@@ -893,8 +926,37 @@ impl Renderer {
         timer_slot: Option<usize>,
     ) {
         let timer = timer_slot.zip(self.gpu_timer.as_ref());
-        self.post
-            .encode_effects(encoder, marks(timer, None, Some(Mark::EffectsEnd)));
+        let volume = self.volume_active();
+        self.post.encode_effects(
+            encoder,
+            marks(timer, None, Some(Mark::EffectsEnd)),
+            !volume,
+        );
+        if volume {
+            // Объёмный свет вместо экранных лучей — в тот же кадр лучей (`shafts`).
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("volume-pass"),
+                timestamp_writes: marks(timer, None, Some(Mark::EffectsEnd)),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: self.post.shafts_target(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipelines.volume);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
+            pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
+            pass.set_bind_group(3, &self.scene.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         self.post.encode_tonemap(encoder);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("post-pass"),

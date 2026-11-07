@@ -122,6 +122,7 @@ impl MenuMode {
                     SettingChange::ToggleSsao
                     | SettingChange::Gi(_)
                     | SettingChange::WaterReflections(_)
+                    | SettingChange::VolumetricLight(_)
                     | SettingChange::Shadows(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading

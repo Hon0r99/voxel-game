@@ -31,6 +31,8 @@ pub struct Settings {
     pub gi: i32,
     /// Отражения воды: 0 — небо, 1 — экранные, 2 — экранные и мир вокруг камеры.
     pub water_reflections: i32,
+    /// Объёмный свет: 0 — выкл (экранные лучи), 1–3 — качество.
+    pub volumetric_light: i32,
     /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
     /// 3 — высокие (до километра, `SHADOW_CASCADES`).
     pub shadows: i32,
@@ -72,6 +74,7 @@ impl Default for Settings {
             ssao: true,
             gi: 0,
             water_reflections: 1,
+            volumetric_light: 0,
             shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
@@ -101,6 +104,7 @@ pub enum SettingChange {
     ToggleSsao,
     Gi(i32),
     WaterReflections(i32),
+    VolumetricLight(i32),
     Shadows(i32),
     Effects(i32),
     ToggleClouds,
@@ -218,6 +222,7 @@ impl Settings {
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::Gi(delta) => self.gi += delta,
             SettingChange::WaterReflections(delta) => self.water_reflections += delta,
+            SettingChange::VolumetricLight(delta) => self.volumetric_light += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
@@ -266,6 +271,7 @@ impl Settings {
         self.effects = self.effects.clamp(0, 2);
         self.gi = self.gi.clamp(0, 3);
         self.water_reflections = self.water_reflections.clamp(0, 2);
+        self.volumetric_light = self.volumetric_light.clamp(0, 3);
         self.shadows = self
             .shadows
             .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
@@ -290,6 +296,7 @@ impl Settings {
             ssao: self.ssao,
             gi: self.gi as u32,
             reflections: self.water_reflections as u32,
+            volumetric_light: self.volumetric_light as u32,
             volumetric_clouds: self.volumetric_clouds,
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
@@ -328,6 +335,16 @@ mod tests {
     }
 
     #[test]
+    fn volumetric_light_is_off_by_default_and_persists() {
+        assert_eq!(Settings::parse("gi=1").render_quality().volumetric_light, 0);
+        let mut settings = Settings::parse("volumetric_light=9");
+        assert_eq!(settings.volumetric_light, 3);
+        assert_eq!(Settings::parse(&settings.serialize()).volumetric_light, 3);
+        settings.change(SettingChange::VolumetricLight(-1));
+        assert_eq!(settings.render_quality().volumetric_light, 2);
+    }
+
+    #[test]
     fn round_trips_and_clamps() {
         let settings = Settings {
             view_distance: 20,
@@ -340,6 +357,7 @@ mod tests {
             ssao: false,
             gi: 0,
             water_reflections: 1,
+            volumetric_light: 0,
             shadows: 3,
             volumetric_clouds: false,
             color_grading: false,

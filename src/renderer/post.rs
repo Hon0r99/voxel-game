@@ -250,13 +250,23 @@ impl PostProcess {
 
     /// Проходы свечения и лучей: после основного прохода, до финального.
     /// Свечение и лучи; `timestamps` — метки времени GPU на последнем проходе.
+    /// `shafts` = false — кадр лучей пишет объёмный свет (`volume.wgsl`) после свечения,
+    /// метки времени — его.
     pub fn encode_effects(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        shafts: bool,
     ) {
         self.bloom.encode(encoder);
-        self.shafts.encode(encoder, timestamps);
+        if shafts {
+            self.shafts.encode(encoder, timestamps);
+        }
+    }
+
+    /// Кадр лучей, который складывает финальный проход (в него пишет и объёмный свет).
+    pub fn shafts_target(&self) -> &wgpu::TextureView {
+        self.shafts.result()
     }
 
     /// С FXAA: тональная кривая отдельным проходом в промежуточную текстуру (её сгладит

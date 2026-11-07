@@ -156,6 +156,8 @@ pub(super) struct WorldPipelines {
     /// пишет глубину, без `discard`.
     pub(super) opaque_plain: PipelinePair,
     pub(super) translucent: wgpu::RenderPipeline,
+    /// Объёмный свет (`fs_volume`): раскладка полупрозрачного прохода, цель — кадр лучей.
+    pub(super) volume: wgpu::RenderPipeline,
     /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
     pub(super) wireframe: Option<PipelinePair>,
 }
@@ -320,6 +322,31 @@ impl WorldPipelines {
             opaque: pair(BlockPass::Opaque),
             opaque_prepassed: pair(BlockPass::OpaquePrepassed),
             opaque_plain: pair(BlockPass::OpaquePlain),
+            volume: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("volume-pipeline"),
+                layout: Some(&translucent_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_volume"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_volume"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: super::post::HDR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            }),
             translucent: create_block_pipeline(
                 device,
                 &translucent_layout,

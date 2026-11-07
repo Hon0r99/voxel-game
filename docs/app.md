@@ -285,6 +285,7 @@ R — следующая погода — команды серверу (`Action
 | `materials` | true | «Материалы»: рельеф пикселей у кладки, дерева и руд, блеск по гладкости и намокание по пористости, также у LOD (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)); ≈ +0.1 мс в 5K |
 | `gi` | 0 | «Непрямой свет»: выкл / низкий / средний / высокий; экспериментальная локальная трассировка ([описание](renderer-atmosphere-post.md#локальное-непрямое-освещение-gi)) |
 | `water_reflections` | 1 | «Отражения»: 0 — небо, 1 — экранные, 2 — мир (экранные, а при промахе — луч по сетке блоков вокруг камеры) → `RenderQuality::reflections` ([water.md](water.md#отражения-мир)) |
+| `volumetric_light` | 0 | «Объёмный свет»: выкл / низкий / средний / высокий; рассеяние солнца в воздухе с тенями вместо экранных лучей, только при включённых тенях → `RenderQuality::volumetric_light` ([описание](renderer-atmosphere-post.md#объёмный-свет)) |
 | `shadows` | 3 | «Тени»: 0 — выкл, 1 — низкие, 2 — средние, 3 — высокие; каскадов `SHADOW_CASCADES` = 0/2/3/4 (`RenderQuality::shadow_cascades`, [renderer-shadows.md](renderer-shadows.md)) |
 | `render_scale` | 100 % | «Разрешение 3D», 50–100 % шагом 10 (`RenderQuality::render_scale`): мир рисуется в уменьшенный кадр, интерфейс — в родном разрешении |
 | `auto_render_scale` | выкл | «Разрешение 3D: авто» — шаг «+» за 100 %, «−» возвращает 100 %: доля подбирается по времени GPU под период монитора ([renderer-atmosphere-post.md](renderer-atmosphere-post.md), динамическое разрешение) |
@@ -297,7 +298,7 @@ R — следующая погода — команды серверу (`Action
 через `serde` (`serialize` / `parse`): неизвестные ключи и значения не того типа пропускаются,
 недостающие берутся из `Default`, затем значения зажимаются в `clamp` (горизонт — ближайший из
 списка не меньше заданного). `lod_rings()` → `LodRings`.
-Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `Gi`, `WaterReflections`, `Shadows` (ещё и `apply_lod`), `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
+Изменение — через `SettingChange` (`ViewDistance`, `Fov`, `Sensitivity`, `ToggleVsync`, `ToggleSsao`, `Gi`, `WaterReflections`, `VolumetricLight`, `Shadows` (ещё и `apply_lod`), `ToggleClouds`, `ToggleGrading`, `ToggleAntialiasing`, `Effects` (густота частиц — каждый кадр), `RenderScale` — все графические → `renderer.set_quality(settings.render_quality())`,
 `LodHorizon` (шаг по списку), `LodDetail`, `LodBlend`) из паузы или меню;
 `State::apply_pause_action` применяет его (дальность → `apply_view_distance`, LOD →
 `apply_lod`, vsync → `renderer.set_vsync`). Строки в интерфейсе — `hud::settings_rows`, страница

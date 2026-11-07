@@ -2853,6 +2853,137 @@ fn water_reflection_preview() {
     }
 }
 
+/// Тёмная комната с окном на восток (к утреннему солнцу); `open` = false — окно заложено.
+fn volume_fixture(renderer: &mut Renderer, open: bool) {
+    use crate::world::{
+        World,
+        block::BlockId,
+        chunk::ChunkPos,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+    use glam::{IVec2, IVec3};
+    let mut world = World::default();
+    for z in -8..24 {
+        for x in -8..40 {
+            world.set_block(IVec3::new(x, 64, z), BlockId::STONE);
+        }
+    }
+    for z in 0..16 {
+        for x in 0..16 {
+            world.set_block(IVec3::new(x, 74, z), BlockId::STONE);
+            for y in 65..74 {
+                let wall = x == 0 || x == 15 || z == 0 || z == 15;
+                let window = open && x == 15 && (68..72).contains(&y) && (5..11).contains(&z);
+                if wall && !window {
+                    world.set_block(IVec3::new(x, y, z), BlockId::STONE);
+                }
+            }
+        }
+    }
+    for cz in -2..=2 {
+        for cx in -2..=3 {
+            let column = IVec2::new(cx, cz);
+            world.set_column_light(
+                column,
+                compute_column_light(&LightRegion::gather(&world, column)),
+            );
+        }
+    }
+    for cz in -1..=1 {
+        for cx in -1..=2 {
+            for cy in 3..5 {
+                let pos = ChunkPos(IVec3::new(cx, cy, cz));
+                if world.chunk(pos).is_some() {
+                    let snapshot = NeighborhoodSnapshot::gather(
+                        &world,
+                        pos,
+                        world.column_light(pos.column()).unwrap().clone(),
+                    );
+                    renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build(), None), false);
+                }
+            }
+        }
+    }
+    renderer.set_crosshair_visible(false);
+    renderer.set_lod_clip(glam::Vec2::splat(8.0), 1000.0, 0.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.5,
+        time: 0.0,
+        held_light: 0,
+        ..Atmosphere::default()
+    });
+}
+
+fn render_volume(renderer: &mut Renderer, camera: &Camera, level: u32) -> Vec<u8> {
+    renderer.set_quality(RenderQuality {
+        volumetric_light: level,
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    renderer.render_to_pixels(camera)
+}
+
+#[test]
+fn volumetric_light_shows_beam_only_where_sun_reaches() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    let camera = Camera::looking_at(Vec3::new(2.0, 69.0, 2.0), Vec3::new(10.0, 67.0, 9.0));
+    volume_fixture(&mut renderer, true);
+    let off = render_volume(&mut renderer, &camera, 0);
+    for level in 1..=3 {
+        let on = render_volume(&mut renderer, &camera, level);
+        // Луч из окна светлее воздуха вокруг: кадр только светлеет.
+        let brighter = on.iter().zip(&off).filter(|(a, b)| a > b).count();
+        let darker = on.iter().zip(&off).filter(|(a, b)| a < b).count();
+        assert!(brighter > on.len() / 50, "луча из окна нет: {brighter}");
+        assert!(darker * 50 < brighter, "объёмный свет затемнил кадр: {darker}");
+        assert_eq!(on, render_volume(&mut renderer, &camera, level), "кадр нестабилен");
+    }
+    // Окно заложено: солнце в комнату не попадает — свет в воздухе не появляется.
+    renderer.clear_world();
+    volume_fixture(&mut renderer, false);
+    let closed = render_volume(&mut renderer, &camera, 0);
+    assert_eq!(closed, render_volume(&mut renderer, &camera, 2), "свет прошёл сквозь стену");
+    // Без теней объёмного света нет — прежние экранные лучи.
+    renderer.set_quality(RenderQuality {
+        volumetric_light: 3,
+        shadow_cascades: 0,
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    assert!(!renderer.volume_active());
+}
+
+#[test]
+#[ignore]
+fn volume_preview() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    volume_fixture(&mut renderer, true);
+    for (name, eye, target) in [
+        ("room", Vec3::new(2.0, 69.0, 2.0), Vec3::new(10.0, 67.0, 9.0)),
+        ("side", Vec3::new(8.0, 68.0, 1.0), Vec3::new(8.0, 67.0, 14.0)),
+        ("outside", Vec3::new(30.0, 67.0, -6.0), Vec3::new(10.0, 75.0, 8.0)),
+    ] {
+        let camera = Camera::looking_at(eye, target);
+        for level in [0, 1, 3] {
+            let pixels = render_volume(&mut renderer, &camera, level);
+            let path = format!("{}/target/volume-{name}-{level}.png", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("превью: {path}");
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn gi_preview() {

@@ -106,6 +106,7 @@ const SHADER: &str = concat!(
     include_str!("../../shaders/shadow.wgsl"),
     include_str!("../../shaders/surface.wgsl"),
     include_str!("../../shaders/water.wgsl"),
+    include_str!("../../shaders/volume.wgsl"),
     include_str!("../../shaders/voxel_trace.wgsl")
 );
 
@@ -236,6 +237,9 @@ struct FrameUniform {
     /// x — отражения воды (`RenderQuality::reflections`, 2 — только при готовой сетке),
     /// yzw — угол объёма сетки блоков в блоках (`water.wgsl`).
     reflections: [f32; 4],
+    /// Объёмный свет (`volume.wgsl`): x — сила прямого света (0 — выключен), y — плотность
+    /// на блок, z — шагов, w — дальность в блоках.
+    volume: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -500,6 +504,8 @@ pub struct RenderQuality {
     /// Отражения воды: 0 — только небо, 1 — экранные (SSR), 2 — экранные и мир по сетке
     /// блоков вокруг камеры.
     pub reflections: u32,
+    /// Объёмный свет: 0 — выкл (экранные лучи `shafts`), 1–3 — качество (шаги и дальность).
+    pub volumetric_light: u32,
     /// Объёмные облака с тенями на земле или плоский слой `clouds`.
     pub volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
@@ -522,6 +528,7 @@ impl Default for RenderQuality {
             ssao: true,
             gi: 0,
             reflections: 1,
+            volumetric_light: 0,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,

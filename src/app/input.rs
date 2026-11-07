@@ -155,6 +155,7 @@ impl State {
                     SettingChange::ToggleSsao
                     | SettingChange::Gi(_)
                     | SettingChange::WaterReflections(_)
+                    | SettingChange::VolumetricLight(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)
