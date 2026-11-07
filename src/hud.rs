@@ -1503,6 +1503,17 @@ pub fn settings_rows<A>(
             None,
         ),
         (
+            format!(
+                "Отражения: {}",
+                ["небо", "экранные", "мир"][settings.water_reflections.clamp(0, 2) as usize]
+            ),
+            Some((
+                wrap(SettingChange::WaterReflections(-1)),
+                wrap(SettingChange::WaterReflections(1)),
+            )),
+            None,
+        ),
+        (
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
             None,
             Some(wrap(SettingChange::ToggleSsao)),

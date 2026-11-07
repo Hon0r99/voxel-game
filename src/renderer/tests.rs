@@ -256,7 +256,15 @@ fn chunk_pool_grows_and_draws() {
     let depth = DepthTexture::new(&device, 64, 64);
     // Глубина для воды — своя: буфер этого прохода пишется.
     let scene_depth = DepthTexture::new(&device, 64, 64);
-    let scene = SceneCopy::new(&device, &pipelines.scene_layout, &scene_depth.view, 64, 64);
+    let gi = super::gi::Gi::new(&device);
+    let scene = SceneCopy::new(
+        &device,
+        &pipelines.scene_layout,
+        &scene_depth.view,
+        gi.world_buffers(),
+        64,
+        64,
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     // Отсечение по глубине (пустой глубине — ничего не закрыто) на тех же отрисовках.
     let mut hzb = Hzb::new(&device, &depth.view, 64, 64);
@@ -2700,6 +2708,149 @@ fn gi_changes_offscreen_lighting_and_switches_cleanly() {
     assert_eq!(renderer.render_to_pixels(&camera).len(), 320 * 240 * 4);
     renderer.clear_world();
     assert!(!renderer.gi.ready(), "сетка предыдущего мира не сброшена");
+}
+
+/// Бассейн у камеры; `ceiling` — красный потолок над дальней половиной, выше кадра:
+/// экранные отражения его не видят.
+fn reflection_fixture(renderer: &mut Renderer, ceiling: bool) -> crate::world::World {
+    use crate::world::{
+        World,
+        block::BlockId,
+        chunk::ChunkPos,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+    use glam::{IVec2, IVec3};
+    let mut world = World::default();
+    for z in -16..32 {
+        for x in -16..32 {
+            world.set_block(IVec3::new(x, 62, z), BlockId::STONE);
+            let pool = (0..16).contains(&x) && (0..16).contains(&z);
+            world.set_block(
+                IVec3::new(x, 63, z),
+                if pool { BlockId::WATER } else { BlockId::STONE },
+            );
+            if ceiling && (-4..20).contains(&x) && (8..24).contains(&z) {
+                world.set_block(IVec3::new(x, 70, z), BlockId::RED_TERRACOTTA);
+            }
+        }
+    }
+    for cz in -2..=2 {
+        for cx in -2..=2 {
+            let column = IVec2::new(cx, cz);
+            world.set_column_light(
+                column,
+                compute_column_light(&LightRegion::gather(&world, column)),
+            );
+        }
+    }
+    for cz in -1..=1 {
+        for cx in -1..=1 {
+            for cy in 3..5 {
+                let pos = ChunkPos(IVec3::new(cx, cy, cz));
+                if world.chunk(pos).is_some() {
+                    let snapshot = NeighborhoodSnapshot::gather(
+                        &world,
+                        pos,
+                        world.column_light(pos.column()).unwrap().clone(),
+                    );
+                    renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build(), None), false);
+                }
+            }
+        }
+    }
+    renderer.set_crosshair_visible(false);
+    renderer.set_lod_clip(glam::Vec2::splat(8.0), 1000.0, 0.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        time: 0.0,
+        held_light: 0,
+        ..Atmosphere::default()
+    });
+    world
+}
+
+/// Кадр с отражениями `mode` после загрузки сетки блоков.
+fn render_reflections(
+    renderer: &mut Renderer,
+    world: &crate::world::World,
+    camera: &Camera,
+    mode: u32,
+) -> Vec<u8> {
+    renderer.set_quality(RenderQuality {
+        reflections: mode,
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    for _ in 0..8 {
+        renderer.update_gi_world(world, camera.position);
+    }
+    renderer.render_to_pixels(camera)
+}
+
+#[test]
+fn water_reflects_world_outside_frame() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    let camera = Camera::looking_at(Vec3::new(8.0, 66.0, 1.0), Vec3::new(8.0, 64.0, 7.0));
+    // Без потолка луч по сетке ничего не находит: «Мир» совпадает с экранными.
+    let open = reflection_fixture(&mut renderer, false);
+    let screen = render_reflections(&mut renderer, &open, &camera, 1);
+    assert_eq!(
+        screen,
+        render_reflections(&mut renderer, &open, &camera, 2),
+        "луч по сетке нашёл то, чего нет"
+    );
+    renderer.clear_world();
+    let covered = reflection_fixture(&mut renderer, true);
+    let screen = render_reflections(&mut renderer, &covered, &camera, 1);
+    let world = render_reflections(&mut renderer, &covered, &camera, 2);
+    // Потолка нет в кадре, но в воде он есть: отражение темнее неба и краснее.
+    let (mut changed, mut redder) = (0, 0);
+    for (a, b) in screen.chunks(4).zip(world.chunks(4)) {
+        if a != b {
+            changed += 1;
+            if i32::from(b[0]) - i32::from(b[2]) > i32::from(a[0]) - i32::from(a[2]) {
+                redder += 1;
+            }
+        }
+    }
+    assert!(changed > 256 * 192 / 20, "отражение потолка не появилось: {changed} пикселей");
+    assert!(redder * 10 > changed * 9, "в отражении не красный потолок: {redder} из {changed}");
+    // Выключение отражений «Мир» освобождает сетку, кадр — прежний экранный.
+    assert_eq!(screen, render_reflections(&mut renderer, &covered, &camera, 1));
+    assert!(renderer.gi.origin().is_none(), "сетка не освобождена");
+}
+
+#[test]
+#[ignore]
+fn water_reflection_preview() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let (width, height) = (1280, 720);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let world = reflection_fixture(&mut renderer, true);
+    for (name, eye, target) in [
+        ("down", Vec3::new(8.0, 66.0, 1.0), Vec3::new(8.0, 64.0, 7.0)),
+        ("low", Vec3::new(8.0, 64.6, -2.0), Vec3::new(8.0, 64.3, 8.0)),
+    ] {
+        let camera = Camera::looking_at(eye, target);
+        for mode in 0..3 {
+            let pixels = render_reflections(&mut renderer, &world, &camera, mode);
+            let path = format!(
+                "{}/target/reflection-{name}-{mode}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            println!("превью: {path}");
+        }
+    }
 }
 
 #[test]

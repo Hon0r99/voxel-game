@@ -83,7 +83,7 @@ cargo test --release bench_render -- --ignored --nocapture
 в круге как в игре; сцены «горизонт», «сверху», «вода», «пещера»; варианты «максимум», «3d-70»
 (любое `3d-N` — разрешение 3D N %), «облака», «без-ssao», «тени» (дальние каскады теней
 перерисовываются каждый кадр, как при ходьбе и подгрузке — со стоящей камерой они в кэше),
-«gi-1», «gi-2», «gi-3» (ступени GI; загрузка данных мира включена во время CPU),
+«gi-1», «gi-2», «gi-3» (ступени GI; загрузка данных мира включена во время CPU), «отражения-небо», «отражения-мир» (режимы отражений воды),
 «без-lod» (последний — всегда в конце: плитки выгружаются); размеры 5120×2880 и
 2560×1440. Кадры идут подряд (не больше 2 в работе у GPU) в текстуру — без компоновщика macOS и
 ограничения частотой монитора. Переменные: `BENCH_SIZES=5120x2880,2560x1440`, `BENCH_VARIANTS`,
@@ -104,6 +104,7 @@ cargo test --release bench_render -- --ignored --nocapture
 | `cargo test --release animation_preview -- --ignored` | `target/animation-preview.png` — лист кадров анимаций мобов: строки — виды и детёныш свиньи, столбцы — покой, шаг, бег, моргание, удар, действие, прыжок; `-2.png` — другой игрок: покой, шаг, замах, добыча, прыжок, падение, в воде, спит; `-3.png` — морды крупно ([simulation.md](simulation.md#модели-мобов-mob_models--renderermodelsrs)) |
 | `cargo test --release trees_preview -- --ignored` | `target/trees-preview-1.png` … `-4.png` — все породы деревьев по четыре; `-close`, `-edge` — крона дуба вблизи и вдоль грани; `-flat` — те же кадры без пятен листвы (как вдали) |
 | `cargo test --release structures_preview -- --ignored` | `target/structures-preview.png` — все шаблоны построек в два ряда, поставленные как в генерации ([structures.md](structures.md)) |
+| `cargo test water_reflection_preview -- --ignored --nocapture` | `target/reflection-{down,low}-{0,1,2}.png` — отражения «небо», «экранные», «мир» у бассейна под потолком вне кадра |
 | `cargo test gi_preview -- --ignored --nocapture` | `target/gi-{lava,window}-{0,1,2,3}.png` — без GI и три качества; `gi-{lava,window}-move-NN.png` — последовательности движения |
 | `cargo test hud_preview -- --ignored` | `target/hud-preview-N.png` — экраны интерфейса и меню (`-2` — пауза, `-6` — страница погоды, `-7` — настройки в паузе, `-10..-13` — меню) |
 | `cargo test --release plants_preview -- --ignored` | `target/plants-preview-{side,grazing,above}.png` — луг (трава, папоротник, цветы, пучки) и поле пшеницы всех стадий сбоку, под острым углом и сверху; `-flat` — те же кадры «крестиками» вдали от игрока |

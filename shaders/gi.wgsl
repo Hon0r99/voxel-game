@@ -1,27 +1,21 @@
 // Кэш света по клеткам: у воздушной клетки у поверхности — свет с шести сторон.
 // `update` обновляет часть клеток лучами по локальному миру и копит результат во времени
 // (отскок читает кэш в точке попадания — свет отражается многократно); `apply` читает
-// кэш для каждого пикселя по глубине.
+// кэш для каждого пикселя по глубине. Луч по сетке — `voxel_trace.wgsl` (дописан к этому файлу).
 struct Params {
     inverse: mat4x4<f32>, camera: vec4<f32>, origin: vec4<i32>,
     sun: vec4<f32>, sun_color: vec4<f32>, params: vec4<f32>,
     frame: vec4<u32>, boost: array<vec4<u32>, 16>,
 };
-struct Material { layers: array<u32, 8>, boxes: array<vec4<f32>, 18> };
 @group(0) @binding(0) var<uniform> gi: Params;
-@group(0) @binding(1) var<storage, read> cells: array<u32>;
-@group(0) @binding(2) var<storage, read> materials: array<Material>;
+@group(0) @binding(1) var<storage, read> voxel_cells: array<u32>;
+@group(0) @binding(2) var<storage, read> voxel_materials: array<Material>;
 @group(0) @binding(3) var depth: texture_depth_2d;
 @group(0) @binding(4) var textures: texture_2d_array<f32>;
 @group(0) @binding(5) var output: texture_storage_2d<rgba16float, write>;
 // Шесть сторон клетки (порядок `face_index`): rg, b и число накоплений — по два f16.
 @group(0) @binding(6) var<storage, read_write> cache: array<vec2<u32>>;
 
-// Слово клетки: биты 0–15 — блок, 16–19 — небесный свет, флаги ниже; все биты — неизвестно.
-const UNKNOWN: u32 = 0xffffffffu;
-const GEOMETRY: u32 = 0x100000u;
-const FULL_CUBE: u32 = 0x200000u;
-const EMPTY_BRICK: u32 = 0x400000u;
 // Предел накоплений: дальше история смешивается с долей 1/32.
 const HISTORY: f32 = 128.0;
 // Камера дальше этого (по наибольшей оси) от точки — кэш гаснет до края объёма.
@@ -30,26 +24,8 @@ const FADE_END: f32 = 24.0;
 const AXES = array<vec3<f32>, 6>(
     vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
     vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0));
-struct Hit { color: vec3<f32>, emission: f32, point: vec3<f32>, sky: f32, normal: vec3<f32>, found: u32 };
-fn empty_hit() -> Hit { return Hit(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0u); }
-// Секции лежат по кругу: место секции — её координата по модулю 4, так что при смене
-// объёма уцелевшие секции и их кэш не перекладываются.
-fn slot(cell: vec3<i32>) -> u32 {
-    let c = (cell >> vec3<u32>(4u)) & vec3<i32>(3);
-    return u32(c.y * 16 + c.z * 4 + c.x);
-}
-// Номер клетки в `cells` и в кэше; вне объёма — -1.
-fn cell_index(cell: vec3<i32>) -> i32 {
-    let p = cell - gi.origin.xyz;
-    if any(p < vec3<i32>(0)) || any(p >= vec3<i32>(64)) { return -1; }
-    let l = cell & vec3<i32>(15);
-    return i32(slot(cell) * 4096u) + (l.y * 16 + l.z) * 16 + l.x;
-}
-fn voxel(cell: vec3<i32>) -> u32 {
-    let index = cell_index(cell);
-    if index < 0 { return UNKNOWN; }
-    return cells[index];
-}
+fn voxel_origin() -> vec3<i32> { return gi.origin.xyz; }
+fn voxel_texel(coord: vec2<i32>, layer: i32) -> vec4<f32> { return textureLoad(textures, coord, layer, 0); }
 fn world(pixel: vec2<i32>) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(depth));
     let p = clamp(pixel, vec2<i32>(0), size - 1);
@@ -57,96 +33,10 @@ fn world(pixel: vec2<i32>) -> vec3<f32> {
     let h = gi.inverse * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, textureLoad(depth, p, 0), 1.0);
     return h.xyz / h.w;
 }
-// Нормаль и UV используют тот же порядок сторон, что и Face.
-fn face_index(n: vec3<f32>) -> u32 {
-    if abs(n.x) > 0.5 { return select(1u, 0u, n.x > 0.0); }
-    if abs(n.y) > 0.5 { return select(3u, 2u, n.y > 0.0); }
-    return select(5u, 4u, n.z > 0.0);
-}
 fn cached(index: i32, axis: u32) -> vec4<f32> {
     let packed = cache[u32(index) * 6u + axis];
     return vec4<f32>(unpack2x16float(packed.x), unpack2x16float(packed.y));
 }
-fn trace(start: vec3<f32>, direction: vec3<f32>, reach: f32) -> Hit {
-    // Малые компоненты сохраняют знак: иначе луч у границы клетки идёт в соседнюю сторону.
-    let epsilon = select(vec3<f32>(0.000001), vec3<f32>(-0.000001), direction < vec3<f32>(0.0));
-    let d = select(epsilon, direction, abs(direction) > vec3<f32>(0.000001));
-    let inv = 1.0 / d;
-    let step = vec3<i32>(sign(d));
-    var cell = vec3<i32>(floor(start));
-    var edge = (vec3<f32>(cell) + select(vec3<f32>(0.0), vec3<f32>(1.0), d > vec3<f32>(0.0)) - start) * inv;
-    let delta = abs(inv);
-    var travelled = 0.0;
-    var entry_normal = vec3<f32>(0.0);
-    for (var iteration = 0u; iteration < 128u; iteration++) {
-        if travelled > reach { break; }
-        let packed = voxel(cell);
-        // Неизвестное не считается открытым небом и не пропускает свет.
-        if packed == UNKNOWN { var unknown = empty_hit(); unknown.found = 2u; return unknown; }
-        // Флаги в самой клетке: в пустоте шаг — одно чтение памяти, материал — только у геометрии.
-        if (packed & GEOMETRY) != 0u {
-        let material_id = packed & 65535u;
-        var closest = reach + 1.0;
-        var hit_normal = vec3<f32>(0.0);
-        let full_cube = (packed & FULL_CUBE) != 0u;
-        if full_cube && iteration > 0u { closest = travelled; hit_normal = entry_normal; }
-        for (var part = 0u; part < select(materials[material_id].layers[6], 0u, full_cube); part++) {
-            let low = (vec3<f32>(cell) + materials[material_id].boxes[part * 2u].xyz - start) * inv;
-            let high = (vec3<f32>(cell) + materials[material_id].boxes[part * 2u + 1u].xyz - start) * inv;
-            let near = min(low, high);
-            let far = max(low, high);
-            let entry = max(max(near.x, near.y), near.z);
-            let exit = min(min(far.x, far.y), far.z);
-            if entry < 0.001 || entry > exit || entry >= closest { continue; }
-            var n = vec3<f32>(0.0, 0.0, -sign(d.z));
-            if near.x >= near.y && near.x >= near.z { n = vec3<f32>(-sign(d.x), 0.0, 0.0); }
-            else if near.y >= near.z { n = vec3<f32>(0.0, -sign(d.y), 0.0); }
-            let point = start + d * entry;
-            var uv = point.xy;
-            if abs(n.x) > 0.5 { uv = point.zy; }
-            if abs(n.y) > 0.5 { uv = point.xz; }
-            let texel = textureLoad(textures, vec2<i32>(floor(fract(uv * vec2<f32>(1.0, -1.0)) * 16.0)), i32(materials[material_id].layers[face_index(n)] & 65535u), 0);
-            if texel.a < 0.5 && (materials[material_id].layers[face_index(n)] & 131072u) == 0u { continue; }
-            closest = entry; hit_normal = n;
-        }
-        if closest <= reach {
-            let point = start + d * closest;
-            var uv = point.xy;
-            if abs(hit_normal.x) > 0.5 { uv = point.zy; }
-            if abs(hit_normal.y) > 0.5 { uv = point.xz; }
-            let layer = materials[material_id].layers[face_index(hit_normal)];
-            let texel = textureLoad(textures, vec2<i32>(floor(fract(uv * vec2<f32>(1.0, -1.0)) * 16.0)), i32(layer & 65535u), 0);
-            var color = texel.rgb;
-            if (layer & 65536u) != 0u {
-                let strength = select(1.0, texel.a, (layer & 131072u) != 0u);
-                color *= mix(vec3<f32>(1.0), vec3<f32>(0.48, 0.72, 0.32), strength);
-            }
-            let adjacent = voxel(cell + vec3<i32>(hit_normal));
-            let sky = select(f32((adjacent >> 16u) & 15u) / 15.0, 0.0, adjacent == UNKNOWN);
-            return Hit(color, f32(materials[material_id].layers[7] & 255u) / 15.0, point, sky, hit_normal, 1u);
-        }
-        } else if (packed & EMPTY_BRICK) != 0u {
-            // Пустой кирпич 4³ проходится одним шагом до его выхода.
-            let low = cell & vec3<i32>(-4);
-            let exits = (vec3<f32>(low) + select(vec3<f32>(0.0), vec3<f32>(4.0), d > vec3<f32>(0.0)) - start) * inv;
-            let t = min(min(exits.x, exits.y), exits.z);
-            var next = clamp(vec3<i32>(floor(start + d * t)), low, low + vec3<i32>(3));
-            if exits.x <= exits.y && exits.x <= exits.z { next.x = select(low.x - 1, low.x + 4, d.x > 0.0); entry_normal = vec3<f32>(-sign(d.x), 0.0, 0.0); }
-            else if exits.y <= exits.z { next.y = select(low.y - 1, low.y + 4, d.y > 0.0); entry_normal = vec3<f32>(0.0, -sign(d.y), 0.0); }
-            else { next.z = select(low.z - 1, low.z + 4, d.z > 0.0); entry_normal = vec3<f32>(0.0, 0.0, -sign(d.z)); }
-            cell = next;
-            travelled = t;
-            edge = (vec3<f32>(cell) + select(vec3<f32>(0.0), vec3<f32>(1.0), d > vec3<f32>(0.0)) - start) * inv;
-            continue;
-        }
-        if edge.x <= edge.y && edge.x <= edge.z { travelled = edge.x; edge.x += delta.x; cell.x += step.x; entry_normal = vec3<f32>(-sign(d.x),0.0,0.0); }
-        else if edge.y <= edge.z { travelled = edge.y; edge.y += delta.y; cell.y += step.y; entry_normal = vec3<f32>(0.0,-sign(d.y),0.0); }
-        else { travelled = edge.z; edge.z += delta.z; cell.z += step.z; entry_normal = vec3<f32>(0.0,0.0,-sign(d.z)); }
-    }
-    return empty_hit();
-}
-
-
 // Веса кубического B-сплайна для четырёх клеток вокруг дробной позиции.
 fn spline(f: f32) -> vec4<f32> {
     let g = 1.0 - f;

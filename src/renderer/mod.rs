@@ -105,7 +105,8 @@ const SHADER: &str = concat!(
     include_str!("../../shaders/block.wgsl"),
     include_str!("../../shaders/shadow.wgsl"),
     include_str!("../../shaders/surface.wgsl"),
-    include_str!("../../shaders/water.wgsl")
+    include_str!("../../shaders/water.wgsl"),
+    include_str!("../../shaders/voxel_trace.wgsl")
 );
 
 /// Цвет и дальность тумана под водой.
@@ -232,6 +233,9 @@ struct FrameUniform {
     materials: [f32; 4],
     /// x — GI рассчитано, y — дальность эффекта в блоках.
     gi: [f32; 4],
+    /// x — отражения воды (`RenderQuality::reflections`, 2 — только при готовой сетке),
+    /// yzw — угол объёма сетки блоков в блоках (`water.wgsl`).
+    reflections: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -493,6 +497,9 @@ pub struct RenderQuality {
     pub ssao: bool,
     /// Непрямое освещение: 0 — выкл, 1–3 — качество.
     pub gi: u32,
+    /// Отражения воды: 0 — только небо, 1 — экранные (SSR), 2 — экранные и мир по сетке
+    /// блоков вокруг камеры.
+    pub reflections: u32,
     /// Объёмные облака с тенями на земле или плоский слой `clouds`.
     pub volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
@@ -514,6 +521,7 @@ impl Default for RenderQuality {
         Self {
             ssao: true,
             gi: 0,
+            reflections: 1,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -786,6 +794,7 @@ impl Renderer {
             &device,
             &pipelines.scene_layout,
             &depth.view,
+            gi.world_buffers(),
             config.width,
             config.height,
         );
@@ -923,17 +932,12 @@ impl Renderer {
 
     /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
     pub fn set_quality(&mut self, quality: RenderQuality) {
-        if quality.gi != self.quality.gi {
-            self.gi.configure(
-                &self.device,
-                &self.depth.view,
-                &self.block_textures.view,
-                self.scene_size(),
-                quality.gi,
-            );
-            self.rebuild_frame_bind_groups();
-        }
+        let world_changed = (quality.reflections == 2) != (self.quality.reflections == 2);
+        let gi_changed = quality.gi != self.quality.gi || world_changed;
         self.quality = quality;
+        if gi_changed {
+            self.configure_gi();
+        }
         self.post.antialiasing = quality.antialiasing;
         self.set_auto_render_scale(quality.render_scale.is_none());
         if let Some(scale) = quality.render_scale {
@@ -988,6 +992,7 @@ impl Renderer {
             &self.device,
             &self.pipelines.scene_layout,
             &self.depth.view,
+            self.gi.world_buffers(),
             width,
             height,
         );
@@ -997,14 +1002,27 @@ impl Renderer {
             .resize(&self.device, &self.depth.view, width, height);
         self.cloud_volume
             .resize(&self.device, &self.depth.view, width, height);
+        self.configure_gi();
+    }
+
+    /// Пересоздаёт сетку и цели GI под качество и размер кадра; с ними — привязки кадра и
+    /// воды (сетка нужна и отражениям «Мир»).
+    fn configure_gi(&mut self) {
         self.gi.configure(
             &self.device,
             &self.depth.view,
             &self.block_textures.view,
-            (width, height),
+            self.scene_size(),
             self.quality.gi,
+            self.quality.reflections == 2,
         );
         self.rebuild_frame_bind_groups();
+        self.scene.rebind(
+            &self.device,
+            &self.pipelines.scene_layout,
+            &self.depth.view,
+            self.gi.world_buffers(),
+        );
     }
 
     /// Пустой кадр интерфейса под текущий размер окна.
@@ -1246,14 +1264,7 @@ impl Renderer {
 
     /// Забывает меши, локальный свет, дальний рельеф, спрайты и карту текущего мира.
     pub fn clear_world(&mut self) {
-        self.gi.configure(
-            &self.device,
-            &self.depth.view,
-            &self.block_textures.view,
-            self.scene_size(),
-            self.quality.gi,
-        );
-        self.rebuild_frame_bind_groups();
+        self.configure_gi();
         for chunk in std::mem::take(&mut self.chunk_meshes) {
             self.release(chunk);
         }

@@ -1,5 +1,6 @@
 //! Локальное непрямое освещение: кэш света по клеткам мира, лучи по блокам, многократный
-//! отскок через кэш, накопление во времени.
+//! отскок через кэш, накопление во времени. Та же сетка блоков нужна отражениям воды
+//! «Мир» (`water.wgsl`): тогда она загружается и при выключенном GI, без его проходов.
 use std::sync::Arc;
 
 use glam::{IVec3, Mat4, Vec3};
@@ -13,7 +14,10 @@ use crate::world::{
     shape,
 };
 
-pub(super) const SHADER: &str = include_str!("../../shaders/gi.wgsl");
+pub(super) const SHADER: &str = concat!(
+    include_str!("../../shaders/gi.wgsl"),
+    include_str!("../../shaders/voxel_trace.wgsl")
+);
 const SIDE: i32 = 64;
 const CHUNKS: i32 = SIDE / 16;
 const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
@@ -30,6 +34,8 @@ const BOOST_FRAMES: u32 = 8;
 const GEOMETRY: u32 = 1 << 20;
 const FULL_CUBE: u32 = 1 << 21;
 const EMPTY_BRICK: u32 = 1 << 22;
+/// Свет блоков клетки — биты 24–27.
+const BLOCK_LIGHT_SHIFT: u32 = 24;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -142,6 +148,9 @@ pub(super) struct Gi {
     size: (u32, u32),
     quality: u32,
     frame: u32,
+    /// Пустые буферы для привязок воды, пока сетки нет.
+    empty_voxels: wgpu::Buffer,
+    empty_cache: wgpu::Buffer,
 }
 
 impl Gi {
@@ -248,10 +257,22 @@ impl Gi {
             size: (1, 1),
             quality: 0,
             frame: 0,
+            empty_voxels: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("gi-empty-voxels"),
+                contents: bytemuck::cast_slice(&[UNKNOWN; 4]),
+                usage: wgpu::BufferUsages::STORAGE,
+            }),
+            empty_cache: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("gi-empty-cache"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
         }
     }
 
     /// Пересоздание только при смене качества/размера; выключение освобождает сетку мира.
+    /// `world` — сетка нужна отражениям воды и при `quality` = 0.
     pub fn configure(
         &mut self,
         device: &wgpu::Device,
@@ -259,6 +280,7 @@ impl Gi {
         textures: &wgpu::TextureView,
         size: (u32, u32),
         quality: u32,
+        world: bool,
     ) {
         self.quality = quality.min(3);
         // Кэш гладкий в пределах клетки: четверти размера кадра хватает на любом качестве.
@@ -272,7 +294,7 @@ impl Gi {
             )
         };
         self.view = target(device, self.size);
-        if quality == 0 {
+        if quality == 0 && !world {
             self.active = None;
             return;
         }
@@ -384,15 +406,16 @@ impl Gi {
                     for z in 0..16 {
                         for x in 0..16 {
                             let local = IVec3::new(x, y, z);
-                            let sky = light
+                            let packed = light
                                 .as_ref()
-                                .map_or(0, |l| l.packed(x, chunk_pos.origin().y + y, z) & 15);
+                                .map_or(0, |l| l.packed(x, chunk_pos.origin().y + y, z));
                             let id = chunk
                                 .as_ref()
                                 .map_or(BlockId::AIR, |c| c.get_local(local))
                                 .0;
                             data[((y * 16 + z) * 16 + x) as usize] = u32::from(id)
-                                | ((sky as u32) << 16)
+                                | (u32::from(packed & 15) << 16)
+                                | (u32::from(packed >> 4) << BLOCK_LIGHT_SHIFT)
                                 | self.cell_flags.get(usize::from(id)).copied().unwrap_or(0);
                         }
                     }
@@ -479,7 +502,10 @@ impl Gi {
             Option<wgpu::ComputePassTimestampWrites<'_>>,
         ),
     ) {
-        let Some(active) = self.active.as_ref().filter(|a| a.origin.is_some()) else {
+        if !self.ready() {
+            return;
+        }
+        let Some(active) = &self.active else {
             return;
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -500,8 +526,23 @@ impl Gi {
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
     }
 
+    /// GI включено и сетка заполняется: идут его проходы, кадр читает результат.
     pub fn ready(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.origin.is_some())
+        self.quality > 0 && self.origin().is_some()
+    }
+
+    /// Угол объёма сетки в блоках, если она есть (для отражений воды).
+    pub fn origin(&self) -> Option<IVec3> {
+        self.active.as_ref().and_then(|a| a.origin).map(|o| o * 16)
+    }
+
+    /// Сетка клеток, формы блоков и кэш света — привязки воды (`water::scene_layout`);
+    /// без сетки — пустые буферы.
+    pub fn world_buffers(&self) -> [&wgpu::Buffer; 3] {
+        match &self.active {
+            Some(active) => [&active.voxels, &self.materials, &active.cache],
+            None => [&self.empty_voxels, &self.materials, &self.empty_cache],
+        }
     }
 }
 

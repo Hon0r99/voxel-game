@@ -29,6 +29,8 @@ pub struct Settings {
     pub ssao: bool,
     /// Непрямое освещение: 0 — выкл, 1–3 — качество.
     pub gi: i32,
+    /// Отражения воды: 0 — небо, 1 — экранные, 2 — экранные и мир вокруг камеры.
+    pub water_reflections: i32,
     /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
     /// 3 — высокие (до километра, `SHADOW_CASCADES`).
     pub shadows: i32,
@@ -69,6 +71,7 @@ impl Default for Settings {
             lod_blend: 2,
             ssao: true,
             gi: 0,
+            water_reflections: 1,
             shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
@@ -97,6 +100,7 @@ pub enum SettingChange {
     LodBlend(i32),
     ToggleSsao,
     Gi(i32),
+    WaterReflections(i32),
     Shadows(i32),
     Effects(i32),
     ToggleClouds,
@@ -213,6 +217,7 @@ impl Settings {
             SettingChange::LodDetail(delta) => self.lod_detail += delta,
             SettingChange::LodBlend(delta) => self.lod_blend += delta,
             SettingChange::Gi(delta) => self.gi += delta,
+            SettingChange::WaterReflections(delta) => self.water_reflections += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
@@ -260,6 +265,7 @@ impl Settings {
         self.render_scale = self.render_scale.clamp(min, max);
         self.effects = self.effects.clamp(0, 2);
         self.gi = self.gi.clamp(0, 3);
+        self.water_reflections = self.water_reflections.clamp(0, 2);
         self.shadows = self
             .shadows
             .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
@@ -283,6 +289,7 @@ impl Settings {
         RenderQuality {
             ssao: self.ssao,
             gi: self.gi as u32,
+            reflections: self.water_reflections as u32,
             volumetric_clouds: self.volumetric_clouds,
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
@@ -311,6 +318,16 @@ mod tests {
     }
 
     #[test]
+    fn water_reflections_default_to_screen_and_persist() {
+        assert_eq!(Settings::parse("gi=1").render_quality().reflections, 1);
+        let mut settings = Settings::parse("water_reflections=7");
+        assert_eq!(settings.water_reflections, 2);
+        assert_eq!(Settings::parse(&settings.serialize()).water_reflections, 2);
+        settings.change(SettingChange::WaterReflections(-5));
+        assert_eq!(settings.render_quality().reflections, 0);
+    }
+
+    #[test]
     fn round_trips_and_clamps() {
         let settings = Settings {
             view_distance: 20,
@@ -322,6 +339,7 @@ mod tests {
             lod_blend: 0,
             ssao: false,
             gi: 0,
+            water_reflections: 1,
             shadows: 3,
             volumetric_clouds: false,
             color_grading: false,

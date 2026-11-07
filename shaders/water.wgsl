@@ -9,6 +9,26 @@ var scene_color: texture_2d<f32>;
 @group(3) @binding(1)
 var scene_depth: texture_depth_2d;
 
+// Отражения «Мир»: сетка блоков вокруг камеры, формы блоков и кэш света GI
+// (renderer/gi.rs). Луч по сетке — voxel_trace.wgsl, дописан после этого файла.
+@group(3) @binding(3)
+var<storage, read> voxel_cells: array<u32>;
+
+@group(3) @binding(4)
+var<storage, read> voxel_materials: array<Material>;
+
+// Свет клетки с шести сторон (rg, b и число накоплений — по два f16), как в gi.wgsl.
+@group(3) @binding(5)
+var<storage, read> voxel_light: array<vec2<u32>>;
+
+fn voxel_origin() -> vec3<i32> {
+    return vec3<i32>(frame.reflections.yzw);
+}
+
+fn voxel_texel(coord: vec2<i32>, layer: i32) -> vec4<f32> {
+    return textureLoad(block_textures, coord, layer, 0);
+}
+
 // Поглощение света водой на блок толщины: красный гаснет первым — глубина синеет.
 const WATER_ABSORPTION: vec3<f32> = vec3<f32>(0.42, 0.13, 0.08);
 // Шаги луча отражения: первый шаг и рост каждого следующего, дальность луча. У далёкой
@@ -19,6 +39,10 @@ const SSR_FIRST_STEP: f32 = 0.35;
 const SSR_GROWTH: f32 = 1.12;
 const SSR_REACH: f32 = 270.0;
 const SSR_NEAR: f32 = 24.0;
+// Дальность луча отражения по сетке блоков; попадание дальше `WORLD_FADE` (по наибольшей
+// оси от камеры) растворяется в небе — у края сетки отражение не обрывается.
+const WORLD_REACH: f32 = 48.0;
+const WORLD_FADE: vec2<f32> = vec2<f32>(20.0, 24.0);
 // Ниже этой глубины у берега — пена.
 const FOAM_DEPTH: f32 = 1.3;
 
@@ -129,6 +153,57 @@ fn trace_reflection(origin: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// Отражение того, чего нет в кадре: луч по сетке блоков, точка освещается как в `shade`
+// (небо по уровню клетки, солнце с тенью и тенью облаков, свет блоков, кэш GI), без AO и
+// рельефа. a — уверенность (0 — промах, край сетки).
+fn trace_world(origin: vec3<f32>, direction: vec3<f32>, footprint: f32) -> vec4<f32> {
+    let hit = trace(origin + direction * 0.02, direction, WORLD_REACH);
+    if hit.found != 1u {
+        return vec4<f32>(0.0);
+    }
+    let away = abs(hit.point - frame.camera_position.xyz);
+    let confidence = 1.0 - smoothstep(WORLD_FADE.x, WORLD_FADE.y, max(max(away.x, away.y), away.z));
+    if confidence <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let normal = hit.normal;
+    let face = face_index(normal);
+    let sky_level = hit.sky * 15.0;
+    let block_level = hit.block * 15.0;
+    let openness = pow(LIGHT_FALLOFF, 15.0 - sky_level);
+    let block_light = pow(LIGHT_FALLOFF, 15.0 - block_level) * min(block_level, 1.0);
+    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[face] * ambient_tint(normal, false);
+    let facing = max(dot(normal, frame.light_direction.xyz), 0.0);
+    var sunlit = smoothstep(0.55, 1.0, openness);
+    if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {
+        sunlit *= shadow(hit.point, normal);
+    }
+    sunlit *= cloud_shadow(hit.point);
+    let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
+    var indirect = vec3<f32>(0.0);
+    if frame.gi.x > 0.5 {
+        let index = cell_index(vec3<i32>(floor(hit.point + normal * 0.5)));
+        if index >= 0 {
+            let packed = voxel_light[u32(index) * 6u + face];
+            indirect = vec3<f32>(unpack2x16float(packed.x), unpack2x16float(packed.y).x);
+        }
+    }
+    var light = max(max(ambient + direct + indirect, block_light * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    // Мип по размеру пикселя отражения: вдали текстура не рябит.
+    let length_along = distance(origin, hit.point);
+    let texel_size = footprint * (1.0 + length_along / max(distance(frame.camera_position.xyz, origin), 1.0));
+    let level = clamp(log2(max(texel_size * TEXTURE_SIZE, 1.0)), 0.0, 4.0);
+    let uv = (floor(fract(hit.uv * vec2<f32>(1.0, -1.0)) * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
+    let texel = textureSampleLevel(block_textures, block_sampler, uv, hit.layer, level);
+    let albedo = texel.rgb * biome_tint(hit.layer, hit.point, texel.a);
+    var rgb = albedo * light;
+    if is_emissive(hit.layer) {
+        light = max(light, vec3<f32>(1.0));
+        rgb = albedo * light * emission(texel.rgb, 1.0);
+    }
+    return vec4<f32>(rgb, confidence);
+}
+
 // Каустика — световая сетка от волн на дне: яркие тонкие линии там, где две бегущие
 // искривлённые волны гасят друг друга. 0..1.
 fn caustics(position: vec2<f32>, time: f32) -> f32 {
@@ -183,8 +258,19 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     // Под скользящим углом волна может развернуть луч под воду — там отражать нечего.
     reflected = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
     let sky = frame.fog_color.rgb * 1.15;
-    let traced = trace_reflection(position, reflected);
-    let reflection = mix(sky, traced.rgb, traced.a);
+    // Режим отражений (`RenderQuality::reflections`): 0 — небо, 1 — кадр, 2 — кадр, а где
+    // луч кадра промахнулся (за краем экрана, за камерой, за предметом) — сетка блоков.
+    let mode = frame.reflections.x;
+    var reflection = sky;
+    if mode > 0.5 {
+        let traced = trace_reflection(position, reflected);
+        var fallback = sky;
+        if mode > 1.5 && traced.a < 0.999 {
+            let world = trace_world(position, reflected, footprint);
+            fallback = mix(sky, world.rgb, world.a);
+        }
+        reflection = mix(fallback, traced.rgb, traced.a);
+    }
     let cosine = clamp(dot(to_eye, calm), 0.0, 1.0);
     // Отражение чуть сильнее физического (0.02): так берег в воде виден и сверху.
     let fresnel = 0.1 + 0.9 * pow(1.0 - cosine, 4.0);
