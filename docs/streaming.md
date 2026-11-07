@@ -22,7 +22,8 @@
 | `Generate(column)` | `ColumnPos` | `generator.generate_column(cx, cz)` | `Generated { column, chunks }` |
 | `Light { column, revision, region }` | `Box<LightRegion>` (ссылки `Arc<Chunk>` 3×3 столбцов) | `lighting::compute_column_light` | `Lit { column, revision, light }` |
 | `Mesh { pos, revision, neighborhood, decor }` | `Box<NeighborhoodSnapshot>` (27 `Arc<Chunk>` + свет) | `snapshot.build()` → `build_chunk_mesh` (с масками `decor` — пластины растений); при `decor` — `build_decor`; `ChunkVisibility::of(center)` | `Meshed { pos, revision, mesh, decor }` |
-| `Lod(tile)` | `LodTile` | `lod::build_tile` | `Lod { tile, mesh }` |
+| `Lod { tile, revision, edits }` | `LodTile`, сжатые правки на площади плитки | `lod::build_tile` | `Lod { tile, revision, mesh }` |
+| `LodEdit { column, revision, chunks }` | все чанки столбца с правками (`Arc<Chunk>`) | `EditedColumn::from_chunks` | `LodEdit { column, revision, edit }` |
 | `FoliageTint(origin)` | угол карты (x, z) | `generator.climate_tint_maps(origin, 256, 4, 2.0)` (три слоя) | `FoliageTint { origin, pixels }` |
 
 `WorldTasks = TaskPool<WorldJob, WorldJobResult>`. `spawn_world_tasks(generator)` — потоки
@@ -89,11 +90,14 @@ finish_load:
   все центры ушли дальше предела выгрузки → выбросить (Remote: forgotten ← column)
   сгенерированные чанки, которых нет в сохранении → world.insert_chunk
   сохранённые → world.insert_modified_chunk  (чтобы попасть в следующую запись файла)
+  Remote и сохранённые есть → edited ← все чанки столбца (world.chunk_arc), для LOD
   loaded.insert; mark_neighborhood_dirty (3×3 столбца)
 ```
 
 Повреждённый файл — предупреждение и чистая генерация. Выгрузка столбца у `Remote` кладёт
-его в `forgotten`.
+его в `forgotten`, а изменённый (`World::remove_chunk` → признак правки) со всеми чанками — в
+`edited`. `take_edited()` отдаёт их `LodStreamer::compress` ([lod.md](lod.md#lodstreamer));
+у `Disk` (сервер) очереди нет.
 
 ### Чтение для клиентов сервера
 

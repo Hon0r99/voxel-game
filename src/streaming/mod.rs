@@ -53,6 +53,9 @@ type ColumnSave = (ColumnPos, Vec<(ChunkPos, Chunk)>);
 /// Столбец и его изменённые чанки.
 pub type ColumnChunks = (ColumnPos, Vec<(ChunkPos, Chunk)>);
 
+/// Все чанки столбца с правками игроков — для сжатия в дальний рельеф (`LodStreamer::compress`).
+pub type EditedColumnChunks = (ColumnPos, Vec<(ChunkPos, Arc<Chunk>)>);
+
 enum IoJob {
     Load(ColumnPos),
     /// Изменения столбца для клиента сервера (сам столбец в мир не встраивается).
@@ -94,6 +97,8 @@ enum Source {
     Remote {
         requests: Vec<ColumnPos>,
         forgotten: Vec<ColumnPos>,
+        /// Столбцы с правками, загруженные или выгруженные, — для дальнего рельефа.
+        edited: Vec<EditedColumnChunks>,
     },
 }
 
@@ -151,6 +156,7 @@ impl ChunkStreamer {
             Source::Remote {
                 requests: Vec::new(),
                 forgotten: Vec::new(),
+                edited: Vec::new(),
             },
         )
     }
@@ -235,7 +241,7 @@ impl ChunkStreamer {
                 WorldJob::Light { column, .. } => loaded.contains(column),
                 WorldJob::Mesh { pos, .. } => loaded.contains(&column_of(*pos)),
                 // Ненужные плитки отбрасывает `LodStreamer` при приёме.
-                WorldJob::Lod(_) | WorldJob::FoliageTint(_) => true,
+                WorldJob::Lod { .. } | WorldJob::LodEdit { .. } | WorldJob::FoliageTint(_) => true,
             };
             keep.then(|| nearest_priority(job, centers))
         });
@@ -301,6 +307,15 @@ impl ChunkStreamer {
     pub fn take_forgotten(&mut self) -> Vec<ColumnPos> {
         match &mut self.source {
             Source::Remote { forgotten, .. } => std::mem::take(forgotten),
+            Source::Disk { .. } => Vec::new(),
+        }
+    }
+
+    /// Столбцы с правками игроков, пришедшие с сервера или выгруженные после изменений, со
+    /// всеми чанками — дальний рельеф сжимает их и рисует правки вдали. Только у клиента.
+    pub fn take_edited(&mut self) -> Vec<EditedColumnChunks> {
+        match &mut self.source {
+            Source::Remote { edited, .. } => std::mem::take(edited),
             Source::Disk { .. } => Vec::new(),
         }
     }
@@ -453,11 +468,21 @@ impl ChunkStreamer {
 
         // Изменения игрока важнее процедурной основы.
         generated.retain(|(pos, _)| stored.iter().all(|(saved, _)| saved != pos));
+        let edited = !stored.is_empty();
         for (pos, chunk) in generated {
             world.insert_chunk(pos, chunk);
         }
         for (pos, chunk) in stored {
             world.insert_modified_chunk(pos, chunk);
+        }
+        if let (true, Source::Remote { edited: queue, .. }) = (edited, &mut self.source) {
+            let chunks = (MIN_CHUNK_Y..MAX_CHUNK_Y)
+                .filter_map(|cy| {
+                    let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
+                    world.chunk_arc(pos).map(|chunk| (pos, chunk))
+                })
+                .collect();
+            queue.push((column, chunks));
         }
 
         self.loaded.insert(column);
@@ -503,14 +528,27 @@ impl ChunkStreamer {
         self.save_columns(saves);
     }
 
-    /// Убирает столбец из мира; возвращает его изменённые чанки для записи.
+    /// Убирает столбец из мира; возвращает его изменённые чанки для записи. У клиента
+    /// изменённый столбец со всеми чанками уходит в `take_edited`.
     fn unload_column(&mut self, world: &mut World, column: ColumnPos) -> Option<ColumnSave> {
         let mut modified = Vec::new();
+        let mut all = Vec::new();
+        let mut changed_any = false;
+        let remote = matches!(self.source, Source::Remote { .. });
         for cy in MIN_CHUNK_Y..MAX_CHUNK_Y {
             let pos = ChunkPos(IVec3::new(column.x, cy, column.y));
-            if let Some((chunk, true)) = world.remove_chunk(pos) {
+            let Some((chunk, changed)) = world.remove_chunk(pos) else {
+                continue;
+            };
+            if remote {
+                changed_any |= changed;
+                all.push((pos, Arc::new(chunk)));
+            } else if changed {
                 modified.push((pos, chunk));
             }
+        }
+        if let (true, Source::Remote { edited, .. }) = (changed_any, &mut self.source) {
+            edited.push((column, all));
         }
         self.loaded.remove(&column);
         self.forget(column);
@@ -678,7 +716,9 @@ mod tests {
                     WorldJobResult::Generated { .. } => 0,
                     WorldJobResult::Lit { .. } => 1,
                     WorldJobResult::Meshed { .. } => 2,
-                    WorldJobResult::Lod { .. } | WorldJobResult::FoliageTint { .. } => continue,
+                    WorldJobResult::Lod { .. }
+                    | WorldJobResult::LodEdit { .. }
+                    | WorldJobResult::FoliageTint { .. } => continue,
                 };
                 if moved_at.is_none() {
                     last[kind] = started.elapsed();
@@ -706,7 +746,9 @@ mod tests {
                             meshes += 1;
                         }
                     }
-                    WorldJobResult::Lod { .. } | WorldJobResult::FoliageTint { .. } => {}
+                    WorldJobResult::Lod { .. }
+                    | WorldJobResult::LodEdit { .. }
+                    | WorldJobResult::FoliageTint { .. } => {}
                 }
             }
             mark(1, &mut lap);
@@ -946,6 +988,15 @@ mod tests {
         }
         assert_eq!(streamer.loaded_columns(), 5);
         assert_eq!(world.block(pos), BlockId::GLASS);
+        // Столбец с правками с сервера — в дальний рельеф, со всеми чанками мира (пустых из
+        // воздуха мир не хранит: при сжатии нет чанка — воздух).
+        let edited = streamer.take_edited();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0].0, IVec2::ZERO);
+        assert!(edited[0].1.len() > 1);
+        assert!(edited[0].1.iter().any(|(at, _)| *at == chunk_pos));
+        // Правка в столбце без правок с сервера.
+        world.set_block(IVec3::new(20, 150, 3), BlockId::GLASS);
 
         // Ушли далеко: выгруженные столбцы больше не нужны серверу.
         streamer.update(&mut world, &tasks, Vec3::new(800.0, 64.0, 8.0));
@@ -953,6 +1004,11 @@ mod tests {
         forgotten.sort_by_key(|column| (column.x, column.y));
         assert_eq!(forgotten.len(), 5);
         assert!(streamer.take_requests().is_empty());
+        // Выгруженные столбцы с правками — снова на сжатие, остальные — нет.
+        let mut unloaded: Vec<ColumnPos> =
+            streamer.take_edited().into_iter().map(|(column, _)| column).collect();
+        unloaded.sort_by_key(|column| (column.x, column.y));
+        assert_eq!(unloaded, [IVec2::ZERO, IVec2::new(1, 0)]);
     }
 
     #[test]

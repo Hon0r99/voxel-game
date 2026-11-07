@@ -984,6 +984,7 @@ impl Server {
                 }
                 WorldJobResult::Meshed { .. }
                 | WorldJobResult::Lod { .. }
+                | WorldJobResult::LodEdit { .. }
                 | WorldJobResult::FoliageTint { .. } => {}
             }
         }

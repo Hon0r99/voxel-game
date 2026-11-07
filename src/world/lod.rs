@@ -14,17 +14,11 @@
 //! Деревья — настоящие (те же клетки и породы, что вблизи), упрощённые до коробок ствола и
 //! кроны по габаритам чертежа; на грубых уровнях их нет — они мельче клетки.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "сжатие правок подключит стриминг (этап Д2 плана lod-from-chunks)")
-)]
 mod edits;
 
 #[cfg(test)]
 pub use edits::set_block_in;
-pub use edits::LodEdits;
-#[cfg(test)]
-pub use edits::EditedColumn;
+pub use edits::{EditedColumn, LodEdits};
 
 use glam::{IVec2, IVec3, Vec3Swizzles, Vec3};
 

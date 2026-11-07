@@ -1165,6 +1165,10 @@ impl State {
                 self.renderer.remove_lod_tile(tile);
             }
         }
+        // Столбцы с правками игроков — в дальний рельеф.
+        for column in self.streaming.streamer.take_edited() {
+            self.streaming.lod.compress(column, &self.streaming.tasks);
+        }
         if let Some(center) = self.streaming.streamer.center() {
             let middle = (center.as_vec2() + 0.5) * CHUNK_SIZE as f32;
             let (edge, blend) = lod_blend(&self.settings);
@@ -1378,10 +1382,23 @@ impl State {
                         self.renderer.upload_chunk_mesh(pos, &mesh, decor);
                     }
                 }
-                WorldJobResult::Lod { tile, mesh } => {
-                    if self.streaming.lod.accept(tile) {
+                WorldJobResult::Lod {
+                    tile,
+                    revision,
+                    mesh,
+                } => {
+                    if self.streaming.lod.accept(tile, revision) {
                         self.renderer.upload_lod_tile(tile, &mesh);
                     }
+                }
+                WorldJobResult::LodEdit {
+                    column,
+                    revision,
+                    edit,
+                } => {
+                    self.streaming
+                        .lod
+                        .accept_edit(column, revision, *edit, &self.streaming.tasks);
                 }
                 WorldJobResult::FoliageTint { origin, pixels } => {
                     if self.streaming.foliage_tint == Some(origin) {

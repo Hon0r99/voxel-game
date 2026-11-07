@@ -562,7 +562,11 @@ fn preview_edits(
                     }
                 }
             }
-            let edit = lod::EditedColumn::from_chunks(generator, column, &chunks);
+            let edit = lod::EditedColumn::from_chunks(
+                generator,
+                column,
+                chunks.iter().map(|(pos, chunk)| (*pos, chunk)),
+            );
             edits.insert(column, std::sync::Arc::new(edit));
         }
     }

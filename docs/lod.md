@@ -72,9 +72,12 @@ State::apply_lod (открытие мира, смена дальности ил�
   туман и z_far от горизонта (или от края чанков без LOD)
 State::update_world (каждый кадр)
   lod.update(streamer.center(), tasks) → Vec<LodTile> → Renderer::remove_lod_tile
+  streamer.take_edited() → lod.compress(столбец со всеми чанками, tasks)
   renderer.set_lod_clip(центр столбца, edge (или ∞ без LOD), blend)
-рабочий поток: WorldJob::Lod(tile) → lod::build_tile(&generator, tile) → WorldJobResult::Lod
-App::apply_task_results: lod.accept(tile) → Renderer::upload_lod_tile
+рабочие потоки: WorldJob::Lod { tile, revision, edits } → lod::build_tile → WorldJobResult::Lod
+                WorldJob::LodEdit { column, revision, chunks } → EditedColumn::from_chunks
+App::apply_task_results: lod.accept(tile, revision) → Renderer::upload_lod_tile
+                         lod.accept_edit(column, revision, edit, tasks) → плитки на его площади заново
 Renderer::render:
   LodRenderer::prepare(LodFrame) → аргументы multi-draw
   shadow-pass каскадов ≥ 2 → LodRenderer::draw_shadow
@@ -115,8 +118,10 @@ pub struct LodTile { pub level: u8, pub pos: IVec2 }   // pos — в сетке 
 
 ## `LodStreamer`
 
-Состояние: `inner`, `rings`, `center`, `needed`, `requested` (заказано, не пришло),
-`loaded` (на GPU и нужно), **`retiring`** (на GPU, но уже не нужно).
+Состояние: `inner`, `rings`, `center`, `needed`, `requested` (заказано, не пришло; с ревизией
+последнего заказа), `loaded` (на GPU и нужно), **`retiring`** (на GPU, но уже не нужно);
+правки — `edits` (`LodEdits`), `compressing` (столбцы на сжатии с ревизией), общий счётчик
+`revision`.
 
 - `configure(reach, rings)` — при изменении сбрасывает `center`.
 - `update(center, tasks)`: при смене центра — `retarget`: новый `needed`; плитки из
@@ -127,7 +132,17 @@ pub struct LodTile { pub level: u8, pub pos: IVec2 }   // pos — в сетке 
   Затем возвращает те `retiring`, чьё место уже **закрыто** (`replaced`): загружен нужный
   предок на их площади или все нужные потомки (`covered`), либо дальний рельеф выключен.
   Так при движении вдали не мелькают дыры.
-- `accept(tile)` — только если плитка была заказана и всё ещё нужна.
+- `submit(tile)` — заказ плитки с новой ревизией и правками на её площади с рамкой в клетку
+  (`edits_for`: перебор столбцов площади или всех правок — что короче).
+- `accept(tile, revision)` — только последний заказ плитки, которая всё ещё нужна: плитка,
+  заказанная заново из-за правки, не заменяется построенной по старым данным.
+- **Правки игроков** (только у клиента сервера): `ChunkStreamer::take_edited` отдаёт столбцы
+  с правками со всеми чанками — пришедшие с сервера с изменениями (`finish_load`) и
+  выгруженные изменённые (`unload_column`). `compress` → `WorldJob::LodEdit` → рабочий поток
+  `EditedColumn::from_chunks` → `accept_edit` (только последний заказ столбца): правка в
+  `edits`, нужные загруженные или заказанные плитки, которые видят столбец (на каждом уровне —
+  площадь столбца с рамкой в клетку), заказываются заново; старые остаются на GPU до новых.
+  Правки копятся, пока открыт мир (без вытеснения).
 - `loaded_tiles()` = `loaded + retiring` (строка F3).
 - Отмены задач нет: при смене центра `ChunkStreamer::update` пересчитывает приоритеты
   ожидающих (`reprioritize`), включая `WorldJob::Lod`; ненужные потом отбросит `accept`.
@@ -136,8 +151,8 @@ pub struct LodTile { pub level: u8, pub pos: IVec2 }   // pos — в сетке 
 
 Вход — `TerrainGenerator` (чистые функции) и `LodEdits` — сжатые изменённые столбцы на площади
 плитки с рамкой ([ниже](#правки-игрока-вдали-editedcolumn)). Функция чистая; без правок
-плитка та же, что из одного генератора. Пока `WorldJob::Lod` передаёт пустые правки —
-заполнять их будет стриминг (план [lod-from-chunks.md](plans/lod-from-chunks.md)).
+плитка та же, что из одного генератора. Правки собирает `LodStreamer`
+([выше](#lodstreamer)), снимок нужных — в задаче `WorldJob::Lod`.
 
 1. **Выборка клеток.** Сетка `(CELLS + 2)²` с рамкой (соседи по краю): `cell_at` — в
    изменённом столбце клетка правки (`EditedColumn::cell`), иначе `surface_sample` в
@@ -308,9 +323,11 @@ UV в вершине нет: шейдер берёт текстуру по ми�
 
 ## Ограничения
 
-- Пещеры, руды, навесы (3D-плотность) и декор генератора вдали не видны. Правки игрока видны,
-  только если их сжатие есть в `LodEdits` — пока его заполняют лишь тесты и превью (этап Д2
-  [плана](plans/lod-from-chunks.md)).
+- Пещеры, руды, навесы (3D-плотность) и декор генератора вдали не видны.
+- Правки игроков вдали — только в столбцах, которые клиент загружал в этой сессии; чужие
+  постройки, которых он не видел, и сохранения прошлых сессий — после этапов Д3–Д4
+  ([плана](plans/lod-from-chunks.md)). Правка в загруженном столбце попадает в плитки под
+  чанками (тени, полоса перехода) только после его выгрузки.
 - Стенка рисуется только к более низкому соседу (односторонняя, задняя сторона отсекается).
 - Плитки уровня 0 нужны от `inner`, иначе в полосе перехода дыра; `inner` считается в
   `apply_lod` — при изменении формулы края проверить оба места (`chunk_edge`, `inner`).

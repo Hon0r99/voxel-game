@@ -9,7 +9,7 @@ use crate::{
         chunk::{Chunk, ChunkPos},
         generation::{TINT_MAP_SIZE, TINT_SCALE, TINT_TEXEL, TerrainGenerator},
         lighting::{self, ColumnLight, LightRegion},
-        lod::{self, LodMesh, LodTile},
+        lod::{self, EditedColumn, LodEdits, LodMesh, LodTile},
         meshing::{self, ChunkMesh, NeighborhoodSnapshot},
         pixel_plate::PixelMasks,
         visibility::ChunkVisibility,
@@ -31,8 +31,18 @@ pub enum WorldJob {
         /// Чанк рядом с игроком: травяной декор и пиксельные растения по маскам текстур.
         decor: Option<Arc<PixelMasks>>,
     },
-    /// Плитка дальнего рельефа.
-    Lod(LodTile),
+    /// Плитка дальнего рельефа; `edits` — сжатые правки на её площади с рамкой.
+    Lod {
+        tile: LodTile,
+        revision: u64,
+        edits: LodEdits,
+    },
+    /// Сжать столбец с правками игроков для дальнего рельефа.
+    LodEdit {
+        column: ColumnPos,
+        revision: u64,
+        chunks: Vec<(ChunkPos, Arc<Chunk>)>,
+    },
     /// Карта оттенков травы и листвы с углом в этой точке (блоки x, z).
     FoliageTint(IVec2),
 }
@@ -56,7 +66,13 @@ pub enum WorldJobResult {
     },
     Lod {
         tile: LodTile,
+        revision: u64,
         mesh: LodMesh,
+    },
+    LodEdit {
+        column: ColumnPos,
+        revision: u64,
+        edit: Box<EditedColumn>,
     },
     FoliageTint {
         origin: IVec2,
@@ -118,9 +134,27 @@ pub fn spawn_world_tasks_with(
                 decor: decor.is_some(),
             }
         }
-        WorldJob::Lod(tile) => WorldJobResult::Lod {
+        WorldJob::Lod {
             tile,
-            mesh: lod::build_tile(&generator, tile, &lod::LodEdits::new()),
+            revision,
+            edits,
+        } => WorldJobResult::Lod {
+            tile,
+            revision,
+            mesh: lod::build_tile(&generator, tile, &edits),
+        },
+        WorldJob::LodEdit {
+            column,
+            revision,
+            chunks,
+        } => WorldJobResult::LodEdit {
+            column,
+            revision,
+            edit: Box::new(EditedColumn::from_chunks(
+                &generator,
+                column,
+                chunks.iter().map(|(pos, chunk)| (*pos, &**chunk)),
+            )),
         },
         WorldJob::FoliageTint(origin) => WorldJobResult::FoliageTint {
             origin,
@@ -137,7 +171,8 @@ pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
         WorldJob::Light { column, .. } => (*column, 0),
         WorldJob::Mesh { pos, .. } => (column_of(*pos), 1),
         WorldJob::Generate(column) => (*column, 2),
-        WorldJob::Lod(tile) => (tile.center_column(), 2),
+        WorldJob::Lod { tile, .. } => (tile.center_column(), 2),
+        WorldJob::LodEdit { column, .. } => (*column, 2),
         // Оттенки нужны сразу: без них трава нейтральная.
         WorldJob::FoliageTint(_) => (center, 0),
     };

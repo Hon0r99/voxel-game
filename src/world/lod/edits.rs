@@ -80,10 +80,10 @@ fn lod_solid(block: BlockId) -> bool {
 impl EditedColumn {
     /// Сжимает столбец `column` из всех его чанков (изменённых и сгенерированных; чанка нет —
     /// воздух). Генератор нужен только для высоты поверхности: по ней выбирается земля.
-    pub fn from_chunks(
+    pub fn from_chunks<'a>(
         generator: &TerrainGenerator,
         column: IVec2,
-        chunks: &[(ChunkPos, Chunk)],
+        chunks: impl IntoIterator<Item = (ChunkPos, &'a Chunk)>,
     ) -> Self {
         let mut by_y: Vec<Option<&Chunk>> = vec![None; (MAX_CHUNK_Y - MIN_CHUNK_Y) as usize];
         for (pos, chunk) in chunks {
@@ -380,7 +380,7 @@ mod tests {
     ) -> EditedColumn {
         let mut chunks = generator.generate_column(column.x, column.y);
         edit(&mut chunks, column * CHUNK_SIZE as i32);
-        EditedColumn::from_chunks(generator, column, &chunks)
+        EditedColumn::from_chunks(generator, column, chunks.iter().map(|(pos, chunk)| (*pos, chunk)))
     }
 
     /// Ровный участок: столбец, где высота поверхности по всей площади одинакова.
@@ -568,7 +568,7 @@ mod bench {
             let started = std::time::Instant::now();
             let chunks = generator.generate_column(column.x, column.y);
             let generated = std::time::Instant::now();
-            let edit = EditedColumn::from_chunks(&generator, column, &chunks);
+            let edit = EditedColumn::from_chunks(&generator, column, chunks.iter().map(|(pos, chunk)| (*pos, chunk)));
             generating += generated - started;
             reducing += generated.elapsed();
             edits.insert(column, Arc::new(edit));

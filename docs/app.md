@@ -142,6 +142,7 @@ streamer.update(world, tasks, camera.position)     // I/O-результаты, 
 request_decor()                                    // радиус декора и пластин растений при смене столбца
 request_foliage_tint()                             // карта оттенков при отходе на 1/4 стороны
 lod.update(streamer.center(), tasks) → remove_lod_tile(...)   // только плитки, чьё место уже закрыто
+streamer.take_edited() → lod.compress(...)                     // столбцы с правками — в дальний рельеф
 renderer.set_lod_clip(центр, edge (или ∞ без LOD), blend)     // lod_blend(settings)
 apply_task_results()                               // до RESULTS_BUDGET = 3 мс
 send_column_requests()                             // RequestColumn / ForgetColumn серверу
@@ -156,7 +157,8 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | `Generated { column, chunks }` | `streamer.on_generated` |
 | `Lit { column, revision, light }` | `light_scheduler.accept` и столбец загружен → `world.set_column_light` |
 | `Meshed { pos, revision, mesh, decor }` | `mesh_scheduler.accept` → `renderer.upload_chunk_mesh` |
-| `Lod { tile, mesh }` | `lod.accept` → `renderer.upload_lod_tile` |
+| `Lod { tile, revision, mesh }` | `lod.accept(tile, revision)` → `renderer.upload_lod_tile` |
+| `LodEdit { column, revision, edit }` | `lod.accept_edit` → плитки на площади столбца заново |
 | `FoliageTint { origin, pixels }` | если это последний заказанный угол → `renderer.set_biome_tint` |
 
 Когда очередь столбцов, света и мешинга впервые пуста, в лог пишется «Начальная область

@@ -173,10 +173,6 @@ impl TerrainGenerator {
     }
 
     /// Высота верхнего твёрдого блока столбца (без учёта пещер).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "нужна сжатию правок LOD, его подключит этап Д2")
-    )]
     pub fn height(&self, x: i32, z: i32) -> i32 {
         if self.options.flat {
             return FLAT_HEIGHT;
