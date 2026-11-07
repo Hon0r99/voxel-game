@@ -20,7 +20,7 @@
 | `clouds.wgsl` | `renderer/clouds.rs` | `vs_main`/`fs_main` | 0: `Frame` (префикс); 1: `drift` — x: дробный сдвиг, y: облачность |
 | `cloud_volume.wgsl` | `renderer/cloud_volume.rs` | `vs_main`, `fs_march` | 0: `Clouds` + глубина + 3D-шум + сэмплер |
 | `cloud_composite.wgsl` | `renderer/cloud_volume.rs` | `vs_composite`/`fs_composite` | 0: картинка облаков + сэмплер |
-| `gi.wgsl` | `renderer/gi.rs` | `main`, `filter_light` (compute) | 0: параметры камеры/света, сетка блоков, формы и материалы, глубина, текстуры блоков, результат и сырое освещение |
+| `gi.wgsl` | `renderer/gi.rs` | `update` (кэш света по клеткам), `apply` (свет для пикселей) (compute) | 0: параметры камеры/света и кадра, сетка блоков, формы и материалы, глубина, текстуры блоков, результат, кэш света (storage, чтение и запись) |
 | `ssao.wgsl` | `renderer/ssao.rs` | `vs_main`, `fs_ao`, `fs_blur` | 0: `Ssao` + глубина + сырое затенение |
 | `hzb.wgsl` | `renderer/hzb.rs` | `vs_main`, `fs_first`/`fs_down` (уровни пирамиды), `fs_cull` (отсечение, пиксель — отрисовка) | 0: глубина или уровень; `Cull` + аргументы отрисовок + коробки + пирамида + итог + счётчики LOD |
 | `particles.wgsl` | `renderer/particles.rs` | `vs_main`, `fs_solid` (крошки), `fs_pixel` (пиксельные пятна) | 0: `Frame` (до `tint_rect`) + карта оттенков; 1: texture array + `layer_flags` |

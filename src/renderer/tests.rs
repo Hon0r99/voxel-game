@@ -2606,6 +2606,16 @@ fn gi_changes_offscreen_lighting_and_switches_cleanly() {
     });
     let camera = Camera::looking_at(Vec3::new(8.0, 68.0, 10.0), Vec3::new(5.0, 66.0, 3.0));
     let base = renderer.render_to_pixels(&camera);
+    // Кэш копит свет во времени: сравнение — после установления, с допуском на шум.
+    let settle = |renderer: &mut Renderer, frames: usize| {
+        for _ in 0..frames {
+            renderer.render_to_pixels(&camera);
+        }
+        renderer.render_to_pixels(&camera)
+    };
+    let difference = |a: &[u8], b: &[u8]| {
+        a.iter().zip(b).map(|(&x, &y)| f64::from(x.abs_diff(y))).sum::<f64>() / a.len() as f64
+    };
     for level in 1..=3 {
         renderer.set_quality(RenderQuality {
             gi: level,
@@ -2616,16 +2626,19 @@ fn gi_changes_offscreen_lighting_and_switches_cleanly() {
         for _ in 0..8 {
             renderer.update_gi_world(&world, camera.position);
         }
-        let on = renderer.render_to_pixels(&camera);
-        assert_ne!(on, base, "GI не изменило свет от источника за камерой");
-        assert_eq!(
-            on,
-            renderer.render_to_pixels(&camera),
-            "неподвижный свет нестабилен"
-        );
+        let first = renderer.render_to_pixels(&camera);
+        assert_ne!(first, base, "GI не изменило свет от источника за камерой");
+        let on = settle(&mut renderer, 40);
+        let next = renderer.render_to_pixels(&camera);
+        let noise = difference(&on, &next);
+        assert!(noise < 0.3, "неподвижный свет мерцает: {noise}");
     }
     // Меняется только мир трассировки: меш источника остаётся прежним и вне поля зрения.
-    let lit = renderer.render_to_pixels(&camera);
+    let lit = settle(&mut renderer, 40);
+    // Устоявшийся свет медленно колеблется (длинная история): допуск — доли уровня яркости
+    // в среднем по кадру; вклад GI — заметная часть кадра.
+    let effect = difference(&base, &lit);
+    assert!(effect > 0.8, "вклад GI слишком мал для сравнения: {effect}");
     // Стена вне кадра отсекает источник: проверяем пересечения, а не изменение его меша.
     for y in 65..73 {
         for x in 1..15 {
@@ -2644,25 +2657,29 @@ fn gi_changes_offscreen_lighting_and_switches_cleanly() {
         }
     }
     renderer.update_gi_world(&world, camera.position);
-    assert_eq!(
-        lit,
-        renderer.render_to_pixels(&camera),
-        "после удаления стены свет не восстановился"
-    );
+    let restored = settle(&mut renderer, 40);
+    let error = difference(&lit, &restored);
+    assert!(error < effect * 0.6, "после удаления стены свет не восстановился: {error}");
     // Перемещение через отрицательные координаты не сохраняет сетку прошлого места.
     renderer.update_gi_world(&world, Vec3::new(-40.0, 68.0, -40.0));
     for _ in 0..8 {
         renderer.update_gi_world(&world, camera.position);
     }
-    assert_eq!(lit, renderer.render_to_pixels(&camera));
+    let back = settle(&mut renderer, 40);
+    let error = difference(&lit, &back);
+    assert!(error < effect * 0.6, "после возвращения свет другой: {error}");
     for z in 12..15 {
         for x in 2..14 {
             world.set_block(IVec3::new(x, 65, z), BlockId::AIR);
         }
     }
     renderer.update_gi_world(&world, camera.position);
-    let removed = renderer.render_to_pixels(&camera);
-    assert_ne!(lit, removed, "после правки остался прежний свет");
+    // Источник убран: в закрытой комнате свет пропадает сразу, без хвоста истории.
+    assert_eq!(
+        base,
+        renderer.render_to_pixels(&camera),
+        "после правки остался прежний свет"
+    );
     renderer.set_quality(RenderQuality {
         volumetric_clouds: false,
         ..RenderQuality::default()
@@ -2706,6 +2723,10 @@ fn gi_preview() {
             });
             for _ in 0..8 {
                 renderer.update_gi_world(&world, camera.position);
+            }
+            // Кэш копит свет во времени: снимок — после установления.
+            for _ in 0..120 {
+                renderer.render_to_pixels(&camera);
             }
             let pixels = renderer.render_to_pixels(&camera);
             let path = format!(

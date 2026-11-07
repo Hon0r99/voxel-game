@@ -1,4 +1,5 @@
-//! Локальное непрямое освещение: лучи по блокам, один отскок, без истории кадров.
+//! Локальное непрямое освещение: кэш света по клеткам мира, лучи по блокам, многократный
+//! отскок через кэш, накопление во времени.
 use std::sync::Arc;
 
 use glam::{IVec3, Mat4, Vec3};
@@ -18,6 +19,12 @@ const CHUNKS: i32 = SIDE / 16;
 const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
 const UNKNOWN: u32 = u32::MAX;
 const UPLOADS: usize = 8;
+/// Дальше этого расстояния от камеры основной проход кэш GI не читает (`FADE_END` · √3).
+pub(super) const REACH: f32 = 42.0;
+/// Байт кэша на секцию: 4096 клеток × 6 сторон × 8 байт.
+const CACHE_SECTION: u64 = 4096 * 6 * 8;
+/// Сколько кадров секция и её соседи обновляются каждый кадр после изменения.
+const BOOST_FRAMES: u32 = 8;
 /// Флаги слова клетки (как в `gi.wgsl`): у блока есть геометрия для лучей, он сплошной
 /// куб без вырезов, весь кирпич 4³ вокруг известен и без геометрии.
 const GEOMETRY: u32 = 1 << 20;
@@ -33,6 +40,10 @@ struct Uniform {
     sun: [f32; 4],
     sun_color: [f32; 4],
     params: [f32; 4],
+    /// Номер кадра, шаг обновления (каждый n-й кирпич), лучей на клетку.
+    frame: [u32; 4],
+    /// Секции (по месту в кольце), которые обновляются каждый кадр.
+    boost: [[u32; 4]; 16],
 }
 
 #[repr(C)]
@@ -94,6 +105,8 @@ fn materials() -> Vec<Material> {
 
 #[derive(Default)]
 struct Snapshot {
+    /// Секция мира, которая сейчас лежит на этом месте кольца.
+    pos: Option<IVec3>,
     chunk: Option<Arc<Chunk>>,
     light: Option<Arc<ColumnLight>>,
     initialized: bool,
@@ -108,16 +121,18 @@ fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 
 struct Active {
     voxels: wgpu::Buffer,
+    cache: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    filter_bind: wgpu::BindGroup,
     snapshots: Vec<Snapshot>,
     origin: Option<IVec3>,
+    /// До какого кадра место кольца обновляется каждый кадр.
+    boost_until: [u32; 64],
 }
 
 pub(super) struct Gi {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
-    filter: wgpu::ComputePipeline,
+    update: wgpu::ComputePipeline,
+    apply: wgpu::ComputePipeline,
     uniform: wgpu::Buffer,
     materials: wgpu::Buffer,
     /// `GEOMETRY` / `FULL_CUBE` по номеру `BlockId`.
@@ -126,6 +141,7 @@ pub(super) struct Gi {
     active: Option<Active>,
     size: (u32, u32),
     quality: u32,
+    frame: u32,
 }
 
 impl Gi {
@@ -196,54 +212,34 @@ impl Gi {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("gi-pipeline"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("gi-pipeline-layout"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("gi-pipeline-layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
-        let filter = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("gi-filter"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("gi-filter-layout"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &shader,
-            entry_point: Some("filter_light"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let compute = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let update = compute("update");
+        let apply = compute("apply");
         Self {
             layout,
-            pipeline,
-            filter,
+            update,
+            apply,
             uniform,
             materials,
             cell_flags,
@@ -251,6 +247,7 @@ impl Gi {
             active: None,
             size: (1, 1),
             quality: 0,
+            frame: 0,
         }
     }
 
@@ -264,7 +261,8 @@ impl Gi {
         quality: u32,
     ) {
         self.quality = quality.min(3);
-        let divisor = if quality == 1 { 8 } else { 4 };
+        // Кэш гладкий в пределах клетки: четверти размера кадра хватает на любом качестве.
+        let divisor = 4;
         self.size = if quality == 0 {
             (1, 1)
         } else {
@@ -283,8 +281,13 @@ impl Gi {
             contents: bytemuck::cast_slice(&vec![UNKNOWN; CELLS]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
-        let raw = target(device, self.size);
-        let bind = |output: &wgpu::TextureView, input: &wgpu::TextureView| {
+        let cache = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gi-cache"),
+            size: CACHE_SECTION * 64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("gi-bind"),
                 layout: &self.layout,
@@ -311,49 +314,55 @@ impl Gi {
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: wgpu::BindingResource::TextureView(output),
+                        resource: wgpu::BindingResource::TextureView(&self.view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(input),
+                        resource: cache.as_entire_binding(),
                     },
                 ],
             })
         };
-        let main_bind = bind(&raw, &self.view);
-        let filter_bind = bind(&self.view, &raw);
         self.active = Some(Active {
             voxels,
-            bind: main_bind,
-            filter_bind,
+            cache,
+            bind,
             snapshots: (0..64).map(|_| Snapshot::default()).collect(),
             origin: None,
+            boost_until: [0; 64],
         });
     }
 
     /// Копирование компактных данных, без расчёта света на CPU; не более восьми секций за кадр.
+    /// Объём — 4³ секции вокруг ближайшего к камере угла секций; секция лежит на месте
+    /// «координата по модулю 4», поэтому при смене объёма меняются только ушедшие секции.
     pub fn update_world(&mut self, queue: &wgpu::Queue, world: &World, camera: Vec3) {
+        let frame = self.frame;
         let Some(active) = &mut self.active else {
             return;
         };
-        let center = camera.floor().as_ivec3().div_euclid(IVec3::splat(16));
-        let origin = center - IVec3::splat(CHUNKS / 2);
-        if active.origin != Some(origin) {
-            queue.write_buffer(
-                &active.voxels,
-                0,
-                bytemuck::cast_slice(&vec![UNKNOWN; CELLS]),
-            );
-            active.snapshots = (0..64).map(|_| Snapshot::default()).collect();
-            active.origin = Some(origin);
-        }
-        let mut order: Vec<usize> = (0..64).collect();
-        order.sort_by_key(|&i| (chunk_offset(i) - IVec3::splat(2)).length_squared());
+        let origin = (camera.floor().as_ivec3() + IVec3::splat(8)).div_euclid(IVec3::splat(16))
+            - IVec3::splat(CHUNKS / 2);
+        let center = origin * 16 + IVec3::splat(SIDE / 2);
+        active.origin = Some(origin);
+        let mut order: Vec<(usize, IVec3)> = (0..64)
+            .map(|i| {
+                let pos = origin + (chunk_offset(i) - origin).rem_euclid(IVec3::splat(CHUNKS));
+                (i, pos)
+            })
+            .collect();
+        order.sort_by_key(|&(_, pos)| (pos * 16 + IVec3::splat(8) - center).length_squared());
         let mut uploaded = 0;
-        for index in order {
-            let pos = ChunkPos(origin + chunk_offset(index));
-            let chunk = world.chunk_arc(pos);
-            let light = world.column_light(pos.column()).cloned();
+        for (index, pos) in order {
+            let previous = &active.snapshots[index];
+            // Секция ушла из объёма: её место займёт другая.
+            if previous.pos != Some(pos) {
+                reset_section(queue, active, index, false);
+                active.snapshots[index].pos = Some(pos);
+            }
+            let chunk_pos = ChunkPos(pos);
+            let chunk = world.chunk_arc(chunk_pos);
+            let light = world.column_light(chunk_pos.column()).cloned();
             let previous = &active.snapshots[index];
             if previous.initialized
                 && same(&previous.chunk, &chunk)
@@ -361,16 +370,11 @@ impl Gi {
             {
                 continue;
             }
-            let offset = (index * 4096 * 4) as u64;
             if uploaded >= UPLOADS {
                 // Устаревшая геометрия никогда не остаётся источником света ещё на кадр.
                 if previous.initialized {
-                    queue.write_buffer(
-                        &active.voxels,
-                        offset,
-                        bytemuck::cast_slice(&[UNKNOWN; 4096]),
-                    );
-                    active.snapshots[index] = Snapshot::default();
+                    reset_section(queue, active, index, false);
+                    active.snapshots[index].pos = Some(pos);
                 }
                 continue;
             }
@@ -382,7 +386,7 @@ impl Gi {
                             let local = IVec3::new(x, y, z);
                             let sky = light
                                 .as_ref()
-                                .map_or(0, |l| l.packed(x, pos.origin().y + y, z) & 15);
+                                .map_or(0, |l| l.packed(x, chunk_pos.origin().y + y, z) & 15);
                             let id = chunk
                                 .as_ref()
                                 .map_or(BlockId::AIR, |c| c.get_local(local))
@@ -395,8 +399,28 @@ impl Gi {
                 }
             }
             mark_empty_bricks(&mut data);
-            queue.write_buffer(&active.voxels, offset, bytemuck::cast_slice(&data));
+            reset_section(queue, active, index, true);
+            queue.write_buffer(
+                &active.voxels,
+                (index * 4096 * 4) as u64,
+                bytemuck::cast_slice(&data),
+            );
+            // Свет секции изменился — соседи пересчитываются быстро, а не за секунды истории.
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let near = pos + IVec3::new(dx, dy, dz);
+                        if (near - origin).cmplt(IVec3::ZERO).any()
+                            || (near - origin).cmpge(IVec3::splat(CHUNKS)).any()
+                        {
+                            continue;
+                        }
+                        active.boost_until[slot(near)] = frame + BOOST_FRAMES + 1;
+                    }
+                }
+            }
             active.snapshots[index] = Snapshot {
+                pos: Some(pos),
                 chunk,
                 light,
                 initialized: true,
@@ -406,7 +430,7 @@ impl Gi {
     }
 
     pub fn prepare(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         inverse: Mat4,
         camera: Vec3,
@@ -414,14 +438,23 @@ impl Gi {
         color: Vec3,
         lighting: (f32, f32),
     ) {
-        let Some(origin) = self.active.as_ref().and_then(|a| a.origin) else {
+        self.frame = self.frame.wrapping_add(1);
+        let Some(active) = &self.active else {
             return;
         };
-        let (rays, reach) = match self.quality {
-            1 => (4.0, 16.0),
-            2 => (8.0, 24.0),
-            _ => (16.0, 32.0),
+        let Some(origin) = active.origin else {
+            return;
         };
+        // Лучей на клетку, дальность, шаг обновления (каждый n-й кирпич за кадр).
+        let (rays, reach, stride) = match self.quality {
+            1 => (8, 16.0, 4),
+            2 => (16, 24.0, 2),
+            _ => (32, 32.0, 1),
+        };
+        let mut boost = [[0; 4]; 16];
+        for (i, &until) in active.boost_until.iter().enumerate() {
+            boost[i / 4][i % 4] = u32::from(until > self.frame);
+        }
         queue.write_buffer(
             &self.uniform,
             0,
@@ -431,7 +464,9 @@ impl Gi {
                 origin: (origin * 16).extend(SIDE).to_array(),
                 sun: sun.extend(lighting.0).to_array(),
                 sun_color: color.extend(lighting.1).to_array(),
-                params: [rays, reach, self.size.0 as f32, self.size.1 as f32],
+                params: [rays as f32, reach, self.size.0 as f32, self.size.1 as f32],
+                frame: [self.frame, stride, rays, 0],
+                boost,
             }),
         );
     }
@@ -448,19 +483,20 @@ impl Gi {
             return;
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("gi-pass"),
+            label: Some("gi-update-pass"),
             timestamp_writes: timestamps.0,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.update);
         pass.set_bind_group(0, &active.bind, &[]);
-        pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
+        // Одна группа — кирпич 4³ объёма.
+        pass.dispatch_workgroups((CELLS / 64) as u32, 1, 1);
         drop(pass);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("gi-filter-pass"),
+            label: Some("gi-apply-pass"),
             timestamp_writes: timestamps.1,
         });
-        pass.set_pipeline(&self.filter);
-        pass.set_bind_group(0, &active.filter_bind, &[]);
+        pass.set_pipeline(&self.apply);
+        pass.set_bind_group(0, &active.bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
     }
 
@@ -484,6 +520,29 @@ fn mark_empty_bricks(data: &mut [u32; 4096]) {
                 data[i] |= EMPTY_BRICK;
             }
         }
+    }
+}
+
+/// Место секции в кольце (как `slot` в `gi.wgsl`).
+fn slot(pos: IVec3) -> usize {
+    let c = pos.rem_euclid(IVec3::splat(CHUNKS));
+    (c.y * 16 + c.z * 4 + c.x) as usize
+}
+
+/// Обнуляет кэш места кольца; без `known` и сетку (неизвестное не пропускает лучи).
+fn reset_section(queue: &wgpu::Queue, active: &mut Active, index: usize, known: bool) {
+    queue.write_buffer(
+        &active.cache,
+        index as u64 * CACHE_SECTION,
+        &vec![0; CACHE_SECTION as usize],
+    );
+    if !known {
+        queue.write_buffer(
+            &active.voxels,
+            (index * 4096 * 4) as u64,
+            bytemuck::cast_slice(&[UNKNOWN; 4096]),
+        );
+        active.snapshots[index] = Snapshot::default();
     }
 }
 

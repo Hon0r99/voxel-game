@@ -259,7 +259,8 @@ impl Renderer {
             ],
             wind: [f32::from(u8::from(self.quality.wind)), 0.0, 0.0, 0.0],
             materials: [f32::from(u8::from(self.quality.materials)), 0.0, 0.0, 0.0],
-            gi: [f32::from(u8::from(self.gi.ready())), [0.0, 16.0, 24.0, 32.0][self.quality.gi.min(3) as usize], 0.0, 0.0],
+            // Кэш GI гаснет к 24 блокам по наибольшей оси — по прямой это до 24·√3.
+            gi: [f32::from(u8::from(self.gi.ready())), gi::REACH, 0.0, 0.0],
         };
         for ((buffer, matrix), frustum) in self
             .cascade_buffers
