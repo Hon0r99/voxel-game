@@ -235,15 +235,11 @@ impl LodStreamer {
         tasks.submit(job, priority);
     }
 
-    /// Сервер сообщил столбцы с правками; уже сжатые не запрашиваются.
+    /// Сервер сообщил столбцы с правками (`EditedColumns`: при входе — все, после каждого
+    /// сохранения — изменённые с прошлого): их нужно запросить заново, даже уже сжатые.
+    /// Столбец, запрошенный и ещё без ответа, запросится ещё раз после ответа.
     pub fn add_far_columns(&mut self, columns: impl IntoIterator<Item = ColumnPos>) {
-        let known = |column: &ColumnPos| {
-            self.edits.contains_key(column)
-                || self.compressing.contains_key(column)
-                || self.far_pending.contains(column)
-        };
-        let fresh: Vec<ColumnPos> = columns.into_iter().filter(|c| !known(c)).collect();
-        self.far.extend(fresh);
+        self.far.extend(columns);
         self.far_scan = true;
     }
 
@@ -264,7 +260,10 @@ impl LodStreamer {
             .far
             .iter()
             .copied()
-            .filter(|column| (*column - center).length_squared() <= horizon)
+            .filter(|column| {
+                (*column - center).length_squared() <= horizon
+                    && !self.far_pending.contains(column)
+            })
             .collect();
         wanted.sort_by_key(|column| (*column - center).length_squared());
         wanted.truncate(free);
@@ -275,8 +274,9 @@ impl LodStreamer {
         wanted
     }
 
-    /// Ответ сервера на дальний запрос: изменённые чанки столбца → сжатие (`WorldJob::LodFar`).
-    /// Если столбец уже сжат или сжимается из загруженных чанков, те данные не старее.
+    /// Ответ сервера на дальний запрос: изменённые чанки столбца → сжатие (`WorldJob::LodFar`),
+    /// оно заменяет прежнее сжатие столбца. Пустой ответ — правок больше нет: плитки снова
+    /// из генератора.
     pub fn on_far_column(
         &mut self,
         column: ColumnPos,
@@ -287,10 +287,11 @@ impl LodStreamer {
             return;
         }
         self.far_scan = true;
-        if stored.is_empty()
-            || self.edits.contains_key(&column)
-            || self.compressing.contains_key(&column)
-        {
+        if stored.is_empty() {
+            self.compressing.remove(&column);
+            if self.edits.remove(&column).is_some() {
+                self.rebuild_tiles(column, tasks);
+            }
             return;
         }
         self.revision += 1;
@@ -318,6 +319,12 @@ impl LodStreamer {
         }
         self.compressing.remove(&column);
         self.edits.insert(column, Arc::new(edit));
+        self.rebuild_tiles(column, tasks);
+    }
+
+    /// Заказывает заново нужные загруженные или заказанные плитки, которые видят столбец:
+    /// на каждом уровне — площадь столбца с рамкой в клетку.
+    fn rebuild_tiles(&mut self, column: ColumnPos, tasks: &WorldTasks) {
         let Some(center) = self.center else {
             return;
         };
@@ -663,6 +670,19 @@ mod tests {
         let next = streamer.take_far_requests(|column| column == loaded);
         assert_eq!(next.len(), 1);
         assert!(distance(&next[0]) >= distance(requests.last().unwrap()));
+
+        // Столбец изменился после сохранения: запрос заново; пустой ответ убирает правку.
+        streamer.on_far_column(next[0], Vec::new(), &tasks);
+        streamer.add_far_columns([IVec2::ZERO]);
+        assert_eq!(
+            streamer.take_far_requests(|column| column == loaded),
+            vec![IVec2::ZERO]
+        );
+        let before = streamer.requested.get(&tile).copied();
+        streamer.on_far_column(IVec2::ZERO, Vec::new(), &tasks);
+        assert!(!streamer.edits.contains_key(&IVec2::ZERO));
+        let after = streamer.requested.get(&tile).copied();
+        assert!(after.is_some() && after != before, "плитка снова из генератора");
     }
 
     /// Плитки для теней под чанками: до `fine` — только нулевого уровня, покрытие то же.

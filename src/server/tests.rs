@@ -335,6 +335,24 @@ fn far_columns_are_listed_and_served_without_subscription() {
         );
     }
 
+    // После сохранения всем — изменённые с прошлого раза столбцы.
+    let placed_column = column_at((ground + IVec3::Y).as_vec3());
+    harness.server.save(false);
+    let changed = harness.wait(&guest, |message| match message {
+        ServerMessage::EditedColumns(columns) => Some(columns),
+        _ => None,
+    });
+    assert!(changed.contains(&placed_column), "{changed:?}");
+    assert!(!changed.contains(&far));
+    harness.server.save(false);
+    harness.step();
+    while let Some(message) = guest.try_recv().unwrap() {
+        assert!(
+            !matches!(message, ServerMessage::EditedColumns(_)),
+            "без новых изменений список не шлётся"
+        );
+    }
+
     // Новый игрок видит в списке и столбец, изменённый в памяти.
     let (late, _) = harness.join("Поздний");
     let edited = harness.wait(&late, |message| match message {
@@ -342,7 +360,7 @@ fn far_columns_are_listed_and_served_without_subscription() {
         _ => None,
     });
     assert!(edited.contains(&far));
-    assert!(edited.contains(&column_at((ground + IVec3::Y).as_vec3())));
+    assert!(edited.contains(&placed_column));
 }
 
 #[test]

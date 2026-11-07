@@ -456,6 +456,9 @@ pub struct Server {
     reading: HashSet<ColumnPos>,
     /// Игроки, ждущие дальний столбец (`RequestFarColumn`) с диска.
     far_reads: HashMap<ColumnPos, Vec<PlayerId>>,
+    /// Столбцы, где менялись блоки с прошлого сохранения: после него уходят всем
+    /// `EditedColumns` (дальний рельеф у клиентов).
+    changed_columns: HashSet<ColumnPos>,
     tick: u64,
     next_player: PlayerId,
     last_autosave: Instant,
@@ -557,6 +560,7 @@ impl Server {
             outbox: Vec::new(),
             reading: HashSet::new(),
             far_reads: HashMap::new(),
+            changed_columns: HashSet::new(),
             tick: 0,
             next_player: 1,
             last_autosave: Instant::now(),
@@ -955,6 +959,18 @@ impl Server {
                 },
             );
         }
+    }
+
+    /// Столбцы, изменённые с прошлого сохранения, — всем игрокам: их дальний рельеф
+    /// перезапросит те, что в горизонте. Ответы на запросы берутся из памяти или читаются
+    /// после записи этого сохранения (тот же FIFO), так что правки не теряются.
+    fn announce_changed_columns(&mut self) {
+        if self.changed_columns.is_empty() {
+            return;
+        }
+        let mut columns: Vec<ColumnPos> = self.changed_columns.drain().collect();
+        columns.sort_by_key(|column| (column.y, column.x));
+        self.send(Target::All, ServerMessage::EditedColumns(columns));
     }
 
     /// Столбцы с правками игроков: сохранённые и загруженные изменённые.
@@ -1722,6 +1738,11 @@ impl Server {
             changed.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
             changed.dedup();
             self.block_updates.extend_from_slice(&changed);
+            self.changed_columns.extend(
+                changed
+                    .iter()
+                    .map(|pos| IVec2::new(pos.x.div_euclid(16), pos.z.div_euclid(16))),
+            );
             let changes: Vec<(IVec3, crate::world::block::BlockId)> = changed
                 .into_iter()
                 .map(|pos| (pos, self.world.block(pos)))
@@ -1832,6 +1853,7 @@ impl Server {
     /// Всё на диск. `wait` — дождаться записи столбцов (остановка сервера).
     fn save(&mut self, wait: bool) {
         self.last_autosave = Instant::now();
+        self.announce_changed_columns();
         let started = Instant::now();
         self.meta.world_time = self.clock.seconds;
         self.meta.weather = Some(self.weather.clone());

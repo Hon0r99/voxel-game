@@ -68,7 +68,6 @@
 |----------|-------|
 | [plans/performance.md](plans/performance.md) | Замеры кадра по участкам, узкие места, этапы оптимизации, результаты, отрицательные опыты |
 | [plans/advanced-lighting.md](plans/advanced-lighting.md) | Поэтапные GI, отражения мира и объёмный свет на Apple Silicon; настройки качества, эксперименты с Metal RT и MetalFX |
-| [plans/lod-from-chunks.md](plans/lod-from-chunks.md) | Дальний рельеф из изменённых чанков: сжатие столбца, плитки с правками, дальний запрос столбцов у сервера |
 | [plans/reference-ideas.md](plans/reference-ideas.md) | Идеи из сторонних движков: открытое по условию и отвергнутое с причинами |
 | [plans/blocks.md](plans/blocks.md) | Система блоков: открытое по желанию (формы материалов) |
 | [plans/structures.md](plans/structures.md) | Постройки: открытое по желанию (жители) |
