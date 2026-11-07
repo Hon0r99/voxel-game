@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use super::{State, crack_stage};
 use crate::{
@@ -24,7 +24,10 @@ use crate::{
     sound::Sound,
     storage::decode_column,
     streaming::column_of,
-    world::{block::BlockId, chunk::ChunkPos},
+    world::{
+        block::BlockId,
+        chunk::{Chunk, ChunkPos},
+    },
 };
 
 /// Связь с сервером: подключение, игроки, номера действий и предсказания, переносы.
@@ -178,6 +181,14 @@ impl State {
         for column in self.streaming.streamer.take_forgotten() {
             self.net.link.send(ClientMessage::ForgetColumn(column));
         }
+        let streamer = &self.streaming.streamer;
+        for column in self
+            .streaming
+            .lod
+            .take_far_requests(|column| streamer.is_loaded(column))
+        {
+            self.net.link.send(ClientMessage::RequestFarColumn(column));
+        }
     }
 
     /// Всё, что прислал сервер с прошлого кадра.
@@ -230,17 +241,17 @@ impl State {
                 self.net.disconnected = Some(reason);
             }
             ServerMessage::Column { column, data } => {
-                let stored = if data.is_empty() {
-                    Vec::new()
-                } else {
-                    decode_column(column, &data).unwrap_or_else(|err| {
-                        tracing::warn!(?column, "Столбец с сервера повреждён: {err}");
-                        Vec::new()
-                    })
-                };
+                let stored = decode_remote(column, &data);
                 self.streaming
                     .streamer
                     .on_remote_column(&mut self.world, column, stored);
+            }
+            ServerMessage::EditedColumns(columns) => self.streaming.lod.add_far_columns(columns),
+            ServerMessage::FarColumn { column, data } => {
+                let stored = decode_remote(column, &data);
+                self.streaming
+                    .lod
+                    .on_far_column(column, stored, &self.streaming.tasks);
             }
             ServerMessage::BlockChanges(changes) => {
                 for (pos, block) in changes {
@@ -420,6 +431,17 @@ impl State {
             self.act(Action::LeaveBed);
         }
     }
+}
+
+/// Изменённые чанки столбца из сообщения сервера; повреждённые данные — как без правок.
+fn decode_remote(column: IVec2, data: &[u8]) -> Vec<(ChunkPos, Chunk)> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    decode_column(column, data).unwrap_or_else(|err| {
+        tracing::warn!(?column, "Столбец с сервера повреждён: {err}");
+        Vec::new()
+    })
 }
 
 #[cfg(test)]

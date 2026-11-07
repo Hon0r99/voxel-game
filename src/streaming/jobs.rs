@@ -43,6 +43,12 @@ pub enum WorldJob {
         revision: u64,
         chunks: Vec<(ChunkPos, Arc<Chunk>)>,
     },
+    /// Сжать дальний столбец для дальнего рельефа: генерация плюс изменённые чанки с сервера.
+    LodFar {
+        column: ColumnPos,
+        revision: u64,
+        stored: Vec<(ChunkPos, Chunk)>,
+    },
     /// Карта оттенков травы и листвы с углом в этой точке (блоки x, z).
     FoliageTint(IVec2),
 }
@@ -156,6 +162,23 @@ pub fn spawn_world_tasks_with(
                 chunks.iter().map(|(pos, chunk)| (*pos, &**chunk)),
             )),
         },
+        WorldJob::LodFar {
+            column,
+            revision,
+            stored,
+        } => {
+            let mut chunks = generator.generate_column(column.x, column.y);
+            chunks.retain(|(pos, _)| !stored.iter().any(|(stored, _)| stored == pos));
+            WorldJobResult::LodEdit {
+                column,
+                revision,
+                edit: Box::new(EditedColumn::from_chunks(
+                    &generator,
+                    column,
+                    chunks.iter().chain(&stored).map(|(pos, chunk)| (*pos, chunk)),
+                )),
+            }
+        }
         WorldJob::FoliageTint(origin) => WorldJobResult::FoliageTint {
             origin,
             pixels: generator.climate_tint_maps(origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE),
@@ -172,7 +195,7 @@ pub fn job_priority(job: &WorldJob, center: ColumnPos) -> u32 {
         WorldJob::Mesh { pos, .. } => (column_of(*pos), 1),
         WorldJob::Generate(column) => (*column, 2),
         WorldJob::Lod { tile, .. } => (tile.center_column(), 2),
-        WorldJob::LodEdit { column, .. } => (*column, 2),
+        WorldJob::LodEdit { column, .. } | WorldJob::LodFar { column, .. } => (*column, 2),
         // Оттенки нужны сразу: без них трава нейтральная.
         WorldJob::FoliageTint(_) => (center, 0),
     };

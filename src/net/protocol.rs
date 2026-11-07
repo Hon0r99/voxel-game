@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Меняется при любом несовместимом изменении сообщений.
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Самое большое сообщение по сети: столбец со сжатыми изменёнными чанками — десятки
 /// килобайт, снимок сущностей — единицы.
@@ -47,6 +47,8 @@ pub enum ClientMessage {
     RequestColumn(IVec2),
     /// Клиент выгрузил столбец — изменения в нём больше не нужны.
     ForgetColumn(IVec2),
+    /// Изменения дальнего столбца для дальнего рельефа: один ответ `FarColumn`, без подписки.
+    RequestFarColumn(IVec2),
     /// Игрок открыл или закрыл меню паузы.
     Pause(bool),
     Chat(String),
@@ -157,6 +159,13 @@ pub enum ServerMessage {
         data: Vec<u8>,
     },
     BlockChanges(Vec<(IVec3, BlockId)>),
+    /// Все столбцы мира с правками игроков (после `Welcome`) — для дальнего рельефа.
+    EditedColumns(Vec<IVec2>),
+    /// Ответ на `RequestFarColumn`: изменённые чанки в формате сохранений; пусто — правок нет.
+    FarColumn {
+        column: IVec2,
+        data: Vec<u8>,
+    },
     /// Действие `seq` выполнено; итоговые блоки клеток, которые оно затронуло.
     Ack {
         seq: u32,
@@ -428,6 +437,8 @@ mod tests {
             bits: [1, 0, u64::MAX, 7],
         }]));
         round_trip(ServerMessage::Weather(Box::new(Weather::new(3))));
+        round_trip(ServerMessage::EditedColumns(vec![IVec2::new(-4, 9)]));
+        round_trip(ClientMessage::RequestFarColumn(IVec2::new(30, -2)));
         round_trip(ServerMessage::BlockChanges(vec![(
             IVec3::new(-5, 70, 12),
             BlockId::TORCH,

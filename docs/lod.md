@@ -73,9 +73,13 @@ State::apply_lod (открытие мира, смена дальности ил�
 State::update_world (каждый кадр)
   lod.update(streamer.center(), tasks) → Vec<LodTile> → Renderer::remove_lod_tile
   streamer.take_edited() → lod.compress(столбец со всеми чанками, tasks)
+State::send_column_requests: lod.take_far_requests(загружен ли) → RequestFarColumn
+State::handle_message: EditedColumns → lod.add_far_columns
+                       FarColumn → lod.on_far_column(column, изменённые чанки, tasks)
   renderer.set_lod_clip(центр столбца, edge (или ∞ без LOD), blend)
 рабочие потоки: WorldJob::Lod { tile, revision, edits } → lod::build_tile → WorldJobResult::Lod
                 WorldJob::LodEdit { column, revision, chunks } → EditedColumn::from_chunks
+                WorldJob::LodFar { column, revision, stored } → генерация + stored → from_chunks
 App::apply_task_results: lod.accept(tile, revision) → Renderer::upload_lod_tile
                          lod.accept_edit(column, revision, edit, tasks) → плитки на его площади заново
 Renderer::render:
@@ -143,6 +147,15 @@ pub struct LodTile { pub level: u8, pub pos: IVec2 }   // pos — в сетке 
   `edits`, нужные загруженные или заказанные плитки, которые видят столбец (на каждом уровне —
   площадь столбца с рамкой в клетку), заказываются заново; старые остаются на GPU до новых.
   Правки копятся, пока открыт мир (без вытеснения).
+- **Дальние правки** — столбцы, которых клиент не загружал: сервер после `Welcome` шлёт
+  `EditedColumns` (все сохранённые и изменённые в памяти) → `add_far_columns` (кроме уже
+  сжатых). `take_far_requests` (раз в кадр, только после смены центра, нового списка или
+  ответа — `far_scan`) выбирает столбцы в горизонте (`LodRings::horizon` + 1 столбец), не
+  загруженные, ближние первыми, не больше `MAX_FAR_REQUESTS` = 16 в работе (`far_pending`).
+  Ответ `FarColumn` → `on_far_column`: пустой или столбец уже сжат/сжимается из загруженных
+  чанков — ничего; иначе `WorldJob::LodFar` (генерация столбца, поверх — изменённые чанки) →
+  тот же `WorldJobResult::LodEdit` → `accept_edit`. Столбцы дальше горизонта ждут в `far`,
+  пока игрок не подойдёт.
 - `loaded_tiles()` = `loaded + retiring` (строка F3).
 - Отмены задач нет: при смене центра `ChunkStreamer::update` пересчитывает приоритеты
   ожидающих (`reprioritize`), включая `WorldJob::Lod`; ненужные потом отбросит `accept`.
@@ -324,9 +337,9 @@ UV в вершине нет: шейдер берёт текстуру по ми�
 ## Ограничения
 
 - Пещеры, руды, навесы (3D-плотность) и декор генератора вдали не видны.
-- Правки игроков вдали — только в столбцах, которые клиент загружал в этой сессии; чужие
-  постройки, которых он не видел, и сохранения прошлых сессий — после этапов Д3–Д4
-  ([плана](plans/lod-from-chunks.md)). Правка в загруженном столбце попадает в плитки под
+- Список дальних правок — только на момент входа: правки, сделанные после, вдали видны, только
+  если клиент сам загружал столбец (обновления — этап Д4
+  [плана](plans/lod-from-chunks.md)). Правка в загруженном столбце попадает в плитки под
   чанками (тени, полоса перехода) только после его выгрузки.
 - Стенка рисуется только к более низкому соседу (односторонняя, задняя сторона отсекается).
 - Плитки уровня 0 нужны от `inner`, иначе в полосе перехода дыра; `inner` считается в
@@ -348,7 +361,10 @@ UV в вершине нет: шейдер берёт текстуру по ми�
   `rings_reach_the_horizon`, `tiles_cover_the_disk_once_and_get_coarser_outward`.
 - Правки: `untouched_column_keeps_the_generator_ground` (земля из чанков ≈ выборка генератора),
   `tower_roof_and_quarry_keep_their_shape` (башня, крыша, карьер на всех уровнях),
-  `edited_columns_drop_generator_trees_and_fit_u16`.
+  `edited_columns_drop_generator_trees_and_fit_u16`,
+  `edits_rebuild_tiles_and_stale_tiles_are_rejected`,
+  `far_columns_are_requested_nearest_first_and_compressed` (дальние запросы и их сжатие);
+  сервер — `far_columns_are_listed_and_served_without_subscription`.
 - `cargo test --release bench_lod_tile -- --ignored --nocapture` — время плитки каждого
   уровня (цель ≤ 6 мс) и средние вершины; `bench_lod_edits` — сжатие столбца и плитки, где
   изменены все столбцы.

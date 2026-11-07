@@ -15,9 +15,12 @@ use super::{
     jobs::{WorldJob, WorldTasks, job_priority},
 };
 use crate::world::{
-    chunk::CHUNK_SIZE,
+    chunk::{CHUNK_SIZE, Chunk, ChunkPos},
     lod::{self, EditedColumn, LodEdits, LodRings, LodTile},
 };
+
+/// Сколько дальних столбцов с правками клиент ждёт от сервера одновременно.
+pub const MAX_FAR_REQUESTS: usize = 16;
 
 /// Где нужны плитки, в блоках от середины центрального столбца.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -69,6 +72,12 @@ pub struct LodStreamer {
     compressing: HashMap<ColumnPos, u64>,
     /// Последняя выданная ревизия (общая для плиток и сжатия).
     revision: u64,
+    /// Столбцы с правками, о которых сказал сервер (`EditedColumns`), ещё не запрошенные.
+    far: HashSet<ColumnPos>,
+    /// Дальние столбцы, запрошенные у сервера и ещё без ответа.
+    far_pending: HashSet<ColumnPos>,
+    /// Пора заново выбрать дальние запросы: сменился центр, пришёл список или ответ.
+    far_scan: bool,
 }
 
 impl LodStreamer {
@@ -84,6 +93,9 @@ impl LodStreamer {
             edits: LodEdits::new(),
             compressing: HashMap::new(),
             revision: 0,
+            far: HashSet::new(),
+            far_pending: HashSet::new(),
+            far_scan: false,
         }
     }
 
@@ -110,6 +122,7 @@ impl LodStreamer {
         };
         if self.center != Some(center) {
             self.center = Some(center);
+            self.far_scan = true;
             self.retarget(center, tasks);
         }
         if self.retiring.is_empty() {
@@ -217,6 +230,75 @@ impl LodStreamer {
             column,
             revision: self.revision,
             chunks,
+        };
+        let priority = job_priority(&job, self.center.unwrap_or(column));
+        tasks.submit(job, priority);
+    }
+
+    /// Сервер сообщил столбцы с правками; уже сжатые не запрашиваются.
+    pub fn add_far_columns(&mut self, columns: impl IntoIterator<Item = ColumnPos>) {
+        let known = |column: &ColumnPos| {
+            self.edits.contains_key(column)
+                || self.compressing.contains_key(column)
+                || self.far_pending.contains(column)
+        };
+        let fresh: Vec<ColumnPos> = columns.into_iter().filter(|c| !known(c)).collect();
+        self.far.extend(fresh);
+        self.far_scan = true;
+    }
+
+    /// Дальние столбцы, которые пора запросить у сервера: в горизонте дальнего рельефа,
+    /// ближние первыми, не больше `MAX_FAR_REQUESTS` в работе. Загруженные (`loaded`) не
+    /// нужны — их правки приходят через подписку и сжимаются при загрузке.
+    pub fn take_far_requests(&mut self, loaded: impl Fn(ColumnPos) -> bool) -> Vec<ColumnPos> {
+        let (Some(center), Some(rings)) = (self.center, self.rings) else {
+            return Vec::new();
+        };
+        if !std::mem::take(&mut self.far_scan) || self.far.is_empty() {
+            return Vec::new();
+        }
+        self.far.retain(|column| !loaded(*column));
+        let free = MAX_FAR_REQUESTS.saturating_sub(self.far_pending.len());
+        let horizon = (rings.horizon + 1).pow(2);
+        let mut wanted: Vec<ColumnPos> = self
+            .far
+            .iter()
+            .copied()
+            .filter(|column| (*column - center).length_squared() <= horizon)
+            .collect();
+        wanted.sort_by_key(|column| (*column - center).length_squared());
+        wanted.truncate(free);
+        for column in &wanted {
+            self.far.remove(column);
+            self.far_pending.insert(*column);
+        }
+        wanted
+    }
+
+    /// Ответ сервера на дальний запрос: изменённые чанки столбца → сжатие (`WorldJob::LodFar`).
+    /// Если столбец уже сжат или сжимается из загруженных чанков, те данные не старее.
+    pub fn on_far_column(
+        &mut self,
+        column: ColumnPos,
+        stored: Vec<(ChunkPos, Chunk)>,
+        tasks: &WorldTasks,
+    ) {
+        if !self.far_pending.remove(&column) {
+            return;
+        }
+        self.far_scan = true;
+        if stored.is_empty()
+            || self.edits.contains_key(&column)
+            || self.compressing.contains_key(&column)
+        {
+            return;
+        }
+        self.revision += 1;
+        self.compressing.insert(column, self.revision);
+        let job = WorldJob::LodFar {
+            column,
+            revision: self.revision,
+            stored,
         };
         let priority = job_priority(&job, self.center.unwrap_or(column));
         tasks.submit(job, priority);
@@ -496,6 +578,91 @@ mod tests {
         assert!(!streamer.accept(tile, first), "плитка прежнего заказа");
         run(&mut streamer, &|streamer| streamer.requested.is_empty());
         assert_eq!(tallest.get(), (ground + 41) as f32);
+    }
+
+    /// Дальние столбцы с правками: запросы в горизонте, ближние первыми, не больше
+    /// `MAX_FAR_REQUESTS`; ответ сжимается поверх генерации и попадает в правки.
+    #[test]
+    fn far_columns_are_requested_nearest_first_and_compressed() {
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        use crate::{
+            streaming::{WorldJobResult, spawn_world_tasks_with},
+            world::{block::BlockId, generation::TerrainGenerator, lod::set_block_in},
+        };
+
+        let generator = Arc::new(TerrainGenerator::new(42));
+        let tasks = spawn_world_tasks_with("lod-far-test", Arc::clone(&generator), 2);
+        let mut streamer = LodStreamer::new();
+        let reach = LodReach {
+            inner: 0.0,
+            fine: 0.0,
+        };
+        streamer.configure(
+            reach,
+            Some(LodRings {
+                first: 1,
+                horizon: 4,
+            }),
+        );
+        streamer.update(Some(IVec2::ZERO), &tasks);
+        let loaded = IVec2::new(1, 0);
+        streamer.add_far_columns(
+            (-10..=10).flat_map(|z| (-10..=10).map(move |x| IVec2::new(x, z))),
+        );
+
+        let requests = streamer.take_far_requests(|column| column == loaded);
+        assert_eq!(requests.len(), MAX_FAR_REQUESTS);
+        assert!(!requests.contains(&loaded));
+        let distance = |column: &IVec2| column.length_squared();
+        assert!(requests.windows(2).all(|pair| distance(&pair[0]) <= distance(&pair[1])));
+        assert_eq!(requests[0], IVec2::ZERO);
+        assert!(
+            streamer.take_far_requests(|_| false).is_empty(),
+            "все места заняты"
+        );
+
+        // Ответ с башней в столбце (0, 0): сервер шлёт только изменённые чанки.
+        let ground = generator.height(8, 8);
+        let mut chunks = generator.generate_column(0, 0);
+        let tower: Vec<glam::IVec3> = (ground + 1..=ground + 40)
+            .map(|y| glam::IVec3::new(8, y, 8))
+            .collect();
+        for &pos in &tower {
+            set_block_in(&mut chunks, pos, BlockId::COBBLESTONE);
+        }
+        chunks.retain(|(pos, _)| tower.iter().any(|block| ChunkPos::split(*block).0 == *pos));
+        let tile = LodTile {
+            level: 0,
+            pos: IVec2::ZERO,
+        };
+        let before = streamer.requested.get(&tile).copied();
+        streamer.on_far_column(IVec2::ZERO, chunks, &tasks);
+        let started = Instant::now();
+        while !streamer.edits.contains_key(&IVec2::ZERO) {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "сжатие зависло"
+            );
+            if let Some(WorldJobResult::LodEdit {
+                column,
+                revision,
+                edit,
+            }) = tasks.recv_timeout(Duration::from_millis(10))
+            {
+                streamer.accept_edit(column, revision, *edit, &tasks);
+            }
+        }
+        let after = streamer.requested.get(&tile).copied();
+        assert!(after.is_some() && after != before, "плитка заказана заново");
+
+        // Освободилось одно место — ещё один запрос, следующий по удалённости.
+        let next = streamer.take_far_requests(|column| column == loaded);
+        assert_eq!(next.len(), 1);
+        assert!(distance(&next[0]) >= distance(requests.last().unwrap()));
     }
 
     /// Плитки для теней под чанками: до `fine` — только нулевого уровня, покрытие то же.

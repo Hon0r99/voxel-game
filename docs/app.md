@@ -158,7 +158,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 | `Lit { column, revision, light }` | `light_scheduler.accept` и столбец загружен → `world.set_column_light` |
 | `Meshed { pos, revision, mesh, decor }` | `mesh_scheduler.accept` → `renderer.upload_chunk_mesh` |
 | `Lod { tile, revision, mesh }` | `lod.accept(tile, revision)` → `renderer.upload_lod_tile` |
-| `LodEdit { column, revision, edit }` | `lod.accept_edit` → плитки на площади столбца заново |
+| `LodEdit { column, revision, edit }` (и от `LodFar`) | `lod.accept_edit` → плитки на площади столбца заново |
 | `FoliageTint { origin, pixels }` | если это последний заказанный угол → `renderer.set_biome_tint` |
 
 Когда очередь столбцов, света и мешинга впервые пуста, в лог пишется «Начальная область

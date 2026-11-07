@@ -24,6 +24,7 @@
 | `Mesh { pos, revision, neighborhood, decor }` | `Box<NeighborhoodSnapshot>` (27 `Arc<Chunk>` + свет) | `snapshot.build()` → `build_chunk_mesh` (с масками `decor` — пластины растений); при `decor` — `build_decor`; `ChunkVisibility::of(center)` | `Meshed { pos, revision, mesh, decor }` |
 | `Lod { tile, revision, edits }` | `LodTile`, сжатые правки на площади плитки | `lod::build_tile` | `Lod { tile, revision, mesh }` |
 | `LodEdit { column, revision, chunks }` | все чанки столбца с правками (`Arc<Chunk>`) | `EditedColumn::from_chunks` | `LodEdit { column, revision, edit }` |
+| `LodFar { column, revision, stored }` | изменённые чанки дальнего столбца с сервера | генерация столбца + `stored` → `EditedColumn::from_chunks` | `LodEdit { column, revision, edit }` |
 | `FoliageTint(origin)` | угол карты (x, z) | `generator.climate_tint_maps(origin, 256, 4, 2.0)` (три слоя) | `FoliageTint { origin, pixels }` |
 
 `WorldTasks = TaskPool<WorldJob, WorldJobResult>`. `spawn_world_tasks(generator)` — потоки

@@ -77,6 +77,8 @@ pub const SIMULATION_DISTANCE: i32 = 7;
 /// 3200 столбцов. Расстояние от игрока не проверяется: после телепорта запросы могут
 /// прийти раньше его нового положения.
 const MAX_SUBSCRIPTIONS: usize = 6000;
+/// Сколько игроков может ждать один дальний столбец с диска (защита от повторов).
+const MAX_FAR_WAITERS: usize = 16;
 /// Радиусы снимков сущностей и событий вокруг игрока, блоки.
 const MOB_RANGE: f32 = 112.0;
 const ITEM_RANGE: f32 = 64.0;
@@ -452,6 +454,8 @@ pub struct Server {
     outbox: Vec<(Target, ServerMessage)>,
     /// Столбцы, которые сейчас читаются с диска для клиентов.
     reading: HashSet<ColumnPos>,
+    /// Игроки, ждущие дальний столбец (`RequestFarColumn`) с диска.
+    far_reads: HashMap<ColumnPos, Vec<PlayerId>>,
     tick: u64,
     next_player: PlayerId,
     last_autosave: Instant,
@@ -552,6 +556,7 @@ impl Server {
             connections: HashMap::new(),
             outbox: Vec::new(),
             reading: HashSet::new(),
+            far_reads: HashMap::new(),
             tick: 0,
             next_player: 1,
             last_autosave: Instant::now(),
@@ -709,6 +714,7 @@ impl Server {
             ClientMessage::ForgetColumn(column) => {
                 player.columns.remove(&column);
             }
+            ClientMessage::RequestFarColumn(column) => self.request_far_column(player.id, column),
             ClientMessage::Pause(paused) => player.paused = paused,
             ClientMessage::Chat(text) => {
                 let text: String = text.trim().chars().take(MAX_CHAT_CHARS).collect();
@@ -774,6 +780,7 @@ impl Server {
             players,
         };
         self.queue_to(id, ServerMessage::Welcome(Box::new(welcome)));
+        self.queue_to(id, ServerMessage::EditedColumns(self.edited_columns()));
         self.queue_to(id, ServerMessage::Explored(self.exploration.regions()));
         self.queue_to(id, ServerMessage::Marks(self.marks.list().to_vec()));
         self.send(
@@ -924,6 +931,41 @@ impl Server {
         }
     }
 
+    /// Дальний столбец для дальнего рельефа: один ответ, без подписки на его изменения.
+    /// Чтение с диска — через тот же FIFO, что у подписок (`reading` общий).
+    fn request_far_column(&mut self, player: PlayerId, column: ColumnPos) {
+        if self.streamer.is_loaded(column) {
+            let data = self.column_data(column, None);
+            self.send(
+                Target::Player(player),
+                ServerMessage::FarColumn { column, data },
+            );
+        } else if self.reading.contains(&column) || self.streamer.read_stored(column) {
+            self.reading.insert(column);
+            let waiting = self.far_reads.entry(column).or_default();
+            if waiting.len() < MAX_FAR_WAITERS && !waiting.contains(&player) {
+                waiting.push(player);
+            }
+        } else {
+            self.send(
+                Target::Player(player),
+                ServerMessage::FarColumn {
+                    column,
+                    data: Vec::new(),
+                },
+            );
+        }
+    }
+
+    /// Столбцы с правками игроков: сохранённые и загруженные изменённые.
+    fn edited_columns(&self) -> Vec<ColumnPos> {
+        let mut columns: HashSet<ColumnPos> = self.streamer.saved_columns().collect();
+        columns.extend(self.world.modified_columns());
+        let mut columns: Vec<ColumnPos> = columns.into_iter().collect();
+        columns.sort_by_key(|column| (column.y, column.x));
+        columns
+    }
+
     /// Изменения столбца игроку: из памяти, если столбец загружен, иначе — прочитанные.
     fn send_column(
         &mut self,
@@ -931,6 +973,20 @@ impl Server {
         column: ColumnPos,
         stored: Option<&[(ChunkPos, crate::world::chunk::Chunk)]>,
     ) {
+        let data = self.column_data(column, stored);
+        self.send(
+            Target::Player(player),
+            ServerMessage::Column { column, data },
+        );
+    }
+
+    /// Изменённые чанки столбца в формате сохранений: из памяти, если столбец загружен,
+    /// иначе — прочитанные.
+    fn column_data(
+        &self,
+        column: ColumnPos,
+        stored: Option<&[(ChunkPos, crate::world::chunk::Chunk)]>,
+    ) -> Vec<u8> {
         let in_memory;
         let chunks = if self.streamer.is_loaded(column) {
             in_memory = self.world.modified_chunks_in_column(column);
@@ -938,18 +994,13 @@ impl Server {
         } else {
             stored.unwrap_or_default()
         };
-        let data = if chunks.is_empty() {
+        if chunks.is_empty() {
+            return Vec::new();
+        }
+        encode_column(chunks).unwrap_or_else(|err| {
+            tracing::error!(?column, "Не удалось сжать столбец: {err}");
             Vec::new()
-        } else {
-            encode_column(chunks).unwrap_or_else(|err| {
-                tracing::error!(?column, "Не удалось сжать столбец: {err}");
-                Vec::new()
-            })
-        };
-        self.send(
-            Target::Player(player),
-            ServerMessage::Column { column, data },
-        );
+        })
     }
 
     /// Загрузка мира вокруг игроков, генерация, свет, ответы с диска. Каждый проход цикла.
@@ -1001,6 +1052,18 @@ impl Server {
                 .collect();
             for id in waiting {
                 self.send_column(id, column, Some(&stored));
+            }
+            if let Some(waiting) = self.far_reads.remove(&column) {
+                let data = self.column_data(column, Some(&stored));
+                for id in waiting {
+                    self.send(
+                        Target::Player(id),
+                        ServerMessage::FarColumn {
+                            column,
+                            data: data.clone(),
+                        },
+                    );
+                }
             }
             for connection in self.connections.values_mut() {
                 if let Some(player) = &mut connection.player

@@ -266,6 +266,85 @@ fn edits_and_players_survive_restart() {
     assert_eq!(stored_block(column, &data, placed), Some(BlockId::PLANKS));
 }
 
+/// Дальний рельеф: список столбцов с правками при входе и дальний запрос без подписки.
+#[test]
+fn far_columns_are_listed_and_served_without_subscription() {
+    let dir = TempDir::new();
+    // Правка далеко от точки появления — только на диске.
+    let far = IVec2::new(200, -200);
+    let far_block = IVec3::new(far.x * 16 + 3, 70, far.y * 16 + 5);
+    {
+        let storage = WorldStorage::open(&dir.0).unwrap();
+        let (chunk_pos, _) = ChunkPos::split(far_block);
+        let chunk = crate::world::chunk::Chunk::uniform(BlockId::STONE);
+        storage.save_columns(&[(far, vec![(chunk_pos, chunk)])]).unwrap();
+    }
+    let mut harness = Harness::new(&dir.0, "Хозяин");
+    let (host, welcome) = harness.join("Хозяин");
+    let edited = harness.wait(&host, |message| match message {
+        ServerMessage::EditedColumns(columns) => Some(columns),
+        _ => None,
+    });
+    assert_eq!(edited, vec![far]);
+
+    // С диска: ответ с правкой, подписки нет.
+    host.send(ClientMessage::RequestFarColumn(far));
+    let data = harness.wait(&host, |message| match message {
+        ServerMessage::FarColumn { column, data } if column == far => Some(data),
+        _ => None,
+    });
+    assert_eq!(stored_block(far, &data, far_block), Some(BlockId::STONE));
+    assert!(!harness.player().columns.contains_key(&far));
+
+    // Загруженный столбец без правок: пустой ответ и никаких `BlockChanges` в нём потом.
+    let column = column_at(welcome.position);
+    harness.wait_loaded(column);
+    let (guest, _) = harness.join("Гость");
+    guest.send(ClientMessage::RequestFarColumn(column));
+    let data = harness.wait(&guest, |message| match message {
+        ServerMessage::FarColumn { column: c, data } if c == column => Some(data),
+        _ => None,
+    });
+    assert!(data.is_empty());
+
+    let feet = welcome.position.floor().as_ivec3();
+    let ground = harness.ground(feet.x + 1, feet.z);
+    host.send(ClientMessage::Action {
+        seq: 1,
+        action: Action::PickBlock(BlockId::GLASS),
+    });
+    host.send(ClientMessage::Action {
+        seq: 2,
+        action: Action::Use(Aim {
+            eye: welcome.position,
+            forward: glam::Vec3::X,
+            block: Some((ground, IVec3::Y)),
+        }),
+    });
+    harness.wait(&host, |message| match message {
+        ServerMessage::Ack { seq: 2, .. } => Some(()),
+        _ => None,
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    while let Some(message) = guest.try_recv().unwrap() {
+        assert!(
+            !matches!(message, ServerMessage::BlockChanges(_)),
+            "дальний запрос не подписывает"
+        );
+    }
+
+    // Новый игрок видит в списке и столбец, изменённый в памяти.
+    let (late, _) = harness.join("Поздний");
+    let edited = harness.wait(&late, |message| match message {
+        ServerMessage::EditedColumns(columns) => Some(columns),
+        _ => None,
+    });
+    assert!(edited.contains(&far));
+    assert!(edited.contains(&column_at((ground + IVec3::Y).as_vec3())));
+}
+
 #[test]
 fn names_are_safe_file_names() {
     assert!(valid_name("Игрок_1"));

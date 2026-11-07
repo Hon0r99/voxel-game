@@ -241,7 +241,10 @@ impl ChunkStreamer {
                 WorldJob::Light { column, .. } => loaded.contains(column),
                 WorldJob::Mesh { pos, .. } => loaded.contains(&column_of(*pos)),
                 // Ненужные плитки отбрасывает `LodStreamer` при приёме.
-                WorldJob::Lod { .. } | WorldJob::LodEdit { .. } | WorldJob::FoliageTint(_) => true,
+                WorldJob::Lod { .. }
+                | WorldJob::LodEdit { .. }
+                | WorldJob::LodFar { .. }
+                | WorldJob::FoliageTint(_) => true,
             };
             keep.then(|| nearest_priority(job, centers))
         });
@@ -353,6 +356,15 @@ impl ChunkStreamer {
             }
             _ => false,
         }
+    }
+
+    /// Сервер: столбцы с файлом на диске или записью в очереди.
+    pub fn saved_columns(&self) -> impl Iterator<Item = ColumnPos> + '_ {
+        let saved = match &self.source {
+            Source::Disk { saved_columns, .. } => Some(saved_columns.iter().copied()),
+            Source::Remote { .. } => None,
+        };
+        saved.into_iter().flatten()
     }
 
     /// Прочитанные по `read_stored` изменения.
