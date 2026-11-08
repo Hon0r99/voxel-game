@@ -1,6 +1,7 @@
 //! Локальное непрямое освещение: кэш света по клеткам мира, лучи по блокам, многократный
 //! отскок через кэш, накопление во времени. Та же сетка блоков нужна отражениям воды
-//! «Мир» (`water.wgsl`): тогда она загружается и при выключенном GI, без его проходов.
+//! «Мир» (`water.wgsl`) и теням от факелов (`local_light.rs`): тогда она загружается и при
+//! выключенном GI, без его проходов.
 use std::sync::Arc;
 
 use glam::{IVec3, Mat4, Vec3};
@@ -116,6 +117,9 @@ struct Snapshot {
     chunk: Option<Arc<Chunk>>,
     light: Option<Arc<ColumnLight>>,
     initialized: bool,
+    /// Светящиеся блоки секции, кроме жидкостей: центр блока и уровень свечения — источники
+    /// теней от факелов (`local_light.rs`).
+    emitters: Vec<(IVec3, u8)>,
 }
 fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
     match (a, b) {
@@ -401,6 +405,7 @@ impl Gi {
                 continue;
             }
             let mut data = [UNKNOWN; 4096];
+            let mut emitters = Vec::new();
             if chunk.is_some() || light.is_some() {
                 for y in 0..16 {
                     for z in 0..16 {
@@ -413,6 +418,10 @@ impl Gi {
                                 .as_ref()
                                 .map_or(BlockId::AIR, |c| c.get_local(local))
                                 .0;
+                            let def = BlockId(id).def();
+                            if def.light_emission > 0 && def.liquid.is_none() {
+                                emitters.push((chunk_pos.origin() + local, def.light_emission));
+                            }
                             data[((y * 16 + z) * 16 + x) as usize] = u32::from(id)
                                 | (u32::from(packed & 15) << 16)
                                 | (u32::from(packed >> 4) << BLOCK_LIGHT_SHIFT)
@@ -447,6 +456,7 @@ impl Gi {
                 chunk,
                 light,
                 initialized: true,
+                emitters,
             };
             uploaded += 1;
         }
@@ -534,6 +544,14 @@ impl Gi {
     /// Угол объёма сетки в блоках, если она есть (для отражений воды).
     pub fn origin(&self) -> Option<IVec3> {
         self.active.as_ref().and_then(|a| a.origin).map(|o| o * 16)
+    }
+
+    /// Светящиеся блоки загруженных секций (кроме жидкостей): мировые координаты и уровень.
+    pub fn emitters(&self) -> impl Iterator<Item = (IVec3, u8)> + '_ {
+        self.active
+            .iter()
+            .flat_map(|a| a.snapshots.iter())
+            .flat_map(|s| s.emitters.iter().copied())
     }
 
     /// Сетка клеток, формы блоков и кэш света — привязки воды (`water::scene_layout`);

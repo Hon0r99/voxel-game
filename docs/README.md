@@ -118,7 +118,7 @@
 | `shaders/*.wgsl` | [shaders.md](shaders.md) |
 | `src/renderer/ui.rs`, `font.rs`, `crosshair.rs`, `outline.rs`, `map_view.rs`, `src/hud.rs`, `src/menu.rs` | [ui.md](ui.md) |
 | `src/renderer/cloud_volume.rs`, `shaders/cloud_volume.wgsl`, `shaders/cloud_composite.wgsl` | [clouds.md](clouds.md) |
-| `src/renderer/gi.rs`, `shaders/gi.wgsl`, `shaders/voxel_trace.wgsl` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
+| `src/renderer/gi.rs`, `src/renderer/local_light.rs`, `shaders/gi.wgsl`, `shaders/local_light.wgsl`, `shaders/voxel_trace.wgsl` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
 | `src/renderer/ssao.rs`, `shaders/ssao.wgsl` | [ssao.md](ssao.md) |
 | `src/renderer/water.rs`, `shaders/water.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |

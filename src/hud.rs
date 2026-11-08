@@ -1525,6 +1525,17 @@ pub fn settings_rows<A>(
             None,
         ),
         (
+            format!(
+                "Тени факелов: {}",
+                ["выкл", "низкие", "средние", "высокие"][settings.local_shadows.clamp(0, 3) as usize]
+            ),
+            Some((
+                wrap(SettingChange::LocalShadows(-1)),
+                wrap(SettingChange::LocalShadows(1)),
+            )),
+            None,
+        ),
+        (
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
             None,
             Some(wrap(SettingChange::ToggleSsao)),

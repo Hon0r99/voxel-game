@@ -204,7 +204,7 @@ fn chunk_pool_grows_and_draws() {
         &BiomeTint::new(&device),
         ssao.output(),
         &cloud_volume,
-        &gi::Gi::new(&device).view,
+        [&gi::Gi::new(&device).view, &local_light::LocalLight::new(&device).view],
     );
 
     let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
@@ -3029,6 +3029,165 @@ fn gi_preview() {
                 env!("CARGO_MANIFEST_DIR")
             );
             std::fs::write(path, png::encode_rgba(width, height, &pixels)).unwrap();
+        }
+    }
+}
+
+/// Закрытая комната 16×16 с факелом (3, 65, 8) и перегородкой x = 6 с проходом
+/// (z 9..15): свет блоков обходит перегородку через проход.
+fn torch_fixture(renderer: &mut Renderer) -> crate::world::World {
+    use crate::world::{
+        World,
+        block::BlockId,
+        lighting::{LightRegion, compute_column_light},
+        meshing::{NeighborhoodSnapshot, build_chunk_mesh},
+    };
+    use glam::{IVec2, IVec3};
+    let mut world = World::default();
+    for z in 0..16 {
+        for x in 0..16 {
+            world.set_block(IVec3::new(x, 64, z), BlockId::STONE);
+            world.set_block(IVec3::new(x, 73, z), BlockId::STONE);
+            for y in 65..73 {
+                let wall = x == 0 || x == 15 || z == 0 || z == 15;
+                let partition = x == 6 && z < 9;
+                if wall || partition {
+                    world.set_block(IVec3::new(x, y, z), BlockId::STONE);
+                }
+            }
+        }
+    }
+    world.set_block(IVec3::new(3, 65, 8), BlockId::TORCH);
+    for cz in -2..=2 {
+        for cx in -2..=2 {
+            let column = IVec2::new(cx, cz);
+            world.set_column_light(
+                column,
+                compute_column_light(&LightRegion::gather(&world, column)),
+            );
+        }
+    }
+    for cy in 3..5 {
+        let pos = ChunkPos(IVec3::new(0, cy, 0));
+        if world.chunk(pos).is_some() {
+            let snapshot = NeighborhoodSnapshot::gather(
+                &world,
+                pos,
+                world.column_light(pos.column()).unwrap().clone(),
+            );
+            renderer.upload_chunk_mesh(pos, &build_chunk_mesh(&snapshot.build(), None), false);
+        }
+    }
+    renderer.set_crosshair_visible(false);
+    renderer.set_lod_clip(glam::Vec2::splat(8.0), 1000.0, 0.0);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.5,
+        time: 0.0,
+        held_light: 0,
+        ..Atmosphere::default()
+    });
+    world
+}
+
+fn render_torch(
+    renderer: &mut Renderer,
+    world: &crate::world::World,
+    camera: &Camera,
+    level: u32,
+) -> Vec<u8> {
+    renderer.set_quality(RenderQuality {
+        local_shadows: level,
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    });
+    for _ in 0..8 {
+        renderer.update_gi_world(world, camera.position);
+    }
+    renderer.render_to_pixels(camera)
+}
+
+/// Коробка модели 0.6 × 1.8 × 0.6 стоящая на полу в точке `(x, z)`.
+fn mob_box(x: f32, z: f32) -> ModelBox {
+    ModelBox {
+        transform: glam::Mat4::from_translation(glam::Vec3::new(x, 65.9, z))
+            * glam::Mat4::from_scale(glam::Vec3::new(0.6, 1.8, 0.6)),
+        color: [90, 140, 80],
+        brightness: 0.5,
+        hurt: 0.0,
+    }
+}
+
+#[test]
+fn torch_light_stops_at_walls_and_mobs_cast_shadows() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    let world = torch_fixture(&mut renderer);
+    // Средняя яркость (красный канал) квадрата 5×5 вокруг проекции точки мира.
+    let spot = |pixels: &[u8], camera: &Camera, point: Vec3| {
+        let clip = camera.view_projection(256.0 / 192.0) * point.extend(1.0);
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * 256.0) as i32;
+        let y = ((0.5 - clip.y / clip.w * 0.5) * 192.0) as i32;
+        let mut sum = 0.0;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                sum += f64::from(pixels[(((y + dy) * 256 + x + dx) * 4) as usize]);
+            }
+        }
+        sum / 25.0
+    };
+    // За перегородкой: свет, обошедший её через проход, гаснет.
+    let behind = Camera::looking_at(Vec3::new(12.0, 68.5, 2.0), Vec3::new(7.5, 65.5, 7.0));
+    let off = render_torch(&mut renderer, &world, &behind, 0);
+    for level in 1..=3 {
+        let on = render_torch(&mut renderer, &world, &behind, level);
+        // Пол сразу за перегородкой: прямого пути от факела нет.
+        let (on_floor, off_floor) = (spot(&on, &behind, Vec3::new(7.5, 65.0, 6.5)), spot(&off, &behind, Vec3::new(7.5, 65.0, 6.5)));
+        assert!(on_floor < off_floor * 0.8, "свет обходит стену: {on_floor} против {off_floor}");
+        assert_eq!(on, render_torch(&mut renderer, &world, &behind, level), "кадр нестабилен");
+    }
+    assert_eq!(off, render_torch(&mut renderer, &world, &behind, 0), "выключение не вернуло кадр");
+    // У факела: открытый пол не темнеет, моб между факелом и полом даёт тень.
+    let near = Camera::looking_at(Vec3::new(2.0, 70.0, 2.0), Vec3::new(4.5, 65.0, 9.0));
+    let open = render_torch(&mut renderer, &world, &near, 0);
+    let lit = render_torch(&mut renderer, &world, &near, 3);
+    let floor = Vec3::new(4.5, 65.0, 7.5);
+    let (lit_floor, open_floor) = (spot(&lit, &near, floor), spot(&open, &near, floor));
+    assert!((lit_floor - open_floor).abs() <= open_floor * 0.03, "открытый пол у факела изменился: {lit_floor} против {open_floor}");
+    renderer.set_models(vec![mob_box(4.5, 9.5)]);
+    let with_mob = render_torch(&mut renderer, &world, &near, 3);
+    let without_shadow = render_torch(&mut renderer, &world, &near, 0);
+    // Пол за мобом, если смотреть от факела.
+    let behind_mob = Vec3::new(5.8, 65.0, 10.8);
+    let (shadow, no_shadow) = (spot(&with_mob, &near, behind_mob), spot(&without_shadow, &near, behind_mob));
+    assert!(shadow < no_shadow * 0.85, "моб не отбросил тень: {shadow} против {no_shadow}");
+    renderer.set_models(Vec::new());
+}
+
+#[test]
+#[ignore]
+fn torch_shadow_preview() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 1280, 720);
+    let world = torch_fixture(&mut renderer);
+    let views = [
+        ("behind", Camera::looking_at(Vec3::new(12.0, 68.5, 2.0), Vec3::new(7.5, 65.5, 7.0))),
+        ("near", Camera::looking_at(Vec3::new(2.0, 70.0, 2.0), Vec3::new(4.5, 65.0, 9.0))),
+        ("gap", Camera::looking_at(Vec3::new(13.0, 70.0, 3.0), Vec3::new(5.0, 66.0, 12.0))),
+    ];
+    for (name, camera) in views {
+        for level in [0, 1, 3] {
+            renderer.set_models(vec![mob_box(4.5, 9.5)]);
+            let pixels = render_torch(&mut renderer, &world, &camera, level);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/torch-{name}-{level}.png"));
+            std::fs::write(&path, png::encode_rgba(1280, 720, &pixels)).unwrap();
         }
     }
 }

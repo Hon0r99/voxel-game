@@ -123,6 +123,7 @@ impl MenuMode {
                     | SettingChange::Gi(_)
                     | SettingChange::WaterReflections(_)
                     | SettingChange::VolumetricLight(_)
+                    | SettingChange::LocalShadows(_)
                     | SettingChange::Shadows(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading

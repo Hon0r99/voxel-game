@@ -57,6 +57,8 @@ struct Frame {
     // Объёмный свет (volume.wgsl): x — сила прямого света (0 — выключен), y — плотность на
     // блок, z — шагов луча, w — дальность в блоках.
     volume: vec4<f32>,
+    // x = 1 — тени от факелов посчитаны (local_light.wgsl, `local_light_at`).
+    local_light: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -80,6 +82,11 @@ var cloud_noise: texture_3d<f32>;
 var cloud_sampler: sampler;
 
 @group(0) @binding(6) var indirect_light: texture_2d<f32>;
+// Тени от факелов (renderer/local_light.rs): r — свет видимых источников, g — без теней,
+// b — видимость света в руке, a — расстояние до камеры (0 — нет данных).
+@group(0) @binding(7) var local_lights: texture_2d<f32>;
+// Свет блоков в полной тени — эта доля прежнего (остальное — отражённый свет).
+const LIGHT_LEAK: f32 = 0.3;
 
 // Слой облаков, масштабы шума и сетка колонок — как в cloud_volume.wgsl.
 const CLOUD_BOTTOM: f32 = 180.0;
@@ -502,17 +509,28 @@ fn relief(input: VertexOutput) -> Relief {
     return Relief(bumped, texel.b, texel.a);
 }
 
-// Восстановление в масштабе глубины: выборки с другой плоскости не смешиваются.
 fn indirect_at(input: VertexOutput, normal: vec3<f32>) -> vec3<f32> {
     if frame.gi.x < 0.5 || input.face >= 6u || distance(input.world_position, frame.camera_position.xyz) >= frame.gi.y { return vec3<f32>(0.0); }
-    let size = vec2<i32>(textureDimensions(indirect_light));
+    return upsample(indirect_light, input, normal).rgb;
+}
+
+// Тени от факелов для пикселя; a = 0 — данных нет (свет блоков как прежде).
+fn local_light_at(input: VertexOutput, normal: vec3<f32>) -> vec4<f32> {
+    if frame.local_light.x < 0.5 { return vec4<f32>(0.0); }
+    return upsample(local_lights, input, normal);
+}
+
+// Восстановление уменьшенной картинки (a — расстояние до камеры, 0 — пусто) в масштабе
+// глубины: выборки с другой плоскости не смешиваются. a результата — 1, если нашлись выборки.
+fn upsample(source: texture_2d<f32>, input: VertexOutput, normal: vec3<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source));
     let uv = input.clip_position.xy / frame.screen.xy;
     let base = vec2<i32>(floor(uv * vec2<f32>(size) - 0.5));
     var total = vec3<f32>(0.0);
     var weights = 0.0;
     for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) {
         let pixel = clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1);
-        let value = textureLoad(indirect_light, pixel, 0);
+        let value = textureLoad(source, pixel, 0);
         if value.a <= 0.0 { continue; }
         let sample_uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(size);
         let depth_uv = (floor(sample_uv * frame.screen.xy) + 0.5) / frame.screen.xy;
@@ -523,7 +541,7 @@ fn indirect_at(input: VertexOutput, normal: vec3<f32>) -> vec3<f32> {
         let w = (1.0-smoothstep(0.04, 0.2, plane_error)) / (0.1 + distance(sample_uv * vec2<f32>(size), uv * vec2<f32>(size)));
         total += value.rgb * w; weights += w;
     }}
-    return total / max(weights, 0.0001);
+    return vec4<f32>(total / max(weights, 0.0001), select(0.0, 1.0, weights > 0.0));
 }
 
 fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Relief) -> Shaded {
@@ -556,7 +574,23 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     let sky = (ambient + direct + indirect_at(input, normal) * cavity) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
-    let block_light = max(input.light.z, held_light(input.world_position, normal, input.face));
+    var flood = input.light.z;
+    var held = held_light(input.world_position, normal, input.face);
+    // Без света блоков и руки читать нечего (большая часть кадра днём).
+    var traced = vec4<f32>(0.0);
+    if flood > 0.0 || held > 0.0 {
+        traced = local_light_at(input, normal);
+    }
+    if traced.a > 0.0 {
+        // Видимая доля света посчитанных источников гасит свет блоков в тени (до
+        // `LIGHT_LEAK`); на открытом месте он прежний. Свет, который источники не объясняют
+        // (лава, дальние), остаётся как был.
+        let explained = clamp(traced.g / max(flood, 0.001), 0.0, 1.0);
+        let visible = clamp(traced.r / max(traced.g, 0.0001), 0.0, 1.0);
+        flood *= mix(1.0, max(visible, LIGHT_LEAK), explained);
+        held *= traced.b;
+    }
+    let block_light = max(flood, held);
     var light = max(max(sky, block_light * ao * screen.x * cavity * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
     let emissive = is_emissive(input.layer);
     if emissive {

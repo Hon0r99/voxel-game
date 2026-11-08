@@ -156,6 +156,7 @@ impl State {
                     | SettingChange::Gi(_)
                     | SettingChange::WaterReflections(_)
                     | SettingChange::VolumetricLight(_)
+                    | SettingChange::LocalShadows(_)
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)

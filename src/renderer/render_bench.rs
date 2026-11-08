@@ -10,7 +10,7 @@
 //! (каскадов теней, 4), `BENCH_VARIANTS`
 //! (`максимум,3d-70,облака,без-ssao,без-lod`; `3d-N` — разрешение 3D N %, `тени` — дальние
 //! каскады перерисовываются каждый кадр, как при ходьбе и подгрузке; `gi-N` — непрямой свет;
-//! `отражения-небо` и `отражения-мир` — режимы отражений воды; `объём-N` — объёмный свет). Итог дописывается и в
+//! `отражения-небо` и `отражения-мир` — режимы отражений воды; `объём-N` — объёмный свет; `факелы-N` — тени от факелов). Итог дописывается и в
 //! `target/bench-render.txt`.
 
 use std::{
@@ -274,6 +274,10 @@ fn bench_render() {
         gi: variant.strip_prefix("gi-").and_then(|s| s.parse().ok()).unwrap_or(0),
         volumetric_light: variant
             .strip_prefix("объём-")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        local_shadows: variant
+            .strip_prefix("факелы-")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
         reflections: match variant {

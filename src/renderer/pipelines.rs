@@ -34,7 +34,7 @@ pub(super) fn frame_bind_group(
     tint: &BiomeTint,
     occlusion: &wgpu::TextureView,
     clouds: &CloudVolume,
-    gi: &wgpu::TextureView,
+    lights: [&wgpu::TextureView; 2],
 ) -> wgpu::BindGroup {
     let (noise, noise_sampler) = clouds.noise();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -67,7 +67,11 @@ pub(super) fn frame_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 6,
-                resource: wgpu::BindingResource::TextureView(gi),
+                resource: wgpu::BindingResource::TextureView(lights[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(lights[1]),
             },
         ],
     })
@@ -237,6 +241,17 @@ impl WorldPipelines {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // Тени от факелов (`local_light.rs`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },

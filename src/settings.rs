@@ -33,6 +33,8 @@ pub struct Settings {
     pub water_reflections: i32,
     /// Объёмный свет: 0 — выкл (экранные лучи), 1–3 — качество.
     pub volumetric_light: i32,
+    /// Тени от факелов и фонарей: 0 — выкл, 1–3 — качество.
+    pub local_shadows: i32,
     /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
     /// 3 — высокие (до километра, `SHADOW_CASCADES`).
     pub shadows: i32,
@@ -75,6 +77,7 @@ impl Default for Settings {
             gi: 0,
             water_reflections: 1,
             volumetric_light: 0,
+            local_shadows: 0,
             shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
@@ -105,6 +108,7 @@ pub enum SettingChange {
     Gi(i32),
     WaterReflections(i32),
     VolumetricLight(i32),
+    LocalShadows(i32),
     Shadows(i32),
     Effects(i32),
     ToggleClouds,
@@ -223,6 +227,7 @@ impl Settings {
             SettingChange::Gi(delta) => self.gi += delta,
             SettingChange::WaterReflections(delta) => self.water_reflections += delta,
             SettingChange::VolumetricLight(delta) => self.volumetric_light += delta,
+            SettingChange::LocalShadows(delta) => self.local_shadows += delta,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
@@ -272,6 +277,7 @@ impl Settings {
         self.gi = self.gi.clamp(0, 3);
         self.water_reflections = self.water_reflections.clamp(0, 2);
         self.volumetric_light = self.volumetric_light.clamp(0, 3);
+        self.local_shadows = self.local_shadows.clamp(0, 3);
         self.shadows = self
             .shadows
             .clamp(0, Self::SHADOW_CASCADES.len() as i32 - 1);
@@ -297,6 +303,7 @@ impl Settings {
             gi: self.gi as u32,
             reflections: self.water_reflections as u32,
             volumetric_light: self.volumetric_light as u32,
+            local_shadows: self.local_shadows as u32,
             volumetric_clouds: self.volumetric_clouds,
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
@@ -345,6 +352,16 @@ mod tests {
     }
 
     #[test]
+    fn local_shadows_are_off_by_default_and_persist() {
+        assert_eq!(Settings::parse("gi=1").render_quality().local_shadows, 0);
+        let mut settings = Settings::parse("local_shadows=7");
+        assert_eq!(settings.local_shadows, 3);
+        assert_eq!(Settings::parse(&settings.serialize()).local_shadows, 3);
+        settings.change(SettingChange::LocalShadows(-2));
+        assert_eq!(settings.render_quality().local_shadows, 1);
+    }
+
+    #[test]
     fn round_trips_and_clamps() {
         let settings = Settings {
             view_distance: 20,
@@ -358,6 +375,7 @@ mod tests {
             gi: 0,
             water_reflections: 1,
             volumetric_light: 0,
+            local_shadows: 0,
             shadows: 3,
             volumetric_clouds: false,
             color_grading: false,

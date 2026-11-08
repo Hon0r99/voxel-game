@@ -103,14 +103,21 @@ impl Renderer {
             });
         // Начало кадра (`Mark::Start`) — на первом проходе.
         let mut frame_started = self.encode_shadows(&mut encoder, &draws, timer_slot);
-        if self.quality.ssao || self.gi.ready() {
+        if self.depth_prepass() {
             self.encode_depth_prepass(&mut encoder, &setup, &draws, timer_slot, frame_started);
             frame_started = true;
         }
-        if self.gi.ready() {
-            let compute_marks = |begin, end| marks(timer_slot.zip(self.gpu_timer.as_ref()), begin, end)
-                .map(|t| wgpu::ComputePassTimestampWrites { query_set: t.query_set, beginning_of_pass_write_index: t.beginning_of_pass_write_index, end_of_pass_write_index: t.end_of_pass_write_index });
-            self.gi.encode(&mut encoder, (compute_marks(Some(Mark::GiStart), None), compute_marks(None, Some(Mark::GiEnd))));
+        // Участок «GI» таймера — проходы GI и теней от факелов, какие идут.
+        let compute_marks = |begin, end| marks(timer_slot.zip(self.gpu_timer.as_ref()), begin, end)
+            .map(|t| wgpu::ComputePassTimestampWrites { query_set: t.query_set, beginning_of_pass_write_index: t.beginning_of_pass_write_index, end_of_pass_write_index: t.end_of_pass_write_index });
+        let (gi, lights) = (self.gi.ready(), self.local_light.ready());
+        if gi {
+            let end = (!lights).then_some(Mark::GiEnd);
+            self.gi.encode(&mut encoder, (compute_marks(Some(Mark::GiStart), None), compute_marks(None, end)));
+        }
+        if lights {
+            let start = (!gi).then_some(Mark::GiStart);
+            self.local_light.encode(&mut encoder, compute_marks(start, Some(Mark::GiEnd)));
         }
         self.encode_world(&mut encoder, &setup, &draws, timer_slot, frame_started);
         self.encode_clouds(&mut encoder, timer_slot);
@@ -157,6 +164,21 @@ impl Renderer {
             light_color,
             (light_strength, atmosphere.daylight),
         );
+        let models = std::mem::take(&mut self.model_list);
+        self.local_light.prepare(
+            &self.queue,
+            &local_light::LightInput {
+                inverse: view_projection.inverse(),
+                camera: camera.position,
+                forward: camera.forward(),
+                origin: self.gi.origin(),
+                held_level: atmosphere.held_light,
+                held_falloff: atmosphere.held_falloff,
+                models: &models,
+            },
+            self.gi.emitters(),
+        );
+        self.model_list = models;
         self.ssao.prepare(
             &self.queue,
             view_projection,
@@ -270,6 +292,7 @@ impl Renderer {
             // Кэш GI гаснет к 24 блокам по наибольшей оси — по прямой это до 24·√3.
             gi: [f32::from(u8::from(self.gi.ready())), gi::REACH, 0.0, 0.0],
             volume: self.volume_uniform(light_strength, toward_light, &atmosphere),
+            local_light: [f32::from(u8::from(self.local_light.ready())), 0.0, 0.0, 0.0],
             reflections: match (self.quality.reflections, self.gi.origin()) {
                 (2, Some(origin)) => [2.0, origin.x as f32, origin.y as f32, origin.z as f32],
                 (2, None) => [1.0, 0.0, 0.0, 0.0],
@@ -297,6 +320,7 @@ impl Renderer {
         if !self.hand_list.is_empty() {
             let hand = FrameUniform {
                 gi: [0.0; 4],
+                local_light: [0.0; 4],
                 view_proj: items::hand_projection(camera.position, camera.forward(), aspect)
                     .to_cols_array_2d(),
                 ..uniform
@@ -407,7 +431,7 @@ impl Renderer {
         let mut far_shaded = ChunkDraws::default();
         let mut far_cutout = ChunkDraws::default();
         let cull_wanted = self.quality.ssao && self.hzb.wanted();
-        let opaque = if self.quality.ssao || self.gi.ready() {
+        let opaque = if self.depth_prepass() {
             let reach = PREPASS_DISTANCE * PREPASS_DISTANCE;
             let mut prepassed = Vec::with_capacity(seen.len());
             let mut near_plain = Vec::new();
@@ -716,7 +740,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.depth.view,
                 depth_ops: Some(wgpu::Operations {
-                    load: if self.quality.ssao || self.gi.ready() {
+                    load: if self.depth_prepass() {
                         wgpu::LoadOp::Load
                     } else {
                         wgpu::LoadOp::Clear(0.0)
@@ -749,7 +773,7 @@ impl Renderer {
         draws.opaque.draw(
             &self.chunk_pool,
             &mut pass,
-            if self.quality.ssao || self.gi.ready() {
+            if self.depth_prepass() {
                 &self.pipelines.opaque_prepassed
             } else {
                 &self.pipelines.opaque
@@ -895,6 +919,11 @@ impl Renderer {
 
     /// Объёмный свет рисуется: включён и есть тени (без карт теней воздух светился бы
     /// весь); иначе — прежние экранные лучи.
+    /// Проход глубины до мира: его читают SSAO, GI и тени от факелов.
+    fn depth_prepass(&self) -> bool {
+        self.quality.ssao || self.gi.ready() || self.local_light.ready()
+    }
+
     pub(super) fn volume_active(&self) -> bool {
         self.quality.volumetric_light > 0 && self.quality.shadow_cascades > 0
     }

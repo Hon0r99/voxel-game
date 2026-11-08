@@ -10,6 +10,7 @@ mod dynamic_resolution;
 mod font;
 mod frame;
 mod gi;
+mod local_light;
 mod gpu_timer;
 mod hzb;
 mod items;
@@ -240,6 +241,8 @@ struct FrameUniform {
     /// Объёмный свет (`volume.wgsl`): x — сила прямого света (0 — выключен), y — плотность
     /// на блок, z — шагов, w — дальность в блоках.
     volume: [f32; 4],
+    /// x = 1 — тени от факелов посчитаны (`local_light.wgsl`, читает `local_light_at`).
+    local_light: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -506,6 +509,8 @@ pub struct RenderQuality {
     pub reflections: u32,
     /// Объёмный свет: 0 — выкл (экранные лучи `shafts`), 1–3 — качество (шаги и дальность).
     pub volumetric_light: u32,
+    /// Тени от факелов и фонарей: 0 — выкл (свет блоков обходит стены), 1–3 — качество.
+    pub local_shadows: u32,
     /// Объёмные облака с тенями на земле или плоский слой `clouds`.
     pub volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
@@ -529,6 +534,7 @@ impl Default for RenderQuality {
             gi: 0,
             reflections: 1,
             volumetric_light: 0,
+            local_shadows: 0,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -576,6 +582,7 @@ pub struct Renderer {
     /// Затенение углов и контактные тени по проходу глубины.
     ssao: Ssao,
     gi: gi::Gi,
+    local_light: local_light::LocalLight,
     /// Отсечение перекрытого по глубине прохода глубины.
     hzb: Hzb,
     /// Что включено настройками графики (`set_quality`).
@@ -744,6 +751,7 @@ impl Renderer {
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
         let gi = gi::Gi::new(&device);
+        let local_light = local_light::LocalLight::new(&device);
         let hzb = Hzb::new(&device, &depth.view, config.width, config.height);
         let cloud_volume =
             CloudVolume::new(&device, &queue, &depth.view, config.width, config.height);
@@ -754,7 +762,7 @@ impl Renderer {
             &biome_tint,
             ssao.output(),
             &cloud_volume,
-            &gi.view,
+            [&gi.view, &local_light.view],
         );
         let cascade_buffers: [_; CASCADE_COUNT] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -772,7 +780,7 @@ impl Renderer {
                 &biome_tint,
                 ssao.output(),
                 &cloud_volume,
-                &gi.view,
+                [&gi.view, &local_light.view],
             )
         });
 
@@ -789,7 +797,7 @@ impl Renderer {
             &biome_tint,
             ssao.output(),
             &cloud_volume,
-            &gi.view,
+            [&gi.view, &local_light.view],
         );
 
         let gpu_timer = GpuTimer::new(&device, &queue);
@@ -862,6 +870,7 @@ impl Renderer {
             scene,
             ssao,
             gi,
+            local_light,
             hzb,
             quality: RenderQuality::default(),
             render_scale: 1.0,
@@ -939,7 +948,8 @@ impl Renderer {
 
     /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
     pub fn set_quality(&mut self, quality: RenderQuality) {
-        let world_changed = (quality.reflections == 2) != (self.quality.reflections == 2);
+        let world_changed = (quality.reflections == 2) != (self.quality.reflections == 2)
+            || quality.local_shadows != self.quality.local_shadows;
         let gi_changed = quality.gi != self.quality.gi || world_changed;
         self.quality = quality;
         if gi_changed {
@@ -1013,7 +1023,7 @@ impl Renderer {
     }
 
     /// Пересоздаёт сетку и цели GI под качество и размер кадра; с ними — привязки кадра и
-    /// воды (сетка нужна и отражениям «Мир»).
+    /// воды (сетка нужна и отражениям «Мир», и теням от факелов).
     fn configure_gi(&mut self) {
         self.gi.configure(
             &self.device,
@@ -1021,7 +1031,16 @@ impl Renderer {
             &self.block_textures.view,
             self.scene_size(),
             self.quality.gi,
-            self.quality.reflections == 2,
+            self.quality.reflections == 2 || self.quality.local_shadows > 0,
+        );
+        let [voxels, materials, _] = self.gi.world_buffers();
+        self.local_light.configure(
+            &self.device,
+            &self.depth.view,
+            &self.block_textures.view,
+            [voxels, materials],
+            self.scene_size(),
+            self.quality.local_shadows,
         );
         self.rebuild_frame_bind_groups();
         self.scene.rebind(
@@ -1105,7 +1124,7 @@ impl Renderer {
             &self.biome_tint,
             self.ssao.output(),
             &self.cloud_volume,
-            &self.gi.view,
+            [&self.gi.view, &self.local_light.view],
         );
         self.hand_bind_group = frame_bind_group(
             &self.device,
@@ -1114,7 +1133,7 @@ impl Renderer {
             &self.biome_tint,
             self.ssao.output(),
             &self.cloud_volume,
-            &self.gi.view,
+            [&self.gi.view, &self.local_light.view],
         );
         for (group, buffer) in self
             .cascade_bind_groups
@@ -1128,7 +1147,7 @@ impl Renderer {
                 &self.biome_tint,
                 self.ssao.output(),
                 &self.cloud_volume,
-                &self.gi.view,
+                [&self.gi.view, &self.local_light.view],
             );
         }
     }
