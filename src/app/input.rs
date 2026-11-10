@@ -157,6 +157,8 @@ impl State {
                     | SettingChange::WaterReflections(_)
                     | SettingChange::VolumetricLight(_)
                     | SettingChange::LocalShadows(_)
+                    | SettingChange::ToggleHardwareRays
+                    | SettingChange::ToggleMetalFx
                     | SettingChange::ToggleClouds
                     | SettingChange::ToggleGrading
                     | SettingChange::Effects(_)

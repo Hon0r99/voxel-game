@@ -49,12 +49,16 @@ struct FrameDraws {
     cull_wanted: bool,
 }
 
-/// Метки времени GPU прохода (`gpu_timer::Mark`); `None` — замера в этом кадре нет.
+/// Метки времени GPU прохода (`gpu_timer::Mark`); `None` — замера в этом кадре нет
+/// или нет ни одной метки (wgpu запрещает пустые метки прохода).
 fn marks(
     timer: Option<(usize, &GpuTimer)>,
     begin: Option<Mark>,
     end: Option<Mark>,
 ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    if begin.is_none() && end.is_none() {
+        return None;
+    }
     timer.map(|(slot, timer)| timer.timestamp_writes(slot, begin, end))
 }
 
@@ -73,7 +77,10 @@ impl Renderer {
             .as_ref()
             .map(|timer| timer.resolve_previous(&mut encoder, timer_slot))
             .unwrap_or_default();
-        let submission = self.queue.submit([encoder.finish()]);
+        let buffers = std::mem::take(&mut self.frame_buffers);
+        let submission = self
+            .queue
+            .submit(buffers.into_iter().chain([encoder.finish()]));
         if let Some(timer) = &self.gpu_timer {
             timer.map(&resolved);
         }
@@ -117,12 +124,33 @@ impl Renderer {
         }
         if lights {
             let start = (!gi).then_some(Mark::GiStart);
-            self.local_light.encode(&mut encoder, compute_marks(start, Some(Mark::GiEnd)));
+            let hardware = match &self.ray_tracing {
+                Some(rt) if self.hardware_rays_active() => {
+                    rt.encode(&mut encoder);
+                    rt.trace_bind()
+                }
+                _ => None,
+            };
+            self.local_light.encode(&mut encoder, compute_marks(start, Some(Mark::GiEnd)), hardware);
         }
         self.encode_world(&mut encoder, &setup, &draws, timer_slot, frame_started);
         self.encode_clouds(&mut encoder, timer_slot);
         self.encode_translucent(&mut encoder, draws.translucent, timer_slot);
         self.encode_hand(&mut encoder);
+        // MetalFX пишет в свой командный буфер: кадр мира отправляется до него
+        // (`frame_buffers`), финальный проход — после.
+        let upscale = self.post.encode_upscale(&self.device);
+        if !upscale.is_empty() {
+            let world = std::mem::replace(
+                &mut encoder,
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("post-encoder"),
+                    }),
+            );
+            self.frame_buffers.push(world.finish());
+            self.frame_buffers.extend(upscale);
+        }
         self.encode_post(&mut encoder, view, timer_slot);
         encoder
     }
@@ -179,6 +207,17 @@ impl Renderer {
             self.gi.emitters(),
         );
         self.model_list = models;
+        if self.hardware_rays_active()
+            && let Some(rt) = &mut self.ray_tracing
+        {
+            let chunks = self.chunk_meshes.iter().map(|chunk| ray_tracing::ChunkGeometry {
+                pos: chunk.pos,
+                quads: chunk.quads.map(|quads| (quads.start(), quads.count)),
+                mesh: chunk.opaque.map(|mesh| mesh.first()),
+                parts: chunk.opaque_parts,
+            });
+            rt.prepare(&self.device, &self.queue, &self.chunk_pool, chunks, camera.position);
+        }
         self.ssao.prepare(
             &self.queue,
             view_projection,
@@ -595,9 +634,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: (begin.is_some() || end.is_some())
-                    .then(|| marks(timer, begin, end))
-                    .flatten(),
+                timestamp_writes: marks(timer, begin, end),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

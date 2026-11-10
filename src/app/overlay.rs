@@ -65,8 +65,9 @@ impl State {
                     "{fps:.0} FPS (запас ~{potential:.0})  кадр {frame_ms:.2} мс (макс. {worst_frame_ms:.2})"
                 ));
                 lines.push(format!(
-                    "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс  3D {}%",
-                    self.renderer.render_scale_percent()
+                    "CPU {cpu_ms:.2} мс (макс. {worst_cpu_ms:.2})  GPU {gpu}  ожидание {wait_ms:.2} мс  3D {}%{}",
+                    self.renderer.render_scale_percent(),
+                    if self.renderer.metalfx_active() { " MetalFX" } else { "" }
                 ));
                 if let Some(sections) = gpu_sections_ms {
                     lines.push(format!("GPU: {}", gpu_sections_text(&sections)));
@@ -75,6 +76,9 @@ impl State {
             None => lines.push(String::from("FPS -")),
         }
 
+        if let Some(blas) = self.renderer.hardware_rays_blas() {
+            lines.push(format!("RT факелов: {blas} BLAS чанков"));
+        }
         if self.settings.gi > 0 {
             lines.push(format!("GI: прототип, уровень {}, радиус {} блоков; без мобов и отростков форм",
                 self.settings.gi, [0, 16, 24, 32][self.settings.gi as usize]));

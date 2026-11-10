@@ -227,6 +227,11 @@ pub struct QuadRange {
 }
 
 impl QuadRange {
+    /// Первый квад в буфере квадов.
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+
     /// Отрисовки порций квадов, отмеченных в `mask` (как `MeshRange::push_parts`); `ends` —
     /// концы порций в квадах. Вершина квада `q` — `4q + угол`, индексы общие.
     pub fn push_parts(
@@ -258,6 +263,11 @@ pub struct MeshRange {
 }
 
 impl MeshRange {
+    /// Первая вершина и первый индекс меша в общих буферах.
+    pub fn first(&self) -> (u32, u32) {
+        (self.vertex, self.index)
+    }
+
     /// Аргументы отрисовки этого меша со смещением из слота `slot`.
     pub fn draw_args(&self, slot: u32) -> DrawIndexedIndirectArgs {
         DrawIndexedIndirectArgs {
@@ -410,7 +420,9 @@ impl ChunkPool {
             vertices: GrowableBuffer::new(
                 device,
                 "mesh-vertices",
-                wgpu::BufferUsages::VERTEX,
+                // Storage — разбор мешей в треугольники и альфа-тест аппаратных лучей
+                // (`ray_tracing.rs`).
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
                 vertex_size,
                 vertices,
             ),
@@ -418,7 +430,7 @@ impl ChunkPool {
             indices: GrowableBuffer::new(
                 device,
                 "mesh-indices",
-                wgpu::BufferUsages::INDEX,
+                wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
                 2,
                 indices,
             ),
@@ -610,6 +622,16 @@ impl ChunkPool {
     /// Отрисовки `range` этого кадра берутся из буфера после отсечения.
     pub fn use_culled(&mut self, range: Range<usize>) {
         self.culled_range = range;
+    }
+
+    /// Общие буферы вершин, индексов (`u16`) и упакованных квадов — для разбора мешей в
+    /// треугольники аппаратных лучей (`ray_tracing.rs`). Буферы пересоздаются при росте.
+    pub fn mesh_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer, Option<&wgpu::Buffer>) {
+        (
+            &self.vertices.buffer,
+            &self.indices.buffer,
+            self.quads.as_ref().map(|store| &store.buffer.buffer),
+        )
     }
 
     /// Смещения чанков по слотам (по 3 `f32`).

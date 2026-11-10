@@ -1470,6 +1470,7 @@ pub fn settings_rows<A>(
     settings: &Settings,
     wrap: impl Fn(SettingChange) -> A,
 ) -> Vec<ButtonRow<A>> {
+    let capabilities = crate::renderer::gpu_capabilities();
     vec![
         (
             format!("Дальность: {}", settings.view_distance),
@@ -1534,6 +1535,20 @@ pub fn settings_rows<A>(
                 wrap(SettingChange::LocalShadows(1)),
             )),
             None,
+        ),
+        (
+            format!(
+                "RT факелов: {}",
+                match (capabilities.hardware_rays, settings.hardware_rays) {
+                    (false, _) => "нет в GPU",
+                    (true, true) => "вкл",
+                    (true, false) => "выкл",
+                }
+            ),
+            None,
+            capabilities
+                .hardware_rays
+                .then(|| wrap(SettingChange::ToggleHardwareRays)),
         ),
         (
             format!("Затенение: {}", if settings.ssao { "вкл" } else { "выкл" }),
@@ -1617,6 +1632,20 @@ pub fn settings_rows<A>(
                 wrap(SettingChange::RenderScale(1)),
             )),
             None,
+        ),
+        (
+            format!(
+                "Апскейл: {}",
+                match (capabilities.metalfx, settings.metalfx) {
+                    (false, _) => "нет MetalFX",
+                    (true, true) => "MetalFX",
+                    (true, false) => "обычный",
+                }
+            ),
+            None,
+            capabilities
+                .metalfx
+                .then(|| wrap(SettingChange::ToggleMetalFx)),
         ),
         (
             match settings.lod_horizon {

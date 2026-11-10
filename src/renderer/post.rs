@@ -2,6 +2,7 @@
 //! экрана. Мир рисуется в `Rgba16Float` — яркость может превышать 1 (солнце, блики),
 //! а сжатие в диапазон экрана происходит один раз, в конце.
 
+use super::metalfx::MetalFx;
 use super::shafts::{DirectLight, LightShafts};
 
 const SHADER: &str = include_str!("../../shaders/post.wgsl");
@@ -91,6 +92,13 @@ pub struct PostProcess {
     /// Кадр мира в HDR: в него рисует основной проход.
     pub hdr_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// Апскейл MetalFX кадра мира до экрана (`set_metalfx`); `bind_group` тогда читает его
+    /// выход вместо `hdr_view`.
+    metalfx: Option<MetalFx>,
+    /// MetalFX включён настройкой (действует, только если кадр мира меньше экрана).
+    metalfx_wanted: bool,
+    /// Размер кадра мира и экрана — для пересоздания апскейлера.
+    sizes: [(u32, u32); 2],
     fxaa: Fxaa,
     /// Сглаживание FXAA: финальный проход пишет в `fxaa.input`, FXAA — в поверхность.
     pub antialiasing: bool,
@@ -197,9 +205,52 @@ impl PostProcess {
             shafts,
             hdr_view,
             bind_group,
+            metalfx: None,
+            metalfx_wanted: false,
+            sizes: [(width, height), output],
             fxaa,
             antialiasing: false,
         }
+    }
+
+    /// Включает или выключает апскейл MetalFX (`metalfx.rs`). Нужен, только если кадр мира
+    /// меньше экрана; без поддержки устройства — обычный апскейл в `post.wgsl`.
+    pub fn set_metalfx(&mut self, device: &wgpu::Device, enabled: bool) {
+        if enabled != self.metalfx_wanted {
+            self.metalfx_wanted = enabled;
+            self.rebuild_metalfx(device);
+        }
+    }
+
+    /// Апскейл MetalFX идёт в этом кадре.
+    pub fn metalfx_active(&self) -> bool {
+        self.metalfx.is_some()
+    }
+
+    fn rebuild_metalfx(&mut self, device: &wgpu::Device) {
+        let [scene, output] = self.sizes;
+        let smaller = scene.0 < output.0 || scene.1 < output.1;
+        self.metalfx = (self.metalfx_wanted && smaller)
+            .then(|| MetalFx::new(device, scene, output))
+            .flatten();
+        let source = self.metalfx.as_ref().map_or(&self.hdr_view, |fx| &fx.view);
+        self.bind_group = create_bind_group(
+            device,
+            &self.layout,
+            source,
+            &self.settings,
+            &self.bloom,
+            &self.shafts,
+            &self.sampler,
+        );
+    }
+
+    /// Командные буферы апскейла MetalFX — между кадром мира и финальным проходом.
+    pub fn encode_upscale(&self, device: &wgpu::Device) -> Vec<wgpu::CommandBuffer> {
+        self.metalfx
+            .as_ref()
+            .map(|fx| fx.encode(device, self.hdr_view.texture()))
+            .unwrap_or_default()
     }
 
     /// `(width, height)` — кадр мира (HDR, bloom, лучи), `output` — экран (FXAA).
@@ -215,15 +266,8 @@ impl PostProcess {
             .resize(device, &self.sampler, &self.hdr_view, width, height);
         self.shafts.resize(device, depth_view, width, height);
         self.fxaa.resize(device, &self.sampler, output.0, output.1);
-        self.bind_group = create_bind_group(
-            device,
-            &self.layout,
-            &self.hdr_view,
-            &self.settings,
-            &self.bloom,
-            &self.shafts,
-            &self.sampler,
-        );
+        self.sizes = [(width, height), output];
+        self.rebuild_metalfx(device);
     }
 
     /// Цветокоррекция кадра (`post_settings`).

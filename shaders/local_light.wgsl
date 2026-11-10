@@ -1,6 +1,7 @@
-// Тени от факелов и фонарей (renderer/local_light.rs): для пикселя — лучи по сетке блоков
-// (`voxel_trace.wgsl`, дописан к этому файлу) к ближайшим светящимся блокам и к свету в
-// руке, плюс коробки моделей мобов. Результат читает основной проход (`block.wgsl`,
+// Тени от факелов и фонарей (renderer/local_light.rs): для пикселя — лучи к ближайшим
+// светящимся блокам и к свету в руке, плюс коробки моделей мобов. Блоки на пути луча
+// проверяет `blocks_visibility` из дописанного файла: `local_light_grid.wgsl` — по сетке
+// блоков (`voxel_trace.wgsl`), `local_light_rt.wgsl` — аппаратными лучами. Результат читает основной проход (`block.wgsl`,
 // `local_light_at`): r — свет видимых источников, g — тот же свет без теней, b — видимость
 // света в руке, a — расстояние до камеры (0 — данных нет).
 struct Params {
@@ -62,11 +63,8 @@ fn blocked_by_model(start: vec3<f32>, end: vec3<f32>) -> bool {
 // Видна ли точка `goal` из `start`: блоки между ними (кроме блока `own` — самого
 // источника) и модели. Неизвестная клетка — −1: данных нет.
 fn visibility(start: vec3<f32>, goal: vec3<f32>, own: vec3<i32>) -> f32 {
-    let offset = goal - start;
-    let span = max(length(offset), 1e-4);
-    let hit = trace(start, offset / span, span);
-    if hit.found == 2u { return -1.0; }
-    if hit.found == 1u && any(vec3<i32>(floor(hit.point - hit.normal * 0.01)) != own) { return 0.0; }
+    let blocks = blocks_visibility(start, goal, own);
+    if blocks <= 0.0 { return blocks; }
     return select(1.0, 0.0, blocked_by_model(start, goal));
 }
 

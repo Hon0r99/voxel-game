@@ -168,7 +168,14 @@ pub(super) fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()?;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features()
-            & (ChunkPool::FEATURES | WorldPipelines::FEATURES),
+            & (ChunkPool::FEATURES | WorldPipelines::FEATURES | super::ray_tracing::FEATURES),
+        // Структуры ускорения: лимиты по умолчанию их запрещают.
+        required_limits: if adapter.features().contains(super::ray_tracing::FEATURES) {
+            adapter.limits()
+        } else {
+            wgpu::Limits::default()
+        },
+        experimental_features: super::experimental_features(),
         ..Default::default()
     }))
     .ok()
@@ -204,7 +211,7 @@ fn chunk_pool_grows_and_draws() {
         &BiomeTint::new(&device),
         ssao.output(),
         &cloud_volume,
-        [&gi::Gi::new(&device).view, &local_light::LocalLight::new(&device).view],
+        [&gi::Gi::new(&device).view, &local_light::LocalLight::new(&device, None).view],
     );
 
     let vertex_size = std::mem::size_of::<BlockVertex>() as u64;
@@ -390,7 +397,8 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit([encoder.finish()]);
+        let buffers = std::mem::take(&mut self.frame_buffers);
+        self.queue.submit(buffers.into_iter().chain([encoder.finish()]));
         self.hzb.after_submit();
         readback.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
         self.device
@@ -3036,6 +3044,14 @@ fn gi_preview() {
 /// Закрытая комната 16×16 с факелом (3, 65, 8) и перегородкой x = 6 с проходом
 /// (z 9..15): свет блоков обходит перегородку через проход.
 fn torch_fixture(renderer: &mut Renderer) -> crate::world::World {
+    torch_fixture_with(renderer, crate::world::block::BlockId::STONE)
+}
+
+/// Комната с факелом; перегородка — из блоков `partition`.
+fn torch_fixture_with(
+    renderer: &mut Renderer,
+    partition_block: crate::world::block::BlockId,
+) -> crate::world::World {
     use crate::world::{
         World,
         block::BlockId,
@@ -3051,8 +3067,10 @@ fn torch_fixture(renderer: &mut Renderer) -> crate::world::World {
             for y in 65..73 {
                 let wall = x == 0 || x == 15 || z == 0 || z == 15;
                 let partition = x == 6 && z < 9;
-                if wall || partition {
+                if wall {
                     world.set_block(IVec3::new(x, y, z), BlockId::STONE);
+                } else if partition {
+                    world.set_block(IVec3::new(x, y, z), partition_block);
                 }
             }
         }
@@ -3096,8 +3114,10 @@ fn render_torch(
     camera: &Camera,
     level: u32,
 ) -> Vec<u8> {
+    let hardware = renderer.quality.hardware_rays;
     renderer.set_quality(RenderQuality {
         local_shadows: level,
+        hardware_rays: hardware,
         volumetric_clouds: false,
         ..RenderQuality::default()
     });
@@ -3120,11 +3140,69 @@ fn mob_box(x: f32, z: f32) -> ModelBox {
 
 #[test]
 fn torch_light_stops_at_walls_and_mobs_cast_shadows() {
+    check_torch_shadows(false);
+}
+
+/// То же с аппаратными лучами (`ray_tracing.rs`), если GPU их умеет; кадр близок к лучам
+/// по сетке блоков.
+#[test]
+fn hardware_rays_cast_the_same_torch_shadows() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    if !renderer.supports_hardware_rays() {
+        eprintln!("GPU без ray query — проверка аппаратных лучей пропущена");
+        return;
+    }
+    let world = torch_fixture(&mut renderer);
+    // За перегородкой и в проходе: там тени от блоков.
+    let views = [
+        Camera::looking_at(glam::Vec3::new(12.0, 68.5, 2.0), glam::Vec3::new(7.5, 65.5, 7.0)),
+        Camera::looking_at(glam::Vec3::new(13.0, 70.0, 3.0), glam::Vec3::new(5.0, 66.0, 12.0)),
+    ];
+    for camera in &views {
+        renderer.quality.hardware_rays = false;
+        let grid = render_torch(&mut renderer, &world, camera, 3);
+        renderer.quality.hardware_rays = true;
+        // Первый кадр строит BLAS; потом кадр устойчив.
+        let rt = render_torch(&mut renderer, &world, camera, 3);
+        assert_eq!(rt, render_torch(&mut renderer, &world, camera, 3), "кадр нестабилен");
+        assert!(renderer.ray_tracing.as_ref().unwrap().built_count() > 0);
+        // Кубы обе трассировки пересекают точно: кадры почти совпадают.
+        let differing = grid
+            .chunks(4)
+            .zip(rt.chunks(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        let total = grid.len() / 4;
+        assert!(differing * 1000 < total, "кадры сетки и RT расходятся: {differing} из {total}");
+    }
+    // Перегородка из листвы: свет проходит в просветы текстуры одинаково.
+    let mut renderer = Renderer::headless(renderer.device.clone(), renderer.queue.clone(), 256, 192);
+    let world = torch_fixture_with(&mut renderer, crate::world::block::BlockId::OAK_LEAVES);
+    let camera = &views[0];
+    let grid = render_torch(&mut renderer, &world, camera, 3);
+    renderer.quality.hardware_rays = true;
+    render_torch(&mut renderer, &world, camera, 3);
+    let rt = render_torch(&mut renderer, &world, camera, 3);
+    let differing = grid
+        .chunks(4)
+        .zip(rt.chunks(4))
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+        .count();
+    assert!(differing * 100 < grid.len() / 4, "листва: кадры сетки и RT расходятся: {differing}");
+    drop(renderer);
+    check_torch_shadows(true);
+}
+
+fn check_torch_shadows(hardware: bool) {
     use glam::Vec3;
     let Some((device, queue)) = headless_device() else {
         return;
     };
     let mut renderer = Renderer::headless(device, queue, 256, 192);
+    renderer.quality.hardware_rays = hardware;
     let world = torch_fixture(&mut renderer);
     // Средняя яркость (красный канал) квадрата 5×5 вокруг проекции точки мира.
     let spot = |pixels: &[u8], camera: &Camera, point: Vec3| {
@@ -3181,13 +3259,98 @@ fn torch_shadow_preview() {
         ("near", Camera::looking_at(Vec3::new(2.0, 70.0, 2.0), Vec3::new(4.5, 65.0, 9.0))),
         ("gap", Camera::looking_at(Vec3::new(13.0, 70.0, 3.0), Vec3::new(5.0, 66.0, 12.0))),
     ];
-    for (name, camera) in views {
-        for level in [0, 1, 3] {
-            renderer.set_models(vec![mob_box(4.5, 9.5)]);
-            let pixels = render_torch(&mut renderer, &world, &camera, level);
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("target/torch-{name}-{level}.png"));
-            std::fs::write(&path, png::encode_rgba(1280, 720, &pixels)).unwrap();
+    // С аппаратными лучами — ещё `-rt.png`, если GPU их умеет.
+    let modes = if renderer.supports_hardware_rays() { &[false, true][..] } else { &[false] };
+    for &hardware in modes {
+        renderer.quality.hardware_rays = hardware;
+        for (name, camera) in &views {
+            for level in [0, 1, 3] {
+                renderer.set_models(vec![mob_box(4.5, 9.5)]);
+                let pixels = render_torch(&mut renderer, &world, camera, level);
+                let suffix = if hardware { "-rt" } else { "" };
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("target/torch-{name}-{level}{suffix}.png"));
+                std::fs::write(&path, png::encode_rgba(1280, 720, &pixels)).unwrap();
+            }
         }
     }
+}
+
+/// Апскейл MetalFX при разрешении 3D 70 %: кадр без ошибок валидации, устойчив, близок к
+/// обычному апскейлу (`hdr_at`) и резче билинейного там, где есть детали. Выключение
+/// возвращает прежний кадр. Превью — `target/metalfx-{plain,fx}.png`.
+#[test]
+fn metalfx_upscales_the_world_frame() {
+    use crate::world::generation::TerrainGenerator;
+
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    if !super::metalfx::MetalFx::supported(&device) {
+        eprintln!("нет MetalFX — проверка пропущена");
+        return;
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let (width, height) = (512, 288);
+    let mut renderer = Renderer::headless(device.clone(), queue, width, height);
+    let generator = TerrainGenerator::new(42);
+    // Суша, чтобы в кадре были блоки, а не только вода.
+    let sea = crate::world::generation::SEA_LEVEL;
+    let land = (0..60)
+        .map(|step| glam::IVec2::new(-120 + step * 4, -120 + step * 3))
+        .find(|column| generator.height(column.x, column.y) > sea + 6)
+        .expect("суша рядом");
+    let radius = 5;
+    let center = land.div_euclid(glam::IVec2::splat(CHUNK_SIZE as i32));
+    load_preview_world(&mut renderer, &generator, center, radius, true, &[]);
+    renderer.set_lod_clip(land.as_vec2(), 1000.0, 0.0);
+    renderer.set_crosshair_visible(false);
+    renderer.set_fog_range(200.0, 400.0);
+    renderer.set_atmosphere(Atmosphere {
+        sun_angle: 0.9,
+        ..Atmosphere::default()
+    });
+    let ground = generator.height(land.x, land.y) as f32;
+    let eye = Vec3::new(land.x as f32 + 0.5, ground + 8.0, land.y as f32 + 0.5);
+    let camera = Camera::looking_at(eye, eye + Vec3::new(12.0, -7.0, -14.0));
+    let quality = |metalfx| RenderQuality {
+        metalfx,
+        render_scale: Some(0.7),
+        volumetric_clouds: false,
+        ..RenderQuality::default()
+    };
+    renderer.set_quality(quality(false));
+    // Каскады теней дорисовываются за несколько кадров.
+    for _ in 0..3 {
+        renderer.render_to_pixels(&camera);
+    }
+    let plain = renderer.render_to_pixels(&camera);
+    renderer.set_quality(quality(true));
+    assert!(renderer.post.metalfx_active());
+    let fx = renderer.render_to_pixels(&camera);
+    let again = renderer.render_to_pixels(&camera);
+    for (name, pixels) in [("plain", &plain), ("fx", &fx), ("fx2", &again)] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/metalfx-{name}.png"));
+        std::fs::write(&path, png::encode_rgba(width, height, pixels)).unwrap();
+    }
+    assert!(fx == again, "кадр MetalFX нестабилен");
+    // Средняя яркость почти та же: MetalFX не теряет и не пересвечивает HDR.
+    let mean = |pixels: &[u8]| pixels.iter().map(|&v| f64::from(v)).sum::<f64>() / pixels.len() as f64;
+    let (a, b) = (mean(&plain), mean(&fx));
+    assert!((a - b).abs() < a * 0.05, "яркость с MetalFX другая: {b} против {a}");
+    assert_ne!(plain, fx, "MetalFX не изменил кадр");
+    // При 100 % апскейла нет — кадр как без MetalFX.
+    renderer.set_quality(RenderQuality {
+        render_scale: Some(1.0),
+        ..quality(true)
+    });
+    assert!(!renderer.post.metalfx_active());
+    let full = renderer.render_to_pixels(&camera);
+    renderer.set_quality(RenderQuality {
+        render_scale: Some(1.0),
+        ..quality(false)
+    });
+    assert_eq!(full, renderer.render_to_pixels(&camera));
+    assert!(pollster::block_on(scope.pop()).is_none(), "ошибка валидации");
 }

@@ -1,6 +1,7 @@
 //! Тени от факелов и фонарей: лучи из пикселя к ближайшим светящимся блокам и к свету в
-//! руке по сетке блоков GI (`gi.rs`), плюс коробки моделей мобов. Основной проход берёт
-//! результат вместо света блоков, который обходит стены (`local_light_at` в `block.wgsl`).
+//! руке по сетке блоков GI (`gi.rs`) или аппаратными лучами (`ray_tracing.rs`), плюс
+//! коробки моделей мобов. Основной проход берёт результат вместо света блоков, который
+//! обходит стены (`local_light_at` в `block.wgsl`).
 use glam::{IVec3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
@@ -8,6 +9,14 @@ use super::models::ModelBox;
 
 pub(super) const SHADER: &str = concat!(
     include_str!("../../shaders/local_light.wgsl"),
+    include_str!("../../shaders/local_light_grid.wgsl"),
+    include_str!("../../shaders/voxel_trace.wgsl")
+);
+/// Тот же проход с аппаратными лучами: директива `enable` — в начале модуля.
+pub(super) const RT_SHADER: &str = concat!(
+    "enable wgpu_ray_query;\n",
+    include_str!("../../shaders/local_light.wgsl"),
+    include_str!("../../shaders/local_light_rt.wgsl"),
     include_str!("../../shaders/voxel_trace.wgsl")
 );
 /// Наибольшее число источников и коробок моделей на кадр (размер буферов).
@@ -106,6 +115,9 @@ pub(super) struct LightInput<'a> {
 pub(super) struct LocalLight {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    /// С аппаратными лучами (группа 1 — `RayTracing::trace_layout`); `None` — устройство
+    /// без ray query.
+    rt_pipeline: Option<wgpu::ComputePipeline>,
     uniform: wgpu::Buffer,
     sources: wgpu::Buffer,
     occluders: wgpu::Buffer,
@@ -118,7 +130,8 @@ pub(super) struct LocalLight {
 }
 
 impl LocalLight {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// `trace_layout` — группа аппаратных лучей, если устройство их умеет.
+    pub fn new(device: &wgpu::Device, trace_layout: Option<&wgpu::BindGroupLayout>) -> Self {
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -187,6 +200,25 @@ impl LocalLight {
             compilation_options: Default::default(),
             cache: None,
         });
+        let rt_pipeline = trace_layout.map(|trace_layout| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("local-light-rt-shader"),
+                source: wgpu::ShaderSource::Wgsl(RT_SHADER.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("local-light-rt-pipeline-layout"),
+                bind_group_layouts: &[Some(&layout), Some(trace_layout)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("local_light_rt"),
+                layout: Some(&layout),
+                module: &shader,
+                entry_point: Some("local_light"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
         let storage = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -198,6 +230,7 @@ impl LocalLight {
         Self {
             layout,
             pipeline,
+            rt_pipeline,
             uniform: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("local-light-uniform"),
                 contents: bytemuck::bytes_of(&<Uniform as bytemuck::Zeroable>::zeroed()),
@@ -299,10 +332,18 @@ impl LocalLight {
         self.ready = true;
     }
 
+    /// Есть ли пайплайн с аппаратными лучами.
+    pub fn supports_hardware(&self) -> bool {
+        self.rt_pipeline.is_some()
+    }
+
+    /// `hardware` — группа 1 аппаратных лучей кадра (`RayTracing::trace_bind`); без неё —
+    /// лучи по сетке.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        hardware: Option<&wgpu::BindGroup>,
     ) {
         let (true, Some(bind)) = (self.ready, &self.bind) else {
             return;
@@ -311,7 +352,13 @@ impl LocalLight {
             label: Some("local-light-pass"),
             timestamp_writes: timestamps,
         });
-        pass.set_pipeline(&self.pipeline);
+        match (hardware, &self.rt_pipeline) {
+            (Some(trace), Some(pipeline)) => {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, trace, &[]);
+            }
+            _ => pass.set_pipeline(&self.pipeline),
+        }
         pass.set_bind_group(0, bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
     }

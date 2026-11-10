@@ -35,6 +35,11 @@ pub struct Settings {
     pub volumetric_light: i32,
     /// Тени от факелов и фонарей: 0 — выкл, 1–3 — качество.
     pub local_shadows: i32,
+    /// Лучи теней от факелов — аппаратные (Metal RT через wgpu), если GPU умеет; иначе по
+    /// сетке блоков.
+    pub hardware_rays: bool,
+    /// Апскейл кадра мира MetalFX (macOS) при разрешении 3D меньше 100 %.
+    pub metalfx: bool,
     /// Тени от солнца: 0 — выкл, 1 — низкие (до ~100 блоков), 2 — средние (до ~300),
     /// 3 — высокие (до километра, `SHADOW_CASCADES`).
     pub shadows: i32,
@@ -78,6 +83,8 @@ impl Default for Settings {
             water_reflections: 1,
             volumetric_light: 0,
             local_shadows: 0,
+            hardware_rays: false,
+            metalfx: false,
             shadows: 3,
             volumetric_clouds: true,
             color_grading: true,
@@ -109,6 +116,8 @@ pub enum SettingChange {
     WaterReflections(i32),
     VolumetricLight(i32),
     LocalShadows(i32),
+    ToggleHardwareRays,
+    ToggleMetalFx,
     Shadows(i32),
     Effects(i32),
     ToggleClouds,
@@ -228,6 +237,8 @@ impl Settings {
             SettingChange::WaterReflections(delta) => self.water_reflections += delta,
             SettingChange::VolumetricLight(delta) => self.volumetric_light += delta,
             SettingChange::LocalShadows(delta) => self.local_shadows += delta,
+            SettingChange::ToggleHardwareRays => self.hardware_rays = !self.hardware_rays,
+            SettingChange::ToggleMetalFx => self.metalfx = !self.metalfx,
             SettingChange::ToggleSsao => self.ssao = !self.ssao,
             SettingChange::Shadows(delta) => self.shadows += delta,
             SettingChange::Effects(delta) => self.effects += delta,
@@ -304,6 +315,8 @@ impl Settings {
             reflections: self.water_reflections as u32,
             volumetric_light: self.volumetric_light as u32,
             local_shadows: self.local_shadows as u32,
+            hardware_rays: self.hardware_rays,
+            metalfx: self.metalfx,
             volumetric_clouds: self.volumetric_clouds,
             color_grading: self.color_grading,
             antialiasing: self.antialiasing,
@@ -376,6 +389,8 @@ mod tests {
             water_reflections: 1,
             volumetric_light: 0,
             local_shadows: 0,
+            hardware_rays: false,
+            metalfx: false,
             shadows: 3,
             volumetric_clouds: false,
             color_grading: false,

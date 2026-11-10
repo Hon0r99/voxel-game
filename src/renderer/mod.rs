@@ -21,9 +21,11 @@ mod outline;
 mod palette;
 mod particles;
 mod material_maps;
+mod metalfx;
 mod placeholder_textures;
 mod pipelines;
 mod post;
+mod ray_tracing;
 #[cfg(test)]
 mod render_bench;
 mod shadows;
@@ -511,6 +513,12 @@ pub struct RenderQuality {
     pub volumetric_light: u32,
     /// Тени от факелов и фонарей: 0 — выкл (свет блоков обходит стены), 1–3 — качество.
     pub local_shadows: u32,
+    /// Лучи теней от факелов — аппаратные (`ray_tracing.rs`), если устройство умеет; иначе
+    /// по сетке блоков.
+    pub hardware_rays: bool,
+    /// Апскейл кадра мира MetalFX вместо билинейного с повышением резкости (при доле
+    /// разрешения 3D меньше 100 %), если устройство умеет.
+    pub metalfx: bool,
     /// Объёмные облака с тенями на земле или плоский слой `clouds`.
     pub volumetric_clouds: bool,
     /// Цветокоррекция в финальном проходе (дизеринг работает всегда).
@@ -535,6 +543,8 @@ impl Default for RenderQuality {
             reflections: 1,
             volumetric_light: 0,
             local_shadows: 0,
+            hardware_rays: false,
+            metalfx: false,
             volumetric_clouds: true,
             color_grading: true,
             antialiasing: false,
@@ -583,6 +593,11 @@ pub struct Renderer {
     ssao: Ssao,
     gi: gi::Gi,
     local_light: local_light::LocalLight,
+    /// Структуры ускорения аппаратных лучей; `None` — устройство без ray query.
+    ray_tracing: Option<ray_tracing::RayTracing>,
+    /// Командные буферы кадра, которые отправляются перед кодировщиком из `encode_frame`
+    /// (кадр мира и апскейл MetalFX).
+    frame_buffers: Vec<wgpu::CommandBuffer>,
     /// Отсечение перекрытого по глубине прохода глубины.
     hzb: Hzb,
     /// Что включено настройками графики (`set_quality`).
@@ -646,6 +661,31 @@ pub struct Renderer {
     shadow_tiles: Option<f32>,
 }
 
+/// Что умеет GPU из необязательного: интерфейс настроек показывает недоступное
+/// (`gpu_capabilities`). Записывается при создании рендерера.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuCapabilities {
+    /// Аппаратные лучи (ray query) для теней от факелов.
+    pub hardware_rays: bool,
+    /// Апскейл кадра мира MetalFX.
+    pub metalfx: bool,
+}
+
+static CAPABILITIES: std::sync::OnceLock<GpuCapabilities> = std::sync::OnceLock::new();
+
+/// Возможности GPU игры; до создания рендерера — ничего необязательного.
+pub fn gpu_capabilities() -> GpuCapabilities {
+    CAPABILITIES.get().copied().unwrap_or_default()
+}
+
+/// Разрешение экспериментальных фич wgpu — нужно для ray query (`ray_tracing::FEATURES`).
+pub(super) fn experimental_features() -> wgpu::ExperimentalFeatures {
+    // SAFETY: из экспериментальных фич запрашивается только `EXPERIMENTAL_RAY_QUERY`, и
+    // только если адаптер её заявляет; её использует один проход (`ray_tracing.rs`,
+    // `local_light_rt.wgsl`), включаемый настройкой «Лучи факелов: аппаратные».
+    unsafe { wgpu::ExperimentalFeatures::enabled() }
+}
+
 /// Флаги wgpu: по умолчанию, но без проверки аргументов непрямых отрисовок
 /// (`VALIDATION_INDIRECT_CALL`, включена wgpu и в release). Аргументы пишут только `ChunkPool`,
 /// плитки LOD и отсечение по глубине (`hzb.wgsl` лишь обнуляет число экземпляров), и они всегда
@@ -689,9 +729,13 @@ impl Renderer {
                 // Замер времени GPU, если адаптер его поддерживает.
                 // Каркас для отладки (F6), если есть линии вместо треугольников.
                 required_features: adapter.features()
-                    & (GpuTimer::FEATURES | ChunkPool::FEATURES | WorldPipelines::FEATURES),
+                    & (GpuTimer::FEATURES
+                        | ChunkPool::FEATURES
+                        | WorldPipelines::FEATURES
+                        | ray_tracing::FEATURES),
                 // Общие буферы мешей при большой дальности больше лимитов WebGPU по умолчанию.
                 required_limits: adapter.limits(),
+                experimental_features: experimental_features(),
                 ..Default::default()
             })
             .await
@@ -721,13 +765,18 @@ impl Renderer {
         );
 
         let scale_factor = window.scale_factor();
-        Self::build(
+        let renderer = Self::build(
             device,
             queue,
             config,
             scale_factor,
             Some(Presentation { window, surface }),
-        )
+        );
+        let _ = CAPABILITIES.set(GpuCapabilities {
+            hardware_rays: renderer.supports_hardware_rays(),
+            metalfx: metalfx::MetalFx::supported(&renderer.device),
+        });
+        renderer
     }
 
     /// Всё, что не зависит от окна: пайплайны, буферы, текстуры.
@@ -751,7 +800,11 @@ impl Renderer {
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
         let gi = gi::Gi::new(&device);
-        let local_light = local_light::LocalLight::new(&device);
+        let ray_tracing = ray_tracing::RayTracing::new(&device);
+        let local_light = local_light::LocalLight::new(
+            &device,
+            ray_tracing.as_ref().map(|rt| &rt.trace_layout),
+        );
         let hzb = Hzb::new(&device, &depth.view, config.width, config.height);
         let cloud_volume =
             CloudVolume::new(&device, &queue, &depth.view, config.width, config.height);
@@ -871,6 +924,8 @@ impl Renderer {
             ssao,
             gi,
             local_light,
+            ray_tracing,
+            frame_buffers: Vec::new(),
             hzb,
             quality: RenderQuality::default(),
             render_scale: 1.0,
@@ -952,14 +1007,43 @@ impl Renderer {
             || quality.local_shadows != self.quality.local_shadows;
         let gi_changed = quality.gi != self.quality.gi || world_changed;
         self.quality = quality;
+        // Без аппаратных лучей их BLAS не нужны: память освобождается.
+        if (!quality.hardware_rays || quality.local_shadows == 0)
+            && let Some(rt) = &mut self.ray_tracing
+        {
+            rt.clear();
+        }
         if gi_changed {
             self.configure_gi();
         }
         self.post.antialiasing = quality.antialiasing;
+        self.post.set_metalfx(&self.device, quality.metalfx);
         self.set_auto_render_scale(quality.render_scale.is_none());
         if let Some(scale) = quality.render_scale {
             self.set_render_scale(scale);
         }
+    }
+
+    /// Умеет ли устройство аппаратные лучи (настройка «Лучи факелов»).
+    pub fn supports_hardware_rays(&self) -> bool {
+        self.ray_tracing.is_some() && self.local_light.supports_hardware()
+    }
+
+    /// Апскейл MetalFX идёт (для F3).
+    pub fn metalfx_active(&self) -> bool {
+        self.post.metalfx_active()
+    }
+
+    /// Готовых BLAS чанков, если тени от факелов идут аппаратными лучами (для F3).
+    pub fn hardware_rays_blas(&self) -> Option<usize> {
+        self.hardware_rays_active()
+            .then(|| self.ray_tracing.as_ref().map(|rt| rt.built_count()))
+            .flatten()
+    }
+
+    /// Тени от факелов в этом кадре идут аппаратными лучами.
+    fn hardware_rays_active(&self) -> bool {
+        self.quality.hardware_rays && self.local_light.ready() && self.supports_hardware_rays()
     }
 
     /// Подбирать долю разрешения кадра мира по времени GPU, чтобы кадр укладывался в период
@@ -1263,6 +1347,9 @@ impl Renderer {
         if let Some(moved) = self.chunk_meshes.get(index) {
             self.chunk_index.insert(moved.pos, index);
         }
+        if let Some(rt) = &mut self.ray_tracing {
+            rt.forget(pos);
+        }
         self.release(chunk);
     }
 
@@ -1295,6 +1382,9 @@ impl Renderer {
             self.release(chunk);
         }
         self.chunk_index.clear();
+        if let Some(rt) = &mut self.ray_tracing {
+            rt.clear();
+        }
         self.cull_regions.clear();
         self.occlusion = OcclusionCuller::new(crate::settings::Settings::VIEW_DISTANCE_RANGE.1);
         self.lod.clear();

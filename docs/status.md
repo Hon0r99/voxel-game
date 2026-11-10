@@ -49,13 +49,17 @@
   [renderer.md](renderer.md); контракт шейдеров — [shaders.md](shaders.md).
 - Каскадные тени — [renderer-shadows.md](renderer-shadows.md).
 - Небо, время суток, ночное небо, туман и дымка биома, HDR, bloom, солнечные лучи,
-  цветокоррекция, FXAA, динамическое разрешение 3D — [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
+  цветокоррекция, FXAA, динамическое разрешение 3D, апскейл MetalFX — [renderer-atmosphere-post.md](renderer-atmosphere-post.md).
 - Экспериментальный локальный GI с тремя ступенями и выключением: кэш света по клеткам
   мира с накоплением во времени, трассировка по блокам, многократный отскок, источники
   вне экрана; цена не зависит от разрешения; ограничения —
   [renderer-atmosphere-post.md](renderer-atmosphere-post.md#локальное-непрямое-освещение-gi).
 - Тени от факелов и фонарей: свет блоков не обходит стены, мобы и свет в руке дают тень
   (настройка, по умолчанию выкл) — [renderer-atmosphere-post.md](renderer-atmosphere-post.md#тени-от-факелов-и-фонарей).
+- Аппаратные лучи (Metal RT через ray query wgpu) для теней от факелов — структуры ускорения
+  из мешей чанков, настройка «RT факелов» — [renderer-atmosphere-post.md](renderer-atmosphere-post.md#аппаратные-лучи);
+  апскейл MetalFX при разрешении 3D меньше 100 % (настройка «Апскейл») —
+  [renderer-atmosphere-post.md](renderer-atmosphere-post.md#пост-обработка-postprocess).
 - Объёмный свет солнца с картами теней (лучи в окне, в дымке и у пещер; настройка, по
   умолчанию выкл) — [renderer-atmosphere-post.md](renderer-atmosphere-post.md#объёмный-свет).
 - Объёмные облака — [clouds.md](clouds.md); SSAO и контактные тени — [ssao.md](ssao.md);

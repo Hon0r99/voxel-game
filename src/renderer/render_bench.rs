@@ -64,8 +64,12 @@ fn bench_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("bench-device"),
         required_features: adapter.features()
-            & (GpuTimer::FEATURES | ChunkPool::FEATURES | super::WorldPipelines::FEATURES),
+            & (GpuTimer::FEATURES
+                | ChunkPool::FEATURES
+                | super::WorldPipelines::FEATURES
+                | super::ray_tracing::FEATURES),
         required_limits: adapter.limits(),
+        experimental_features: super::experimental_features(),
         ..Default::default()
     }))
     .ok()
@@ -276,21 +280,26 @@ fn bench_render() {
             .strip_prefix("объём-")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
+        // «факелы-N» — по сетке, «факелы-N-rt» — аппаратными лучами.
         local_shadows: variant
             .strip_prefix("факелы-")
-            .and_then(|s| s.parse().ok())
+            .and_then(|s| s.trim_end_matches("-rt").parse().ok())
             .unwrap_or(0),
+        hardware_rays: variant.ends_with("-rt"),
         reflections: match variant {
             "отражения-небо" => 0,
             "отражения-мир" => 2,
             _ => 1,
         },
+        // «3d-N» — разрешение 3D N % с обычным апскейлом, «mfx-N» — с MetalFX.
         render_scale: Some(
             variant
                 .strip_prefix("3d-")
+                .or_else(|| variant.strip_prefix("mfx-"))
                 .and_then(|percent| percent.parse::<f32>().ok())
                 .map_or(1.0, |percent| percent / 100.0),
         ),
+        metalfx: variant.starts_with("mfx-"),
         shadow_cascades,
         ..super::RenderQuality::default()
     };
