@@ -133,13 +133,16 @@ impl MetalFx {
             // том же кадре); wgpu-кодировщик пуст и до конца замыкания не используется;
             // Metal отслеживает зависимости текстур wgpu между командными буферами одной
             // очереди сам (режим отслеживания по умолчанию).
+            // Guard `as_hal` держит блокировку устройства wgpu, а два guard'а сразу — это
+            // повторный захват: сырая текстура удерживается сама, guard сразу отпускается.
             let encoded = unsafe {
-                let color = input.as_hal::<Metal>()?;
-                let output = self.output.as_hal::<Metal>()?;
+                use objc2::Message;
+                let color = input.as_hal::<Metal>()?.raw_handle().retain();
+                let output = self.output.as_hal::<Metal>()?.raw_handle().retain();
                 encoder.as_hal_mut::<Metal, _, _>(|hal| {
                     let buffer = hal?.raw_command_buffer()?;
-                    self.scaler.setColorTexture(Some(color.raw_handle()));
-                    self.scaler.setOutputTexture(Some(output.raw_handle()));
+                    self.scaler.setColorTexture(Some(&color));
+                    self.scaler.setOutputTexture(Some(&output));
                     self.scaler.encodeToCommandBuffer(buffer);
                     Some(())
                 })
