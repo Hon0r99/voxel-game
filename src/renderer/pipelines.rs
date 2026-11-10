@@ -160,6 +160,9 @@ pub(super) struct WorldPipelines {
     /// пишет глубину, без `discard`.
     pub(super) opaque_plain: PipelinePair,
     pub(super) translucent: wgpu::RenderPipeline,
+    /// Вода с отражениями «Лучи» (`RAYS_SHADER`, группа 4 — `RayTracing::trace_layout`);
+    /// `None` — устройство без ray query.
+    pub(super) translucent_rays: Option<wgpu::RenderPipeline>,
     /// Объёмный свет (`fs_volume`): раскладка полупрозрачного прохода, цель — кадр лучей.
     pub(super) volume: wgpu::RenderPipeline,
     /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
@@ -172,10 +175,12 @@ impl WorldPipelines {
     pub const FEATURES: wgpu::Features =
         wgpu::Features::POLYGON_MODE_LINE.union(wgpu::Features::DEPTH_CLIP_CONTROL);
 
+    /// `trace_layout` — группа аппаратных лучей, если устройство их умеет.
     pub(super) fn new(
         device: &wgpu::Device,
         block_textures: &BlockTextures,
         color_format: wgpu::TextureFormat,
+        trace_layout: Option<&wgpu::BindGroupLayout>,
     ) -> Self {
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame-layout"),
@@ -319,6 +324,32 @@ impl WorldPipelines {
             immediate_size: 0,
         });
 
+        let translucent_rays = trace_layout.map(|trace_layout| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("block-translucent-rays-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&frame_layout),
+                    Some(&block_textures.bind_group_layout),
+                    Some(&shadows.bind_group_layout),
+                    Some(&scene_layout),
+                    Some(trace_layout),
+                ],
+                immediate_size: 0,
+            });
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("block-rays-shader"),
+                source: wgpu::ShaderSource::Wgsl(RAYS_SHADER.into()),
+            });
+            create_block_pipeline(
+                device,
+                &layout,
+                &shader,
+                color_format,
+                BlockPass::Translucent,
+                false,
+            )
+        });
+
         let pair = |pass| PipelinePair {
             vertices: create_block_pipeline(device, &layout, &shader, color_format, pass, false),
             quads: create_block_pipeline(
@@ -370,6 +401,7 @@ impl WorldPipelines {
                 BlockPass::Translucent,
                 false,
             ),
+            translucent_rays,
             wireframe: device
                 .features()
                 .contains(wgpu::Features::POLYGON_MODE_LINE)

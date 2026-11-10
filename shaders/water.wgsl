@@ -166,42 +166,54 @@ fn trace_world(origin: vec3<f32>, direction: vec3<f32>, footprint: f32) -> vec4<
     if confidence <= 0.0 {
         return vec4<f32>(0.0);
     }
-    let normal = hit.normal;
-    let face = face_index(normal);
     let sky_level = hit.sky * 15.0;
     let block_level = hit.block * 15.0;
-    let openness = pow(LIGHT_FALLOFF, 15.0 - sky_level);
-    let block_light = pow(LIGHT_FALLOFF, 15.0 - block_level) * min(block_level, 1.0);
-    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[face] * ambient_tint(normal, false);
-    let facing = max(dot(normal, frame.light_direction.xyz), 0.0);
+    let light = vec3<f32>(pow(LIGHT_FALLOFF, 15.0 - sky_level), 1.0,
+        pow(LIGHT_FALLOFF, 15.0 - block_level) * min(block_level, 1.0));
+    let rgb = reflected_color(origin, footprint, hit.point, face_index(hit.normal), light,
+        hit.uv * vec2<f32>(1.0, -1.0), hit.layer);
+    return vec4<f32>(rgb, confidence);
+}
+
+// Освещённая точка попадания луча отражения (сетка или TLAS). `light` — как у вершины
+// (`block_vertex`): открытость небу, AO, свет блоков (0..1); `uv` — в текселях грани / 16.
+fn reflected_color(origin: vec3<f32>, footprint: f32, point: vec3<f32>, face: u32, light_in: vec3<f32>,
+    surface_uv: vec2<f32>, layer: u32) -> vec3<f32> {
+    let normal = FACE_NORMAL[face];
+    let plant = face >= 6u;
+    let openness = light_in.x;
+    let ao = light_in.y;
+    let ambient = openness * frame.daylight * SKY_AMBIENT * FACE_SHADE[face] * ambient_tint(normal, plant);
+    let facing = select(max(dot(normal, frame.light_direction.xyz), 0.0), 0.6, plant);
     var sunlit = smoothstep(0.55, 1.0, openness);
     if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {
-        sunlit *= shadow(hit.point, normal);
+        sunlit *= shadow(point, normal);
     }
-    sunlit *= cloud_shadow(hit.point);
+    sunlit *= cloud_shadow(point);
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
     var indirect = vec3<f32>(0.0);
-    if frame.gi.x > 0.5 {
-        let index = cell_index(vec3<i32>(floor(hit.point + normal * 0.5)));
+    if frame.gi.x > 0.5 && !plant {
+        let index = cell_index(vec3<i32>(floor(point + normal * 0.5)));
         if index >= 0 {
             let packed = voxel_light[u32(index) * 6u + face];
             indirect = vec3<f32>(unpack2x16float(packed.x), unpack2x16float(packed.y).x);
         }
     }
-    var light = max(max(ambient + direct + indirect, block_light * BLOCK_LIGHT_TINT), vec3<f32>(MIN_BRIGHTNESS));
+    var light = max(max((ambient + direct + indirect) * ao, light_in.z * ao * BLOCK_LIGHT_TINT),
+        vec3<f32>(MIN_BRIGHTNESS));
     // Мип по размеру пикселя отражения: вдали текстура не рябит.
-    let length_along = distance(origin, hit.point);
+    let length_along = distance(origin, point);
     let texel_size = footprint * (1.0 + length_along / max(distance(frame.camera_position.xyz, origin), 1.0));
     let level = clamp(log2(max(texel_size * TEXTURE_SIZE, 1.0)), 0.0, 4.0);
-    let uv = (floor(fract(hit.uv * vec2<f32>(1.0, -1.0)) * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
-    let texel = textureSampleLevel(block_textures, block_sampler, uv, hit.layer, level);
-    let albedo = texel.rgb * biome_tint(hit.layer, hit.point, texel.a);
+    let uv = (floor(fract(surface_uv) * TEXTURE_SIZE) + 0.5) / TEXTURE_SIZE;
+    let texel = textureSampleLevel(block_textures, block_sampler, uv, layer, level);
+    let albedo = texel.rgb * biome_tint(layer, point, texel.a);
     var rgb = albedo * light;
-    if is_emissive(hit.layer) {
+    if is_emissive(layer) {
         light = max(light, vec3<f32>(1.0));
         rgb = albedo * light * emission(texel.rgb, 1.0);
     }
-    return vec4<f32>(rgb, confidence);
+    return rgb;
 }
 
 // Каустика — световая сетка от волн на дне: яркие тонкие линии там, где две бегущие
@@ -259,14 +271,20 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     reflected = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
     let sky = frame.fog_color.rgb * 1.15;
     // Режим отражений (`RenderQuality::reflections`): 0 — небо, 1 — кадр, 2 — кадр, а где
-    // луч кадра промахнулся (за краем экрана, за камерой, за предметом) — сетка блоков.
+    // луч кадра промахнулся (за краем экрана, за камерой, за предметом) — сетка блоков;
+    // 3 — там же аппаратный луч по TLAS (water_rt.wgsl, только в пайплайне с лучами).
     let mode = frame.reflections.x;
     var reflection = sky;
     if mode > 0.5 {
         let traced = trace_reflection(position, reflected);
         var fallback = sky;
         if mode > 1.5 && traced.a < 0.999 {
-            let world = trace_world(position, reflected, footprint);
+            var world: vec4<f32>;
+            if mode > 2.5 {
+                world = trace_world_rays(position, reflected, footprint);
+            } else {
+                world = trace_world(position, reflected, footprint);
+            }
             fallback = mix(sky, world.rgb, world.a);
         }
         reflection = mix(fallback, traced.rgb, traced.a);

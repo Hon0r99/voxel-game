@@ -17,6 +17,7 @@ pub(super) const RT_SHADER: &str = concat!(
     "enable wgpu_ray_query;\n",
     include_str!("../../shaders/local_light.wgsl"),
     include_str!("../../shaders/local_light_rt.wgsl"),
+    include_str!("../../shaders/rt_mesh.wgsl"),
     include_str!("../../shaders/voxel_trace.wgsl")
 );
 /// Наибольшее число источников и коробок моделей на кадр (размер буферов).

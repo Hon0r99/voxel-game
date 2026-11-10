@@ -269,9 +269,12 @@ var<private> FACE_UV_AXES: array<vec2<u32>, 6> = array<vec2<u32>, 6>(
 fn quad_vertex(vertex: u32, chunk_origin: vec3<f32>) -> VertexInput {
     let quad = vertex >> 2u;
     let shape = quads[quad * 3u];
-    let light = quads[quad * 3u + 1u];
-    let block = quads[quad * 3u + 2u];
     let corner = ((vertex & 3u) + ((shape >> 23u) & 1u)) & 3u;
+    return quad_corner_input(shape, quads[quad * 3u + 1u], quads[quad * 3u + 2u], corner, chunk_origin);
+}
+
+// Угол `corner` квада из трёх его слов; общий с лучом отражения по TLAS (water_rt.wgsl).
+fn quad_corner_input(shape: u32, light: u32, block: u32, corner: u32, chunk_origin: vec3<f32>) -> VertexInput {
     let face = (shape >> 12u) & 7u;
     let axes = FACE_UV_AXES[face];
     var extent = vec3<u32>(1u);

@@ -29,7 +29,8 @@ pub struct Settings {
     pub ssao: bool,
     /// Непрямое освещение: 0 — выкл, 1–3 — качество.
     pub gi: i32,
-    /// Отражения воды: 0 — небо, 1 — экранные, 2 — экранные и мир вокруг камеры.
+    /// Отражения воды: 0 — небо, 1 — экранные, 2 — экранные и мир вокруг камеры по сетке
+    /// блоков, 3 — то же аппаратными лучами.
     pub water_reflections: i32,
     /// Объёмный свет: 0 — выкл (экранные лучи), 1–3 — качество.
     pub volumetric_light: i32,
@@ -286,7 +287,7 @@ impl Settings {
         self.render_scale = self.render_scale.clamp(min, max);
         self.effects = self.effects.clamp(0, 2);
         self.gi = self.gi.clamp(0, 3);
-        self.water_reflections = self.water_reflections.clamp(0, 2);
+        self.water_reflections = self.water_reflections.clamp(0, 3);
         self.volumetric_light = self.volumetric_light.clamp(0, 3);
         self.local_shadows = self.local_shadows.clamp(0, 3);
         self.shadows = self
@@ -348,8 +349,9 @@ mod tests {
     fn water_reflections_default_to_screen_and_persist() {
         assert_eq!(Settings::parse("gi=1").render_quality().reflections, 1);
         let mut settings = Settings::parse("water_reflections=7");
-        assert_eq!(settings.water_reflections, 2);
-        assert_eq!(Settings::parse(&settings.serialize()).water_reflections, 2);
+        assert_eq!(settings.water_reflections, 3);
+        assert_eq!(Settings::parse(&settings.serialize()).water_reflections, 3);
+        assert_eq!(settings.render_quality().reflections, 3);
         settings.change(SettingChange::WaterReflections(-5));
         assert_eq!(settings.render_quality().reflections, 0);
     }

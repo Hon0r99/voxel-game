@@ -6,31 +6,15 @@
 // Вершины `BlockVertex` и индексы `u16` пула мешей (`chunk_pool.rs`).
 @group(1) @binding(1) var<storage, read> mesh_vertices: array<u32>;
 @group(1) @binding(2) var<storage, read> mesh_indices: array<u32>;
-// По экземпляру TLAS: первый индекс вырезанного в пуле, первая вершина меша.
-@group(1) @binding(3) var<storage, read> instance_meshes: array<vec2<u32>>;
+// Сведения экземпляров TLAS (`RtInstance`, rt_mesh.wgsl — дописан после этого файла).
+@group(1) @binding(3) var<storage, read> instance_meshes: array<RtInstance>;
 
-fn rt_mesh_index(index: u32) -> u32 {
-    let word = mesh_indices[index >> 1u];
-    return select(word & 0xffffu, word >> 16u, (index & 1u) == 1u);
-}
-
-// Вырезанный треугольник непрозрачен в точке попадания (UV и слой — как `decode` в block.wgsl).
+// Вырезанный треугольник непрозрачен в точке попадания.
 fn rt_opaque_texel(hit: RayIntersection) -> bool {
-    let mesh = instance_meshes[hit.instance_custom_data];
-    let first = mesh.x + hit.primitive_index * 3u;
-    let weights = vec3<f32>(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-    var uv = vec2<f32>(0.0);
-    var layer = 0u;
-    for (var k = 0u; k < 3u; k++) {
-        let vertex = (mesh.y + rt_mesh_index(first + k)) * 3u;
-        let packed = mesh_vertices[vertex + 1u];
-        let fraction = vec2<f32>(f32((packed >> 24u) & 15u), f32((packed >> 28u) & 15u)) / 16.0;
-        uv += ((vec2<f32>(f32(packed & 1023u), f32((packed >> 10u) & 1023u)) + fraction) / 16.0) * weights[k];
-        layer = mesh_vertices[vertex + 2u] & 0xffu;
-    }
+    let surface = rt_cutout_surface(hit);
     let size = vec2<f32>(textureDimensions(textures));
-    let texel = vec2<i32>(floor(fract(uv) * size));
-    return textureLoad(textures, texel, i32(layer), 0).a >= 0.5;
+    let texel = vec2<i32>(floor(fract(surface.xy) * size));
+    return textureLoad(textures, texel, i32(surface.z), 0).a >= 0.5;
 }
 
 fn blocks_visibility(start: vec3<f32>, goal: vec3<f32>, own: vec3<i32>) -> f32 {

@@ -1506,7 +1506,14 @@ pub fn settings_rows<A>(
         (
             format!(
                 "Отражения: {}",
-                ["небо", "экранные", "мир"][settings.water_reflections.clamp(0, 2) as usize]
+                match settings.water_reflections.clamp(0, 3) {
+                    0 => "небо",
+                    1 => "экранные",
+                    2 => "мир",
+                    // Без аппаратных лучей — сетка блоков, как «мир».
+                    _ if capabilities.rays_reflections => "лучи",
+                    _ => "лучи (нет в GPU: как мир)",
+                }
             ),
             Some((
                 wrap(SettingChange::WaterReflections(-1)),

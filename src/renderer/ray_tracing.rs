@@ -1,8 +1,9 @@
 //! Аппаратная трассировка лучей (ray query wgpu, на Apple — Metal RT): структуры ускорения
 //! из мешей чанков рядом с камерой. BLAS чанка строится на GPU: `rt_geometry.wgsl`
 //! разворачивает упакованные квады и вершины пула мешей в треугольники, затем wgpu строит
-//! из них BLAS. TLAS собирается каждый кадр из готовых BLAS в радиусе `REACH`. Лучи пускает
-//! проход теней от факелов (`local_light.rs`, `local_light_rt.wgsl`).
+//! из них BLAS. TLAS собирается каждый кадр из готовых BLAS в радиусе `REACH`. Лучи пускают
+//! проход теней от факелов (`local_light.rs`, `local_light_rt.wgsl`) и отражения воды
+//! «Лучи» (`water_rt.wgsl`); попадание в треугольник меша разбирает `rt_mesh.wgsl`.
 use std::collections::HashMap;
 
 use glam::Vec3;
@@ -17,8 +18,8 @@ pub(super) const SHADER: &str = include_str!("../../shaders/rt_geometry.wgsl");
 /// Фича устройства для ray query. Экспериментальная в wgpu 30: устройство запрашивает её
 /// вместе с `ExperimentalFeatures::enabled`.
 pub(super) const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-/// Чанки ближе этого к камере попадают в TLAS: источники берутся до 40 блоков, пиксели —
-/// из сетки 64³ вокруг камеры (`local_light.rs`).
+/// Чанки ближе этого к камере попадают в TLAS: источники теней факелов берутся до 40
+/// блоков (`local_light.rs`), отражения воды растворяются к 46 (`RAYS_FADE` в water_rt.wgsl).
 const REACH: f32 = 48.0;
 /// Готовые BLAS дальше `REACH` + `KEEP` забываются (запас — без перестройки на границе).
 const KEEP: f32 = CHUNK_SIZE as f32;
@@ -53,6 +54,30 @@ impl ChunkGeometry {
         (self.parts[CUTOUT_PART - 1], self.parts[CUTOUT_PART])
     }
 
+    /// Сведения экземпляра для разбора попаданий (`RtInstance` в rt_mesh.wgsl).
+    fn instance_info(&self, solid: bool) -> InstanceInfo {
+        let (first_quad, quad_triangles) = self.quads.map_or((0, 0), |(start, count)| (start, count * 2));
+        let (first_vertex, first_index) = self.mesh.unwrap_or((0, 0));
+        let (sides_end, detail_start, detail_end) = match self.mesh {
+            Some(_) => (
+                self.parts[CUTOUT_PART - 1],
+                self.parts[CUTOUT_PART],
+                self.parts[DETAIL_PART],
+            ),
+            None => (0, 0, 0),
+        };
+        InstanceInfo {
+            first_quad,
+            quad_triangles,
+            first_vertex,
+            first_index,
+            sides_end,
+            detail_start,
+            detail_end,
+            solid: u32::from(solid),
+        }
+    }
+
     /// Вершин треугольников: сплошных и с вырезом.
     fn vertex_counts(&self) -> (u32, u32) {
         let quads = self.quads.map_or(0, |(_, count)| count * 6);
@@ -79,11 +104,26 @@ struct Job {
     _pad: [u32; 3],
 }
 
-/// BLAS чанка и то, что нужно альфа-тесту его вырезанных треугольников.
+/// Где в пуле лежат треугольники экземпляра TLAS — по ним шейдер находит вершины
+/// попадания (`RtInstance` в rt_mesh.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct InstanceInfo {
+    first_quad: u32,
+    quad_triangles: u32,
+    first_vertex: u32,
+    first_index: u32,
+    sides_end: u32,
+    detail_start: u32,
+    detail_end: u32,
+    /// 1 — у BLAS есть сплошная геометрия (тогда вырезанная — вторая).
+    solid: u32,
+}
+
+/// BLAS чанка и то, что нужно для разбора попаданий в него.
 struct Built {
     blas: wgpu::Blas,
-    /// Первый индекс вырезанного в общем буфере индексов и первая вершина меша.
-    cutout: [u32; 2],
+    info: InstanceInfo,
 }
 
 /// BLAS, который строится в этом кадре: размеры геометрий и их первые вершины в `staging`.
@@ -96,8 +136,8 @@ struct Pending {
 pub(super) struct RayTracing {
     unpack: wgpu::ComputePipeline,
     unpack_layout: wgpu::BindGroupLayout,
-    /// Группа 1 прохода теней (`local_light_rt.wgsl`): TLAS, вершины и индексы пула,
-    /// сведения экземпляров.
+    /// Группа лучей (`local_light_rt.wgsl` — группа 1, `water_rt.wgsl` — группа 4): TLAS,
+    /// вершины и индексы пула, сведения экземпляров, квады пула.
     pub trace_layout: wgpu::BindGroupLayout,
     jobs: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -121,7 +161,7 @@ impl RayTracing {
         }
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
+            visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only },
                 has_dynamic_offset: false,
@@ -144,7 +184,7 @@ impl RayTracing {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
+                    visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::AccelerationStructure {
                         vertex_return: false,
                     },
@@ -153,6 +193,7 @@ impl RayTracing {
                 storage(1, true),
                 storage(2, true),
                 storage(3, true),
+                storage(4, true),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -195,7 +236,11 @@ impl RayTracing {
                 u64::from(BUILD_BUDGET) * 12,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT,
             ),
-            instance_info: buffer("rt-instances", u64::from(MAX_INSTANCES) * 8, copy_storage),
+            instance_info: buffer(
+                "rt-instances",
+                u64::from(MAX_INSTANCES) * std::mem::size_of::<InstanceInfo>() as u64,
+                copy_storage,
+            ),
             tlas: device.create_tlas(&wgpu::CreateTlasDescriptor {
                 label: Some("rt-tlas"),
                 max_instances: MAX_INSTANCES,
@@ -261,7 +306,7 @@ impl RayTracing {
 
         let mut jobs: Vec<Job> = Vec::new();
         let mut used = 0u32;
-        let mut info: Vec<[u32; 2]> = Vec::new();
+        let mut info: Vec<InstanceInfo> = Vec::new();
         let mut instance = 0usize;
         for (_, chunk) in near {
             if instance as u32 >= MAX_INSTANCES {
@@ -284,7 +329,6 @@ impl RayTracing {
                     jobs.push(Job::new(0, start, count * 2, target, 0));
                     target += count * 6;
                 }
-                let mut cutout_first = [0, 0];
                 if let Some((vertex, index)) = chunk.mesh {
                     for (begin, end) in chunk.solid_index_ranges() {
                         if end > begin {
@@ -296,7 +340,6 @@ impl RayTracing {
                     if end > begin {
                         jobs.push(Job::new(1, index + begin, (end - begin) / 3, target, vertex));
                     }
-                    cutout_first = [index + begin, vertex];
                 }
                 let geometry = |count: u32, flags| wgpu::BlasTriangleGeometrySizeDescriptor {
                     vertex_format: wgpu::VertexFormat::Float32x3,
@@ -335,7 +378,7 @@ impl RayTracing {
                     chunk.pos,
                     Built {
                         blas,
-                        cutout: cutout_first,
+                        info: chunk.instance_info(solid > 0),
                     },
                 );
             }
@@ -347,7 +390,7 @@ impl RayTracing {
                 instance as u32,
                 0xff,
             ));
-            info.push(built.cutout);
+            info.push(built.info);
             instance += 1;
         }
         for stale in instance..self.instances as usize {
@@ -386,6 +429,7 @@ impl RayTracing {
                 entry(1, vertices),
                 entry(2, indices),
                 entry(3, &self.instance_info),
+                entry(4, quads.unwrap_or(vertices)),
             ],
         }));
     }
@@ -428,7 +472,7 @@ impl RayTracing {
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&self.tlas));
     }
 
-    /// Группа 1 прохода теней этого кадра (после `prepare`).
+    /// Группа лучей этого кадра (после `prepare`).
     pub fn trace_bind(&self) -> Option<&wgpu::BindGroup> {
         self.trace_bind.as_ref()
     }

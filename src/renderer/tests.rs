@@ -194,7 +194,7 @@ fn chunk_pool_grows_and_draws() {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let block_textures = BlockTextures::new(&device, &queue);
-    let pipelines = WorldPipelines::new(&device, &block_textures, format);
+    let pipelines = WorldPipelines::new(&device, &block_textures, format, None);
     let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: std::mem::size_of::<FrameUniform>() as wgpu::BufferAddress,
@@ -1882,7 +1882,7 @@ fn shaders_and_pipelines_pass_validation() {
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let block_textures = BlockTextures::new(&device, &queue);
-    let pipelines = WorldPipelines::new(&device, &block_textures, format);
+    let pipelines = WorldPipelines::new(&device, &block_textures, format, None);
     let crosshair = Crosshair::new(&device, format);
     crosshair.resize(&queue, 1280, 800, 2.0);
     let _sky = SkyRenderer::new(&device, format);
@@ -2834,6 +2834,66 @@ fn water_reflects_world_outside_frame() {
     assert!(renderer.gi.origin().is_none(), "сетка не освобождена");
 }
 
+/// Отражения «Лучи» (`water_rt.wgsl`): то же, что «Мир», но аппаратными лучами по TLAS, если
+/// GPU их умеет. Цвет и свет — из вершин мешей, поэтому кадр не совпадает с сеткой до бита.
+#[test]
+fn water_reflects_world_with_hardware_rays() {
+    use glam::Vec3;
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut renderer = Renderer::headless(device, queue, 256, 192);
+    if !renderer.supports_rays_reflections() {
+        eprintln!("GPU без ray query — тест пропущен");
+        return;
+    }
+    let camera = Camera::looking_at(Vec3::new(8.0, 66.0, 1.0), Vec3::new(8.0, 64.0, 7.0));
+    let open = reflection_fixture(&mut renderer, false);
+    let screen = render_reflections(&mut renderer, &open, &camera, 1);
+    assert_eq!(
+        screen,
+        render_reflections(&mut renderer, &open, &camera, 3),
+        "аппаратный луч нашёл то, чего нет"
+    );
+    renderer.clear_world();
+    let covered = reflection_fixture(&mut renderer, true);
+    let screen = render_reflections(&mut renderer, &covered, &camera, 1);
+    let grid = render_reflections(&mut renderer, &covered, &camera, 2);
+    let rays = render_reflections(&mut renderer, &covered, &camera, 3);
+    let changed = |frame: &[u8]| -> (usize, usize) {
+        let (mut changed, mut redder) = (0, 0);
+        for (a, b) in screen.chunks(4).zip(frame.chunks(4)) {
+            if a != b {
+                changed += 1;
+                if i32::from(b[0]) - i32::from(b[2]) > i32::from(a[0]) - i32::from(a[2]) {
+                    redder += 1;
+                }
+            }
+        }
+        (changed, redder)
+    };
+    let (grid_changed, _) = changed(&grid);
+    let (rays_changed, redder) = changed(&rays);
+    // Потолок за кадром отражается и лучами; дальность лучей не меньше сетки.
+    assert!(
+        rays_changed * 10 >= grid_changed * 9,
+        "отражение лучами меньше, чем по сетке: {rays_changed} против {grid_changed}"
+    );
+    assert!(redder * 10 > rays_changed * 9, "в отражении не красный потолок: {redder} из {rays_changed}");
+    // Цвет близок к сетке там, где отражают обе.
+    let mut total = 0u64;
+    let mut both = 0u64;
+    for ((a, g), r) in screen.chunks(4).zip(grid.chunks(4)).zip(rays.chunks(4)) {
+        if a != g && a != r {
+            both += 1;
+            total += (0..3).map(|c| u64::from(g[c].abs_diff(r[c]))).sum::<u64>();
+        }
+    }
+    let mean = total as f64 / (both.max(1) * 3) as f64;
+    assert!(mean < 24.0, "отражение лучами далеко от сетки: в среднем {mean:.1} на канал");
+    assert_eq!(screen, render_reflections(&mut renderer, &covered, &camera, 1));
+}
+
 #[test]
 #[ignore]
 fn water_reflection_preview() {
@@ -2849,7 +2909,7 @@ fn water_reflection_preview() {
         ("low", Vec3::new(8.0, 64.6, -2.0), Vec3::new(8.0, 64.3, 8.0)),
     ] {
         let camera = Camera::looking_at(eye, target);
-        for mode in 0..3 {
+        for mode in 0..4 {
             let pixels = render_reflections(&mut renderer, &world, &camera, mode);
             let path = format!(
                 "{}/target/reflection-{name}-{mode}.png",

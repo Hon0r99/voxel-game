@@ -77,7 +77,7 @@ impl State {
         }
 
         if let Some(blas) = self.renderer.hardware_rays_blas() {
-            lines.push(format!("RT факелов: {blas} BLAS чанков"));
+            lines.push(format!("Аппаратные лучи: {blas} BLAS чанков"));
         }
         if self.settings.gi > 0 {
             lines.push(format!("GI: прототип, уровень {}, радиус {} блоков; без мобов и отростков форм",

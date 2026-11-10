@@ -122,13 +122,16 @@ impl Renderer {
             let end = (!lights).then_some(Mark::GiEnd);
             self.gi.encode(&mut encoder, (compute_marks(Some(Mark::GiStart), None), compute_marks(None, end)));
         }
+        // BLAS и TLAS кадра — до теней от факелов и прохода воды.
+        if self.rays_needed()
+            && let Some(rt) = &self.ray_tracing
+        {
+            rt.encode(&mut encoder);
+        }
         if lights {
             let start = (!gi).then_some(Mark::GiStart);
             let hardware = match &self.ray_tracing {
-                Some(rt) if self.hardware_rays_active() => {
-                    rt.encode(&mut encoder);
-                    rt.trace_bind()
-                }
+                Some(rt) if self.hardware_rays_active() => rt.trace_bind(),
                 _ => None,
             };
             self.local_light.encode(&mut encoder, compute_marks(start, Some(Mark::GiEnd)), hardware);
@@ -207,7 +210,7 @@ impl Renderer {
             self.gi.emitters(),
         );
         self.model_list = models;
-        if self.hardware_rays_active()
+        if self.rays_needed()
             && let Some(rt) = &mut self.ray_tracing
         {
             let chunks = self.chunk_meshes.iter().map(|chunk| ray_tracing::ChunkGeometry {
@@ -333,8 +336,13 @@ impl Renderer {
             volume: self.volume_uniform(light_strength, toward_light, &atmosphere),
             local_light: [f32::from(u8::from(self.local_light.ready())), 0.0, 0.0, 0.0],
             reflections: match (self.quality.reflections, self.gi.origin()) {
-                (2, Some(origin)) => [2.0, origin.x as f32, origin.y as f32, origin.z as f32],
-                (2, None) => [1.0, 0.0, 0.0, 0.0],
+                // Лучам сетка нужна только для кэша GI (он есть вместе с ней).
+                (3, origin) if self.rays_reflections_active() => {
+                    let origin = origin.unwrap_or_default();
+                    [3.0, origin.x as f32, origin.y as f32, origin.z as f32]
+                }
+                (2 | 3, Some(origin)) => [2.0, origin.x as f32, origin.y as f32, origin.z as f32],
+                (2 | 3, None) => [1.0, 0.0, 0.0, 0.0],
                 (mode, _) => [mode as f32, 0.0, 0.0, 0.0],
             },
         };
@@ -904,11 +912,20 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipelines.translucent);
+        let rays = match (&self.ray_tracing, &self.pipelines.translucent_rays) {
+            (Some(rt), Some(pipeline)) if self.rays_reflections_active() => {
+                rt.trace_bind().map(|bind| (pipeline, bind))
+            }
+            _ => None,
+        };
+        pass.set_pipeline(rays.map_or(&self.pipelines.translucent, |(pipeline, _)| pipeline));
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
         pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
         pass.set_bind_group(3, &self.scene.bind_group, &[]);
+        if let Some((_, bind)) = rays {
+            pass.set_bind_group(4, bind, &[]);
+        }
         self.chunk_pool.draw(&mut pass, translucent);
         // Дождь и снег — поверх воды, за ними дым, искры и капли.
         self.weather.draw(&mut pass);

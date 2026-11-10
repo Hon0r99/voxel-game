@@ -110,7 +110,21 @@ const SHADER: &str = concat!(
     include_str!("../../shaders/surface.wgsl"),
     include_str!("../../shaders/water.wgsl"),
     include_str!("../../shaders/volume.wgsl"),
-    include_str!("../../shaders/voxel_trace.wgsl")
+    include_str!("../../shaders/voxel_trace.wgsl"),
+    include_str!("../../shaders/water_no_rt.wgsl")
+);
+/// Тот же шейдер мира с отражениями воды по TLAS — только для пайплайна воды с лучами
+/// (`WorldPipelines::translucent_rays`); директива `enable` — в начале модуля.
+const RAYS_SHADER: &str = concat!(
+    "enable wgpu_ray_query;\n",
+    include_str!("../../shaders/block.wgsl"),
+    include_str!("../../shaders/shadow.wgsl"),
+    include_str!("../../shaders/surface.wgsl"),
+    include_str!("../../shaders/water.wgsl"),
+    include_str!("../../shaders/volume.wgsl"),
+    include_str!("../../shaders/voxel_trace.wgsl"),
+    include_str!("../../shaders/water_rt.wgsl"),
+    include_str!("../../shaders/rt_mesh.wgsl")
 );
 
 /// Цвет и дальность тумана под водой.
@@ -237,8 +251,9 @@ struct FrameUniform {
     materials: [f32; 4],
     /// x — GI рассчитано, y — дальность эффекта в блоках.
     gi: [f32; 4],
-    /// x — отражения воды (`RenderQuality::reflections`, 2 — только при готовой сетке),
-    /// yzw — угол объёма сетки блоков в блоках (`water.wgsl`).
+    /// x — отражения воды (`RenderQuality::reflections`, 2 — только при готовой сетке, 3 —
+    /// только с пайплайном воды с лучами), yzw — угол объёма сетки блоков в блоках
+    /// (`water.wgsl`).
     reflections: [f32; 4],
     /// Объёмный свет (`volume.wgsl`): x — сила прямого света (0 — выключен), y — плотность
     /// на блок, z — шагов, w — дальность в блоках.
@@ -507,7 +522,7 @@ pub struct RenderQuality {
     /// Непрямое освещение: 0 — выкл, 1–3 — качество.
     pub gi: u32,
     /// Отражения воды: 0 — только небо, 1 — экранные (SSR), 2 — экранные и мир по сетке
-    /// блоков вокруг камеры.
+    /// блоков вокруг камеры, 3 — экранные и мир аппаратными лучами по TLAS (без них — как 2).
     pub reflections: u32,
     /// Объёмный свет: 0 — выкл (экранные лучи `shafts`), 1–3 — качество (шаги и дальность).
     pub volumetric_light: u32,
@@ -667,6 +682,8 @@ pub struct Renderer {
 pub struct GpuCapabilities {
     /// Аппаратные лучи (ray query) для теней от факелов.
     pub hardware_rays: bool,
+    /// Отражения воды аппаратными лучами.
+    pub rays_reflections: bool,
     /// Апскейл кадра мира MetalFX.
     pub metalfx: bool,
 }
@@ -774,6 +791,7 @@ impl Renderer {
         );
         let _ = CAPABILITIES.set(GpuCapabilities {
             hardware_rays: renderer.supports_hardware_rays(),
+            rays_reflections: renderer.supports_rays_reflections(),
             metalfx: metalfx::MetalFx::supported(&renderer.device),
         });
         renderer
@@ -795,12 +813,17 @@ impl Renderer {
         });
 
         let block_textures = BlockTextures::new(&device, &queue);
-        let pipelines = WorldPipelines::new(&device, &block_textures, HDR_FORMAT);
+        let ray_tracing = ray_tracing::RayTracing::new(&device);
+        let pipelines = WorldPipelines::new(
+            &device,
+            &block_textures,
+            HDR_FORMAT,
+            ray_tracing.as_ref().map(|rt| &rt.trace_layout),
+        );
         let biome_tint = BiomeTint::new(&device);
         let depth = DepthTexture::new(&device, config.width, config.height);
         let ssao = Ssao::new(&device, &depth.view, config.width, config.height);
         let gi = gi::Gi::new(&device);
-        let ray_tracing = ray_tracing::RayTracing::new(&device);
         let local_light = local_light::LocalLight::new(
             &device,
             ray_tracing.as_ref().map(|rt| &rt.trace_layout),
@@ -1003,12 +1026,14 @@ impl Renderer {
 
     /// Всё, что меняют настройки графики, одним вызовом (`Settings::render_quality`).
     pub fn set_quality(&mut self, quality: RenderQuality) {
-        let world_changed = (quality.reflections == 2) != (self.quality.reflections == 2)
+        let world_changed = self.reflections_need_grid(quality.reflections)
+            != self.reflections_need_grid(self.quality.reflections)
             || quality.local_shadows != self.quality.local_shadows;
         let gi_changed = quality.gi != self.quality.gi || world_changed;
         self.quality = quality;
         // Без аппаратных лучей их BLAS не нужны: память освобождается.
-        if (!quality.hardware_rays || quality.local_shadows == 0)
+        if !(quality.hardware_rays && quality.local_shadows > 0)
+            && quality.reflections != 3
             && let Some(rt) = &mut self.ray_tracing
         {
             rt.clear();
@@ -1034,11 +1059,31 @@ impl Renderer {
         self.post.metalfx_active()
     }
 
-    /// Готовых BLAS чанков, если тени от факелов идут аппаратными лучами (для F3).
+    /// Умеет ли устройство отражения воды аппаратными лучами (настройка «Отражения: лучи»).
+    pub fn supports_rays_reflections(&self) -> bool {
+        self.ray_tracing.is_some() && self.pipelines.translucent_rays.is_some()
+    }
+
+    /// Готовых BLAS чанков, если аппаратные лучи идут (для F3).
     pub fn hardware_rays_blas(&self) -> Option<usize> {
-        self.hardware_rays_active()
+        self.rays_needed()
             .then(|| self.ray_tracing.as_ref().map(|rt| rt.built_count()))
             .flatten()
+    }
+
+    /// Отражениям воды нужна сетка блоков: режим «мир» или «лучи» без аппаратных лучей.
+    fn reflections_need_grid(&self, reflections: u32) -> bool {
+        reflections == 2 || (reflections == 3 && !self.supports_rays_reflections())
+    }
+
+    /// Вода в этом кадре отражает мир аппаратными лучами.
+    fn rays_reflections_active(&self) -> bool {
+        self.quality.reflections == 3 && self.supports_rays_reflections()
+    }
+
+    /// Структуры ускорения нужны этому кадру: тени от факелов или отражения лучами.
+    fn rays_needed(&self) -> bool {
+        self.hardware_rays_active() || self.rays_reflections_active()
     }
 
     /// Тени от факелов в этом кадре идут аппаратными лучами.
@@ -1115,7 +1160,7 @@ impl Renderer {
             &self.block_textures.view,
             self.scene_size(),
             self.quality.gi,
-            self.quality.reflections == 2 || self.quality.local_shadows > 0,
+            self.reflections_need_grid(self.quality.reflections) || self.quality.local_shadows > 0,
         );
         let [voxels, materials, _] = self.gi.world_buffers();
         self.local_light.configure(
