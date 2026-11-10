@@ -21,6 +21,11 @@ var<storage, read> voxel_materials: array<Material>;
 @group(3) @binding(5)
 var<storage, read> voxel_light: array<vec2<u32>>;
 
+// Отражения «Лучи»: цвет и уверенность мира в отражении из прохода лучей
+// (renderer/reflection_rays.rs, water_rays.wgsl) в половинном разрешении; a < 0 — не вода.
+@group(3) @binding(6)
+var reflection_rays: texture_2d<f32>;
+
 fn voxel_origin() -> vec3<i32> {
     return vec3<i32>(frame.reflections.yzw);
 }
@@ -231,12 +236,61 @@ fn caustic_strength(depth: f32) -> f32 {
     return 0.9 * frame.light_direction.w * exp(-depth * 0.18);
 }
 
+// Нормаль воды в точке (волны и круги от дождя), её спокойная версия для отражения и луч
+// отражения — общее с проходом лучей (water_rays.wgsl).
+struct WaterRay { normal: vec3<f32>, calm: vec3<f32>, reflected: vec3<f32>, footprint: f32 };
+
+fn water_ray(position: vec3<f32>, to_eye: vec3<f32>) -> WaterRay {
+    let footprint = water_footprint(position);
+    let normal = rain_ripples(position.xz, water_normal(position.xz, footprint), footprint);
+    // Для отражения волны вдвое спокойнее: иначе отражённый берег рассыпается рябью.
+    let calm = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), normal, 0.5));
+    var reflected = reflect(-to_eye, calm);
+    // Под скользящим углом волна может развернуть луч под воду — там отражать нечего.
+    reflected = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
+    return WaterRay(normal, calm, reflected, footprint);
+}
+
+// Отражение «Лучи» в пикселе кадра: билинейно по соседним текселям прохода лучей, которые
+// тоже вода (a ≥ 0); a — уверенность.
+fn rays_reflection_at(pixel: vec2<f32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(reflection_rays));
+    let p = pixel * vec2<f32>(size) / screen_size() - 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    var total = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) {
+        let value = textureLoad(reflection_rays, clamp(base + vec2<i32>(x, y), vec2<i32>(0), size - 1), 0);
+        if value.a < 0.0 { continue; }
+        let w = select(1.0 - f.x, f.x, x == 1) * select(1.0 - f.y, f.y, y == 1) + 1e-4;
+        total += value * w;
+        weights += w;
+    }}
+    return select(vec4<f32>(0.0), total / weights, weights > 0.0);
+}
+
+// Маска воды для прохода лучей отражения: только глубина верхних граней воды, видимых
+// сверху и не закрытых кадром (`scene_depth` — полное разрешение, цель — половинное).
+@fragment
+fn fs_water_mask(input: VertexOutput) {
+    if !is_water_top(input) || frame.camera_position.y <= input.world_position.y {
+        discard;
+    }
+    let uv = input.clip_position.xy * 2.0 / screen_size();
+    // Обратная глубина: больше — ближе.
+    if depth_at(uv) > input.clip_position.z {
+        discard;
+    }
+}
+
 fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f32> {
     let eye = frame.camera_position.xyz;
     let to_eye = normalize(eye - position);
     let uv = pixel / screen_size();
-    let footprint = water_footprint(position);
-    let normal = rain_ripples(position.xz, water_normal(position.xz, footprint), footprint);
+    let ray = water_ray(position, to_eye);
+    let footprint = ray.footprint;
+    let normal = ray.normal;
 
     // Что под водой: дно из кадра и толщина воды вдоль луча и по вертикали.
     let bottom_depth = depth_at(uv);
@@ -264,15 +318,12 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     let below = behind * transmittance + body * (1.0 - transmittance);
 
     // Отражение: найденное в кадре или небо (светлее у горизонта).
-    // Для отражения волны вдвое спокойнее: иначе отражённый берег рассыпается рябью.
-    let calm = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), normal, 0.5));
-    var reflected = reflect(-to_eye, calm);
-    // Под скользящим углом волна может развернуть луч под воду — там отражать нечего.
-    reflected = normalize(vec3<f32>(reflected.x, max(reflected.y, 0.01), reflected.z));
+    let calm = ray.calm;
+    let reflected = ray.reflected;
     let sky = frame.fog_color.rgb * 1.15;
     // Режим отражений (`RenderQuality::reflections`): 0 — небо, 1 — кадр, 2 — кадр, а где
     // луч кадра промахнулся (за краем экрана, за камерой, за предметом) — сетка блоков;
-    // 3 — там же аппаратный луч по TLAS (water_rt.wgsl, только в пайплайне с лучами).
+    // 3 — там же результат прохода аппаратных лучей по TLAS (`rays_reflection_at`).
     let mode = frame.reflections.x;
     var reflection = sky;
     if mode > 0.5 {
@@ -281,7 +332,7 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
         if mode > 1.5 && traced.a < 0.999 {
             var world: vec4<f32>;
             if mode > 2.5 {
-                world = trace_world_rays(position, reflected, footprint);
+                world = rays_reflection_at(pixel);
             } else {
                 world = trace_world(position, reflected, footprint);
             }

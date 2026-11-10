@@ -160,9 +160,8 @@ pub(super) struct WorldPipelines {
     /// пишет глубину, без `discard`.
     pub(super) opaque_plain: PipelinePair,
     pub(super) translucent: wgpu::RenderPipeline,
-    /// Вода с отражениями «Лучи» (`RAYS_SHADER`, группа 4 — `RayTracing::trace_layout`);
-    /// `None` — устройство без ray query.
-    pub(super) translucent_rays: Option<wgpu::RenderPipeline>,
+    /// Проход лучей отражения воды (`reflection_rays.rs`); `None` — устройство без ray query.
+    pub(super) reflection_rays: Option<ReflectionRaysPipelines>,
     /// Объёмный свет (`fs_volume`): раскладка полупрозрачного прохода, цель — кадр лучей.
     pub(super) volume: wgpu::RenderPipeline,
     /// Каркас чанков (F6); `None`, если нет `POLYGON_MODE_LINE`.
@@ -187,7 +186,7 @@ impl WorldPipelines {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -202,7 +201,7 @@ impl WorldPipelines {
                 // Карты оттенков травы, листвы и воды и их сэмплер (`biome_tint`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -212,14 +211,14 @@ impl WorldPipelines {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 // Затенение SSAO (`ssao.rs`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -230,7 +229,7 @@ impl WorldPipelines {
                 // Шум облаков и сэмплер с повтором — тени облаков (`cloud_volume.rs`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D3,
@@ -240,13 +239,13 @@ impl WorldPipelines {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -257,7 +256,7 @@ impl WorldPipelines {
                 // Тени от факелов (`local_light.rs`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -324,9 +323,10 @@ impl WorldPipelines {
             immediate_size: 0,
         });
 
-        let translucent_rays = trace_layout.map(|trace_layout| {
+        let reflection_rays = trace_layout.map(|trace_layout| {
+            let scene_layout = reflection_rays::trace_scene_layout(device);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("block-translucent-rays-pipeline-layout"),
+                label: Some("reflection-rays-pipeline-layout"),
                 bind_group_layouts: &[
                     Some(&frame_layout),
                     Some(&block_textures.bind_group_layout),
@@ -336,18 +336,29 @@ impl WorldPipelines {
                 ],
                 immediate_size: 0,
             });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("block-rays-shader"),
+            let rays_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("reflection-rays-shader"),
                 source: wgpu::ShaderSource::Wgsl(RAYS_SHADER.into()),
             });
-            create_block_pipeline(
-                device,
-                &layout,
-                &shader,
-                color_format,
-                BlockPass::Translucent,
-                false,
-            )
+            ReflectionRaysPipelines {
+                mask: create_block_pipeline(
+                    device,
+                    &translucent_layout,
+                    &shader,
+                    color_format,
+                    BlockPass::WaterMask,
+                    false,
+                ),
+                trace: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("reflection-rays"),
+                    layout: Some(&layout),
+                    module: &rays_shader,
+                    entry_point: Some("cs_reflection_rays"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                }),
+                scene_layout,
+            }
         });
 
         let pair = |pass| PipelinePair {
@@ -401,7 +412,7 @@ impl WorldPipelines {
                 BlockPass::Translucent,
                 false,
             ),
-            translucent_rays,
+            reflection_rays,
             wireframe: device
                 .features()
                 .contains(wgpu::Features::POLYGON_MODE_LINE)
@@ -414,6 +425,16 @@ impl WorldPipelines {
             layout,
         }
     }
+}
+
+/// Маска воды и вычислительный проход лучей отражения (`reflection_rays.rs`).
+pub(super) struct ReflectionRaysPipelines {
+    /// Глубина верхних граней воды в половинном разрешении (`fs_water_mask`).
+    pub(super) mask: wgpu::RenderPipeline,
+    /// `cs_reflection_rays` (`RAYS_SHADER`, группа 4 — `RayTracing::trace_layout`).
+    pub(super) trace: wgpu::ComputePipeline,
+    /// Группа 3 прохода лучей (`reflection_rays::trace_scene_layout`).
+    pub(super) scene_layout: wgpu::BindGroupLayout,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -430,6 +451,8 @@ enum BlockPass {
     /// Основной проход сплошных граней без прохода глубины: пишет глубину, без `discard`.
     OpaquePlain,
     Translucent,
+    /// Маска воды для лучей отражения: только глубина (`fs_water_mask`).
+    WaterMask,
     /// Отладочный каркас поверх непрозрачного: линии, без записи глубины.
     Wireframe,
 }
@@ -479,6 +502,7 @@ fn create_block_pipeline(
             "fs_translucent",
             &color_target,
         ),
+        BlockPass::WaterMask => ("block-water-mask-pipeline", "fs_water_mask", &[]),
         BlockPass::Wireframe => ("block-wireframe-pipeline", "fs_wire", &color_target),
     };
     let wireframe = pass == BlockPass::Wireframe;
@@ -503,7 +527,7 @@ fn create_block_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
             // Поверхность воды должна быть видна и снизу.
-            cull_mode: (!translucent).then_some(wgpu::Face::Back),
+            cull_mode: (!translucent && pass != BlockPass::WaterMask).then_some(wgpu::Face::Back),
             polygon_mode: if wireframe {
                 wgpu::PolygonMode::Line
             } else {
@@ -518,6 +542,7 @@ fn create_block_pipeline(
             depth_write_enabled: Some(matches!(
                 pass,
                 BlockPass::Depth
+                    | BlockPass::WaterMask
                     | BlockPass::DepthPlain
                     | BlockPass::DepthInWorld
                     | BlockPass::Opaque

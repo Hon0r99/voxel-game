@@ -273,7 +273,7 @@ fn quad_vertex(vertex: u32, chunk_origin: vec3<f32>) -> VertexInput {
     return quad_corner_input(shape, quads[quad * 3u + 1u], quads[quad * 3u + 2u], corner, chunk_origin);
 }
 
-// Угол `corner` квада из трёх его слов; общий с лучом отражения по TLAS (water_rt.wgsl).
+// Угол `corner` квада из трёх его слов; общий с лучом отражения по TLAS (water_rays.wgsl).
 fn quad_corner_input(shape: u32, light: u32, block: u32, corner: u32, chunk_origin: vec3<f32>) -> VertexInput {
     let face = (shape >> 12u) & 7u;
     let axes = FACE_UV_AXES[face];

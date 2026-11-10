@@ -26,6 +26,7 @@ mod placeholder_textures;
 mod pipelines;
 mod post;
 mod ray_tracing;
+mod reflection_rays;
 #[cfg(test)]
 mod render_bench;
 mod shadows;
@@ -110,11 +111,10 @@ const SHADER: &str = concat!(
     include_str!("../../shaders/surface.wgsl"),
     include_str!("../../shaders/water.wgsl"),
     include_str!("../../shaders/volume.wgsl"),
-    include_str!("../../shaders/voxel_trace.wgsl"),
-    include_str!("../../shaders/water_no_rt.wgsl")
+    include_str!("../../shaders/voxel_trace.wgsl")
 );
-/// Тот же шейдер мира с отражениями воды по TLAS — только для пайплайна воды с лучами
-/// (`WorldPipelines::translucent_rays`); директива `enable` — в начале модуля.
+/// Шейдер мира с проходом лучей отражения воды по TLAS (`cs_reflection_rays`,
+/// `reflection_rays.rs`); директива `enable` — в начале модуля.
 const RAYS_SHADER: &str = concat!(
     "enable wgpu_ray_query;\n",
     include_str!("../../shaders/block.wgsl"),
@@ -123,7 +123,7 @@ const RAYS_SHADER: &str = concat!(
     include_str!("../../shaders/water.wgsl"),
     include_str!("../../shaders/volume.wgsl"),
     include_str!("../../shaders/voxel_trace.wgsl"),
-    include_str!("../../shaders/water_rt.wgsl"),
+    include_str!("../../shaders/water_rays.wgsl"),
     include_str!("../../shaders/rt_mesh.wgsl")
 );
 
@@ -610,6 +610,8 @@ pub struct Renderer {
     local_light: local_light::LocalLight,
     /// Структуры ускорения аппаратных лучей; `None` — устройство без ray query.
     ray_tracing: Option<ray_tracing::RayTracing>,
+    /// Проход лучей отражения воды «Лучи».
+    reflection_rays: reflection_rays::ReflectionRays,
     /// Командные буферы кадра, которые отправляются перед кодировщиком из `encode_frame`
     /// (кадр мира и апскейл MetalFX).
     frame_buffers: Vec<wgpu::CommandBuffer>,
@@ -881,11 +883,13 @@ impl Renderer {
             tracing::warn!("Адаптер не поддерживает timestamp queries — время GPU не измеряется");
         }
 
+        let reflection_rays = reflection_rays::ReflectionRays::new(&device);
         let scene = SceneCopy::new(
             &device,
             &pipelines.scene_layout,
             &depth.view,
             gi.world_buffers(),
+            reflection_rays.output_view(),
             config.width,
             config.height,
         );
@@ -948,6 +952,7 @@ impl Renderer {
             gi,
             local_light,
             ray_tracing,
+            reflection_rays,
             frame_buffers: Vec::new(),
             hzb,
             quality: RenderQuality::default(),
@@ -1029,7 +1034,9 @@ impl Renderer {
         let world_changed = self.reflections_need_grid(quality.reflections)
             != self.reflections_need_grid(self.quality.reflections)
             || quality.local_shadows != self.quality.local_shadows;
-        let gi_changed = quality.gi != self.quality.gi || world_changed;
+        let gi_changed = quality.gi != self.quality.gi
+            || world_changed
+            || (quality.reflections == 3) != (self.quality.reflections == 3);
         self.quality = quality;
         // Без аппаратных лучей их BLAS не нужны: память освобождается.
         if !(quality.hardware_rays && quality.local_shadows > 0)
@@ -1061,7 +1068,7 @@ impl Renderer {
 
     /// Умеет ли устройство отражения воды аппаратными лучами (настройка «Отражения: лучи»).
     pub fn supports_rays_reflections(&self) -> bool {
-        self.ray_tracing.is_some() && self.pipelines.translucent_rays.is_some()
+        self.ray_tracing.is_some() && self.pipelines.reflection_rays.is_some()
     }
 
     /// Готовых BLAS чанков, если аппаратные лучи идут (для F3).
@@ -1139,6 +1146,7 @@ impl Renderer {
             &self.pipelines.scene_layout,
             &self.depth.view,
             self.gi.world_buffers(),
+            self.reflection_rays.output_view(),
             width,
             height,
         );
@@ -1171,12 +1179,20 @@ impl Renderer {
             self.scene_size(),
             self.quality.local_shadows,
         );
+        let rays_scene = self.rays_reflections_active().then(|| self.scene_size());
+        self.reflection_rays.configure(
+            &self.device,
+            &self.pipelines,
+            rays_scene,
+            self.gi.world_buffers(),
+        );
         self.rebuild_frame_bind_groups();
         self.scene.rebind(
             &self.device,
             &self.pipelines.scene_layout,
             &self.depth.view,
             self.gi.world_buffers(),
+            self.reflection_rays.output_view(),
         );
     }
 

@@ -1,8 +1,12 @@
-// Отражения воды «Лучи» (дописывается к block.wgsl в пайплайне воды с аппаратными лучами,
-// renderer/pipelines.rs): там, где экранный луч промахнулся, — ray query по TLAS чанков
-// вокруг камеры (renderer/ray_tracing.rs). Цвет, UV и свет точки попадания — из вершин
-// мешей (квады и пул), как у самой грани в кадре; освещение — `reflected_color`.
-// Разбор попадания — rt_mesh.wgsl (дописан после этого файла).
+// Проход лучей отражения «Лучи» (renderer/reflection_rays.rs; дописывается к шейдеру мира,
+// модуль `RAYS_SHADER`): для каждого текселя маски воды (половинное разрешение,
+// `fs_water_mask`) — точка воды, луч отражения как у `water_scene` и ray query по TLAS чанков
+// вокруг камеры (renderer/ray_tracing.rs). Цвет, UV и свет точки попадания — из вершин мешей
+// (квады и пул), как у самой грани в кадре; освещение — `reflected_color`. Вода читает
+// результат (`rays_reflection_at`), в её шейдере ray query нет: Metal добавил бы код
+// пересечения в шейдер всех пикселей воды. Разбор попадания — rt_mesh.wgsl (дописан после).
+@group(3) @binding(7) var rays_depth: texture_depth_2d;
+@group(3) @binding(8) var rays_output: texture_storage_2d<rgba16float, write>;
 @group(4) @binding(0) var rt_scene: acceleration_structure;
 @group(4) @binding(1) var<storage, read> mesh_vertices: array<u32>;
 @group(4) @binding(2) var<storage, read> mesh_indices: array<u32>;
@@ -67,4 +71,20 @@ fn trace_world_rays(origin: vec3<f32>, direction: vec3<f32>, footprint: f32) -> 
     }
     let rgb = reflected_color(origin, footprint, point, first.face, light, uv, first.layer);
     return vec4<f32>(rgb, confidence);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_reflection_rays(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(rays_output);
+    if any(id.xy >= size) {
+        return;
+    }
+    let depth = textureLoad(rays_depth, vec2<i32>(id.xy), 0);
+    if depth <= 0.0 {
+        textureStore(rays_output, id.xy, vec4<f32>(0.0, 0.0, 0.0, -1.0));
+        return;
+    }
+    let position = world_at((vec2<f32>(id.xy) + 0.5) / vec2<f32>(size), depth);
+    let ray = water_ray(position, normalize(frame.camera_position.xyz - position));
+    textureStore(rays_output, id.xy, trace_world_rays(position, ray.reflected, ray.footprint));
 }

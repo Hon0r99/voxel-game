@@ -1,5 +1,5 @@
 // Попадание аппаратного луча → треугольник меша чанка (renderer/ray_tracing.rs): общее для
-// теней от факелов (local_light_rt.wgsl) и отражений воды (water_rt.wgsl). Шейдер, к которому
+// теней от факелов (local_light_rt.wgsl) и отражений воды (water_rays.wgsl). Шейдер, к которому
 // дописан этот файл, объявляет `mesh_vertices` (слова `BlockVertex` пула), `mesh_indices`
 // (индексы `u16` по два в слове) и `instance_meshes` (`array<RtInstance>`).
 

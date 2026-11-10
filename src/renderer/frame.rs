@@ -138,6 +138,23 @@ impl Renderer {
         }
         self.encode_world(&mut encoder, &setup, &draws, timer_slot, frame_started);
         self.encode_clouds(&mut encoder, timer_slot);
+        if self.reflection_rays.is_active()
+            && let Some(trace) = self.ray_tracing.as_ref().and_then(|rt| rt.trace_bind())
+        {
+            let translucent = draws.translucent.clone();
+            self.reflection_rays.encode(
+                &mut encoder,
+                &self.pipelines,
+                [
+                    &self.frame_bind_group,
+                    &self.block_textures.bind_group,
+                    &self.pipelines.shadows.bind_group,
+                    &self.scene.bind_group,
+                ],
+                trace,
+                |pass| self.chunk_pool.draw(pass, translucent),
+            );
+        }
         self.encode_translucent(&mut encoder, draws.translucent, timer_slot);
         self.encode_hand(&mut encoder);
         // MetalFX пишет в свой командный буфер: кадр мира отправляется до него
@@ -337,7 +354,7 @@ impl Renderer {
             local_light: [f32::from(u8::from(self.local_light.ready())), 0.0, 0.0, 0.0],
             reflections: match (self.quality.reflections, self.gi.origin()) {
                 // Лучам сетка нужна только для кэша GI (он есть вместе с ней).
-                (3, origin) if self.rays_reflections_active() => {
+                (3, origin) if self.reflection_rays.is_active() => {
                     let origin = origin.unwrap_or_default();
                     [3.0, origin.x as f32, origin.y as f32, origin.z as f32]
                 }
@@ -912,20 +929,11 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        let rays = match (&self.ray_tracing, &self.pipelines.translucent_rays) {
-            (Some(rt), Some(pipeline)) if self.rays_reflections_active() => {
-                rt.trace_bind().map(|bind| (pipeline, bind))
-            }
-            _ => None,
-        };
-        pass.set_pipeline(rays.map_or(&self.pipelines.translucent, |(pipeline, _)| pipeline));
+        pass.set_pipeline(&self.pipelines.translucent);
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(1, &self.block_textures.bind_group, &[]);
         pass.set_bind_group(2, &self.pipelines.shadows.bind_group, &[]);
         pass.set_bind_group(3, &self.scene.bind_group, &[]);
-        if let Some((_, bind)) = rays {
-            pass.set_bind_group(4, bind, &[]);
-        }
         self.chunk_pool.draw(&mut pass, translucent);
         // Дождь и снег — поверх воды, за ними дым, искры и капли.
         self.weather.draw(&mut pass);

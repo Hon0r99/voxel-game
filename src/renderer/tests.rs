@@ -264,11 +264,13 @@ fn chunk_pool_grows_and_draws() {
     // Глубина для воды — своя: буфер этого прохода пишется.
     let scene_depth = DepthTexture::new(&device, 64, 64);
     let gi = super::gi::Gi::new(&device);
+    let rays = super::reflection_rays::ReflectionRays::new(&device);
     let scene = SceneCopy::new(
         &device,
         &pipelines.scene_layout,
         &scene_depth.view,
         gi.world_buffers(),
+        rays.output_view(),
         64,
         64,
     );
@@ -2834,7 +2836,7 @@ fn water_reflects_world_outside_frame() {
     assert!(renderer.gi.origin().is_none(), "сетка не освобождена");
 }
 
-/// Отражения «Лучи» (`water_rt.wgsl`): то же, что «Мир», но аппаратными лучами по TLAS, если
+/// Отражения «Лучи» (`reflection_rays.rs`): то же, что «Мир», но аппаратными лучами по TLAS, если
 /// GPU их умеет. Цвет и свет — из вершин мешей, поэтому кадр не совпадает с сеткой до бита.
 #[test]
 fn water_reflects_world_with_hardware_rays() {

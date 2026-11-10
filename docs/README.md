@@ -120,7 +120,7 @@
 | `src/renderer/cloud_volume.rs`, `shaders/cloud_volume.wgsl`, `shaders/cloud_composite.wgsl` | [clouds.md](clouds.md) |
 | `src/renderer/gi.rs`, `src/renderer/local_light.rs`, `src/renderer/ray_tracing.rs`, `shaders/gi.wgsl`, `shaders/local_light.wgsl`, `shaders/local_light_grid.wgsl`, `shaders/local_light_rt.wgsl`, `shaders/rt_geometry.wgsl`, `shaders/rt_mesh.wgsl`, `shaders/voxel_trace.wgsl` | [renderer-atmosphere-post.md](renderer-atmosphere-post.md) |
 | `src/renderer/ssao.rs`, `shaders/ssao.wgsl` | [ssao.md](ssao.md) |
-| `src/renderer/water.rs`, `shaders/water.wgsl`, `shaders/water_rt.wgsl`, `shaders/water_no_rt.wgsl` | [water.md](water.md) |
+| `src/renderer/water.rs`, `src/renderer/reflection_rays.rs`, `shaders/water.wgsl`, `shaders/water_rays.wgsl` | [water.md](water.md) |
 | `src/simulation/particles.rs`, `src/renderer/particles.rs`, `shaders/particles.wgsl` | [particles.md](particles.md) |
 | `src/simulation/weather.rs`, `src/simulation/snowfall.rs`, `src/simulation/lightning.rs`, `src/simulation/rainfall.rs`, `src/simulation/phenomena.rs`, `src/weather_view.rs`, `src/renderer/weather.rs`, `shaders/weather.wgsl` | [weather.md](weather.md) |
 | `src/simulation/*`, `src/mob_models/*`, `src/renderer/models.rs` | [simulation.md](simulation.md) |

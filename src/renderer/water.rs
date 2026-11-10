@@ -42,6 +42,17 @@ pub fn scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             storage(3),
             storage(4),
             storage(5),
+            // Результат прохода лучей отражения (`reflection_rays.rs`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -65,6 +76,7 @@ fn bind_group(
     color: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     world: [&wgpu::Buffer; 3],
+    rays: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene-copy-bind-group"),
@@ -90,6 +102,10 @@ fn bind_group(
                 binding: 5,
                 resource: world[2].as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(rays),
+            },
         ],
     })
 }
@@ -100,6 +116,7 @@ impl SceneCopy {
         layout: &wgpu::BindGroupLayout,
         depth_view: &wgpu::TextureView,
         world: [&wgpu::Buffer; 3],
+        rays: &wgpu::TextureView,
         width: u32,
         height: u32,
     ) -> Self {
@@ -118,7 +135,7 @@ impl SceneCopy {
             view_formats: &[],
         });
         let view = color.create_view(&Default::default());
-        let bind_group = bind_group(device, layout, &view, depth_view, world);
+        let bind_group = bind_group(device, layout, &view, depth_view, world, rays);
         Self {
             color,
             view,
@@ -126,15 +143,17 @@ impl SceneCopy {
         }
     }
 
-    /// Новая сетка блоков (GI или отражения включены/выключены) — та же копия кадра.
+    /// Новая сетка блоков или результат лучей отражения (эффекты включены/выключены) — та
+    /// же копия кадра.
     pub fn rebind(
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         depth_view: &wgpu::TextureView,
         world: [&wgpu::Buffer; 3],
+        rays: &wgpu::TextureView,
     ) {
-        self.bind_group = bind_group(device, layout, &self.view, depth_view, world);
+        self.bind_group = bind_group(device, layout, &self.view, depth_view, world, rays);
     }
 
     /// Копирует HDR-кадр (того же размера) в текстуру для прохода воды.

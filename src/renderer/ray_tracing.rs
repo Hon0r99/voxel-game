@@ -3,7 +3,7 @@
 //! разворачивает упакованные квады и вершины пула мешей в треугольники, затем wgpu строит
 //! из них BLAS. TLAS собирается каждый кадр из готовых BLAS в радиусе `REACH`. Лучи пускают
 //! проход теней от факелов (`local_light.rs`, `local_light_rt.wgsl`) и отражения воды
-//! «Лучи» (`water_rt.wgsl`); попадание в треугольник меша разбирает `rt_mesh.wgsl`.
+//! «Лучи» (`water_rays.wgsl`); попадание в треугольник меша разбирает `rt_mesh.wgsl`.
 use std::collections::HashMap;
 
 use glam::Vec3;
@@ -19,7 +19,7 @@ pub(super) const SHADER: &str = include_str!("../../shaders/rt_geometry.wgsl");
 /// вместе с `ExperimentalFeatures::enabled`.
 pub(super) const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
 /// Чанки ближе этого к камере попадают в TLAS: источники теней факелов берутся до 40
-/// блоков (`local_light.rs`), отражения воды растворяются к 46 (`RAYS_FADE` в water_rt.wgsl).
+/// блоков (`local_light.rs`), отражения воды растворяются к 46 (`RAYS_FADE` в water_rays.wgsl).
 const REACH: f32 = 48.0;
 /// Готовые BLAS дальше `REACH` + `KEEP` забываются (запас — без перестройки на границе).
 const KEEP: f32 = CHUNK_SIZE as f32;
@@ -136,7 +136,7 @@ struct Pending {
 pub(super) struct RayTracing {
     unpack: wgpu::ComputePipeline,
     unpack_layout: wgpu::BindGroupLayout,
-    /// Группа лучей (`local_light_rt.wgsl` — группа 1, `water_rt.wgsl` — группа 4): TLAS,
+    /// Группа лучей (`local_light_rt.wgsl` — группа 1, `water_rays.wgsl` — группа 4): TLAS,
     /// вершины и индексы пула, сведения экземпляров, квады пула.
     pub trace_layout: wgpu::BindGroupLayout,
     jobs: wgpu::Buffer,
