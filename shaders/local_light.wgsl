@@ -85,7 +85,9 @@ fn local_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let dx = select(xm, xp, dot(xp, xp) < dot(xm, xm));
     let dy = select(ym, yp, dot(yp, yp) < dot(ym, ym));
     let crossed = cross(dx, dy);
-    if dot(crossed, crossed) < 1e-9 { textureStore(output, vec2<i32>(id.xy), vec4<f32>(0.0)); return; }
+    // Вырожденная нормаль — относительно шагов: |dx × dy|² растёт как четвёртая степень
+    // размера пикселя, и порог в блоках отбрасывал бы всё вблизи камеры.
+    if dot(crossed, crossed) <= 1e-8 * dot(dx, dx) * dot(dy, dy) { textureStore(output, vec2<i32>(id.xy), vec4<f32>(0.0)); return; }
     var n = normalize(crossed);
     n = select(-n, n, dot(n, lights.camera.xyz - p) > 0.0);
     let start = p + n * 0.02;
@@ -107,8 +109,10 @@ fn local_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let level = source.w - range;
         if level <= 0.0 { continue; }
         let brightness = pow(FALLOFF, 15.0 - level) * min(level, 1.0);
-        // Грань, отвёрнутая от источника, его не видит (мягко, как свет в руке).
-        let facing = smoothstep(-0.05, 0.25, dot(n, toward / max(range, 1e-4)));
+        // Грань, отвёрнутая от источника, его не видит. Порог — только у нуля: заливка угол
+        // не учитывает, и скользящий свет вдоль стены тоннеля — не тень. Центр источника
+        // не лежит в плоскости граней (сдвиг 0.5), обращённая грань даёт ≥ 0.5 / дальность.
+        let facing = smoothstep(-0.02, 0.02, dot(n, toward / max(range, 1e-4)));
         var visible = 0.0;
         if facing > 0.0 {
             visible = visibility(start, source.xyz, vec3<i32>(floor(source.xyz)));

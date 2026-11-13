@@ -589,8 +589,10 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
         // `LIGHT_LEAK`); на открытом месте он прежний. Свет, который источники не объясняют
         // (лава, дальние), остаётся как был.
         let explained = clamp(traced.g / max(flood, 0.001), 0.0, 1.0);
+        // Не темнее света видимых источников: спрятанный за углом факел не гасит
+        // свет того, что светит на грань прямо.
         let visible = clamp(traced.r / max(traced.g, 0.0001), 0.0, 1.0);
-        flood *= mix(1.0, max(visible, LIGHT_LEAK), explained);
+        flood = max(flood * mix(1.0, max(visible, LIGHT_LEAK), explained), min(traced.r, flood));
         held *= traced.b;
     }
     let block_light = max(flood, held);

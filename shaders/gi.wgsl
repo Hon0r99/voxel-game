@@ -139,7 +139,8 @@ fn apply(@builtin(global_invocation_id) id: vec3<u32>) {
             let dx = select(xm, xp, dot(xp,xp) < dot(xm,xm));
             let dy = select(ym, yp, dot(yp,yp) < dot(ym,ym));
             let crossed = cross(dx, dy);
-            if dot(crossed,crossed) < 0.000000001 { textureStore(output, vec2<i32>(id.xy), vec4<f32>(0.0)); return; }
+            // Порог относительно шагов: абсолютный отбрасывал бы пиксели вблизи камеры.
+            if dot(crossed, crossed) <= 1e-8 * dot(dx, dx) * dot(dy, dy) { textureStore(output, vec2<i32>(id.xy), vec4<f32>(0.0)); return; }
             var n = normalize(crossed);
             n = select(-n, n, dot(n, gi.camera.xyz - p) > 0.0);
             // Свет по нормали — смесь трёх сторон клетки с весами n² («ambient cube»).
