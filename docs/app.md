@@ -189,6 +189,7 @@ mesh_scheduler.dispatch(..., MESH_DISPATCH_BUDGET = 2 мс) → remove_chunk_mes
 
 | Клавиша | Экран | Действие |
 |---------|-------|----------|
+| WASD, Space, Control | Playing | движение, прыжок (в воде — всплыть), бег — через `InputState`, не `on_key` |
 | Esc | Playing → Paused, другие → Playing (кроме Dead) |
 | E | Playing ↔ Inventory |
 | Enter | Playing → Chat (на экране чата: Enter — отправить, Backspace, Esc — отмена; ввод — `chat_key`) |
