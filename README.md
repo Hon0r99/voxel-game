@@ -1,94 +1,92 @@
-# Voxel Engine
+# voxel-game
 
-> Рабочее название · Rust + wgpu (Metal) + winit · macOS на Apple Silicon
+> Working title · Rust + wgpu (Metal) + winit · survival voxel game on its own engine
 
-Собственная воксельная игра на выживание в стиле классического Minecraft — свой движок, а
-не мод и не готовый игровой движок. Приоритеты: производительность, большой бесшовный
-процедурный мир, эффективное использование GPU и многоядерного CPU. Одиночная игра и
-совместная с друзьями (2–4 игрока, клиенты могут быть на других ОС).
+<!-- TODO: hero screenshot or GIF. Put it in docs/images/ (e.g. hero.png or hero.gif) and show it here with a Markdown image link. -->
 
-## Документация
+A survival voxel game in the spirit of classic block-building games, built on a custom engine
+rather than as a mod or on top of an existing game engine. Single-player and co-op with
+friends (2–4 players).
 
-| Что нужно | Где |
-|-----------|-----|
-| Что уже сделано, что отложено, что дальше | [docs/status.md](docs/status.md) |
-| Как устроен движок целиком: слои, потоки, путь данных, инварианты | [docs/architecture.md](docs/architecture.md) |
-| Как устроена конкретная подсистема; какой документ отвечает за файл | [docs/README.md](docs/README.md) |
-| Активные планы | [docs/plans/](docs/plans/) |
-| Правила для AI-агентов (и людей), работающих с кодом | [AGENTS.md](AGENTS.md) |
-| Авторы и лицензии ассетов | [CREDITS.md](CREDITS.md) |
+## Highlights
 
-## Платформа и стек
+- **Own engine on `wgpu` (Metal)** — no game engine: windowing with `winit`, rendering
+  through `wgpu` with WGSL shaders, all world, simulation and UI code written from scratch.
+- **Procedural world, deterministic on every OS** — generation is a pure function of seed
+  and coordinates; transcendental math goes through `libm`, so the same seed yields the same
+  world on any platform.
+- **Rendering** — greedy meshing with per-vertex ambient occlusion, distant-terrain LOD,
+  cascaded sun shadow maps, SSAO, and MetalFX upscaling on macOS.
+- **Multiplayer on a custom protocol over TCP** (`serde` + `postcard`); single-player runs
+  through the same embedded server, so every mechanic is multiplayer-ready.
+- **World saves in region files**, block data compressed with RLE + `zstd`.
 
-Машина разработки — MacBook Pro M4 Pro, монитор 5K 60 Гц. Другие ОС — через `wgpu`
-(Vulkan/DX12), сборка на них пока не проверялась.
+## Platform and stack
 
-| Компонент | Технология |
+Developed on macOS (Apple Silicon); other platforms via `wgpu`, untested.
+
+| Component | Technology |
 |-----------|------------|
-| Язык | Rust, edition 2024, один бинарный crate |
-| Графика | `wgpu 30.0.1` → Metal, шейдеры WGSL (`shaders/`) |
-| Окно и ввод | `winit 0.30.13` (`ApplicationHandler`) |
-| Математика | `glam 0.34.1`; `libm` — одинаковая генерация на всех ОС |
-| Сеть | свой протокол: `serde` + `postcard` поверх TCP |
-| Сохранения | свой формат регионов, RLE + `zstd` |
-| Звук | `rodio` (Vorbis/MP3/FLAC), манифест на `serde_json` |
-| Прочее | `bytemuck`, `png`, `pollster`, `ctrlc`, `tracing` |
+| Language | Rust, edition 2024, single binary crate |
+| Graphics | `wgpu 30.0.1` → Metal, WGSL shaders (`shaders/`) |
+| Window and input | `winit 0.30.13` (`ApplicationHandler`) |
+| Math | `glam 0.34.1`; `libm` for cross-platform deterministic generation |
+| Networking | custom protocol: `serde` + `postcard` over TCP |
+| Saves | custom region format, RLE + `zstd` |
+| Audio | `rodio` (Vorbis/MP3/FLAC), manifest in `serde_json` |
 
-Принципы: сначала замеры, потом оптимизация; блок — компактный ID, а не объект; главный
-поток не генерирует, не мешит и не пишет на диск; данные блоков — источник истины, меши —
-производные. Прямой Metal — только если `wgpu` по замерам станет ограничением.
+Built with AI coding agents; I own architecture, invariants and docs-as-code rules (see [AGENTS.md](AGENTS.md)).
 
-## Сборка и запуск
+## Build and run
 
 ```bash
 cargo run --release
 ```
 
-```bash
-cargo run --release -- --seed 12345
-```
+Without arguments the game opens the main menu (single-player worlds in `saves/`,
+multiplayer, settings). A few useful arguments:
 
-```bash
-cargo run --release -- --world my-world
-```
+| Argument | Effect |
+|----------|--------|
+| `--seed <u64>` / `--world <name>` | open a world directly, skipping the menu |
+| `--server --world <name> --port 24680` | headless dedicated server |
+| `--connect <host[:port]> --name <name>` | join a server directly |
 
-```bash
-cargo run --release -- --vsync off
-```
-
-Без аргументов игра открывается главным меню: «Одиночная игра» — список миров из `saves/`
-(двойной клик или `Enter` — войти, `Delete` — удалить) и создание нового мира (название,
-seed, режим); «Настройки» — те же, что в паузе. `--world` или `--seed` открывают мир сразу;
-без `--world` мир называется `seed-<seed>`. Остальные аргументы (`--creative`, `--log-frames`,
-`--exit-after`) — [docs/app.md](docs/app.md#аргументы-командной-строки-mainrs).
-
-Сетевая игра: в паузе своего мира «Открыть для сети» — друзья входят по показанному адресу
-(«Сетевая игра» в главном меню или `--connect`); выделенный сервер без окна — `--server`
-(мир в `saves/<--world>`, порт 24680, остановка — `stop` или Ctrl-C):
-
-```bash
-cargo run --release -- --server --world friends --port 24680
-```
-
-```bash
-cargo run --release -- --connect 192.168.1.5 --name Друг
-```
+A running single-player world can also be opened to the network from the pause menu.
+The full list of arguments is in [docs/app.md](docs/app.md#аргументы-командной-строки-mainrs).
 
 ```bash
 cargo test
 ```
 
-Тесты, замеры и превью-картинки — [docs/testing-and-tools.md](docs/testing-and-tools.md).
+Tests, benchmarks and preview images: [docs/testing-and-tools.md](docs/testing-and-tools.md).
 
-## Управление
+## Controls
 
-- `WASD` — движение, `Space` — прыжок (в воде — всплыть), `Control` — бег;
-- ЛКМ (удерживать) — добывать блок или ударить моба, ПКМ — поставить блок, съесть еду,
-  открыть верстак или контейнер, СКМ — взять блок в руку (творческий режим), `Q` — выбросить предмет;
-- `1`–`9` или колесо мыши — слот хотбара, `E` — инвентарь, `Enter` — чат (сетевая игра);
-- `Esc` — пауза и настройки; `F1` — спрятать интерфейс; `F3` — отладочная панель;
-- творческий режим (`--creative` или `F4`): двойной пробел — полёт, `M` — карта мира.
+| Key | Action |
+|-----|--------|
+| `WASD`, `Space`, `Control` | move, jump, sprint |
+| Left / right mouse | mine or attack / place block, use item |
+| `1`–`9`, mouse wheel | hotbar slot |
+| `E` | inventory |
+| `Esc` | pause and settings |
+| `F3` | debug overlay |
 
-Полная таблица клавиш, включая творческие и отладочные `F5`–`F8`, —
-[docs/app.md](docs/app.md#ввод-inputrs-обработчики-в-appmodrs). Настройки хранятся в
-`settings.cfg` рядом с каталогом `saves/`.
+Full key table, including creative mode and debug keys: [docs/app.md](docs/app.md#ввод-inputrs-обработчики-в-appinputrs).
+
+## Documentation
+
+Internal design docs are in Russian.
+
+| What | Where |
+|------|-------|
+| What is done, deferred and next | [docs/status.md](docs/status.md) |
+| Engine overview: layers, threads, data flow, invariants | [docs/architecture.md](docs/architecture.md) |
+| Subsystem docs; which doc covers which file | [docs/README.md](docs/README.md) |
+| Active plans | [docs/plans/](docs/plans/) |
+| Rules for AI agents (and humans) working on the code | [AGENTS.md](AGENTS.md) |
+
+## License
+
+Code: [MIT](LICENSE). Textures and sounds are third-party assets under CC0 / CC BY /
+CC BY-SA — authors and licenses in [CREDITS.md](CREDITS.md).
