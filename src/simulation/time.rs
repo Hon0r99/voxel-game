@@ -7,9 +7,11 @@ pub const DAY_LENGTH: f64 = 1200.0;
 /// Новый мир начинается ранним утром.
 const START_OF_NEW_WORLD: f64 = DAY_LENGTH * 0.04;
 
-const DAY_SKY: [f32; 3] = [0.35, 0.65, 0.9];
-const NIGHT_SKY: [f32; 3] = [0.005, 0.008, 0.025];
-const SUNSET_SKY: [f32; 3] = [0.85, 0.42, 0.18];
+// Цвет неба у горизонта; зенит, зарю и зарево добавляет рендерер (`SkyLook`).
+const DAY_SKY: [f32; 3] = [0.46, 0.69, 0.90];
+const NIGHT_SKY: [f32; 3] = [0.009, 0.015, 0.042];
+/// Сиреневая дымка вокруг восхода и заката: сама заря — только со стороны солнца.
+const SUNSET_SKY: [f32; 3] = [0.62, 0.40, 0.42];
 /// Ночью небесный свет не гаснет полностью — лунный свет.
 const NIGHT_DAYLIGHT: f32 = 0.2;
 
@@ -89,11 +91,11 @@ impl WorldClock {
         NIGHT_DAYLIGHT + (1.0 - NIGHT_DAYLIGHT) * day
     }
 
-    /// Линейный цвет неба (и тумана) с оранжевым оттенком на восходе и закате.
+    /// Линейный цвет неба у горизонта с тёплым оттенком на восходе и закате.
     pub fn sky_color(&self) -> [f32; 3] {
         let elevation = self.sun_elevation();
         let day = smoothstep(-0.12, 0.25, elevation);
-        let sunset = (-(elevation / 0.15).powi(2)).exp() * 0.55;
+        let sunset = (-((elevation - 0.03) / 0.12).powi(2)).exp() * 0.65;
         std::array::from_fn(|i| {
             let base = NIGHT_SKY[i] + (DAY_SKY[i] - NIGHT_SKY[i]) * day;
             base + (SUNSET_SKY[i] - base) * sunset

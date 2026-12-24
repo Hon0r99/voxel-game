@@ -8,15 +8,10 @@ use std::ops::Range;
 
 use glam::Mat4;
 
-use super::*;
+use super::{atmosphere::SkyLook, *};
 
 /// Плотность воздуха для объёмного света на блок в ясный день (`volume.wgsl`).
 const VOLUME_DENSITY: f32 = 0.003;
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// Общее для проходов кадра: матрицы камеры, цвет тумана, направление на светило, каскады.
 struct FrameSetup {
@@ -195,6 +190,8 @@ impl Renderer {
             )
         };
         let [r, g, b] = fog_color;
+        let sky = SkyLook::new(&atmosphere);
+        let haze = atmosphere::haze(&atmosphere);
         let (toward_light, light_strength, light_color) = direct_light(atmosphere.sun_angle);
         // Тучи закрывают светило: тени и прямой свет почти пропадают.
         let light_strength = light_strength * (1.0 - 0.85 * atmosphere.overcast);
@@ -254,7 +251,8 @@ impl Renderer {
                 toward_light,
                 strength: light_strength,
                 color: light_color,
-                sky: atmosphere.sky_color,
+                look: sky,
+                air: haze[0],
                 daylight: atmosphere.daylight,
                 overcast: atmosphere.overcast,
             },
@@ -294,7 +292,7 @@ impl Renderer {
                 })
         });
         let [ambient_sky, ambient_ground, ambient_bounce] = ambient_tints(
-            atmosphere.sky_color,
+            sky.ambient().to_array(),
             atmosphere.sun_angle,
             atmosphere.overcast,
         );
@@ -352,6 +350,8 @@ impl Renderer {
             gi: [f32::from(u8::from(self.gi.ready())), gi::REACH, 0.0, 0.0],
             volume: self.volume_uniform(light_strength, toward_light, &atmosphere),
             local_light: [f32::from(u8::from(self.local_light.ready())), 0.0, 0.0, 0.0],
+            sky,
+            haze,
             reflections: match (self.quality.reflections, self.gi.origin()) {
                 // Лучам сетка нужна только для кэша GI (он есть вместе с ней).
                 (3, origin) if self.reflection_rays.is_active() => {

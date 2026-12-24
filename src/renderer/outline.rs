@@ -6,7 +6,11 @@ use glam::{IVec3, Vec3};
 use super::texture::DEPTH_FORMAT;
 use crate::world::{WORLD_MAX_Y, WORLD_MIN_Y, chunk::CHUNK_SIZE};
 
-const SHADER: &str = include_str!("../../shaders/outline.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/outline.wgsl")
+);
 
 /// Контур чуть больше блока, чтобы линии не мерцали, совпадая с его гранями.
 const INFLATE: f32 = 0.003;

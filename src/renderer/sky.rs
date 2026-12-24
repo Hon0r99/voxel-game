@@ -2,19 +2,25 @@
 //! «бесконечности». Рисуется первым, без глубины, с одной лишь ориентацией камеры, поэтому
 //! не приближается при движении игрока.
 
+use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::{Atmosphere, sun_direction, texture::DEPTH_FORMAT};
+use super::{Atmosphere, atmosphere::SkyLook, sun_direction, texture::DEPTH_FORMAT};
 
-const SHADER: &str = include_str!("../../shaders/sky.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/sky.wgsl")
+);
 
 /// Расстояние до небесной сферы (меньше дальней плоскости камеры).
 const SKY_DISTANCE: f32 = 100.0;
 const SUN_SIZE: f32 = 9.0;
 const MOON_SIZE: f32 = 6.0;
-const STAR_COUNT: usize = 400;
-const STAR_SIZE: f32 = 0.22;
+const STAR_COUNT: usize = 1500;
+/// Половина стороны самой крупной звезды; слабые — до `STAR_MIN` от неё.
+const STAR_SIZE: f32 = 0.24;
+const STAR_MIN: f32 = 0.38;
 /// Падающие звёзды: окно времени, вероятность звезды в окне, длительность полёта.
 const METEOR_PERIOD: f64 = 9.0;
 const METEOR_CHANCE: f32 = 0.35;
@@ -26,9 +32,7 @@ const METEOR_DURATION: f32 = 0.9;
 struct SkyUniform {
     rotation_view_proj: [[f32; 4]; 4],
     inverse_view_proj: [[f32; 4]; 4],
-    horizon: [f32; 4],
-    sun: [f32; 4],
-    glow: [f32; 4],
+    look: SkyLook,
     night: [f32; 4],
 }
 
@@ -57,9 +61,7 @@ impl SkyRenderer {
             contents: bytemuck::bytes_of(&SkyUniform {
                 rotation_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 inverse_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-                horizon: [0.0; 4],
-                sun: [0.0, 1.0, 0.0, 0.0],
-                glow: [0.0; 4],
+                look: SkyLook::zeroed(),
                 night: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -188,14 +190,8 @@ impl SkyRenderer {
         let angle = atmosphere.sun_angle;
         // То же направление, что у прямого света и теней.
         let sun = sun_direction(angle);
-        // Зарево: тёплое и сильное у горизонта на восходе и закате, слабое белое днём.
-        let sunset = (-(sun.y / 0.25).powi(2)).exp();
-        let day = sun.y.clamp(0.0, 1.0);
-        let glow = Vec3::new(1.0, 0.5, 0.2) * sunset * 0.9 + Vec3::new(1.0, 0.95, 0.85) * day * 0.3;
-        // Тучи закрывают зарево, светила и звёзды.
+        // Тучи закрывают светила и звёзды.
         let clear = 1.0 - atmosphere.overcast;
-        let glow = glow * clear;
-        let [r, g, b] = atmosphere.sky_color;
         // Звёзды проявляются по мере того, как гаснет день.
         // Тучи гасят и день: без куба звёзды проступали бы днём сквозь редеющий дождь.
         let night = ((1.0 - atmosphere.daylight) / 0.8).clamp(0.0, 1.0) * clear.powi(3);
@@ -203,9 +199,7 @@ impl SkyRenderer {
         let uniform = SkyUniform {
             rotation_view_proj: rotation_view_projection.to_cols_array_2d(),
             inverse_view_proj: rotation_view_projection.inverse().to_cols_array_2d(),
-            horizon: [r, g, b, 1.0],
-            sun: sun.extend(0.0).to_array(),
-            glow: glow.extend(1.0).to_array(),
+            look: SkyLook::new(atmosphere),
             night: [
                 time,
                 night,
@@ -222,6 +216,7 @@ impl SkyRenderer {
         if night > 0.01 {
             let rotation = Mat4::from_rotation_z(angle);
             for star in &self.stars {
+                let [r, g, b] = star.color;
                 let direction = rotation.transform_vector3(star.direction);
                 // Мерцание: у каждой звезды свои частота и фаза; у горизонта сильнее
                 // (толще воздух).
@@ -231,8 +226,8 @@ impl SkyRenderer {
                 push_billboard(
                     &mut vertices,
                     direction,
-                    STAR_SIZE,
-                    [1.0, 1.0, 1.0, star.brightness * night * twinkle],
+                    STAR_SIZE * star.size,
+                    [r, g, b, star.brightness * night * twinkle],
                 );
             }
             if let Some((head, tail, fade)) = meteor(atmosphere.time) {
@@ -359,6 +354,9 @@ fn rainbow(sun_height: f32, wetness: f32, overcast: f32) -> f32 {
 struct Star {
     direction: Vec3,
     brightness: f32,
+    /// Доля `STAR_SIZE` и цвет: крупные — редкие и яркие, от голубых до янтарных.
+    size: f32,
+    color: [f32; 3],
     /// Мерцание: радиан в секунду и начальная фаза.
     speed: f32,
     phase: f32,
@@ -373,9 +371,15 @@ fn generate_stars() -> Vec<Star> {
             let z = unit() * 2.0 - 1.0;
             let phi = unit() * std::f32::consts::TAU;
             let r = (1.0 - z * z).sqrt();
+            // Крупных мало: куб случайного числа.
+            let magnitude = unit().powi(3);
+            let warmth = unit();
+            let color = Vec3::new(0.72, 0.85, 1.25).lerp(Vec3::new(1.25, 0.95, 0.65), warmth.powi(2));
             Star {
                 direction: Vec3::new(r * phi.cos(), r * phi.sin(), z),
-                brightness: 0.4 + 0.6 * unit(),
+                brightness: 0.3 + 0.7 * magnitude.sqrt(),
+                size: STAR_MIN + (1.0 - STAR_MIN) * magnitude,
+                color: (color * (1.0 + 0.8 * magnitude)).to_array(),
                 speed: 1.5 + 3.0 * unit(),
                 phase: unit() * std::f32::consts::TAU,
             }

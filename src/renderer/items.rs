@@ -14,7 +14,11 @@ use glam::{Mat4, Vec3, Vec4};
 use super::texture::{BLOCK_TEXTURE_SIZE, DEPTH_FORMAT};
 use crate::world::pixel_plate::{PLATE_SIZE, PixelMask, PlateSide, pixel_plate};
 
-const SHADER: &str = include_str!("../../shaders/items.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/items.wgsl")
+);
 
 /// Слой «без текстуры»: только цвет вершины (как `NO_TEXTURE` у частиц).
 const NO_TEXTURE: u32 = u32::MAX;

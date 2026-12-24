@@ -7,7 +7,11 @@ use glam::Vec3;
 use super::texture::DEPTH_FORMAT;
 use crate::world::block::TextureId;
 
-const SHADER: &str = include_str!("../../shaders/cracks.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/cracks.wgsl")
+);
 
 /// Трещины чуть выше граней, чтобы не мерцать с ними в глубине.
 const INFLATE: f32 = 0.002;

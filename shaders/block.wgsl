@@ -1,68 +1,4 @@
-// Раскладка совпадает с `FrameUniform` в renderer/mod.rs. Другие шейдеры объявляют только
-// начало структуры.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    // Яркость неба: 1 днём, около 0.2 ночью.
-    daylight: f32,
-    // Секунды (по модулю периода анимаций) — для воды и ветра.
-    time: f32,
-    lod: vec4<f32>,
-    // Вид-проекция карты теней (из положения солнца или луны).
-    shadow_view_proj: mat4x4<f32>,
-    // xyz — направление на светило, w — сила прямого света (0 в сумерках).
-    light_direction: vec4<f32>,
-    // rgb — цвет прямого света, a — радиус области теней.
-    light_color: vec4<f32>,
-    // Карта оттенков травы и листвы: xy — угол (x, z), z — сторона в блоках (0 — карты нет).
-    tint_rect: vec4<f32>,
-    // Каскады теней (`shadows::CASCADE_RADII`): матрицы, с которыми нарисованы карты,
-    // и полуширины их областей в блоках.
-    shadow_cascades: array<mat4x4<f32>, 4>,
-    shadow_radii: vec4<f32>,
-    // x — уровень света предмета в руке у камеры (0 — нет), y — ослабление за блок.
-    held_light: vec4<f32>,
-    // x = 1 — плитки дальнего рельефа окрашены по уровню детализации (lod.wgsl).
-    lod_view: vec4<f32>,
-    // x — намокание открытых небу поверхностей, y — облачность непогоды, z — дождь у игрока.
-    weather: vec4<f32>,
-    // Обратная к view_proj: мировая точка по пикселю и глубине (water.wgsl).
-    inverse_view_proj: mat4x4<f32>,
-    // xy — размер кадра в пикселях, z = 1 — затенение SSAO посчитано (renderer/ssao.rs).
-    screen: vec4<f32>,
-    // x — сдвиг ветра облаков, y — облачность, z = 1 — объёмные облака (тени на земле).
-    clouds: vec4<f32>,
-    // Рассеянный свет (surface.wgsl `ambient_tint`): rgb — оттенок неба сверху (яркость ≈ 1).
-    ambient_sky: vec4<f32>,
-    // rgb — оттенок отражённого от земли снизу (яркость ≈ 1), a — сила тёплого отскока на боках.
-    ambient_ground: vec4<f32>,
-    // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
-    ambient_bounce: vec4<f32>,
-    // x — отладочный режим отображения чанков (`DebugView` в renderer/mod.rs, 0 — обычный).
-    debug_view: vec4<f32>,
-    // x = 1 — камера под водой, y — высота поверхности воды над ней (каустика на дне).
-    underwater: vec4<f32>,
-    // x — сила ветра в растительности (0 — настройка «Эффекты: минимум»).
-    wind: vec4<f32>,
-    // x = 1 — карты материалов включены (рельеф пикселей).
-    materials: vec4<f32>,
-    // x — GI рассчитано, y — дальность чтения GI в блоках.
-    gi: vec4<f32>,
-    // x — отражения воды: 0 — небо, 1 — кадр, 2 — кадр и сетка блоков; yzw — угол сетки
-    // (water.wgsl).
-    reflections: vec4<f32>,
-    // Объёмный свет (volume.wgsl): x — сила прямого света (0 — выключен), y — плотность на
-    // блок, z — шагов луча, w — дальность в блоках.
-    volume: vec4<f32>,
-    // x = 1 — тени от факелов посчитаны (local_light.wgsl, `local_light_at`).
-    local_light: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Шейдер чанков. Данные кадра (`frame`) и дымка — frame.wgsl, цвет неба — atmosphere.wgsl.
 
 @group(0) @binding(1)
 var tint_map: texture_2d_array<f32>;
@@ -190,11 +126,11 @@ var<private> AO_BRIGHTNESS: array<f32, 4> = array<f32, 4>(1.0, 0.8, 0.65, 0.5);
 const LIGHT_FALLOFF: f32 = 0.8;
 const MIN_BRIGHTNESS: f32 = 0.06;
 // Доля рассеянного света неба; остальное даёт прямое солнце.
-const SKY_AMBIENT: f32 = 0.45;
+const SKY_AMBIENT: f32 = 0.52;
 // Насколько ярче полного света горят светящиеся пиксели (порог bloom ≈ 1.4).
 const EMISSIVE_GLOW: f32 = 1.6;
 // Свет факелов и лавы тёплый.
-const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.85, 0.65);
+const BLOCK_LIGHT_TINT: vec3<f32> = vec3<f32>(1.0, 0.81, 0.55);
 // Слой текстуры воды (`TextureId::Water`): её поверхность колышется.
 const WATER_LAYER: u32 = 10u;
 
@@ -568,13 +504,27 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     if frame.light_direction.w > 0.0 && facing > 0.0 && sunlit > 0.0 {
         sunlit *= shadow(input.world_position, normal);
     }
-    sunlit *= screen.y * cloud_shadow(input.world_position);
+    let foliage = frame.light_direction.w > 0.0 && (layer_has(input.layer, LAYER_TRANSLUCENT)
+        || (input.face >= 6u && !is_emissive(input.layer)));
+    // Тень облака — одна на прямой свет и просвет листвы; без них не нужна.
+    var cloud = 1.0;
+    if sunlit > 0.0 || foliage {
+        cloud = cloud_shadow(input.world_position);
+    }
+    sunlit *= screen.y * cloud;
     // Рельеф меняет прямой свет только на освещённой грани: отвёрнутая не загорается от
     // наклона пикселя. На декоре нормаль рельефа — сама грань.
     let lambert = select(max(dot(relief.normal, toward_light), 0.0) * smoothstep(0.0, 0.1, facing),
         facing, input.face >= 6u);
     let direct = frame.light_color.rgb * frame.light_direction.w * lambert * sunlit;
-    let sky = (ambient + direct + indirect_at(input, normal) * cavity) * ao;
+    var glow = vec3<f32>(0.0);
+    let plant = input.face >= 6u;
+    if foliage {
+        // Растение в тени дерева не светится, у листвы тень — от неё самой.
+        let open_light = smoothstep(0.35, 1.0, openness) * cloud * select(1.0, sunlit, plant);
+        glow = foliage_glow(input.world_position, normal, plant, open_light);
+    }
+    let sky = (ambient + direct + glow + indirect_at(input, normal) * cavity) * ao;
     // Каналы не складываются: берётся более яркий, как в Minecraft. Свет факела в руке —
     // тот же канал блоков.
     var flood = input.light.z;
@@ -625,13 +575,6 @@ fn shade(input: VertexOutput, color: vec4<f32>, use_occlusion: bool, relief: Rel
     }
     let alpha = select(color.a, 1.0, layer_has(input.layer, LAYER_TINT_MASK));
     return Shaded(rgb, alpha, sunlit, light);
-}
-
-// Туман по горизонтальному расстоянию, как в классическом Minecraft.
-fn apply_fog(rgb: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
-    let distance = length(position.xz - frame.camera_position.xz);
-    let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    return mix(rgb, frame.fog_color.rgb, fog);
 }
 
 fn is_water_top(input: VertexOutput) -> bool {
@@ -706,7 +649,7 @@ fn opaque_color(input: VertexOutput, color: vec4<f32>, relief: Relief) -> vec4<f
         rgb = surface.rgb;
         alpha = surface.a;
     }
-    return vec4<f32>(apply_fog(rgb, input.world_position), alpha);
+    return vec4<f32>(apply_haze(rgb, input.world_position, smoothstep(0.1, 0.6, input.light.x)), alpha);
 }
 
 // Полупрозрачный проход: поверхность воды сверху видит кадр непрозрачного мира под собой
@@ -728,7 +671,7 @@ fn fs_translucent(input: VertexOutput) -> @location(0) vec4<f32> {
             alpha = surface.a;
         }
     }
-    return vec4<f32>(apply_fog(rgb, input.world_position), alpha);
+    return vec4<f32>(apply_haze(rgb, input.world_position, smoothstep(0.1, 0.6, input.light.x)), alpha);
 }
 
 // Намокшая под дождём поверхность (только открытая небу): темнее, а на верхних гранях —

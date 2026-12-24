@@ -3,12 +3,19 @@
 //! Плотность — бесшовный 3D-шум, построенный при запуске; его же читает `block.wgsl` для
 //! теней облаков на земле (группа 0, binding 4–5).
 
+use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::post::{HDR_FORMAT, fullscreen_pipeline};
+use super::{
+    atmosphere::SkyLook,
+    post::{HDR_FORMAT, fullscreen_pipeline},
+};
 
-const SHADER: &str = include_str!("../../shaders/cloud_volume.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/cloud_volume.wgsl")
+);
 const COMPOSITE_SHADER: &str = include_str!("../../shaders/cloud_composite.wgsl");
 /// Сторона текстуры шума в текселях.
 const NOISE_SIZE: usize = 64;
@@ -32,6 +39,8 @@ struct CloudUniform {
     light_color: [f32; 4],
     sky: [f32; 4],
     params: [f32; 4],
+    look: SkyLook,
+    haze: [f32; 4],
 }
 
 /// Освещение и погода для облаков на кадр.
@@ -39,7 +48,10 @@ pub struct CloudLight {
     pub toward_light: Vec3,
     pub strength: f32,
     pub color: Vec3,
-    pub sky: [f32; 3],
+    /// Небо по направлению — в нём облака тают к горизонту.
+    pub look: SkyLook,
+    /// Плотность воздуха на блок (`FrameUniform::haze`).
+    pub air: f32,
     pub daylight: f32,
     pub overcast: f32,
 }
@@ -165,14 +177,7 @@ impl CloudVolume {
 
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cloud-uniform"),
-            contents: bytemuck::bytes_of(&CloudUniform {
-                inverse_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-                camera_position: [0.0; 4],
-                light_direction: [0.0, 1.0, 0.0, 0.0],
-                light_color: [0.0; 4],
-                sky: [0.0; 4],
-                params: [0.0, 0.0, width as f32, height as f32],
-            }),
+            contents: bytemuck::bytes_of(&CloudUniform::zeroed()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
@@ -313,7 +318,7 @@ impl CloudVolume {
         light: &CloudLight,
     ) {
         let (width, height) = self.targets.size;
-        let [r, g, b] = light.sky;
+        let [r, g, b] = light.look.ambient().to_array();
         let uniform = CloudUniform {
             inverse_view_proj: view_projection.inverse().to_cols_array_2d(),
             camera_position: camera.extend(1.0).to_array(),
@@ -326,6 +331,8 @@ impl CloudVolume {
                 width as f32,
                 height as f32,
             ],
+            look: light.look,
+            haze: [light.air, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }

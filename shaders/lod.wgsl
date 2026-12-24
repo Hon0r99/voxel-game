@@ -1,48 +1,4 @@
-// Раскладка совпадает с `FrameUniform` в renderer/mod.rs (как в block.wgsl, плюс `lod_view`).
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    daylight: f32,
-    time: f32,
-    // xy — центр загруженного мира (x, z), z — край чанков, w — ширина полосы перехода.
-    lod: vec4<f32>,
-    shadow_view_proj: mat4x4<f32>,
-    // xyz — направление на светило, w — сила прямого света.
-    light_direction: vec4<f32>,
-    // rgb — цвет прямого света.
-    light_color: vec4<f32>,
-    // Карта оттенков травы и листвы (как в block.wgsl).
-    tint_rect: vec4<f32>,
-    // Каскады теней (как в block.wgsl, функции — в shadow.wgsl).
-    shadow_cascades: array<mat4x4<f32>, 4>,
-    shadow_radii: vec4<f32>,
-    held_light: vec4<f32>,
-    // x = 1 — плитки окрашены по уровню детализации.
-    lod_view: vec4<f32>,
-    // x — намокание (surface.wgsl `soak`); остальные поля до `ambient_*` здесь не используются.
-    weather: vec4<f32>,
-    inverse_view_proj: mat4x4<f32>,
-    screen: vec4<f32>,
-    clouds: vec4<f32>,
-    // Рассеянный свет (surface.wgsl `ambient_tint`): rgb — оттенок неба сверху (яркость ≈ 1).
-    ambient_sky: vec4<f32>,
-    // rgb — оттенок отражённого от земли снизу (яркость ≈ 1), a — сила тёплого отскока на боках.
-    ambient_ground: vec4<f32>,
-    // xyz — откуда идёт отскок от освещённой земли (по горизонтали, от солнца), w — не используется.
-    ambient_bounce: vec4<f32>,
-    // Поля до `materials` — как в block.wgsl (здесь не используются).
-    debug_view: vec4<f32>,
-    underwater: vec4<f32>,
-    wind: vec4<f32>,
-    // x = 1 — карты материалов: блеск и намокание вдали, как вблизи (без рельефа).
-    materials: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Дальний рельеф (renderer/terrain_lod.rs). Данные кадра — frame.wgsl.
 
 @group(0) @binding(1)
 var tint_map: texture_2d_array<f32>;
@@ -122,12 +78,14 @@ var<private> FACE_NORMAL: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3<f32>(0.0, 0.0, -1.0),
 );
 const MIN_BRIGHTNESS: f32 = 0.06;
-const SKY_AMBIENT: f32 = 0.45;
+const SKY_AMBIENT: f32 = 0.52;
 const EMISSIVE_GLOW: f32 = 1.6;
 // Слой текстуры воды (`TextureId::Water`, как в block.wgsl).
 const WATER_LAYER: u32 = 10u;
 // Насколько темнее воды дно, просвечивающее сквозь неё: вблизи вода полупрозрачна.
 const WATER_FLOOR: f32 = 0.3;
+// На сколько блоков плитки заходят в полосу перехода раньше, чем уходят чанки.
+const SEAM_OVERLAP: f32 = 4.0;
 
 // Цвета уровней для подсветки (творческий режим, L).
 var<private> LEVEL_COLORS: array<vec3<f32>, 8> = array<vec3<f32>, 8>(
@@ -184,7 +142,12 @@ fn face_uv(position: vec3<f32>, face: u32) -> vec2<f32> {
 // Плитки, задевающие полосу перехода: ближе края рисуют чанки (в полосе — вперемешку по шуму).
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    if !far_terrain_here(input.clip_position.xy, input.world_position.xz) {
+    // Плитка берёт полосу чуть шире чанков: где её поверхность ближе к глазу, чем блоки, доля
+    // меньше, пиксель отбросили бы оба — и сквозь землю светило бы небо.
+    let away = normalize(input.world_position.xz - frame.lod.xy + vec2<f32>(1e-4));
+    // Вода плоская и дыр не даёт, а двойной слой под прозрачной водой чанков был бы виден.
+    let overlap = select(SEAM_OVERLAP, 0.0, input.layer == WATER_LAYER);
+    if !far_terrain_here(input.clip_position.xy, input.world_position.xz + away * overlap) {
         discard;
     }
     return shade(input);
@@ -243,7 +206,11 @@ fn shade(input: VertexOutput) -> vec4<f32> {
         sunlit = shadow(input.world_position, normal);
     }
     let direct = frame.light_color.rgb * frame.light_direction.w * facing * sunlit;
-    var light = max(ambient + direct, vec3<f32>(MIN_BRIGHTNESS));
+    var glow = vec3<f32>(0.0);
+    if layer_has(layer, LAYER_TRANSLUCENT) {
+        glow = foliage_glow(input.world_position, normal, false, 1.0);
+    }
+    var light = max(ambient + direct + glow, vec3<f32>(MIN_BRIGHTNESS));
     // Лава вдали светится и ночью, как вблизи (block.wgsl).
     let emissive = layer_has(layer, LAYER_EMISSIVE);
     if emissive {
@@ -272,7 +239,5 @@ fn shade(input: VertexOutput) -> vec4<f32> {
     if frame.lod_view.x > 0.0 {
         rgb = mix(rgb, LEVEL_COLORS[min(input.level, 7u)] * max(light, vec3<f32>(0.3)), 0.6);
     }
-    let distance = length(input.world_position.xz - frame.camera_position.xz);
-    let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), 1.0);
+    return vec4<f32>(apply_haze(rgb, input.world_position, 1.0), 1.0);
 }

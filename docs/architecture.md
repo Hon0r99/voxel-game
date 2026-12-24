@@ -116,7 +116,7 @@ MeshScheduler::dispatch ──WorldJob::Mesh{NeighborhoodSnapshot}──▶ mesh
    константы `BlockId` / `ItemId` — не переименовывать. Новые `TextureId` (слои) — только в
    конец. Изменение формата региона — новая `FORMAT_VERSION` и тест совместимости
    ([storage.md](storage.md)).
-8. **GPU-контракты.** `FrameUniform` ↔ `struct Frame` в шейдерах (только дописывать в конец);
+8. **GPU-контракты.** `FrameUniform` ↔ `struct Frame` в `frame.wgsl` (только дописывать в конец);
    `BlockVertex` ↔ распаковка в `block.wgsl`; константы, продублированные в WGSL, сверяют
    тесты ([shaders.md](shaders.md)).
 9. **Цикл кадра без холостого хода.** С vsync — `ControlFlow::Wait` и `RedrawRequested`;

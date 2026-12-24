@@ -1,3 +1,4 @@
+mod atmosphere;
 mod biome_tint;
 mod camera;
 mod chunk_pool;
@@ -106,6 +107,8 @@ use weather::WeatherRenderer;
 pub use weather::{WeatherKind, WeatherStrip};
 
 const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
     include_str!("../../shaders/block.wgsl"),
     include_str!("../../shaders/shadow.wgsl"),
     include_str!("../../shaders/surface.wgsl"),
@@ -117,6 +120,8 @@ const SHADER: &str = concat!(
 /// `reflection_rays.rs`); директива `enable` — в начале модуля.
 const RAYS_SHADER: &str = concat!(
     "enable wgpu_ray_query;\n",
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
     include_str!("../../shaders/block.wgsl"),
     include_str!("../../shaders/shadow.wgsl"),
     include_str!("../../shaders/surface.wgsl"),
@@ -164,6 +169,8 @@ pub struct Atmosphere {
     pub rain: f32,
     /// Северное сияние ночью (0..1): в холодных биомах (`Biome::aurora`).
     pub aurora: f32,
+    /// Туманное утро (0..1): густой туман в низинах сверх обычного рассветного.
+    pub mist: f32,
 }
 
 impl Default for Atmosphere {
@@ -182,6 +189,7 @@ impl Default for Atmosphere {
             wetness: 0.0,
             rain: 0.0,
             aurora: 0.0,
+            mist: 0.0,
         }
     }
 }
@@ -196,7 +204,7 @@ const MAX_CLOUD_RADIUS: f32 = 512.0;
 /// Туман по умолчанию, пока приложение не задало дальность обзора.
 const DEFAULT_FOG_RANGE: (f32, f32) = (110.0, 170.0);
 
-/// Данные кадра для шейдера блоков. Раскладка совпадает со структурой `Frame` в `block.wgsl`.
+/// Данные кадра для шейдера блоков. Раскладка совпадает со структурой `Frame` в `frame.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FrameUniform {
@@ -260,6 +268,10 @@ struct FrameUniform {
     volume: [f32; 4],
     /// x = 1 — тени от факелов посчитаны (`local_light.wgsl`, читает `local_light_at`).
     local_light: [f32; 4],
+    /// Небо по направлению (atmosphere.wgsl): туман, дымка, отражения.
+    sky: atmosphere::SkyLook,
+    /// Дымка (`atmosphere::haze`): плотность воздуха и тумана низин, его основание и спад.
+    haze: [f32; 4],
 }
 
 /// Отладочный режим отображения чанков (F5): что рисует `debug_color` в block.wgsl.
@@ -327,6 +339,11 @@ fn sun_direction(sun_angle: f32) -> Vec3 {
     Vec3::new(sun_angle.cos(), sun_angle.sin(), 0.35).normalize()
 }
 
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Яркость цвета (линейного), веса Rec. 709.
 fn luminance(color: Vec3) -> f32 {
     color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
@@ -338,7 +355,7 @@ fn luminance(color: Vec3) -> f32 {
 fn ambient_tints(sky_color: [f32; 3], sun_angle: f32, overcast: f32) -> [[f32; 4]; 3] {
     let normalized = |color: Vec3| color / luminance(color).max(1e-4);
     let sky = Vec3::from(sky_color).max(Vec3::splat(1e-4));
-    let sky_tint = normalized(Vec3::ONE.lerp(normalized(sky).min(Vec3::splat(2.0)), 0.35));
+    let sky_tint = normalized(Vec3::ONE.lerp(normalized(sky).min(Vec3::splat(2.5)), 0.4));
     let sun = sun_direction(sun_angle);
     let day = (sun.y / 0.25).clamp(0.0, 1.0);
     let ground_tint = normalized(Vec3::ONE.lerp(Vec3::new(1.1, 1.02, 0.8), day));
@@ -355,21 +372,21 @@ fn ambient_tints(sky_color: [f32; 3], sun_angle: f32, overcast: f32) -> [[f32; 4
 /// ночью — слабая голубоватая луна напротив; в сумерках сила уходит в ноль.
 fn direct_light(sun_angle: f32) -> (Vec3, f32, Vec3) {
     let sun = sun_direction(sun_angle);
-    let smoothstep = |edge: f32, x: f32| {
-        let t = (x / edge).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
     if sun.y > 0.0 {
-        let noon = Vec3::new(1.0, 0.95, 0.85);
-        let sunset = Vec3::new(1.0, 0.55, 0.3);
-        let color = sunset.lerp(noon, smoothstep(0.4, sun.y));
-        (sun, smoothstep(0.15, sun.y), color)
+        // От багрового у горизонта через золотой час к тёплому белому полудню.
+        let sunset = Vec3::new(1.05, 0.42, 0.16);
+        let golden = Vec3::new(1.2, 0.80, 0.46);
+        let noon = Vec3::new(1.16, 1.08, 0.94);
+        let color = sunset
+            .lerp(golden, smoothstep(0.02, 0.25, sun.y))
+            .lerp(noon, smoothstep(0.22, 0.65, sun.y));
+        (sun, smoothstep(0.0, 0.12, sun.y), color)
     } else {
         let moon = -sun;
         (
             moon,
-            smoothstep(0.15, moon.y) * 0.35,
-            Vec3::new(0.55, 0.65, 1.0) * 0.4,
+            smoothstep(0.0, 0.15, moon.y) * 0.35,
+            Vec3::new(0.50, 0.66, 1.0) * 0.5,
         )
     }
 }

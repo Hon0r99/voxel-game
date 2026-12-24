@@ -1,17 +1,5 @@
 // Контур блока под прицелом, границы чанков вокруг камеры и выделение дев-режима.
-// Раскладка совпадает со структурой `Frame` в block.wgsl и `FrameUniform` в renderer/mod.rs.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    daylight: f32,
-    time: f32,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Данные кадра — frame.wgsl.
 
 @vertex
 fn vs_main(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {

@@ -11,10 +11,14 @@ struct Clouds {
     light_direction: vec4<f32>,
     // rgb — цвет прямого света.
     light_color: vec4<f32>,
-    // rgb — цвет неба (и тумана), a — яркость дня.
+    // rgb — рассеянный свет неба на облаках, a — яркость дня.
     sky: vec4<f32>,
     // x — сдвиг ветра в блоках, y — облачность непогоды, zw — размер кадра в пикселях.
     params: vec4<f32>,
+    // Цвет неба по направлению (atmosphere.wgsl): в нём облака тают к горизонту.
+    look: SkyLook,
+    // x — плотность воздуха на блок (`FrameUniform::haze`).
+    haze: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -162,7 +166,8 @@ fn fs_march(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let toward_light = clouds.light_direction.xyz;
     let cosine = dot(direction, toward_light);
     let scatter = mix(phase(cosine, 0.55), phase(cosine, -0.2), 0.3) * 6.0 + 0.25;
-    let sun = clouds.light_color.rgb * clouds.light_direction.w;
+    // Луна освещает облака слабее, чем землю: иначе ночью они светлее неба.
+    let sun = clouds.light_color.rgb * clouds.light_direction.w * mix(0.3, 1.0, clouds.sky.a);
     let sky = clouds.sky.rgb;
 
     let inside = DENSITY * (1.0 + clouds.params.y);
@@ -212,7 +217,7 @@ fn fs_march(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
                 let sunlit = exp(-optical * 1.6);
                 let height = (position.y - CLOUD_BOTTOM) / (CLOUD_TOP - CLOUD_BOTTOM);
                 // Низ облака темнее: на него меньше света неба.
-                let ambient = sky * (0.55 + 0.6 * height) + vec3<f32>(0.08) * clouds.sky.a;
+                let ambient = sky * (0.6 + 0.75 * height) + mix(vec3<f32>(0.004, 0.007, 0.014), vec3<f32>(0.08), smoothstep(0.25, 0.9, clouds.sky.a));
                 let color = sun * sunlit * scatter + ambient * (1.0 - 0.45 * clouds.params.y);
                 let absorbed = 1.0 - exp(-inside * span);
                 light += transmittance * absorbed * color;
@@ -236,8 +241,9 @@ fn fs_march(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // К горизонту облака растворяются в небе.
     if first_hit >= 0.0 {
-        let fade = smoothstep(FADE_START, MAX_DISTANCE, first_hit);
-        light = mix(light, sky * (1.0 - transmittance), fade);
+        // Дальние — сквозь толщу воздуха, как горы (`apply_haze`).
+        let clear = exp(-first_hit * clouds.haze.x) * (1.0 - smoothstep(FADE_START, MAX_DISTANCE, first_hit));
+        light = mix(sky_radiance(clouds.look, direction) * (1.0 - transmittance), light, clear);
     }
     return vec4<f32>(light, transmittance);
 }

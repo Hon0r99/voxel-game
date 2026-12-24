@@ -1520,7 +1520,8 @@ impl State {
             underwater,
             water_surface: self.water_surface(underwater),
             // В дождь туман ближе; в туманное утро — ещё ближе в низинах.
-            haze_density: haze_density * (1.0 - 0.4 * overcast) * (1.0 - 0.8 * self.mist()),
+            haze_density: haze_density * (1.0 - 0.4 * overcast) * (1.0 - 0.6 * self.mist()),
+            mist: self.mist(),
             held_light: self.held_light(),
             held_falloff: self.held_falloff(),
             overcast,

@@ -5,7 +5,11 @@ use glam::{Mat4, Vec3};
 
 use super::{shadows, texture::DEPTH_FORMAT};
 
-const SHADER: &str = include_str!("../../shaders/models.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/models.wgsl")
+);
 
 /// Параллелепипед модели: `transform` переводит единичный куб `[-0.5, 0.5]³` в мир.
 #[derive(Clone, Copy, Debug)]

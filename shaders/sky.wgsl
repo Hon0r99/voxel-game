@@ -6,12 +6,8 @@ struct Sky {
     rotation_view_proj: mat4x4<f32>,
     // Обратная к ней: направление луча по пикселю экрана.
     inverse_view_proj: mat4x4<f32>,
-    // rgb — цвет у горизонта (он же цвет тумана: рельеф вдали сливается с небом).
-    horizon: vec4<f32>,
-    // xyz — направление на солнце.
-    sun: vec4<f32>,
-    // rgb — цвет зарева вокруг солнца (тёплое на закате), a — его сила.
-    glow: vec4<f32>,
+    // Цвет неба по направлению (atmosphere.wgsl).
+    look: SkyLook,
     // x — время (секунды по модулю часа), y — ночь (0..1, с учётом туч), z — северное сияние
     // (холодный биом), w — радуга (после дождя, солнце низко).
     night: vec4<f32>,
@@ -44,6 +40,49 @@ fn aurora(direction: vec3<f32>) -> vec3<f32> {
     return hue * intensity * strength * 0.6;
 }
 
+// Дешёвый шум для туманностей: сглаженный по решётке 3D.
+fn sky_hash(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+fn sky_noise(p: vec3<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let o = vec2<f32>(0.0, 1.0);
+    let low = mix(mix(sky_hash(cell), sky_hash(cell + o.yxx), u.x),
+        mix(sky_hash(cell + o.xyx), sky_hash(cell + o.yyx), u.x), u.y);
+    let high = mix(mix(sky_hash(cell + o.xxy), sky_hash(cell + o.yxy), u.x),
+        mix(sky_hash(cell + o.xyy), sky_hash(cell + o.yyy), u.x), u.y);
+    return mix(low, high, u.z);
+}
+
+// Плоскость Млечного Пути (нормаль) в системе звёзд — вместе с ними поворачивается за ночь.
+const GALAXY_NORMAL: vec3<f32> = vec3<f32>(0.42, 0.36, 0.83);
+
+// Млечный Путь: светлая полоса поперёк неба с тёмными прожилками, гаснет к горизонту.
+fn milky_way(direction: vec3<f32>) -> vec3<f32> {
+    let night = sky.night.y;
+    if night < 0.05 || direction.y < 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // Поворот неба вокруг Z вслед за солнцем (как у звёзд в sky.rs).
+    let turn = normalize(sky.look.sun.xy);
+    let star = vec3<f32>(direction.x * turn.x + direction.y * turn.y,
+        direction.y * turn.x - direction.x * turn.y, direction.z);
+    let across = dot(star, normalize(GALAXY_NORMAL));
+    let band = exp(-across * across * 14.0);
+    if band < 0.02 {
+        return vec3<f32>(0.0);
+    }
+    let cloud = sky_noise(star * 5.0) * 0.45 + sky_noise(star * 13.0) * 0.35 + sky_noise(star * 31.0) * 0.2;
+    let dust = smoothstep(0.35, 0.7, sky_noise(star * 8.0 + vec3<f32>(7.0)))
+        * exp(-across * across * 90.0);
+    let light = band * smoothstep(0.25, 0.8, cloud) * (1.0 - 0.7 * dust);
+    let tint = mix(vec3<f32>(0.30, 0.46, 0.95), vec3<f32>(0.62, 0.60, 0.92), exp(-across * across * 60.0));
+    return tint * light * night * night * smoothstep(0.0, 0.3, direction.y) * 0.075;
+}
+
 // Радуга: дуга 42° вокруг точки, противоположной солнцу (она под горизонтом, когда солнце
 // над ним), красный снаружи. Видна только над горизонтом.
 fn rainbow(direction: vec3<f32>) -> vec3<f32> {
@@ -51,7 +90,7 @@ fn rainbow(direction: vec3<f32>) -> vec3<f32> {
     if strength < 0.001 {
         return vec3<f32>(0.0);
     }
-    let angle = degrees(acos(clamp(dot(direction, -sky.sun.xyz), -1.0, 1.0)));
+    let angle = degrees(acos(clamp(dot(direction, -sky.look.sun.xyz), -1.0, 1.0)));
     let band = 1.0 - smoothstep(0.0, 1.0, abs(angle - 41.5) / 2.5);
     if band <= 0.0 {
         return vec3<f32>(0.0);
@@ -85,15 +124,8 @@ fn vs_gradient(@builtin(vertex_index) index: u32) -> GradientOutput {
 fn fs_gradient(input: GradientOutput) -> @location(0) vec4<f32> {
     let point = sky.inverse_view_proj * vec4<f32>(input.ndc, 0.5, 1.0);
     let direction = normalize(point.xyz / point.w);
-    let horizon = sky.horizon.rgb;
-    // Зенит глубже и насыщеннее горизонта; ниже горизонта — чуть темнее.
-    let zenith = horizon * vec3<f32>(0.45, 0.62, 0.95);
-    var color = mix(horizon, zenith, smoothstep(0.0, 0.65, direction.y));
-    color *= select(1.0, 0.85, direction.y < 0.0);
-    // Зарево: широкое и узкое вокруг солнца.
-    let toward_sun = max(dot(direction, sky.sun.xyz), 0.0);
-    let halo = pow(toward_sun, 6.0) * 0.45 + pow(toward_sun, 48.0) * 1.2;
-    color += sky.glow.rgb * sky.glow.a * halo;
+    var color = sky_radiance(sky.look, direction);
+    color += milky_way(direction);
     color += aurora(direction) + rainbow(direction);
     return vec4<f32>(color, 1.0);
 }

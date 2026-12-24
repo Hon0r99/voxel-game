@@ -20,6 +20,8 @@ use crate::world::{
 };
 
 const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
     include_str!("../../shaders/lod.wgsl"),
     include_str!("../../shaders/shadow.wgsl"),
     include_str!("../../shaders/surface.wgsl")

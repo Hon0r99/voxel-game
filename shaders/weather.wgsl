@@ -1,17 +1,5 @@
 // Осадки и молнии (renderer/weather.rs): полосы, развёрнутые к камере вокруг своей оси.
-// Раскладка — начало `Frame` из block.wgsl.
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    daylight: f32,
-    time: f32,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Данные кадра — frame.wgsl.
 
 struct StripInput {
     // xyz — начало, w — половина ширины.
@@ -126,6 +114,5 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let light = 0.1 + 0.9 * frame.daylight;
-    let fog = smoothstep(frame.fog_start, frame.fog_end, length(input.world_position.xz - frame.camera_position.xz));
-    return vec4<f32>(mix(color * light, frame.fog_color.rgb, fog), alpha * input.strength);
+    return vec4<f32>(apply_haze(color * light, input.world_position, 1.0), alpha * input.strength);
 }

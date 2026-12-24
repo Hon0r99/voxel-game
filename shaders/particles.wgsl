@@ -1,22 +1,5 @@
-// Частицы (renderer/particles.rs): квадраты, развёрнутые к камере. Раскладка — начало `Frame`
-// из block.wgsl (до карты оттенков: крошки травы и листвы окрашены по климату).
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    daylight: f32,
-    time: f32,
-    lod: vec4<f32>,
-    shadow_view_proj: mat4x4<f32>,
-    light_direction: vec4<f32>,
-    light_color: vec4<f32>,
-    tint_rect: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Частицы (renderer/particles.rs): квадраты, развёрнутые к камере. Данные кадра —
+// frame.wgsl; крошки травы и листвы окрашены по климату.
 
 @group(0) @binding(1)
 var tint_map: texture_2d_array<f32>;
@@ -105,11 +88,6 @@ fn vs_main(@builtin(vertex_index) index: u32, particle: ParticleInput) -> Vertex
     return output;
 }
 
-fn fog(position: vec3<f32>) -> f32 {
-    let distance = length(position.xz - frame.camera_position.xz);
-    return smoothstep(frame.fog_start, frame.fog_end, distance);
-}
-
 // Множитель цвета по климату (трава, листва, вода) — как в block.wgsl; `alpha` — маска у
 // `LAYER_TINT_MASK`.
 // Слой карты оттенков по флагам слоя текстуры: 0 — трава, 1 — листва, 2 — вода;
@@ -150,7 +128,7 @@ fn fs_solid(input: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let rgb = texel.rgb * biome_tint(input.layer, input.world_position, texel.a) * input.color.rgb;
-    return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog(input.world_position)), 1.0);
+    return vec4<f32>(apply_haze(rgb, input.world_position, 1.0), 1.0);
 }
 
 // Формы пиксельного пятна (`Shape` в renderer/particles.rs).
@@ -210,6 +188,6 @@ fn fs_pixel(input: VertexOutput) -> @location(0) vec4<f32> {
     if cells > 2u && shape == SHAPE_BLOB {
         shade = select(select(1.0, 0.82, roll < 0.3), 1.14, roll > 0.8) + 0.08 * offset.y;
     }
-    let rgb = mix(input.color.rgb * shade, frame.fog_color.rgb, fog(input.world_position));
+    let rgb = apply_haze(input.color.rgb * shade, input.world_position, 1.0);
     return vec4<f32>(rgb, input.color.a);
 }

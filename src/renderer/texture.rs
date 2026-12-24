@@ -30,6 +30,23 @@ pub const LAYER_POROSITY_SHIFT: u32 = 8;
 /// Биты 16–23 — гладкость слоя × 255 (`material_maps::smoothness`): блик у слоёв без
 /// рельефа, которые карту не читают.
 pub const LAYER_SMOOTHNESS_SHIFT: u32 = 16;
+/// Листва просвечивает: против солнца крона светится изнутри (`foliage_glow` в surface.wgsl).
+pub const LAYER_TRANSLUCENT: u32 = 1 << 24;
+
+/// Листва крон — просвечивает на солнце (`LAYER_TRANSLUCENT`).
+const LEAF_TEXTURES: [TextureId; 11] = [
+    TextureId::Leaves,
+    TextureId::BirchLeaves,
+    TextureId::SpruceLeaves,
+    TextureId::AcaciaLeaves,
+    TextureId::DarkOakLeaves,
+    TextureId::JungleLeaves,
+    TextureId::PalmLeaves,
+    TextureId::RedLeaves,
+    TextureId::OrangeLeaves,
+    TextureId::YellowLeaves,
+    TextureId::Vine,
+];
 
 /// Флаги всех слоёв: окраска (`TextureId::tint`), `EMISSIVE_TEXTURES`, лава течёт.
 pub fn layer_flags() -> [u32; MAX_LAYERS] {
@@ -53,9 +70,10 @@ pub fn layer_flags() -> [u32; MAX_LAYERS] {
             flags[texture.layer() as usize] |= LAYER_METAL;
         }
     }
-    let lists: [(&[TextureId], u32); 2] = [
+    let lists: [(&[TextureId], u32); 3] = [
         (&super::EMISSIVE_TEXTURES, LAYER_EMISSIVE),
         (&[TextureId::Lava], LAYER_FLOWING),
+        (&LEAF_TEXTURES, LAYER_TRANSLUCENT),
     ];
     for (textures, flag) in lists {
         for texture in textures {

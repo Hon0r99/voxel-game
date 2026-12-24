@@ -7,7 +7,11 @@ use glam::Vec3;
 use super::texture::DEPTH_FORMAT;
 use crate::simulation::particles::{Particle, ParticleKind};
 
-const SHADER: &str = include_str!("../../shaders/particles.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/particles.wgsl")
+);
 
 /// Слой «без текстуры» — пиксельное пятно.
 const NO_TEXTURE: u32 = u32::MAX;

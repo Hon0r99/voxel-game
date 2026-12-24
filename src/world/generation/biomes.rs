@@ -23,6 +23,10 @@ pub const TINT_MAP_SIZE: u32 = 256;
 pub const TINT_TEXEL: i32 = 4;
 /// Множитель цвета хранится как `значение / 2` в RGBA8: оттенки до 2.0.
 pub const TINT_SCALE: f32 = 2.0;
+/// Множители цвета травы и листвы в умеренном климате: текстуры пака тёмные и холодные,
+/// без них поляна на солнце — почти чёрный изумруд.
+const GRASS_TINT: [f32; 3] = [1.50, 1.26, 0.72];
+const FOLIAGE_TINT: [f32; 3] = [1.34, 1.14, 0.70];
 /// Слои карты: трава, листва, вода — по порядку `climate_tint_maps`.
 pub const TINT_LAYERS: u32 = 3;
 
@@ -626,8 +630,8 @@ impl TerrainGenerator {
             * smoothstep(warmest + 0.03, warmest - 0.01, temperature)
             * smoothstep(driest - 0.02, driest + 0.03, humidity);
         // Оттенок — произведение множителей климатов, каждый со своим весом.
-        let mix = |colors: [[f32; 3]; 5]| -> [f32; 3] {
-            let mut tint = [1.0f32; 3];
+        let mix = |base: [f32; 3], colors: [[f32; 3]; 5]| -> [f32; 3] {
+            let mut tint = base;
             let weights = [savanna, jungle, swamp, cold, autumn];
             for (weight, color) in weights.into_iter().zip(colors) {
                 for (channel, target) in tint.iter_mut().zip(color) {
@@ -637,21 +641,21 @@ impl TerrainGenerator {
             tint
         };
         [
-            mix([
+            mix(GRASS_TINT, [
                 [1.35, 1.05, 0.5],
                 [0.82, 1.15, 0.75],
                 [0.75, 0.85, 0.6],
                 [0.82, 0.95, 0.98],
                 [1.3, 1.0, 0.55],
             ]),
-            mix([
+            mix(FOLIAGE_TINT, [
                 [1.2, 1.0, 0.55],
                 [0.75, 1.1, 0.65],
                 [0.68, 0.78, 0.55],
                 [0.78, 0.92, 0.95],
                 [1.25, 0.95, 0.55],
             ]),
-            mix([
+            mix([1.0; 3], [
                 [1.0, 1.05, 0.95],
                 [0.85, 1.08, 0.95],
                 [0.85, 0.95, 0.5],

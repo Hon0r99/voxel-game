@@ -12,6 +12,8 @@ use super::{
     post::{HDR_FORMAT, create_target, fullscreen_pass, fullscreen_pipeline},
 };
 
+use super::smoothstep;
+
 const SHADER: &str = include_str!("../../shaders/shafts.wgsl");
 
 /// Во сколько раз уменьшен кадр лучей по каждой стороне (степень двойки).
@@ -180,9 +182,4 @@ impl LightShafts {
     pub fn result(&self) -> &wgpu::TextureView {
         &self.target
     }
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }

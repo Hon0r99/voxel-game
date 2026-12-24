@@ -52,10 +52,10 @@ fn post_settings(input: GradeInput) -> [f32; 20] {
             a[2] + (b[2] - a[2]) * t,
         ]
     };
-    let saturation = 1.08 - 0.18 * night - 0.12 * input.overcast;
+    let saturation = 1.08 - 0.22 * night - 0.12 * input.overcast;
     let contrast = 1.04;
     let vignette = 0.06;
-    let shadow = mix3([0.97, 0.99, 1.04], [0.90, 0.96, 1.12], night);
+    let shadow = mix3([0.97, 0.99, 1.04], [0.74, 0.92, 1.34], night);
     let highlight = mix3([1.02, 1.0, 0.97], [1.08, 0.99, 0.88], twilight);
     let flag = |on: bool| f32::from(u8::from(on));
     [
@@ -70,7 +70,7 @@ fn post_settings(input: GradeInput) -> [f32; 20] {
         shadow[0],
         shadow[1],
         shadow[2],
-        0.25 + 0.15 * night,
+        0.25 + 0.35 * night,
         highlight[0],
         highlight[1],
         highlight[2],

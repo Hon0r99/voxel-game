@@ -7,7 +7,11 @@ use glam::Vec3;
 use super::{Atmosphere, texture::DEPTH_FORMAT};
 use crate::world::noise::Perlin;
 
-const SHADER: &str = include_str!("../../shaders/clouds.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/clouds.wgsl")
+);
 
 const CLOUD_HEIGHT: f32 = 192.0;
 const CELL: f32 = 12.0;

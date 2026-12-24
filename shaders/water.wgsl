@@ -320,7 +320,7 @@ fn water_scene(position: vec3<f32>, pixel: vec2<f32>, shaded: Shaded) -> vec3<f3
     // Отражение: найденное в кадре или небо (светлее у горизонта).
     let calm = ray.calm;
     let reflected = ray.reflected;
-    let sky = frame.fog_color.rgb * 1.15;
+    let sky = sky_radiance(frame.sky, reflected);
     // Режим отражений (`RenderQuality::reflections`): 0 — небо, 1 — кадр, 2 — кадр, а где
     // луч кадра промахнулся (за краем экрана, за камерой, за предметом) — сетка блоков;
     // 3 — там же результат прохода аппаратных лучей по TLAS (`rays_reflection_at`).

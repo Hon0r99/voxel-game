@@ -16,6 +16,23 @@ fn ambient_tint(normal: vec3<f32>, plant: bool) -> vec3<f32> {
     return tint * mix(vec3<f32>(1.0), vec3<f32>(1.18, 1.0, 0.8), bounce);
 }
 
+// Просвечивающая листва (`texture::LAYER_TRANSLUCENT`).
+const LAYER_TRANSLUCENT: u32 = 16777216u;
+
+// Свет сквозь лист или травинку: солнце с обратной стороны окрашивает их тёплой зеленью,
+// сильнее всего — когда смотришь против него. Добавка к свету (множитель альбедо); тень
+// заменяет открытость — своя крона и так «в тени» для карты теней.
+fn foliage_glow(position: vec3<f32>, normal: vec3<f32>, plant: bool, open_light: f32) -> vec3<f32> {
+    let toward_light = frame.light_direction.xyz;
+    let view = normalize(position - frame.camera_position.xyz);
+    let against = max(dot(view, toward_light), 0.0);
+    let through = 0.18 + 0.95 * against * against * against;
+    // У листвы светится сторона, отвёрнутая от солнца; освещённая и так яркая.
+    let back = select(1.0 - smoothstep(-0.1, 0.5, dot(normal, toward_light)), 0.8, plant);
+    return frame.light_color.rgb * frame.light_direction.w * vec3<f32>(1.0, 1.05, 0.45)
+        * (through * back * open_light);
+}
+
 // Сторона текстуры блока в пикселях (BLOCK_TEXTURE_SIZE в renderer/texture.rs).
 const TEXTURE_SIZE: f32 = 16.0;
 
@@ -98,9 +115,8 @@ fn water_surface(position: vec3<f32>, body: vec3<f32>, body_alpha: f32, sunlit: 
     let normal = water_normal(position.xz, water_footprint(position));
     let cosine = clamp(abs(dot(to_eye, normal)), 0.0, 1.0);
     let fresnel = 0.03 + 0.97 * pow(1.0 - cosine, 5.0);
-    // Небо в отражении светлее у горизонта; ночью тёмное — цвет неба уже это учитывает.
-    let sky = frame.fog_color.rgb * 1.15;
     let reflected = reflect(-to_eye, normal);
+    let sky = sky_radiance(frame.sky, reflected);
     let toward_light = frame.light_direction.xyz;
     let highlight = pow(max(dot(reflected, toward_light), 0.0), 180.0) * 6.0;
     let specular = frame.light_color.rgb * frame.light_direction.w * highlight * sunlit;
@@ -227,7 +243,10 @@ fn gloss(rgb: vec3<f32>, albedo: vec3<f32>, layer: u32, position: vec3<f32>, rel
         let fresnel_sky = 0.04 + (max(smoothness, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
         let sky = fresnel_sky * smoothness * smoothness * smoothstep(0.55, 1.0, openness);
         // Не больше половины: лужа под скользящим взглядом не превращается в серую плиту.
-        result = mix(rgb, frame.fog_color.rgb, min(sky, MAX_SKY_REFLECTION));
+        // Меньше сотой доли не видно — небо не считается.
+        if sky > 0.01 {
+            result = mix(rgb, sky_radiance(frame.sky, reflect(-v, n)), min(sky, MAX_SKY_REFLECTION));
+        }
     }
 
     let l = frame.light_direction.xyz;

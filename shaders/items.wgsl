@@ -1,23 +1,5 @@
 // Объёмные предметы (renderer/items.rs): в руке от первого лица и в руках других игроков.
-// Раскладка — начало `Frame` из block.wgsl (до карты оттенков: трава и листва окрашены
-// по климату). У руки `view_proj` — своя матрица (`hand_projection`).
-struct Frame {
-    view_proj: mat4x4<f32>,
-    camera_position: vec4<f32>,
-    fog_color: vec4<f32>,
-    fog_start: f32,
-    fog_end: f32,
-    daylight: f32,
-    time: f32,
-    lod: vec4<f32>,
-    shadow_view_proj: mat4x4<f32>,
-    light_direction: vec4<f32>,
-    light_color: vec4<f32>,
-    tint_rect: vec4<f32>,
-};
-
-@group(0) @binding(0)
-var<uniform> frame: Frame;
+// Данные кадра — frame.wgsl; у руки `view_proj` — своя матрица (`hand_projection`).
 
 @group(0) @binding(1)
 var tint_map: texture_2d_array<f32>;
@@ -126,7 +108,5 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
         rgb = texel.rgb * biome_tint(input.layer, input.world_position, texel.a) * input.color;
     }
-    let distance = length(input.world_position.xz - frame.camera_position.xz);
-    let fog = smoothstep(frame.fog_start, frame.fog_end, distance);
-    return vec4<f32>(mix(rgb, frame.fog_color.rgb, fog), 1.0);
+    return vec4<f32>(apply_haze(rgb, input.world_position, 1.0), 1.0);
 }

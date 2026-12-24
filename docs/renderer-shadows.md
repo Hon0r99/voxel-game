@@ -108,7 +108,7 @@
 ## Как сделать
 
 - **Изменить число/радиусы каскадов** — `CASCADE_COUNT`, `CASCADE_RADII` и в `shadow.wgsl`
-  `CASCADE_COUNT`, размер массива `array<mat4x4<f32>, N>` в `struct Frame` (block.wgsl, lod.wgsl)
+  `CASCADE_COUNT`, размер массива `array<mat4x4<f32>, N>` в `struct Frame` (frame.wgsl)
   и `shadow_radii: vec4` (при N ≠ 4 — тип); расписание `cascade_updates`; тест
   `shadow_constants_in_shader_match_cascades`.
 - **Новый отбрасыватель теней** — `draw_shadow(pass)` в нужных каскадах внутри цикла

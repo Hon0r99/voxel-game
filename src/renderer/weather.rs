@@ -7,7 +7,11 @@ use glam::Vec3;
 
 use super::texture::DEPTH_FORMAT;
 
-const SHADER: &str = include_str!("../../shaders/weather.wgsl");
+const SHADER: &str = concat!(
+    include_str!("../../shaders/atmosphere.wgsl"),
+    include_str!("../../shaders/frame.wgsl"),
+    include_str!("../../shaders/weather.wgsl")
+);
 
 /// Что рисует полоса (`params.x` в weather.wgsl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

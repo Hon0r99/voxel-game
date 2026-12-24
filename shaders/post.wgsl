@@ -48,10 +48,20 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 // мягкое плечо к 1: яркое (солнце, блики, свечение) не обрезается, а насыщается.
 const KNEE: f32 = 0.6;
 
+// Сжатие каналов порознь выбеливает яркое (оранжевое солнце — в белое пятно), сжатие по
+// самому яркому каналу держит оттенок, но делает свет плоским: берётся смесь.
+const KEEP_HUE: f32 = 0.35;
+
 fn shoulder(x: vec3<f32>) -> vec3<f32> {
-    let over = max(x - vec3<f32>(KNEE), vec3<f32>(0.0));
-    let compressed = KNEE + (1.0 - KNEE) * (1.0 - exp(-over / (1.0 - KNEE)));
-    return select(x, vec3<f32>(compressed), x > vec3<f32>(KNEE));
+    let peak = max(x.r, max(x.g, x.b));
+    if peak <= KNEE {
+        return x;
+    }
+    // Каналы порознь и, в w, самый яркий из них.
+    let v = vec4<f32>(x, peak);
+    let over = max(v - vec4<f32>(KNEE), vec4<f32>(0.0));
+    let curve = select(v, KNEE + (1.0 - KNEE) * (1.0 - exp(-over / (1.0 - KNEE))), v > vec4<f32>(KNEE));
+    return mix(curve.rgb, x * (curve.w / peak), KEEP_HUE);
 }
 
 fn luminance(color: vec3<f32>) -> f32 {

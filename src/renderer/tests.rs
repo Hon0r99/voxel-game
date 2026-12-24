@@ -117,6 +117,8 @@ fn layer_flags_in_shaders_match_textures() {
     }
     assert!(SHADER.contains(&format!("const LAYER_RELIEF: u32 = {}u;", texture::LAYER_RELIEF)));
     assert!(SHADER.contains(&format!("const LAYER_METAL: u32 = {}u;", texture::LAYER_METAL)));
+    let translucent = format!("const LAYER_TRANSLUCENT: u32 = {}u;", texture::LAYER_TRANSLUCENT);
+    assert!(SHADER.contains(&translucent), "{translucent}");
     assert!(SHADER.contains(&format!(
         "const LAYER_POROSITY_SHIFT: u32 = {}u;",
         texture::LAYER_POROSITY_SHIFT
@@ -798,6 +800,112 @@ fn landscape_preview() {
     println!("пейзаж: {}", path.display());
 }
 
+/// Одни и те же места в разное время суток — лист `target/atmosphere-preview.png` (строки —
+/// места, столбцы — рассвет, утро, полдень, закат, сумерки, ночь) и кадры по одному
+/// `target/atmosphere-{место}-{время}.png`. Небо — от настоящих часов мира, как в игре.
+/// Свои места — `ATMOSPHERE_SPOTS="x,z,высота,dx,dy,dz;…"` (высота глаз над землёй или водой
+/// и направление взгляда). Запуск: `cargo test --release atmosphere_preview -- --ignored`.
+#[test]
+#[ignore]
+fn atmosphere_preview() {
+    use crate::simulation::time::{DAY_LENGTH, WorldClock};
+    use crate::world::generation::{SEA_LEVEL, TerrainGenerator};
+
+    const TIMES: [(&str, f64); 6] = [
+        ("dawn", 0.015),
+        ("morning", 0.07),
+        ("noon", 0.22),
+        ("sunset", 0.482),
+        ("dusk", 0.515),
+        ("night", 0.68),
+    ];
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("GPU недоступен — превью не построено");
+        return;
+    };
+    let (width, height) = (1280_u32, 720_u32);
+    let mut renderer = Renderer::headless(device, queue, width, height);
+    let generator = TerrainGenerator::new(42);
+    let radius = 14;
+    load_preview_world(&mut renderer, &generator, glam::IVec2::ZERO, radius, true, &[]);
+    load_preview_lod(
+        &mut renderer,
+        &generator,
+        glam::IVec2::ZERO,
+        PREVIEW_RINGS,
+        preview_lod_edge(radius),
+        lod::MAX_LEVELS,
+        &lod::LodEdits::new(),
+    );
+    let fog_end = (PREVIEW_RINGS.horizon * CHUNK_SIZE as i32) as f32 * 0.95;
+    renderer.set_fog_range(fog_end * 0.25, fog_end);
+    let side = TINT_MAP_SIZE as i32 * TINT_TEXEL;
+    let origin = -glam::IVec2::splat(side / 2);
+    let tint = generator.climate_tint_maps(origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
+    renderer.set_biome_tint(origin, &tint);
+
+    let spots = std::env::var("ATMOSPHERE_SPOTS").unwrap_or(ATMOSPHERE_SPOTS.to_string());
+    let spots: Vec<Vec<f32>> = spots
+        .split(';')
+        .map(|spot| spot.split(',').map(|n| n.trim().parse().unwrap()).collect())
+        .collect();
+    // Лист — кадры, уменьшенные вдвое (среднее по 2×2).
+    let (tile_w, tile_h) = (width as usize / 2, height as usize / 2);
+    let sheet_w = tile_w * TIMES.len();
+    let mut sheet = vec![255_u8; sheet_w * tile_h * spots.len() * 4];
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    for (row, spot) in spots.iter().enumerate() {
+        let &[x, z, above, dx, dy, dz] = spot.as_slice() else {
+            panic!("место — шесть чисел: x,z,высота,dx,dy,dz");
+        };
+        let ground = generator.height(x as i32, z as i32).max(SEA_LEVEL) as f32;
+        let eye = Vec3::new(x, ground + 1.0 + above, z);
+        let mut camera = Camera::looking_at(eye, eye + Vec3::new(dx, dy, dz));
+        camera.z_far = fog_end * 1.5;
+        for (column, (name, time)) in TIMES.into_iter().enumerate() {
+            let clock = WorldClock {
+                seconds: DAY_LENGTH * (1.0 + time),
+            };
+            renderer.set_atmosphere(Atmosphere {
+                sky_color: clock.sky_color(),
+                daylight: clock.daylight(),
+                time: clock.seconds,
+                sun_angle: clock.sun_angle(),
+                ..Atmosphere::default()
+            });
+            // Дальние каскады теней обновляются через кадр: несколько кадров до снимка.
+            for _ in 0..3 {
+                renderer.render_to_pixels(&camera);
+            }
+            let pixels = renderer.render_to_pixels(&camera);
+            let path = target.join(format!("atmosphere-{row}-{name}.png"));
+            std::fs::write(&path, png::encode_rgba(width, height, &pixels)).unwrap();
+            for y in 0..tile_h {
+                for x in 0..tile_w {
+                    let to = ((row * tile_h + y) * sheet_w + column * tile_w + x) * 4;
+                    for channel in 0..3 {
+                        let sum: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                            .into_iter()
+                            .map(|(i, j)| {
+                                let from = ((y * 2 + j) * width as usize + x * 2 + i) * 4;
+                                u32::from(pixels[from + channel])
+                            })
+                            .sum();
+                        sheet[to + channel] = (sum / 4) as u8;
+                    }
+                }
+            }
+        }
+    }
+    let path = target.join("atmosphere-preview.png");
+    let sheet_h = (tile_h * spots.len()) as u32;
+    std::fs::write(&path, png::encode_rgba(sheet_w as u32, sheet_h, &sheet)).unwrap();
+    println!("атмосфера: {}", path.display());
+}
+
+/// Места `atmosphere_preview`: берег против заката, взгляд сверху, лес вблизи.
+const ATMOSPHERE_SPOTS: &str = "10,12,6,-1,-0.05,0.2;60,40,30,-1,-0.15,-0.3;60,20,3,1,0.02,0.4;-30,-30,3,-1,0,0.35;-30,-30,3,0.3,0.45,-1";
+
 /// Все породы деревьев в ряд на ровной траве → `target/trees-preview-1.png`, `-2.png`, `-3.png`.
 /// `cargo test --release trees_preview -- --ignored`.
 #[test]
@@ -1412,6 +1520,11 @@ fn world_preview() {
         false,
         &edits,
     );
+
+    // Оттенки травы и листвы по климату — как в игре.
+    let tint_origin = -glam::IVec2::splat(TINT_MAP_SIZE as i32 * TINT_TEXEL / 2);
+    let tint = generator.climate_tint_maps(tint_origin, TINT_MAP_SIZE, TINT_TEXEL, TINT_SCALE);
+    renderer.set_biome_tint(tint_origin, &tint);
 
     // Дальний рельеф — ближние уровни (до километра).
     load_preview_lod(

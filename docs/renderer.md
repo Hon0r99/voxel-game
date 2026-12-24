@@ -107,7 +107,7 @@ GPU прошлого кадра, отправляет команды и пока
 | Поле | Смысл |
 |------|-------|
 | `view_proj`, `camera_position` | Камера |
-| `fog_color`, `fog_start`, `fog_end` | Туман по горизонтальному расстоянию |
+| `fog_color`, `fog_start`, `fog_end` | Граница видимости по горизонтальному расстоянию; цвет — только под водой |
 | `daylight`, `time` | Множитель неба (1 днём, ~0.2 ночью); секунды по модулю `ANIMATION_PERIOD` = 3600 |
 | `lod` | Центр (x, z), край чанков, ширина полосы перехода — `far_terrain_here` в `block.wgsl` и `lod.wgsl` |
 | `shadow_view_proj` | Матрица прохода теней (в буфере каскада — своя) |
@@ -126,9 +126,10 @@ GPU прошлого кадра, отправляет команды и пока
 | `materials` | x = 1 — рельеф карт материалов (`RenderQuality::materials`, [renderer-textures.md](renderer-textures.md#карты-материалов-material_mapsrs)) |
 | `ambient_sky`, `ambient_ground`, `ambient_bounce` | Оттенки рассеянного света сверху/снизу и тёплый отскок на боках (`ambient_tints`, [renderer-atmosphere-post.md](renderer-atmosphere-post.md#яркость-пикселя-блока-blockwgslfs_main)) |
 
-**Правило:** поля только дописываются в конец; каждый шейдер объявляет нужный ему префикс
-(`min_binding_size` = размер `FrameUniform` — шейдер не может требовать больше).
-Таблица, какой шейдер что объявляет, — [shaders.md](shaders.md).
+**Правило:** поля только дописываются в конец; `struct Frame` — одна на все шейдеры, в
+`frame.wgsl` ([shaders.md](shaders.md)). `min_binding_size` = размер `FrameUniform`.
+Последние поля — `sky` (`SkyLook`) и `haze`
+([renderer-atmosphere-post.md](renderer-atmosphere-post.md#туман-и-дымка)).
 
 Группы привязок пайплайнов мира: 0 — кадр + карта оттенков + затенение SSAO + шум облаков (`frame_layout`), 1 — texture
 array блоков, 2 — карты теней + сэмплер сравнения. Проходы теней — группы 0 и 1
@@ -136,7 +137,7 @@ array блоков, 2 — карты теней + сэмплер сравнен�
 
 ## Пайплайны мира (`WorldPipelines`)
 
-- Шейдер — `concat!(block.wgsl, shadow.wgsl, surface.wgsl)`; `fs_main` отбрасывает пиксели, которые
+- Шейдер — `concat!` из `atmosphere.wgsl`, `frame.wgsl`, `block.wgsl`, `shadow.wgsl`, `surface.wgsl` и других ([shaders.md](shaders.md)); `fs_main` отбрасывает пиксели, которые
   рисует дальний рельеф (`far_terrain_here`, [lod.md](lod.md#переход-чанки--lod-surfacewgslfar_terrain_here)).
 - Вершины: `BlockVertex` (3 × `Uint32`, locations 0–2) + per-instance смещение чанка
   (`Float32x3`, location 3).
